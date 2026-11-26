@@ -24,12 +24,8 @@
  *   - **`letter`**, the first character of `name`, for the tile.
  *   - **`unsupported`** from `getProviders().dispatch`, matched on
  *     `credentialSlot`: the slot's transcription provider is `needs-client`
- *     and speech is the only thing the slot is used for -- no other use in
- *     `usedFor`, and no meeting client reading it. A slot with another use
- *     keeps its +, because a key for it still does something -- Tinfoil's
- *     transcription is refused and its reasoning is not (`clients::shape` and
- *     `resolve_chat`, read, not run) -- and a row that hid the form would stop
- *     this page storing a key the registry declares.
+ *     and no other client can use that key. Tinfoil requires attestation for
+ *     both transcription and reasoning. Existing keys can still be removed.
  *
  * "Speech to text" also finds the "Live meetings" keys: live meeting
  * transcription is speech to text, and a fourth tab would crowd a narrow
@@ -77,7 +73,7 @@ export function providerRows(
       letter: [...slot.name.trim()][0]?.toLocaleUpperCase() ?? "",
       purposes,
       stored: slot.stored,
-      unsupported: noClient && !forMeetings && slot.usedFor.every((use) => use === "transcription"),
+      unsupported: noClient && !forMeetings && (slot.slot === "tinfoil" || slot.usedFor.every((use) => use === "transcription")),
     };
     if (!slot.stored && (slot.kind === "enterprise" || (slot.kind === "custom-endpoint" && purposes.length === 0))) continue;
     const list = slot.kind === "custom-endpoint" ? lists.custom

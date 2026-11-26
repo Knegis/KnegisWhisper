@@ -7,10 +7,8 @@
 //! or by the next launch's reaper. Application exit can leave the record behind
 //! even when the Windows job has ended the process.
 //!
-//! A PID on its own is not enough to act on, because the operating system
-//! reuses them. So each record also carries the executable path, and
-//! `crate::reap` will not signal a process whose command does not match. See
-//! that module for why the check is the important half.
+//! These records describe launches for diagnostics. Process cleanup uses the
+//! child held by the launcher. No signal is sent on the strength of a record.
 
 use std::fs;
 use std::io;
@@ -31,8 +29,7 @@ pub struct PidRecord {
     pub pid: u32,
     /// The loopback port it was told to listen on.
     pub port: u16,
-    /// The executable we launched. Compared against the live process's command
-    /// before any signal is sent.
+    /// The executable we launched, for diagnostics.
     pub executable: String,
 }
 
@@ -232,9 +229,8 @@ fn parse(path: &Path, body: &str) -> Result<PidRecord, PidError> {
 
 /// Narrow who may write here, and log it if that did not happen.
 ///
-/// A PID is not a secret, so this is not protecting a credential — it is
-/// protecting **integrity**. A record another user could rewrite is a request to
-/// signal a PID of their choosing, and `crate::reap` acts on what it reads.
+/// The limits protect the integrity of diagnostic state and the privacy of
+/// the recorded executable path.
 ///
 /// This used to say *"on Windows the file inherits the user profile's ACL, which
 /// already excludes other users"*, and that is false on a real machine:
@@ -246,8 +242,7 @@ fn parse(path: &Path, body: &str) -> Result<PidRecord, PidError> {
 ///
 /// The verdict is logged rather than returned. Unlike the discovery file, whose
 /// permissions *are* its access control and which therefore reports them to the
-/// user, a PID record's worst case is a stale or forged entry that
-/// `crate::reap`'s command-line check already refuses to act on. A sidecar that
+/// user, a PID record's worst case is a stale or forged diagnostic entry. A sidecar that
 /// would not start because its PID directory has an odd access list would be a
 /// worse outcome than the exposure.
 fn restrict(path: &Path, kind: PathKind) {
@@ -405,8 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_carries_the_executable_so_a_reused_pid_can_be_told_apart() {
-        // The property crate::reap depends on.
+    fn a_record_carries_the_executable_for_diagnostics() {
         let dir = tempfile::tempdir().unwrap();
         let store = PidStore::new(dir.path());
         store.write(&record("whisper", 4242)).unwrap();

@@ -174,6 +174,8 @@ struct RawEvent {
     is_all_day: bool,
     #[serde(rename = "isCancelled", default)]
     is_cancelled: bool,
+    #[serde(rename = "isOrganizer", default)]
+    is_organizer: bool,
     #[serde(rename = "responseStatus")]
     response_status: Option<RawResponseStatus>,
     #[serde(rename = "onlineMeeting")]
@@ -266,6 +268,11 @@ fn parse_window_page(
             end_time,
             is_all_day: event.is_all_day,
             status: "confirmed".to_owned(),
+            owner_response: if event.is_organizer {
+                Some("organizer".to_owned())
+            } else {
+                event.response_status.and_then(|status| status.response)
+            },
             hangout_link: event.online_meeting.and_then(|m| m.join_url),
             conference_data: None,
             organizer_email: event
@@ -372,6 +379,14 @@ mod tests {
         assert!(next.unwrap().contains("calendarView"));
         assert_eq!(snapshot.rows.len(), 3);
         assert_eq!(snapshot.rows[0].calendar_id, "team");
+        assert_eq!(
+            snapshot.rows[0].owner_response.as_deref(),
+            Some("tentative")
+        );
+        assert_eq!(
+            snapshot.rows[2].owner_response.as_deref(),
+            Some("organizer")
+        );
         assert_eq!(snapshot.rows[0].start_time, "2026-11-11T09:00:00Z");
         assert_eq!(
             snapshot.rows[0].attendees[0].response_status.as_deref(),

@@ -30,7 +30,7 @@ and **Settings > Developer > MCP**.
 knegiswhisper health
 knegiswhisper status
 knegiswhisper models list
-knegiswhisper notes create --title TITLE --content MARKDOWN [--folder ID]
+knegiswhisper notes create --input PATH [--folder ID]
 knegiswhisper notes export ID [--format markdown] [--transcript] [--output PATH] [--force]
 knegiswhisper transcribe file PATH
 knegiswhisper jobs status ID
@@ -42,7 +42,7 @@ knegiswhisper history search QUERY [--limit N] [--after ID]
 knegiswhisper notes list   [--limit N] [--folder ID] [--type TYPE]
 knegiswhisper notes get    <ID>
 knegiswhisper notes search <QUERY…> [--limit N]
-knegiswhisper notes set    <ID> [--title T] [--content C] [--folder ID]
+knegiswhisper notes set    <ID> [--input PATH] [--folder ID]
 knegiswhisper notes delete <ID>
 
 knegiswhisper folders list
@@ -56,6 +56,10 @@ knegiswhisper history get           <ID>
 knegiswhisper history delete        <ID>
 knegiswhisper history forget-audio  <ID>
 ```
+
+Use a private UTF-8 JSON file or pipe it through stdin with `--input -`.
+Note creation requires string fields `title` and `content`. Editing accepts
+either field. Passing private text directly as a flag exposes it in process arguments.
 
 `--limit` defaults to 20 wherever it appears. `history list --after ID`
 continues from a previous page.

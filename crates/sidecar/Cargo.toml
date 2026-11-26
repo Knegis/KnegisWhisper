@@ -31,6 +31,9 @@ kw-security.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 # The kill-on-close Job Object the servers this crate starts are put in
 # (`job.rs`, KNEG-569). Listed in full, as `kw-security` and `kw-platform` do:
 # features unify across the build, so relying on another crate happening to

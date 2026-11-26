@@ -367,10 +367,7 @@ pub const fn supported() -> bool {
 
 /// Every running process's image name.
 ///
-/// The impure half, and deliberately the whole of it. Mirrors
-/// `kw_sidecar::reap::SystemProcessTable` in how it drives `sysinfo`, and differs
-/// in taking the image name rather than the command line — see the module
-/// documentation.
+/// Meeting detection reads image names through `sysinfo`.
 #[must_use]
 pub fn running() -> Vec<String> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};

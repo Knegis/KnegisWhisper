@@ -112,7 +112,7 @@ impl Harness {
         let token = LocalApiToken::generate().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let served = serve(listener, ApiState::new(db.pool().clone(), token.clone())).unwrap();
-        let client = Client::new(served.port(), token);
+        let client = Client::new(served.port(), token, served.certificate()).unwrap();
         Self {
             served,
             client,

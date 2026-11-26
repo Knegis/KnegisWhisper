@@ -3,7 +3,7 @@
 //! copy/validation runs off the webview thread, with bounded memory use.
 
 use std::fs::{File, OpenOptions};
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use kw_notes_core::{notes, recordings, NoteRecording};
@@ -53,10 +53,9 @@ impl Drop for PendingCopy {
     }
 }
 
-fn validate_wav(path: &Path) -> Result<f64, String> {
-    let file = File::open(path).map_err(|e| format!("Could not open the recording copy: {e}"))?;
-    let mut reader = hound::WavReader::new(BufReader::new(file))
-        .map_err(|e| format!("Choose a valid WAV recording: {e}"))?;
+fn wav_header<R: Read>(input: R) -> Result<hound::WavReader<R>, String> {
+    let reader =
+        hound::WavReader::new(input).map_err(|e| format!("Choose a valid WAV recording: {e}"))?;
     let spec = reader.spec();
     if spec.sample_format != hound::SampleFormat::Int
         || spec.bits_per_sample != 16
@@ -70,7 +69,13 @@ fn validate_wav(path: &Path) -> Result<f64, String> {
     if reader.len() == 0 || reader.len() % u32::from(spec.channels) != 0 {
         return Err("The WAV recording has no complete audio frames.".to_owned());
     }
-    let duration = f64::from(reader.duration()) / f64::from(spec.sample_rate);
+    Ok(reader)
+}
+
+fn validate_wav(path: &Path) -> Result<f64, String> {
+    let file = File::open(path).map_err(|e| format!("Could not open the recording copy: {e}"))?;
+    let mut reader = wav_header(BufReader::new(file))?;
+    let duration = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
     // Parsing the header alone accepts truncated data. Read every declared
     // sample, without collecting it, before attaching the copy.
     for sample in reader.samples::<i16>() {
@@ -79,27 +84,77 @@ fn validate_wav(path: &Path) -> Result<f64, String> {
     Ok(duration)
 }
 
+#[cfg(windows)]
+pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
+    let path: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut bytes = 0;
+    // SAFETY: path is null terminated and the output is valid for the call.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut bytes), None, None) }
+        .map_err(std::io::Error::other)?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
+    use std::os::fd::AsRawFd;
+    let fd = File::open(directory)?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the descriptor is live and fstatvfs initializes stats on success.
+    if unsafe { libc::fstatvfs(fd.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let stats = unsafe { stats.assume_init() };
+    let available = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+    Ok(u64::try_from(available).unwrap_or(u64::MAX))
+}
+
 pub(crate) fn prepare_copy(source: &Path, directory: &Path) -> Result<PendingCopy, String> {
-    let mut input =
-        File::open(source).map_err(|e| format!("Could not open the selected recording: {e}"))?;
-    if !input
+    prepare_copy_with_space(source, directory, available_bytes)
+}
+
+fn prepare_copy_with_space(
+    source: &Path,
+    directory: &Path,
+    mut space: impl FnMut(&Path) -> std::io::Result<u64>,
+) -> Result<PendingCopy, String> {
+    let mut input = kw_security::private_directory::open_picker_input(source)
+        .map_err(|e| format!("Could not open the selected recording: {e}"))?;
+    let metadata = input
         .metadata()
-        .map_err(|e| format!("Could not inspect the recording: {e}"))?
-        .is_file()
-    {
+        .map_err(|e| format!("Could not inspect the recording: {e}"))?;
+    if !metadata.is_file() {
         return Err("Choose a WAV file, not a directory or device.".to_owned());
     }
+    let size = metadata.len();
+    if size > kw_notes_core::sharing::MAX_AUDIO {
+        return Err("The selected recording exceeds the 4 GiB attachment limit.".into());
+    }
+    wav_header(BufReader::new(&input))?;
+    input
+        .rewind()
+        .map_err(|e| format!("Could not rewind the selected recording: {e}"))?;
     let original_name = source
         .file_name()
         .ok_or("The selected recording has no filename.")?
         .to_string_lossy()
         .into_owned();
-    std::fs::create_dir_all(directory)
+    kw_storage::paths::ensure_private_directory(directory)
         .map_err(|e| format!("Could not create the recordings directory: {e}"))?;
+    const FREE_SPACE_RESERVE: u64 = 64 * 1024 * 1024;
+    let free =
+        space(directory).map_err(|e| format!("Could not check recording storage space: {e}"))?;
+    if size > free.saturating_sub(FREE_SPACE_RESERVE) {
+        return Err("Insufficient free space to attach this recording.".into());
+    }
     let key = format!("{}.wav", uuid::Uuid::new_v4());
     let path =
         recordings::resolve(directory, &key).ok_or("Could not generate a recording filename.")?;
-    let mut output = OpenOptions::new()
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut output = options
         .write(true)
         .create_new(true)
         .open(&path)
@@ -111,7 +166,35 @@ pub(crate) fn prepare_copy(source: &Path, directory: &Path) -> Result<PendingCop
         duration: 0.0,
         committed: false,
     };
-    let copied = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    let copied = (|| {
+        // Recheck while copying: another attachment or an unrelated writer can
+        // consume space after the initial check. Serialize only a single chunk.
+        static COPY_CHUNK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let mut remaining = size;
+        while remaining > 0 {
+            let _guard = COPY_CHUNK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if remaining > space(directory)?.saturating_sub(FREE_SPACE_RESERVE) {
+                return Err(std::io::Error::other(
+                    "insufficient space for remaining recording data",
+                ));
+            }
+            let chunk = remaining.min(4 * 1024 * 1024);
+            if std::io::copy(&mut (&mut input).take(chunk), &mut output)? != chunk {
+                return Err(std::io::Error::other(
+                    "recording was shortened during attachment",
+                ));
+            }
+            remaining -= chunk;
+        }
+        if input.read(&mut [0u8])? != 0 {
+            return Err(std::io::Error::other(
+                "recording size changed during attachment",
+            ));
+        }
+        output.sync_all()
+    })();
     // Close before validation or Drop attempts removal, including on Windows.
     drop(output);
     copied.map_err(|e| format!("Could not copy the recording; check available disk space: {e}"))?;
@@ -153,6 +236,46 @@ pub(crate) async fn from_selection(
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_lost_during_attachment_removes_the_partial_copy() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("selected.wav");
+        wav(&source, 1, 16);
+        let source_size = 4 * 1024 * 1024 + 128;
+        OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_len(source_size)
+            .unwrap();
+        let directory = fixture.path().join("recordings");
+        let mut checks = 0;
+        let result = prepare_copy_with_space(&source, &directory, |dir| {
+            checks += 1;
+            if checks < 3 {
+                return Ok(u64::MAX);
+            }
+            let entry = std::fs::read_dir(dir)?.next().unwrap()?;
+            // Windows may cache the directory entry size while a writer is open.
+            assert_eq!(File::open(entry.path())?.metadata()?.len(), 4 * 1024 * 1024);
+            Ok(64 * 1024 * 1024)
+        });
+        assert!(matches!(result, Err(ref error) if error.contains("insufficient space")));
+        assert_eq!(checks, 3);
+        assert_eq!(source.metadata().unwrap().len(), source_size);
+        assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn invalid_attachment_is_rejected_before_creating_a_copy_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("invalid.wav");
+        let recordings = dir.path().join("recordings");
+        std::fs::write(&selected, b"fixture").unwrap();
+        assert!(prepare_copy(&selected, &recordings).is_err());
+        assert!(!recordings.exists());
+    }
 
     /// KNEG-401, over real IPC: Delete moves the note to Trash with its copy
     /// kept, a note in Trash refuses an attachment, and Delete forever then
@@ -396,6 +519,7 @@ mod tests {
     async fn malformed_truncated_and_unsupported_audio_are_cleaned_up() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("recordings");
+        std::fs::create_dir(&root).unwrap();
         let source = dir.path().join("bad.wav");
         let db = Db::open_in_memory().await.unwrap();
         let id = note(&db).await;

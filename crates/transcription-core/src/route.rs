@@ -124,7 +124,7 @@ pub enum ProviderClientKind {
     Corti,
 }
 
-/// Corti needs an environment and a tenant, and neither has a safe global default.
+/// Legacy route metadata. It cannot authorize the use of a Speech secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CortiConfig {
     pub environment: String,
@@ -174,13 +174,8 @@ pub enum RouteError {
     #[error("the self-hosted transcription URL is not configured")]
     SelfHostedNotConfigured,
 
-    #[error(
-        "Corti has no {field} configured, and there is no safe default for one. The environment is \
-         part of the hostname and the tenant scopes the request to an account, so guessing \
-         either would send your audio to a real endpoint under a tenancy you did not choose. \
-         Nothing was sent."
-    )]
-    CortiUnconfigured { field: &'static str },
+    #[error("{}", crate::clients::CORTI_BATCH_UNAVAILABLE)]
+    CortiBatchUnavailable,
 
     #[error("the self-hosted transcription URL is invalid or unsupported: {reason}")]
     SelfHostedInvalid { reason: String },
@@ -195,10 +190,7 @@ pub enum RouteError {
     #[error("the custom transcription endpoint is invalid or unsupported: {reason}")]
     CustomEndpointInvalid { reason: String },
 
-    #[error(
-        "{host} is a Tinfoil inference host. Tinfoil requires its attested client, so it \
-         cannot be used as a plain custom endpoint -- select Tinfoil as the provider instead."
-    )]
+    #[error("{host} requires Tinfoil enclave attestation, which this build cannot verify.")]
     TinfoilClientRequired { host: String },
 
     /// The fail-closed divergence. Upstream would have used OpenAI here.
@@ -273,15 +265,6 @@ pub struct RouteRequest {
     pub model: Option<String>,
     /// Translation-aware language; wins over every setting.
     pub effective_language: Option<String>,
-}
-
-/// One of Corti's two scoping values, or a refusal naming which is missing.
-fn required(value: Option<&str>, field: &'static str) -> Result<String, RouteError> {
-    value
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .ok_or(RouteError::CortiUnconfigured { field })
 }
 
 /// Resolve the language to send, or `None` for automatic detection.
@@ -403,7 +386,7 @@ fn build_batch_endpoint(raw: &str, base: &str, model: &str) -> Result<String, Ro
 }
 
 /// Whether `base` is a Tinfoil inference host, per the registry.
-fn is_tinfoil_host(registry: &Registry, base: &str) -> Option<String> {
+pub fn is_tinfoil_host(registry: &Registry, base: &str) -> Option<String> {
     let host = url::Url::parse(base).ok()?.host_str()?.to_lowercase();
 
     let tinfoil_host = registry
@@ -414,7 +397,7 @@ fn is_tinfoil_host(registry: &Registry, base: &str) -> Option<String> {
         .and_then(|u| url::Url::parse(u).ok())
         .and_then(|u| u.host_str().map(str::to_lowercase))?;
 
-    (host == tinfoil_host).then_some(host)
+    (host.trim_end_matches('.') == tinfoil_host.trim_end_matches('.')).then_some(host)
 }
 
 /// Resolve where a batch transcription should go.
@@ -441,6 +424,9 @@ pub fn resolve(
             let base = normalize_base_url(raw).ok_or_else(|| RouteError::SelfHostedInvalid {
                 reason: format!("{raw:?} is not a URL"),
             })?;
+            if let Some(host) = is_tinfoil_host(registry, &base) {
+                return Err(RouteError::TinfoilClientRequired { host });
+            }
 
             if !is_secure_http_endpoint(&base) {
                 return Err(RouteError::SelfHostedInvalid {
@@ -476,7 +462,7 @@ pub fn resolve(
         }
     }
 
-    if settings.use_local_whisper {
+    if settings.use_local_whisper || settings.transcription_mode.as_deref() == Some("local") {
         return Ok(Transport::Local {
             languages: settings.dictation_languages(),
         });
@@ -546,25 +532,7 @@ pub fn resolve(
             })
         }
 
-        "corti" => Ok(Transport::ProviderClient {
-            provider: ProviderClientKind::Corti,
-            model: Some(model),
-            // Corti requires a concrete primary language; default to English
-            // rather than sending nothing and having it guess. So with none
-            // or two dictation languages chosen it is told English (KNEG-370).
-            language: Some(language.unwrap_or_else(|| "en".to_owned())),
-            max_upload_bytes: max_upload_bytes(registry, provider)?,
-            corti: Some(CortiConfig {
-                // Neither value is defaulted, and both were. The environment is
-                // part of the hostname and the tenant scopes the account, so
-                // `unwrap_or("us")` and `unwrap_or("base")` sent an
-                // unconfigured Corti request to a real endpoint under a tenancy
-                // nobody chose — a silent substitution of exactly the kind the
-                // brief rules out. Refused instead.
-                environment: required(settings.corti_environment.as_deref(), "environment")?,
-                tenant: required(settings.corti_tenant.as_deref(), "tenant")?,
-            }),
-        }),
+        "corti" => Err(RouteError::CortiBatchUnavailable),
 
         "custom" => {
             let raw = settings
@@ -760,6 +728,19 @@ mod tests {
     }
 
     #[test]
+    fn a_self_hosted_endpoint_pointing_at_tinfoil_is_refused() {
+        let settings = RouteSettings {
+            transcription_mode: Some("self-hosted".into()),
+            remote_transcription_url: Some("https://INFERENCE.tinfoil.sh./v1".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve_with(&settings),
+            Err(RouteError::TinfoilClientRequired { .. })
+        ));
+    }
+
+    #[test]
     fn an_empty_custom_model_id_falls_back_rather_than_sending_nothing() {
         // Upstream's allowCustomModelId path accepts an empty string, producing
         // a request with no model.
@@ -937,79 +918,13 @@ mod tests {
         assert_eq!(unique.len(), 13, "the set should have no duplicates");
     }
 
-    /// An unconfigured Corti is refused, and the refusal names the field.
-    ///
-    /// It used to default to `us` / `base`, which is a real endpoint under a
-    /// tenancy nobody chose. A wrong-tenant request is worse than an error: it
-    /// reaches a live service with the user's audio and their credential.
     #[test]
-    fn corti_refuses_to_guess_its_environment_or_tenant() {
-        match resolve_with(&providers("corti")) {
-            Err(RouteError::CortiUnconfigured { field }) => assert_eq!(field, "environment"),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-
-        // With an environment and no tenant, the other half is named.
-        let half = RouteSettings {
-            corti_environment: Some("eu".to_owned()),
-            ..providers("corti")
-        };
-        match resolve_with(&half) {
-            Err(RouteError::CortiUnconfigured { field }) => assert_eq!(field, "tenant"),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-
-        // Blank is not configured.
-        let blank = RouteSettings {
-            corti_environment: Some("  ".to_owned()),
-            corti_tenant: Some("acme".to_owned()),
-            ..providers("corti")
-        };
-        assert!(matches!(
-            resolve_with(&blank),
-            Err(RouteError::CortiUnconfigured {
-                field: "environment"
-            })
-        ));
-    }
-
-    /// Fully configured, Corti still gets a concrete language.
-    #[test]
-    fn a_configured_corti_gets_a_concrete_language() {
-        let settings = RouteSettings {
-            corti_environment: Some("eu".to_owned()),
-            corti_tenant: Some("acme".to_owned()),
-            ..providers("corti")
-        };
-        match resolve_with(&settings).unwrap() {
-            Transport::ProviderClient {
-                language, model, ..
-            } => {
-                assert_eq!(
-                    language.as_deref(),
-                    Some("en"),
-                    "corti needs a concrete language"
-                );
-                assert_eq!(model.as_deref(), Some("corti-transcribe"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn corti_honours_a_configured_environment_and_tenant() {
-        let settings = RouteSettings {
-            corti_environment: Some("eu".to_owned()),
-            corti_tenant: Some(" acme ".to_owned()),
-            ..providers("corti")
-        };
-        match resolve_with(&settings).unwrap() {
-            Transport::ProviderClient { corti, .. } => {
-                let corti = corti.unwrap();
-                assert_eq!(corti.environment, "eu");
-                assert_eq!(corti.tenant, "acme", "whitespace should be trimmed");
-            }
-            other => panic!("{other:?}"),
+    fn both_fresh_and_legacy_corti_routes_are_refused_before_transmission() {
+        for settings in [providers("corti"), configured("corti")] {
+            assert!(matches!(
+                resolve_with(&settings),
+                Err(RouteError::CortiBatchUnavailable)
+            ));
         }
     }
 
@@ -1311,22 +1226,6 @@ mod tests {
     }
 
     #[test]
-    fn corti_keeps_english_unless_exactly_one_dictation_language_is_chosen() {
-        for (languages, expected) in [(vec!["sv"], "sv"), (vec!["sv", "da"], "en"), (vec![], "en")]
-        {
-            let settings = RouteSettings {
-                local_languages: languages.iter().map(|&code| code.to_owned()).collect(),
-                ..configured("corti")
-            };
-            assert_eq!(
-                sent(&resolve_with(&settings).unwrap()),
-                Some(expected),
-                "{languages:?}"
-            );
-        }
-    }
-
-    #[test]
     fn local_whisper_still_gets_both_dictation_languages() {
         let settings = RouteSettings {
             use_local_whisper: true,
@@ -1370,7 +1269,7 @@ mod tests {
 
     /// Settings for one provider, with the extras that provider requires.
     ///
-    /// Corti needs an environment and a tenant and the router refuses to guess
+    /// Legacy builds used the two route fields below. Keep this fixture to check
     /// either, so a test sweeping every registry provider has to supply them —
     /// otherwise it is asserting something about the defaults rather than about
     /// the routing, which is how those defaults survived as long as they did.
@@ -1391,7 +1290,6 @@ mod tests {
             providers("openai"),
             providers("groq"),
             providers("berget"),
-            configured("corti"),
             providers("tinfoil"),
             RouteSettings {
                 transcription_mode: Some("self-hosted".to_owned()),
@@ -1414,6 +1312,10 @@ mod tests {
         for provider in &registry().transcription {
             let settings = configured(&provider.id);
             let result = resolve_with(&settings);
+            if provider.id == "corti" {
+                assert!(matches!(result, Err(RouteError::CortiBatchUnavailable)));
+                continue;
+            }
             assert!(
                 result.is_ok(),
                 "registry provider {} does not resolve: {result:?}",
@@ -1426,6 +1328,9 @@ mod tests {
     fn every_resolved_key_ref_names_a_slot_the_registry_declares() {
         let slots = registry().credential_slots();
         for provider in &registry().transcription {
+            if provider.id == "corti" {
+                continue;
+            }
             let route = resolve_with(&configured(&provider.id)).unwrap();
             if let Transport::HttpBatch {
                 auth: Auth {

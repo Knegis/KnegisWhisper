@@ -290,11 +290,13 @@ pub fn update_dismiss(app: AppHandle, last: State<'_, LastCheck>) {
 /// The frontend supplies no URL: only the Rust-built page in the last result
 /// may be opened. A failed browser spawn leaves the notice actionable.
 #[tauri::command]
-pub fn update_open_release(app: AppHandle, last: State<'_, LastCheck>) -> Result<(), String> {
+pub async fn update_open_release(app: AppHandle, last: State<'_, LastCheck>) -> Result<(), String> {
     let Some(UpdateCheckResult::UpdateAvailable { url, .. }) = last.get() else {
         return Err("No newer release is known, so there is no page to open.".to_owned());
     };
-    crate::calendar::open_in_browser(&url).map_err(|_| "Could not open the browser.".to_owned())?;
+    crate::calendar::open_in_browser(&url)
+        .await
+        .map_err(|_| "Could not open the browser.".to_owned())?;
     last.dismiss();
     crate::update_window::set_visible(&app, false);
     Ok(())

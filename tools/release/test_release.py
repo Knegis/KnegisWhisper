@@ -5,8 +5,10 @@ from unittest.mock import patch
 
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -14,6 +16,31 @@ from release import validate_version, preflight, prepare, calendar_clients, cale
 
 
 class ReleaseTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell.exe"), "PowerShell gate")
+    def test_workflow_checks_ancestry_before_running_tagged_code(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
+        gate = workflow.split("id: verify_source", 1)[1].split("run: |\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertLess(workflow.index("id: verify_source"), workflow.index("python -m unittest"))
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        self.git("update-ref", "refs/remotes/origin/main", sha)
+        self.git("commit", "--allow-empty", "-qm", "outside the release branch")
+        self.git("tag", "v0.1.1")
+        self.git("checkout", "-q", "release-main")
+        output = self.root / "gate-output"
+        def verify(tag):
+            return subprocess.run([shutil.which("pwsh") or shutil.which("powershell.exe"),
+                                   "-NoProfile", "-NonInteractive", "-Command", textwrap.dedent(gate)],
+                                  cwd=self.root, env={**os.environ, "RELEASE_TAG": tag, "GITHUB_OUTPUT": str(output)},
+                                  capture_output=True)
+        self.assertNotEqual(verify("v0.1.1").returncode, 0)
+        self.assertFalse(output.exists())
+        self.assertEqual(subprocess.check_output(["git", "symbolic-ref", "--short", "HEAD"],
+                                                cwd=self.root, text=True).strip(), "release-main")
+        accepted = verify("v0.1.0")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        value = output.read_bytes()
+        self.assertEqual(value.decode("utf-16" if value.startswith(b"\xff\xfe") else "utf-8-sig").strip(), f"sha={sha}")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -137,7 +164,7 @@ class ReleaseTests(unittest.TestCase):
                                           "KW_GOOGLE_CALENDAR_CLIENT_SECRET": "dummy-google-secret",
                                           "KW_MICROSOFT_CALENDAR_CLIENT_ID": "dummy-microsoft-id"}]):
             out = self.root / f"calendar-assets-{index}"
-            with patch.dict(os.environ, {**{name: "" for name in ["KW_GOOGLE_CALENDAR_CLIENT_ID", "KW_GOOGLE_CALENDAR_CLIENT_SECRET", "KW_MICROSOFT_CALENDAR_CLIENT_ID"]}, **env}):
+            with patch("release.calendar_clients", return_value=calendar_clients(env)):
                 prepare(self.root, "v0.1.0", self.root / "bundle", out)
             notes = (out / "RELEASE_NOTES.md").read_text()
             self.assertNotIn("{{CALENDAR_CLIENTS}}", notes)

@@ -4,8 +4,8 @@
 //! unlabelled path: a call site that cannot name why it is reaching the network
 //! does not compile.
 //!
-//! This crate owns the only [`reqwest::Client`] that any part of the desktop
-//! application's own egress path constructs. That claim is narrower than "no
+//! This crate constructs the [`reqwest::Client`] instances used by the desktop
+//! application for outbound requests. That claim is narrower than "no
 //! other crate declares `reqwest`" — several do (`calendar-core`,
 //! `local-api`, `reasoning-core`, `sidecar`, `transcription-core`,
 //! `provider-probe`, and both `tools/knegiswhisper*` binaries), but only to
@@ -35,6 +35,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+pub mod managed_peer;
 
 /// Why a request is being made. Mirrors `allowedEgressPurposes` in
 /// `config/forbidden-domains.json`.
@@ -193,6 +195,10 @@ pub enum PolicyError {
 
     #[error("download exceeded its pinned {limit}-byte limit")]
     DownloadTooLarge { limit: u64 },
+    #[error("response exceeded the {limit}-byte limit")]
+    ResponseTooLarge { limit: usize },
+    #[error("the response was not valid UTF-8")]
+    InvalidResponseEncoding,
 }
 
 /// Vendor hosts that must never be contacted, parsed once from
@@ -524,6 +530,22 @@ pub fn validate(url: &str, purpose: RequestPurpose) -> Result<Url, PolicyError> 
     }
 }
 
+/// Whether a configured self-hosted HTTP destination is confined to loopback.
+/// A remote URL can contain a loopback name in its path, query or user information.
+pub fn self_hosted_stays_on_device(raw: &str) -> bool {
+    let Ok(url) = validate(raw, RequestPurpose::ExplicitlyConfiguredSelfHostedEndpoint) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Some(url::Host::Domain("localhost" | "localhost.")) => true,
+        _ => false,
+    }
+}
+
 /// Validate a WebSocket URL against the same boundary.
 ///
 /// A separate function rather than two more arms in [`validate`], because the two
@@ -575,10 +597,41 @@ pub fn validate_websocket(url: &str, purpose: RequestPurpose) -> Result<Url, Pol
     }
 }
 
-/// The workspace's single HTTP client.
+/// Maximum retained JSON from a provider, including timestamped segments.
+pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// OAuth token replies carry credentials and a small set of metadata.
+pub const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// Read a successful response without trusting the server's declared size.
+/// Error response bodies may contain credentials or speech and are discarded.
+pub async fn read_success_text(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<String, PolicyError> {
+    if !response.status().is_success() {
+        return Ok(String::new());
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(PolicyError::ResponseTooLarge { limit });
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit.saturating_sub(body.len()) {
+            return Err(PolicyError::ResponseTooLarge { limit });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body).map_err(|_| PolicyError::InvalidResponseEncoding)
+}
+
+/// Shared network policy for remote and local HTTP requests.
 #[derive(Debug, Clone)]
 pub struct NetworkPolicy {
     client: reqwest::Client,
+    direct: reqwest::Client,
 }
 
 impl NetworkPolicy {
@@ -588,13 +641,27 @@ impl NetworkPolicy {
     /// provider correlate requests across sessions, and silent redirects are how
     /// an allowed host becomes a disallowed one.
     pub fn new() -> Result<Self, PolicyError> {
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("KnegisWhisper/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .build()?;
-        Ok(Self { client })
+        let builder = || {
+            reqwest::Client::builder()
+                .user_agent(concat!("KnegisWhisper/", env!("CARGO_PKG_VERSION")))
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(300))
+        };
+        Ok(Self {
+            client: builder().build()?,
+            direct: {
+                let loopback = [
+                    std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+                    std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+                ];
+                builder()
+                    .no_proxy()
+                    .resolve_to_addrs("localhost", &loopback)
+                    .resolve_to_addrs("localhost.", &loopback)
+                    .build()?
+            },
+        })
     }
 
     /// Begin a request. The URL is validated against `purpose` before a
@@ -612,7 +679,19 @@ impl NetworkPolicy {
             host = validated.host_str().unwrap_or("<none>"),
             "egress"
         );
-        Ok(self.client.request(method, validated))
+        let local = match validated.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => {
+                ip.is_loopback() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback())
+            }
+            Some(url::Host::Domain(name)) => {
+                let name = name.trim_end_matches('.');
+                name == "localhost" || name.ends_with(".localhost")
+            }
+            None => false,
+        };
+        let client = if local { &self.direct } else { &self.client };
+        Ok(client.request(method, validated))
     }
 
     /// Convenience wrapper for `GET`.
@@ -659,7 +738,7 @@ impl NetworkPolicy {
                 status: status.as_u16(),
             });
         }
-        Ok(response.text().await?)
+        read_success_text(response, MAX_PROVIDER_RESPONSE_BYTES).await
     }
 
     /// Talk to a sidecar this application started, on loopback.
@@ -709,7 +788,7 @@ impl NetworkPolicy {
             });
         }
 
-        Ok(self.client.request(method, url))
+        Ok(self.direct.request(method, url))
     }
 
     /// The WebSocket address of a sidecar this application started, on loopback.
@@ -896,46 +975,16 @@ impl NetworkPolicy {
             });
         }
 
-        match Self::stream_to_file(response, destination, max_bytes, total, progress).await {
-            Ok(written) => Ok(Download {
-                bytes: written,
-                final_url: current,
-                hops,
-            }),
-            Err(err) => {
-                // Every failure after the file was created, not only a refused
-                // ceiling: a truncated body from a dropped connection is just
-                // as convincing to a later `is_installed` check as a refused
-                // one, and neither is the file that was asked for.
-                //
-                // Best-effort. A failed removal must not replace the error
-                // that caused it, which is the one the caller needs, so it is
-                // logged and the original error is returned.
-                match tokio::fs::remove_file(destination).await {
-                    Ok(()) => {}
-                    Err(remove) if remove.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(remove) => tracing::warn!(
-                        path = %destination.display(),
-                        error = %remove,
-                        "could not remove the partial download"
-                    ),
-                }
-                Err(err)
-            }
-        }
+        let written =
+            Self::stream_to_file(response, destination, max_bytes, total, progress).await?;
+        Ok(Download {
+            bytes: written,
+            final_url: current,
+            hops,
+        })
     }
 
-    /// The body half of [`Self::download_to_file_inner`]: create the file,
-    /// stream into it, and report how many bytes landed.
-    ///
-    /// Split out so that *every* way this can fail leaves through one cleanup
-    /// path in the caller. Inline, each `?` was its own partial-file leak — the
-    /// streaming size refusal, the mid-stream write error, and the chunk error
-    /// from a dropped connection, three separate returns and no `remove_file`
-    /// after any of them.
-    ///
-    /// The file is closed by the time this returns, in every arm, which is what
-    /// makes the caller's `remove_file` work on Windows.
+    /// Publish a complete download atomically from a unique same-directory file.
     async fn stream_to_file(
         response: reqwest::Response,
         destination: &std::path::Path,
@@ -945,12 +994,17 @@ impl NetworkPolicy {
     ) -> Result<u64, PolicyError> {
         use tokio::io::AsyncWriteExt as _;
 
-        let mut file = tokio::fs::File::create(destination)
-            .await
-            .map_err(|source| PolicyError::Write {
-                path: destination.display().to_string(),
-                source,
-            })?;
+        let write_error = |source| PolicyError::Write {
+            path: destination.display().to_string(),
+            source,
+        };
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let staging = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
+        let (handle, temporary_path) = staging.into_parts();
+        let mut file = tokio::fs::File::from_std(handle);
 
         let mut written: u64 = 0;
         let mut stream = response;
@@ -978,6 +1032,10 @@ impl NetworkPolicy {
             source,
         })?;
 
+        drop(file);
+        temporary_path
+            .persist(destination)
+            .map_err(|error| write_error(error.error))?;
         Ok(written)
     }
 }
@@ -1035,6 +1093,27 @@ pub struct Download {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privacy_uses_the_parsed_self_hosted_destination() {
+        for destination in [
+            "http://127.42.0.1:8080/v1",
+            "http://[::1]/v1",
+            "http://LOCALHOST./v1",
+        ] {
+            assert!(self_hosted_stays_on_device(destination), "{destination}");
+        }
+        for destination in [
+            "https://localhost.example/v1",
+            "https://provider.example/path/127.0.0.1",
+            "https://provider.example/?next=localhost",
+            "https://localhost@provider.example/v1",
+            "http://192.168.1.10/v1",
+            "invalid",
+        ] {
+            assert!(!self_hosted_stays_on_device(destination), "{destination}");
+        }
+    }
 
     const AI: RequestPurpose = RequestPurpose::UserConfiguredAiProvider;
     const TRANSCRIPTION: RequestPurpose = RequestPurpose::UserConfiguredTranscriptionProvider;
@@ -1302,6 +1381,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_a_download_preserves_prior_contents_until_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("asset");
+        let previous = dir.path().join("previous");
+        std::fs::write(&previous, b"previous asset").unwrap();
+        std::fs::hard_link(&previous, &destination).unwrap();
+        let policy = NetworkPolicy::new().unwrap();
+        for limit in [8192, 65536] {
+            let addr = serve_body(65536, false).await;
+            let result = policy
+                .download_to_file_bounded(
+                    SELF_HOSTED,
+                    &format!("http://{addr}/asset"),
+                    &destination,
+                    limit,
+                    &mut |_, _| {},
+                )
+                .await;
+            assert_eq!(std::fs::read(&previous).unwrap(), b"previous asset");
+            if limit == 8192 {
+                assert!(matches!(result, Err(PolicyError::DownloadTooLarge { .. })));
+                assert_eq!(std::fs::read(&destination).unwrap(), b"previous asset");
+            } else {
+                assert_eq!(result.unwrap().bytes, 65536);
+                assert_eq!(destination.metadata().unwrap().len(), 65536);
+            }
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn an_undeclared_body_over_the_bound_is_refused_mid_stream_and_the_partial_is_deleted() {
         // The check that actually guarantees the bound. With no
         // `content-length` the pre-check above cannot run at all, so this is
@@ -1469,6 +1579,83 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(text, String::from_utf8_lossy(body));
+    }
+
+    #[tokio::test]
+    async fn successful_text_respects_its_limit_with_or_without_a_declared_length() {
+        let policy = NetworkPolicy::new().unwrap();
+        for declare in [false, true] {
+            for size in [4, 5] {
+                let address = serve_body(size, declare).await;
+                let request = policy
+                    .loopback(reqwest::Method::GET, address.port(), "/")
+                    .unwrap();
+                let text = read_success_text(request.send().await.unwrap(), 4).await;
+                if size == 4 {
+                    assert_eq!(text.unwrap(), "xxxx");
+                } else {
+                    assert!(matches!(
+                        text,
+                        Err(PolicyError::ResponseTooLarge { limit: 4 })
+                    ));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_text_is_discarded_without_parsing() {
+        let address = respond_once("HTTP/1.1 400 Bad Request", b"test private marker").await;
+        let policy = NetworkPolicy::new().unwrap();
+        let request = policy
+            .loopback(reqwest::Method::GET, address.port(), "/")
+            .unwrap();
+        assert_eq!(
+            read_success_text(request.send().await.unwrap(), 0)
+                .await
+                .unwrap(),
+            ""
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_and_explicit_local_requests_bypass_the_remote_proxy() {
+        let mut policy = NetworkPolicy::new().unwrap();
+        let proxy = respond_once("HTTP/1.1 200 OK", b"proxied").await;
+        let proxy_url = format!("http://{proxy}");
+        policy.client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(proxy_url).unwrap())
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+
+        let first = respond_once("HTTP/1.1 200 OK", b"direct").await;
+        let request = policy
+            .loopback(reqwest::Method::GET, first.port(), "/")
+            .unwrap();
+        assert_eq!(
+            read_success_text(request.send().await.unwrap(), 6)
+                .await
+                .unwrap(),
+            "direct"
+        );
+
+        let second = respond_once("HTTP/1.1 200 OK", b"direct").await;
+        assert_eq!(
+            policy
+                .get_text(SELF_HOSTED, &format!("http://{second}/"))
+                .await
+                .unwrap(),
+            "direct"
+        );
+        // Positive control: the configured remote client really uses this proxy.
+        let control = policy
+            .client
+            .get("http://127.0.0.1:0/")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(read_success_text(control, 7).await.unwrap(), "proxied");
     }
 
     #[tokio::test]

@@ -96,7 +96,7 @@ pub struct ModelCacheStatus {
     /// True when the per-user path contained a non-ASCII character, which stops
     /// the native whisper and sherpa binaries opening the model at all -- and
     /// does so without saying why, which is what makes it worth relocating for.
-    /// Worth surfacing here too: it means models are shared machine-wide.
+    /// Models use a private fallback directory when the profile path requires it.
     ///
     /// A space no longer counts. It never did; see
     /// `kw_storage::paths`'s module documentation for the measurement.

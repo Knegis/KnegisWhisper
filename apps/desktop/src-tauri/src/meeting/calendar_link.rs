@@ -130,7 +130,7 @@ pub(super) async fn resolve(
         CalendarLinkChoice::Auto => {
             let mut matches: Vec<_> = events
                 .into_iter()
-                .filter(|event| event.meeting_like)
+                .filter(|event| kw_calendar_core::meetings::eligible_for_automatic_link(&event.row))
                 .collect();
             match matches.len() {
                 0 => None,
@@ -311,6 +311,7 @@ mod tests {
             end_time: (at() + chrono::Duration::hours(1)).to_rfc3339(),
             is_all_day: false,
             status: "confirmed".into(),
+            owner_response: Some("accepted".into()),
             hangout_link: (!solo).then(|| "https://example.test/meeting".into()),
             conference_data: None,
             organizer_email: None,
@@ -339,6 +340,8 @@ mod tests {
         .unwrap();
         sqlx::query("INSERT INTO google_calendars (id, summary, account_email, is_selected) VALUES ('cal', 'Calendar', 'self@example.com', 1)")
             .execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO calendar_cache_bindings(provider, account_email) VALUES ('google','self@example.com')")
+            .execute(db.pool()).await.unwrap();
         db
     }
 
@@ -361,7 +364,19 @@ mod tests {
         let empty = start(&db, None, CalendarLinkChoice::Auto).await;
         assert!(empty.plan.calendar.is_none());
         assert_eq!(empty.notice, None);
-        let a = row("a", Some("  Event A\n review "), false);
+        let mut a = row("a", Some("  Event A\n review "), false);
+        a.owner_response = Some("needsAction".into());
+        events_repo::upsert_event(db.pool(), &a).await.unwrap();
+        assert!(start(&db, None, CalendarLinkChoice::Auto)
+            .await
+            .plan
+            .calendar
+            .is_none());
+        let explicit = CalendarLinkChoice::Event {
+            event_id: a.id.clone(),
+        };
+        assert!(start(&db, None, explicit).await.plan.calendar.is_some());
+        a.owner_response = Some("accepted".into());
         events_repo::upsert_event(db.pool(), &a).await.unwrap();
         let auto = start(&db, Some("  "), CalendarLinkChoice::Auto).await;
         let linked = auto.plan.calendar.unwrap();
@@ -429,7 +444,9 @@ mod tests {
             calendar: Some(linked),
             ..Default::default()
         };
-        let built = plan_at_start(&db, untrusted, "fixture", CalendarLinkChoice::None).await;
+        let built = plan_at_start(&db, untrusted, "fixture", CalendarLinkChoice::None)
+            .await
+            .unwrap();
         assert!(built.plan.calendar.is_none());
     }
 
@@ -595,11 +612,12 @@ mod tests {
         events_repo::upsert_event(db.pool(), &a).await.unwrap();
         let mut start = start(&db, None, CalendarLinkChoice::Auto).await;
         let dir = tempfile::tempdir().unwrap();
-        let (path, _) = recording_start(dir.path(), at(), uuid::Uuid::new_v4());
+        let active = dir.path().join("active");
+        let unavailable = dir.path().join("unavailable");
+        std::fs::create_dir(&active).unwrap();
+        let (path, _) = recording_start(&active, at(), uuid::Uuid::new_v4());
         draft::write_plan(&path, &start.plan).unwrap();
-        let mut temp_name = draft::plan_path(&path).into_os_string();
-        temp_name.push(".tmp");
-        std::fs::create_dir(std::path::PathBuf::from(temp_name)).unwrap();
+        std::fs::rename(&active, &unavailable).unwrap();
         let previous = start.plan.clone();
         let emitted = Cell::new(false);
         assert!(edit(
@@ -615,6 +633,7 @@ mod tests {
         .is_err());
         assert!(!emitted.get());
         assert_eq!(start.plan, previous);
+        std::fs::rename(&unavailable, &active).unwrap();
         assert_eq!(draft::read_plan(&path), Some(previous));
         let missing = dir.path().join("missing").join("new.wav");
         persist_start(&missing, &mut start.plan, &mut start.notice);

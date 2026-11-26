@@ -2,14 +2,18 @@
 
 The desktop app owns all operations. Enable its local API, then use the compiled
 `knegiswhisper` CLI or `knegiswhisper-mcp` stdio server. Existing discovery-file
-authentication, loopback binding and permission checks also protect the new routes.
+permissions protect the bearer token and the current desktop's TLS certificate.
+Discovery version 2 uses HTTPS at `127.0.0.1`. Custom clients must use the DER
+bytes in `serverCertificateDer` as their sole trust anchor, disable proxies and
+redirects, and read discovery again when the desktop restarts. Upgrade the CLI
+and MCP server together with the desktop.
 
 ## Commands
 
 ```powershell
 knegiswhisper status
 knegiswhisper models list
-knegiswhisper notes create --title "Meeting notes" --content "## Actions"
+knegiswhisper notes create --input private-note.json
 knegiswhisper transcribe file .\meeting.wav
 knegiswhisper jobs status JOB_ID
 knegiswhisper jobs cancel JOB_ID
@@ -20,8 +24,14 @@ knegiswhisper recording start --provider local
 knegiswhisper recording stop
 ```
 
-Use `--json` for automation. Export returns content on stdout unless `--output`
-is supplied; an existing output file is refused unless `--force` is explicit.
+For sensitive notes, pass `--input PATH` to read a private UTF-8 JSON file,
+or `--input -` to read the same object from stdin. Creation requires the string
+fields `title` and `content`. Editing accepts either field. This keeps note
+text out of shell history and process listings.
+
+With `--output`, JSON output reports only the destination, format and byte
+count. Without a destination, the CLI writes the export to stdout. Use
+`--force` to atomically replace an existing destination.
 Interactive terminal output escapes control characters that could change the terminal
 display or state, retaining line breaks and tabs. Pipes, redirection and files saved
 with `--output` retain the original content. Interactive JSON remains valid JSON.
@@ -122,7 +132,9 @@ and repository contract audits. The frontend build retained its existing large-c
 warning.
 
 To isolate a future **debug** smoke run, set `KW_AUTOMATION_PROFILE` to an absolute
-directory and run `cargo run -p kw-storage --example smoke_profile` once. It refuses
+directory and run `cargo run -p kw-storage --example smoke_profile` once. On Windows,
+the seeder creates missing directories with private permissions and verifies an existing
+profile's permissions before opening its database. It refuses
 an existing database. Debug builds then use that profile for data/discovery and an
 in-memory credential store; release builds ignore the override. The profile is also
 what lets the run start beside another desktop instance: without one, a second launch

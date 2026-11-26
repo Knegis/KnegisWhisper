@@ -79,9 +79,14 @@ user's own credentials. Grouped as the audit found them:
 
 **Inference and transcription** — `api.openai.com`, `api.anthropic.com`,
 `generativelanguage.googleapis.com`, `api.groq.com`, `api.berget.ai`, `openrouter.ai`,
-`api.x.ai`, `api.mistral.ai`, `api.{eu,us}.corti.app`, `inference.tinfoil.sh` (plus the Tinfoil
-attestation hosts), `streaming.assemblyai.com`, `api.deepgram.com`, Azure OpenAI deployments,
+`api.x.ai`, `api.mistral.ai`, `streaming.assemblyai.com`, `api.deepgram.com`, Azure OpenAI deployments,
 AWS Bedrock, and Google Vertex AI.
+
+Corti Models sends its regional API key to `ai.eu.corti.app` or `ai.us.corti.app`.
+The user-triggered Corti Speech sign-in check sends OAuth credentials to
+`auth.{eu,us,fr}.corti.app` in the credential's region and tenant realm. File and meeting
+transcription stop before sending audio to Corti. Tinfoil operations requiring attestation
+stop before sending credentials or content.
 
 **Model and binary downloads** — `huggingface.co`, `github.com` release assets.
 
@@ -203,6 +208,11 @@ Each sidecar server is bound to `127.0.0.1` by its own command line: `whisper-se
 `llama-server` are passed `--host 127.0.0.1`, and `sherpa-onnx-online-websocket-server`
 `--host=127.0.0.1`. `kw_sidecar::port` only chooses the port, by probing a loopback bind, and
 takes no address either.
+
+Before an inference request or readiness handshake, the managed client connects and asks the
+kernel which process owns the server end of that exact TCP connection. The launcher captures
+the engine identity at startup. Whisper, Llama and Sherpa write only to the verified socket.
+A cached port or a process that has already exited cannot authorize a subsequent request.
 
 `whisper-server` and the streaming server have no authentication; `whisper-server`'s `--help` lists
 no key option. A bind to `0.0.0.0` would be an open transcription endpoint on the network, and any

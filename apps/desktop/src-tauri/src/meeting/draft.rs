@@ -53,15 +53,9 @@ impl NotesDraft {
                 .clone()
                 .ok_or("Meeting notes path unavailable")?
         };
-        let mut tmp_name = sidecar.as_os_str().to_os_string();
-        tmp_name.push(".tmp");
-        let tmp = PathBuf::from(tmp_name);
-        tokio::fs::write(&tmp, markdown)
+        tokio::task::spawn_blocking(move || write_private_sidecar(&sidecar, markdown.as_bytes()))
             .await
-            .map_err(|e| e.to_string())?;
-        tokio::fs::rename(&tmp, &sidecar)
-            .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?
     }
 
     /// Read the current session text, or an empty string when closed.
@@ -107,12 +101,30 @@ pub fn plan_path(recording: &Path) -> PathBuf {
 /// renamed over the plan, so a crash mid-write never leaves half of one.
 pub fn write_plan(recording: &Path, plan: &MeetingPlan) -> Result<(), String> {
     let target = plan_path(recording);
-    let mut tmp_name = target.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
     let json = serde_json::to_vec(plan).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
+    write_private_sidecar(&target, &json)
+}
+
+fn sidecar_temp_prefix(path: &Path) -> std::io::Result<String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| std::io::Error::other("Invalid meeting sidecar name"))?;
+    Ok(format!(".{name}.tmp-"))
+}
+
+fn write_private_sidecar(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = target.parent().ok_or("Meeting sidecar has no directory")?;
+    let prefix = sidecar_temp_prefix(target).map_err(|e| e.to_string())?;
+    let mut file = tempfile::Builder::new()
+        .prefix(&prefix)
+        .rand_bytes(12)
+        .tempfile_in(parent)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.persist(target).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// The plan beside `recording`, or `None` when there is none to read: a
@@ -159,7 +171,17 @@ pub fn unfinished_path(recording: &Path) -> PathBuf {
 /// Mark `recording` as a meeting still running. A failure costs only the
 /// notice: the recording is offered under Interrupted either way.
 pub fn mark_unfinished(recording: &Path) {
-    if let Err(error) = std::fs::write(unfinished_path(recording), b"") {
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if let Err(error) = options
+        .write(true)
+        .create_new(true)
+        .open(unfinished_path(recording))
+    {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return;
+        }
         tracing::warn!(%error, "could not mark the meeting as running");
     }
 }
@@ -177,15 +199,14 @@ pub fn is_unfinished(recording: &Path) -> bool {
 /// Remove the typed notes' sidecar once the notes are safely saved or have
 /// nothing in them. The plan stays: see [`remove_sidecars`].
 pub fn remove_sidecar(recording: &Path) {
-    remove_quietly(&sidecar_path(recording), "meeting notes sidecar");
+    if let Err(error) = try_remove_sidecar(recording) {
+        tracing::warn!(%error, "could not remove meeting notes");
+    }
 }
 
 /// Remove the typed notes, allowing deletion to stop if they remain on disk.
 pub fn try_remove_sidecar(recording: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(sidecar_path(recording)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
+    remove_sidecar_files(&sidecar_path(recording))
 }
 
 /// Remove both sidecars, the notes and the plan, once the recording no longer
@@ -202,15 +223,73 @@ pub fn remove_sidecars(recording: &Path) {
 /// Remove the plan alone: the recording it describes is gone, but the typed
 /// notes beside it could not be saved and stay on disk.
 pub fn remove_plan(recording: &Path) {
-    remove_quietly(&plan_path(recording), "meeting plan");
+    if let Err(error) = try_remove_plan(recording) {
+        tracing::warn!(%error, "could not remove meeting plan");
+    }
 }
 
 /// Remove the plan, allowing deletion to stop if its meeting details remain.
 pub fn try_remove_plan(recording: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(plan_path(recording)) {
+    remove_sidecar_files(&plan_path(recording))
+}
+
+fn remove_sidecar_files(path: &Path) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing meeting directory"))?;
+    let prefix = sidecar_temp_prefix(path)?;
+    let mut legacy = path.as_os_str().to_owned();
+    legacy.push(".tmp");
+    remove_if_present(Path::new(&legacy))?;
+    let entries = match std::fs::read_dir(parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.strip_prefix(&prefix).is_some_and(|salt| {
+                salt.len() == 12 && salt.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+        }) {
+            remove_if_present(&entry.path())?;
+        }
+    }
+    remove_if_present(path)
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// Persist the user's choice before stopping the recorder. Recovery retries the
+/// deletion after a crash and never offers a marked recording for transcription.
+pub(super) fn mark_discard(recording: &Path) -> std::io::Result<()> {
+    let marker = recording.with_extension("discarding");
+    let parent = recording
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing recording directory"))?;
+    let file = tempfile::NamedTempFile::new_in(parent)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(marker)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+pub(super) fn discard_pending(recording: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(recording.with_extension("discarding")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn remove_discarded_audio(recording: &Path) -> std::io::Result<()> {
+    remove_if_present(recording)?;
+    remove_if_present(&recording.with_extension("discarding"))
 }
 
 fn remove_quietly(path: &Path, what: &str) {

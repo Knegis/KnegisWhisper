@@ -82,8 +82,7 @@ pub(super) async fn select_transcript(
             Client::LocalWindow
             | Client::OpenAiRealtime
             | Client::AssemblyAi
-            | Client::DeepgramRealtime
-            | Client::CortiRealtime,
+            | Client::DeepgramRealtime,
         )
         | None => false,
     };

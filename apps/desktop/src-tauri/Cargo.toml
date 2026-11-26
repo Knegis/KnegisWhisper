@@ -75,6 +75,7 @@ getrandom.workspace = true
 libloading = "0.8"
 sha2.workspace = true
 tempfile.workspace = true
+same-file = "1.0.6"
 # `macos-private-api` is what makes `WebviewWindowBuilder::transparent` exist on
 # macOS at all -- it is `#[cfg(any(not(target_os = "macos"), feature =
 # "macos-private-api"))]` in tauri 2.11.5. Without it the three transparent
@@ -142,8 +143,11 @@ sqlx.workspace = true
 # `reqwest::RequestBuilder`, and building a HEAD request means naming the method.
 reqwest.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security_Credentials", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Memory", "Win32_System_IO", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security_Credentials", "Win32_Security_Authorization", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Memory", "Win32_System_IO", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 
 [[test]]
 name = "voice_worker_protocol"

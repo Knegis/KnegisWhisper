@@ -7,7 +7,7 @@
  *   node tools/visual-check/design-compare.mjs --url http://127.0.0.1:5197/ \
  *     --boards <folder with *.dc.html> --runtime <dc-runtime.js> \
  *     --out target/design-compare [--only Dictation,Notes] [--sizes 1280x800,1000x720] \
- *     [--port 9350] [--scheme light]
+ *     [--scheme light]
  *
  * The boards live in the design canvas, not in this repository, so their folder
  * and the canvas's runtime are arguments. A board loads `./support.js`; this
@@ -15,22 +15,23 @@
  *
  * The app side is the Vite dev server's fixtures, so every picture here is
  * "measured in headless Edge against dev fixtures, not in the Tauri window".
- * It uses a spare port: never the running app's 5183.
+ * Browser control uses a private pipe. Supply a separate fixture server with --url.
  */
-import { mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { serve } from "./design-server.mjs";
 
-import { killBrowser, launchEdge } from "./browser.mjs";
-import { connectCdp } from "./cdp.mjs";
+import { killBrowser, launchPrivateEdge } from "./browser.mjs";
 import { removeFixtureBanner } from "./snippets.mjs";
 
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 
 function parse(argv) {
-  const out = { sizes: "1280x800", port: 9350, scheme: "light", only: null, settle: 1800 };
+  const out = { sizes: "1280x800", scheme: "light", only: null, settle: 1800 };
   for (let i = 0; i < argv.length; i += 2) {
     const key = argv[i].replace(/^--/, "");
+    if (key === "port") continue; // Older callers may still supply a debugger port.
     if (!(key in out) && !["url", "boards", "runtime", "out"].includes(key)) throw new Error(`Unknown argument ${argv[i]}`);
     out[key] = argv[i + 1];
   }
@@ -91,21 +92,25 @@ async function press(client, [selector, text]) {
 const options = parse(process.argv.slice(2));
 const out = resolve(options.out);
 await mkdir(out, { recursive: true });
-const { server, port } = await serve({ boards: resolve(options.boards), runtime: resolve(options.runtime), out });
-const edge = await launchEdge({ port: Number(options.port), out, url: options.url, width: 1280, height: 800 });
-const client = await connectCdp(edge.target.webSocketDebuggerUrl);
+const { server, port, prefix } = await serve({ boards: resolve(options.boards), runtime: resolve(options.runtime), out });
+const base = `http://127.0.0.1:${port}${prefix}`;
+const profile = await mkdtemp(join(tmpdir(), "kw-design-edge-"));
+let edge;
 const failures = [];
 try {
+  edge = await launchPrivateEdge(profile);
+  const { client } = edge;
   await client.send("Page.enable");
   await client.send("Runtime.enable");
   await client.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: options.scheme }] });
   const names = options.only ? options.only.split(",") : Object.keys(SCREENS);
+  if (names.some(name => !Object.hasOwn(SCREENS, name))) throw new Error("Unknown design screen.");
   const sizes = options.sizes.split(",").map((size) => size.split("x").map(Number));
   for (const name of names) {
     for (const [width, height] of sizes) {
       await client.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       const stem = `${name}-${width}x${height}`;
-      await go(client, `http://127.0.0.1:${port}/${name}.dc.html`, Number(options.settle));
+      await go(client, `${base}/${name}.dc.html`, Number(options.settle));
       await client.screenshot(join(out, `${stem}-board.png`));
       try {
         await go(client, options.url, Number(options.settle));
@@ -118,15 +123,18 @@ try {
         continue;
       }
       await client.send("Emulation.setDeviceMetricsOverride", { width: width * 2 + 40, height: height + 50, deviceScaleFactor: 1, mobile: false });
-      await go(client, `http://127.0.0.1:${port}/pair?a=${stem}-board.png&b=${stem}-app.png`, 400);
+      await go(client, `${base}/pair?a=${stem}-board.png&b=${stem}-app.png`, 400);
       await client.screenshot(join(out, `${stem}.png`));
       console.log(`${stem}.png`);
     }
   }
 } finally {
-  await client.close();
-  await killBrowser(edge.child);
+  if (edge) {
+    await edge.client.close();
+    await killBrowser(edge.child);
+  }
   server.close();
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 }
 if (failures.length > 0) {
   console.error(failures.join("\n"));

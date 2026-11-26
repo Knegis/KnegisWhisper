@@ -197,6 +197,10 @@ pub(crate) fn serve<R: tauri::Runtime>(
     request: Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
+    if ctx.webview_label() != "main" {
+        responder.respond(response(StatusCode::FORBIDDEN, Vec::new()));
+        return;
+    }
     if request.method() != Method::GET && request.method() != Method::HEAD {
         responder.respond(response(StatusCode::METHOD_NOT_ALLOWED, Vec::new()));
         return;
@@ -212,8 +216,8 @@ pub(crate) fn serve<R: tauri::Runtime>(
             responder.respond(response(StatusCode::SERVICE_UNAVAILABLE, Vec::new()));
             return;
         };
-        let recording = match kw_notes_core::recordings::get(state.db().pool(), note_id).await {
-            Ok(Some(recording)) => recording,
+        let key = match kw_notes_core::recordings::playable_key(state.db().pool(), note_id).await {
+            Ok(Some(key)) => key,
             Ok(None) => {
                 responder.respond(response(StatusCode::NOT_FOUND, Vec::new()));
                 return;
@@ -224,10 +228,9 @@ pub(crate) fn serve<R: tauri::Runtime>(
                 return;
             }
         };
-        let Some(path) =
-            kw_notes_core::recordings::resolve(state.recording_directory(), &recording.storage_key)
+        let Some(path) = kw_notes_core::recordings::resolve(state.recording_directory(), &key)
         else {
-            tracing::error!(note_id, key = %recording.storage_key, "stored note recording key is invalid");
+            tracing::error!(note_id, key = %key, "stored note recording key is invalid");
             responder.respond(response(StatusCode::FORBIDDEN, Vec::new()));
             return;
         };

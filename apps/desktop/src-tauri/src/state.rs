@@ -20,6 +20,10 @@ pub struct AppState {
     /// shares one connection pool and one set of timeouts.
     policy: kw_network_policy::NetworkPolicy,
     recording_directory: std::path::PathBuf,
+    #[cfg(test)]
+    test_import_scratch: Option<Arc<tempfile::TempDir>>,
+    pub(crate) transcript_pages:
+        Arc<tokio::sync::Mutex<kw_notes_core::transcript_page::PendingPages>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -33,6 +37,13 @@ impl AppState {
     /// Open the database at its usual location and bring it up to date.
     pub async fn open() -> anyhow::Result<Self> {
         let path = kw_storage::paths::database_path();
+        #[cfg(unix)]
+        {
+            kw_notes_core::private_files::prepare(&kw_storage::paths::data_dir())?;
+            kw_notes_core::private_files::prepare_import_scratch(
+                &kw_storage::paths::audio_temp_dir()?,
+            )?;
+        }
         tracing::info!(path = %path.display(), "opening the database");
         let db = Db::open(&path).await?;
         Ok(Self {
@@ -44,6 +55,9 @@ impl AppState {
             },
             policy: kw_network_policy::NetworkPolicy::new()?,
             recording_directory: kw_notes_core::recordings::recording_dir(),
+            #[cfg(test)]
+            test_import_scratch: None,
+            transcript_pages: Default::default(),
         })
     }
 
@@ -56,11 +70,13 @@ impl AppState {
             credentials: Arc::new(kw_security::MemoryCredentialStore::new()),
             policy: kw_network_policy::NetworkPolicy::new()?,
             recording_directory: kw_notes_core::recordings::recording_dir(),
+            test_import_scratch: Some(Arc::new(tempfile::tempdir()?)),
+            transcript_pages: Default::default(),
         })
     }
 
     /// Reopen a disposable native-test database without using the user's profile.
-    #[cfg(all(test, feature = "tauri-test"))]
+    #[cfg(all(test, windows, feature = "tauri-test"))]
     pub(crate) fn with_test_db(mut self, db: Db) -> Self {
         self.db = db;
         self
@@ -73,6 +89,14 @@ impl AppState {
 
     pub fn recording_directory(&self) -> &std::path::Path {
         &self.recording_directory
+    }
+
+    pub(crate) fn import_scratch_directory(&self) -> std::io::Result<std::path::PathBuf> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_import_scratch {
+            return Ok(fixture.path().to_owned());
+        }
+        kw_storage::paths::audio_temp_dir()
     }
 
     /// Keep native and mock IPC tests away from the user's real recordings.

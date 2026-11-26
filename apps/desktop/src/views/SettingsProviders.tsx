@@ -51,6 +51,7 @@ import { useSettingsDraft, useSettingsNavigation } from "../components/SettingsD
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { FailureLine } from "../components/FailureLine";
+import { CortiRegionSelect, CortiSpeechFields, emptySpeechScope } from "../components/ProviderKeyForm";
 import { Icon } from "../components/Icon";
 import { LearnMore } from "../components/LearnMore";
 import { StatusDot } from "../components/Row";
@@ -89,8 +90,7 @@ function keyState(slot: CredentialSlotStatus, probe: ProbeReport | null): KeySta
   if (!slot.stored) return null;
   if (slot.kind === "custom-endpoint" || !probe) return { label: "Key saved", tone: "saved" };
 
-  // The probe is keyed by provider id, and for every slot that reaches here the
-  // provider id and the slot name are the same string.
+  // Diagnostic results identify the credential that was tested.
   const mine = probe.results.filter((r) => r.provider === slot.slot);
   if (!mine.some((r) => r.outcome.outcome !== "skipped")) {
     // The probe's own reason for skipping is the mechanism, so it goes under
@@ -99,6 +99,9 @@ function keyState(slot: CredentialSlotStatus, probe: ProbeReport | null): KeySta
     return why
       ? { label: "Key saved", tone: "saved", detail: "Not tested.", more: why }
       : { label: "Key saved", tone: "saved", detail: "Not tested: Test connections doesn't cover this key." };
+  }
+  if (slot.slot === "corti" && probe.results.some(r => r.provider === "corti" && r.kind === "authentication" && r.outcome.outcome === "pass")) {
+    return { label: "Sign-in verified", tone: "saved", title: "Corti accepted the OAuth client. Audio transcription is unavailable." };
   }
   return isProviderConnected(probe, slot.slot)
     ? { label: "Connected", tone: "connected", title: "A real request with this key succeeded." }
@@ -112,7 +115,7 @@ const TABS: readonly { id: ProviderFilter; label: string }[] = [
 ];
 
 /** Words for a probe's kind, for the sentence a failure gets. */
-const KIND: Record<ProbeKind, string> = { catalog: "model list", chat: "text", voice: "speech" };
+const KIND: Record<ProbeKind, string> = { catalog: "model list", chat: "text", voice: "speech", authentication: "Speech sign-in" };
 
 /** This computer, filtered with the rest: it matches both tabs, and a search for its name. */
 const LOCAL: ProviderRow = { slot: "", name: "This computer", letter: "", purposes: [SPEECH, TEXT], stored: true, unsupported: false };
@@ -141,6 +144,8 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
   /** The one row whose form is open, and what is typed in it. Never seeded from a stored value; there is no way to. */
   const [open, setOpen] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [cortiRegion, setCortiRegion] = useState("");
+  const [speech, setSpeech] = useState(emptySpeechScope);
   /** Per-slot outcome of the last press, so no control is ever silent. */
   const [results, setResults] = useState<Record<string, string>>({});
   /**
@@ -187,7 +192,7 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
     const submitted = draftNow.current;
     const typed = submitted.trim();
     if (!typed) throw new Error("Type a key first. Use Clear to remove the stored one.");
-    await setProviderCredential(slot.slot, typed);
+    await setProviderCredential(slot.slot, slot.slot === "corti" ? submitted : typed, cortiRegion, speech);
     if (draftNow.current === submitted) { setDraft(""); setOpen(null); setRefocus({ formId: `provider-form-${slot.slot}` }); }
     setProbe(null); setTestNote(null);
     say(slot.slot, "Saved. Test connections can check supported providers.");
@@ -196,7 +201,7 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
   const keyDraft = useSettingsDraft({ label: "Provider key", dirty: draft.length > 0,
     save: persistKey, discard: () => { setDraft(""); setOpen(null); } });
   const toggle = (slot: string) => { void requestReplacement(() => {
-    setDraft(""); setOpen(current => current === slot ? null : slot);
+    setDraft(""); setCortiRegion(""); setSpeech(emptySpeechScope); setOpen(current => current === slot ? null : slot);
   }); };
 
   const save = (slot: CredentialSlotStatus) => {
@@ -220,12 +225,13 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
   const bySlot = new Map(slots.map(slot => [slot.slot, slot]));
   const lists = providerRows(slots, transcription, meetings);
 
-  // What `probe_configured` will test: a transcription provider with a key.
-  const testable = slots.filter((s) => s.stored && transcription.some((p) => p.credentialSlot === s.slot));
+  // These slots have a diagnostic client. Corti Models has a separate key from speech.
+  const testable = slots.filter((s) => s.stored && (s.slot === "corti-models" || s.slot === "corti" ||
+    (!["corti", "tinfoil", "custom"].includes(s.slot) && transcription.some((p) => p.credentialSlot === s.slot))));
 
   const runProbe = async () => {
     if (testable.length === 0) {
-      setTestNote("Nothing to test yet: Test connections checks speech-to-text providers, and none has a saved key.");
+      setTestNote("Save a key for a provider that supports connection tests.");
       return;
     }
     setTestNote(null);
@@ -324,7 +330,7 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
             <button type="button" className="secondary provider-change" aria-label={`Change the key for ${row.name}`} aria-expanded={isOpen} aria-controls={isOpen ? formId : undefined} data-toggle-for={formId} onClick={() => toggle(row.slot)}>
               Change
             </button>
-          ) : row.unsupported ? (
+          ) : row.unsupported && row.slot !== "corti" ? (
             <span className="model-chip provider-unsupported" {...(reason ? { title: reason } : {})}>not supported yet</span>
           ) : (
             <button type="button" className="provider-add" aria-label={`Add a key for ${row.name}`} aria-expanded={isOpen} aria-controls={isOpen ? formId : undefined} data-toggle-for={formId} onClick={() => toggle(row.slot)}>
@@ -348,12 +354,14 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
         ) : null}
         {isOpen ? (
           <span className="controls provider-form" id={formId}>
-            {row.slot === "custom" ? <span className="muted">Configure your server addresses first. Saving authorizes this key for the addresses set for Custom transcription, cleanup and summaries. Re-enter the key after changing a server address, or to authorize a key saved before this protection was added.</span> : null}
+            {row.slot === "corti" && <CortiSpeechFields value={speech} onChange={setSpeech} />}
+            {row.slot === "corti-models" && <CortiRegionSelect value={cortiRegion} onChange={setCortiRegion} />}
+            {row.slot === "custom" ? <span className="muted">Set your server addresses for Custom transcription, cleanup and summaries. When you save, review the servers that can receive this key. Re-enter the key to approve a new server.</span> : null}
             <input
               type="password"
               autoComplete="off"
               autoFocus
-              aria-label={`API key for ${row.name}`}
+              aria-label={row.slot === "corti" ? "Speech OAuth client secret" : `API key for ${row.name}`}
               placeholder={row.stored ? "Replace the stored key" : "Paste a key"}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -365,10 +373,10 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
                 }
               }}
             />
-            <button type="button" className="action-iris" disabled={draft.trim() === ""} onClick={() => save(slot)}>
+            <button type="button" className="action-iris" disabled={draft.trim() === "" || (row.slot === "corti-models" && !cortiRegion) || (row.slot === "corti" && !(speech.region && speech.tenant.trim() && speech.clientId.trim()))} onClick={() => save(slot)}>
               Save
             </button>
-            {row.stored ? (
+            {row.stored || row.slot === "corti" ? (
               <button type="button" className="secondary" onClick={() => clear(slot)}>
                 Clear
               </button>
@@ -473,13 +481,13 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
       </p>
       <p className="providers-lock">
         <Icon name="globe" size={14} />
-        Test connections is the only thing on this page that reaches the network, and only when you press it: it sends a real request with each saved speech-to-text key.
+        Test connections sends a request to each provider listed below using its saved key.
       </p>
       {/* Who a press would send to, named -- it is data leaving this computer, so it is never folded away. */}
       <p className="providers-line providers-ready">
         <StatusDot tone={testable.length === 0 ? "off" : "ok"} />
         {testable.length === 0
-          ? "Ready to test: nothing yet. Save a key for a speech-to-text provider first."
+          ? "Save a key for a provider that supports connection tests."
           : `Ready to test: ${testable.map((s) => s.name).join(", ")}.`}
       </p>
       </div>
@@ -487,7 +495,7 @@ export function SettingsProviders({ onGoTo }: { onGoTo: (id: ViewId) => void }) 
       {testNote ? <p className="providers-line" role="status">{testNote}</p> : null}
       {probe ? (
         <div className="providers-tests" role="status">
-          {probe.audio === "tone" ? (
+          {probe.audio === "tone" && ran.some(r => r.kind === "voice") ? (
             <p className="caveat">
               The test sent a tone, not speech. A pass shows the provider
               accepted the key and the model; it can't show that words are

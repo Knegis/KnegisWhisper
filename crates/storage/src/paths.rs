@@ -32,6 +32,10 @@
 //! and `ffmpeg`. Only a file the ASR binaries *open by path* is affected, which
 //! is the model and the audio. Both failures exit 127.
 
+pub use kw_security::private_content::ensure_directory as ensure_private_directory;
+#[cfg(unix)]
+pub use kw_security::private_content::repair_owned_file;
+
 use std::path::{Path, PathBuf};
 
 /// The application name used for every on-disk location.
@@ -46,9 +50,36 @@ pub fn data_dir() -> PathBuf {
     if let Some(profile) = debug_profile() {
         return profile;
     }
+    ordinary_data_dir()
+}
+
+/// The production data directory, independent of any test profile.
+#[must_use]
+pub fn ordinary_data_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(APP_DIR)
+}
+
+/// Tauri's Windows default user-data location for the bundled WebView.
+#[cfg(all(debug_assertions, windows))]
+pub fn ordinary_webview_dir(identifier: &str) -> std::io::Result<PathBuf> {
+    dirs::data_local_dir()
+        .map(|local| local.join(identifier))
+        .ok_or_else(|| {
+            std::io::Error::other("Could not resolve the ordinary WebView data directory")
+        })
+}
+
+#[cfg(debug_assertions)]
+static DEVELOPMENT_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Pin the validated profile for the lifetime of the development desktop.
+#[cfg(debug_assertions)]
+pub fn set_development_profile(profile: PathBuf) -> std::io::Result<()> {
+    DEVELOPMENT_PROFILE
+        .set(profile)
+        .map_err(|_| std::io::Error::other("development profile already selected"))
 }
 
 /// Isolated developer smoke profile. Release builds always use the OS profile.
@@ -56,9 +87,11 @@ pub fn data_dir() -> PathBuf {
 pub fn debug_profile() -> Option<PathBuf> {
     #[cfg(debug_assertions)]
     {
-        std::env::var_os("KW_AUTOMATION_PROFILE")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+        DEVELOPMENT_PROFILE.get().cloned().or_else(|| {
+            std::env::var_os("KW_AUTOMATION_PROFILE")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        })
     }
     #[cfg(not(debug_assertions))]
     {
@@ -89,18 +122,19 @@ pub fn is_native_readable(path: &Path) -> bool {
 
 /// Where downloaded models live.
 ///
-/// The model file is one of the two things the rule actually applies to, so
-/// this keeps the fallback. Prefers a subdirectory of [`data_dir`]; if that
-/// path is not [`is_native_readable`], falls back to a machine-wide location:
-/// `%ProgramData%\KnegisWhisper\cache` on Windows, `/Library/Caches/KnegisWhisper`
-/// on macOS, `/var/tmp/KnegisWhisper` elsewhere.
-///
-/// Returns the fallback even if it too is unsafe — the caller is told which one
-/// it got via [`ModelCache::fell_back`] so the UI can explain a failure rather
-/// than pretending it did not happen.
+/// The profile directory is used until startup verifies a private ASCII alternative.
 #[must_use]
 pub fn model_cache_dir() -> ModelCache {
-    native_safe_dir("models")
+    if let Some(dir) = MODEL_FALLBACK.get() {
+        return ModelCache {
+            path: dir.path().to_owned(),
+            fell_back: true,
+        };
+    }
+    ModelCache {
+        path: data_dir().join("models"),
+        fell_back: false,
+    }
 }
 
 /// Where downloaded sidecar binaries live.
@@ -129,21 +163,31 @@ pub fn sidecar_dir() -> ModelCache {
     }
 }
 
-/// A subdirectory of [`data_dir`] the native binaries can read from, or a
-/// machine-wide fallback that is more likely to be one.
-fn native_safe_dir(leaf: &str) -> ModelCache {
-    let preferred = data_dir().join(leaf);
-    if is_native_readable(&preferred) {
-        return ModelCache {
-            path: preferred,
-            fell_back: false,
-        };
-    }
+static MODEL_FALLBACK: std::sync::OnceLock<kw_security::private_directory::PrivateDirectory> =
+    std::sync::OnceLock::new();
 
-    ModelCache {
-        path: machine_wide_cache_dir().join(leaf),
-        fell_back: true,
+/// Establish and pin the per-user, per-profile fallback before exposing model operations.
+pub fn prepare_model_cache() -> std::io::Result<()> {
+    let profile = data_dir();
+    if is_native_readable(&profile) || MODEL_FALLBACK.get().is_some() {
+        return Ok(());
     }
+    let directory = create_model_fallback(&profile, &fallback_parent()?)?;
+    let _ = MODEL_FALLBACK.set(directory);
+    Ok(())
+}
+
+fn create_model_fallback(
+    profile: &Path,
+    parent: &Path,
+) -> std::io::Result<kw_security::private_directory::PrivateDirectory> {
+    if !is_native_readable(parent) {
+        return Err(std::io::Error::other("model cache requires an ASCII path"));
+    }
+    let name =
+        kw_security::private_directory::model_cache_name(profile).map_err(std::io::Error::other)?;
+    kw_security::private_directory::PrivateDirectory::create(parent, &name)
+        .map_err(std::io::Error::other)
 }
 
 /// The outcome of [`model_cache_dir`].
@@ -151,28 +195,33 @@ fn native_safe_dir(leaf: &str) -> ModelCache {
 pub struct ModelCache {
     pub path: PathBuf,
     /// True if the per-user location was rejected as unreadable by the native
-    /// binaries. Worth surfacing: it means models are shared machine-wide.
+    /// binaries and a private ASCII fallback was selected.
     ///
     /// Always false from [`sidecar_dir`], which no longer relocates.
     pub fell_back: bool,
 }
 
-fn machine_wide_cache_dir() -> PathBuf {
+fn fallback_parent() -> std::io::Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        let program_data = std::env::var_os("ProgramData")
-            .unwrap_or_else(|| std::ffi::OsString::from("C:\\ProgramData"));
-        PathBuf::from(program_data).join(APP_DIR).join("cache")
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::{
+            System::Com::CoTaskMemFree,
+            UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+        };
+        // Resolve the same machine folder as the uninstall coordinator.
+        unsafe {
+            let value = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None)
+                .map_err(std::io::Error::other)?;
+            let path = std::ffi::OsString::from_wide(value.as_wide());
+            CoTaskMemFree(Some(value.0.cast()));
+            Ok(PathBuf::from(path))
+        }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
-        PathBuf::from("/Library/Caches").join(APP_DIR)
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        PathBuf::from("/var/tmp").join(APP_DIR)
+        Ok(PathBuf::from("/var/tmp"))
     }
 }
 
@@ -198,20 +247,7 @@ pub fn audio_temp_dir() -> std::io::Result<PathBuf> {
         let parent = if is_native_readable(&profile) {
             profile.clone()
         } else {
-            #[cfg(windows)]
-            {
-                PathBuf::from(
-                    std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into()),
-                )
-            }
-            #[cfg(unix)]
-            {
-                PathBuf::from("/var/tmp")
-            }
-            #[cfg(not(any(windows, unix)))]
-            {
-                return Err("private audio scratch is unsupported on this platform".into());
-            }
+            fallback_parent().map_err(|error| error.to_string())?
         };
         if !is_native_readable(&parent) {
             return Err("the private audio scratch location must have an ASCII path".into());
@@ -240,6 +276,29 @@ pub fn audio_temp_dir() -> std::io::Result<PathBuf> {
 )]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn machine_fallback_ignores_process_environment() {
+        const CHILD: &str = "KW_TEST_KNOWN_FOLDER_CHILD";
+        const OVERRIDE: &str = r"C:\untrusted-fallback-fixture";
+        if std::env::var_os(CHILD).is_some() {
+            let actual = fallback_parent().unwrap();
+            assert!(actual.is_absolute());
+            assert_ne!(actual, Path::new(OVERRIDE));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "paths::tests::machine_fallback_ignores_process_environment",
+            ])
+            .env(CHILD, "1")
+            .env("ProgramData", OVERRIDE)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn ordinary_ascii_paths_are_readable() {
@@ -275,7 +334,30 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn model_fallback_is_profile_specific_and_refuses_insecure_existing_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let first = Path::new("/home/Håkan");
+        let directory = create_model_fallback(first, root.path()).unwrap();
+        assert_ne!(
+            create_model_fallback(Path::new("/home/José"), root.path())
+                .unwrap()
+                .path(),
+            directory.path()
+        );
+        assert!(is_native_readable(directory.path()));
+        assert_eq!(
+            directory.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(create_model_fallback(first, root.path()).is_err());
+    }
+
+    #[test]
     fn model_cache_reports_whether_it_fell_back() {
+        prepare_model_cache().unwrap();
         let cache = model_cache_dir();
         // Whatever this machine's home directory looks like, the two must agree.
         assert_eq!(

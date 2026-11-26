@@ -7,7 +7,7 @@
 //! one-shot loopback listener; authorize URLs never contain a secret.
 //!
 //! * [`redirect::LoopbackReceiver`] is a bare `tokio::net::TcpListener`, not a
-//!   router -- one connection, one static page, closed. Loopback only, never
+//!   router. One matching callback receives a static page. Loopback only, never
 //!   `0.0.0.0`.
 //! * [`pkce`] generates the verifier and challenge from `getrandom`, S256
 //!   only, and compares the `state` parameter in constant time.

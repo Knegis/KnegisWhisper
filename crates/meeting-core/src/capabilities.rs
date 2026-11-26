@@ -385,11 +385,6 @@ pub enum Client {
     /// a label *within* a stream; it is not a substitute for the two
     /// connections that say *which* stream.
     DeepgramRealtime,
-    /// Corti Realtime over two WebSockets, one per capture -- the same shape
-    /// and the same reason as the other cloud clients. Unlike them, it
-    /// authenticates with an OAuth2 client-credentials exchange before either
-    /// socket opens.
-    CortiRealtime,
     /// `sherpa-onnx-online-websocket-server` on loopback, over two WebSockets
     /// -- the same two-socket shape as the cloud clients and for the same
     /// reason, even though nothing here leaves the machine.
@@ -413,7 +408,6 @@ pub fn client(id: &str) -> Option<Client> {
         "openai-realtime" => Some(Client::OpenAiRealtime),
         "assemblyai-realtime" => Some(Client::AssemblyAi),
         "deepgram-realtime" => Some(Client::DeepgramRealtime),
-        "corti-realtime" => Some(Client::CortiRealtime),
         _ => None,
     }
 }
@@ -441,7 +435,6 @@ pub const fn credential_slot(client: Client) -> Option<&'static str> {
         Client::OpenAiRealtime => Some("openai"),
         Client::AssemblyAi => Some("assemblyai"),
         Client::DeepgramRealtime => Some("deepgram"),
-        Client::CortiRealtime => Some("corti"),
     }
 }
 
@@ -454,6 +447,7 @@ pub const fn credential_slot(client: Client) -> Option<&'static str> {
 #[must_use]
 pub fn declined(id: &str) -> Option<&'static str> {
     match id {
+        "corti-realtime" => Some("Corti meeting streams require an interaction. This app does not create a stored Corti interaction for a meeting."),
         // The same reason the batch Tinfoil client is refused, deliberately word
         // for word: a streaming socket carries more audio, not less.
         "tinfoil-realtime" => Some(
@@ -681,7 +675,6 @@ mod tests {
                 "openai-realtime",
                 "assemblyai-realtime",
                 "deepgram-realtime",
-                "corti-realtime",
                 "local",
                 "local-streaming"
             ]
@@ -695,7 +688,6 @@ mod tests {
         assert_eq!(credential_slot(Client::OpenAiRealtime), Some("openai"));
         assert_eq!(credential_slot(Client::AssemblyAi), Some("assemblyai"));
         assert_eq!(credential_slot(Client::DeepgramRealtime), Some("deepgram"));
-        assert_eq!(credential_slot(Client::CortiRealtime), Some("corti"));
     }
 
     /// The tripwire the brief asks for, and the one that would have caught the
@@ -761,7 +753,7 @@ mod tests {
             ("openai-realtime", Some("openai")),
             ("assemblyai-realtime", Some("assemblyai")),
             ("deepgram-realtime", Some("deepgram")),
-            ("corti-realtime", Some("corti")),
+            ("corti-realtime", None),
             ("local", None),
             ("local-streaming", None),
             ("tinfoil-realtime", None),
@@ -838,15 +830,9 @@ mod tests {
         let json = serde_json::to_value(openai).unwrap();
         assert_eq!(json["sessionLimitSeconds"], 3_600);
         assert_eq!(json["audioLeavesDevice"], true);
-        // Availability is asserted on the provider whose state just changed,
-        // not pinned on one that still has none: pinning "no-client" here
-        // made the test fail the day the OpenAI client landed, which was the
-        // tripwire doing its job but the wrong assertion to have written.
-        // Corti was the provider in the no-client state as of the previous
-        // client landing; this client moves it to available.
         let corti = listed.iter().find(|p| p.id == "corti-realtime").unwrap();
         let json = serde_json::to_value(corti).unwrap();
-        assert_eq!(json["availability"]["state"], "available");
+        assert_eq!(json["availability"]["state"], "declined");
     }
 
     #[test]

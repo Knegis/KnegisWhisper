@@ -547,7 +547,9 @@ mod tests {
         // The distinction `fault::FaultKind` draws, and the reason there is no
         // `Failed` variant here at all.
         match interpret("{ not json") {
-            Incoming::Unreadable { preview } => assert!(preview.contains("not json"), "{preview}"),
+            Incoming::Unreadable { preview } => {
+                assert!(preview.starts_with("unreadable frame ("), "{preview}")
+            }
             other => panic!("{other:?}"),
         }
         // Valid JSON with no transcript in it is also unreadable rather than an

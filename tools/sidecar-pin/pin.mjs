@@ -64,32 +64,24 @@
  * refused itself".
  */
 
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createWriteStream, readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { download as downloadArtifact, PinMismatch } from "../model-pin/pin.mjs";
+import { createReadStream, readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
-import { gunzipSync, inflateRawSync } from "node:zlib";
+import { Writable } from "node:stream";
+import { createGunzip, createInflateRaw } from "node:zlib";
 
-import {
-  HttpError,
-  describe,
-  discard,
-  removePartial,
-  retryLine,
-  retrying,
-} from "../model-pin/retry.mjs";
+import { describe } from "../model-pin/retry.mjs";
 import { isEntryPoint } from "../ci/entry.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MANIFEST = join(REPO_ROOT, "config/sidecars.json");
 
 function die(message) {
-  console.error(`sidecar-pin: ${message}`);
-  process.exit(1);
+  throw new Error(message);
 }
 
 /** Parse `--flag value` pairs and bare `--flag` switches. */
@@ -126,60 +118,8 @@ function args(argv) {
  * targets. Anything else throws, having removed the partial file. `options`
  * replaces the retry's delays and sleep, for tests.
  */
-export async function download(url, label, options = {}) {
-  const target = join(tmpdir(), `sidecar-pin-${process.pid}-${label}`);
-  return retrying(() => downloadOnce(url, target), {
-    ...options,
-    onRetry: (retry) => console.error(`  ${retryLine(url, retry, { fromZero: true })}`),
-  });
-}
-
-/** One attempt at `download`. Throws on any failure, having removed what it wrote. */
-async function downloadOnce(url, target) {
-  let current = url;
-  let out = null;
-
-  try {
-    for (let hop = 0; hop < 6; hop += 1) {
-      const response = await fetch(current, { redirect: "manual" });
-
-      if (response.status >= 300 && response.status < 400) {
-        const next = response.headers.get("location");
-        await discard(response);
-        if (!next) throw new Error(`${current} redirected with no Location header`);
-        current = new URL(next, current).toString();
-        continue;
-      }
-
-      if (!response.ok) {
-        await discard(response);
-        throw new HttpError(response.status, current);
-      }
-
-      const hash = createHash("sha256");
-      out = createWriteStream(target);
-      await pipeline(response.body, async function* (chunks) {
-        for await (const chunk of chunks) {
-          hash.update(chunk);
-          yield chunk;
-        }
-      }, out);
-
-      return {
-        path: target,
-        sha256: hash.digest("hex"),
-        // The size on disk, not `content-length`: a truncated body would agree
-        // with the header and disagree with itself.
-        sizeBytes: statSync(target).size,
-        resolvedFrom: current === url ? null : current,
-      };
-    }
-
-    throw new Error(`${url} redirected more than five times`);
-  } catch (error) {
-    await removePartial(out, target);
-    throw error;
-  }
+export function download(url, label, options = {}) {
+  return downloadArtifact(url, label, null, options);
 }
 
 /* ------------------------------------------------------------ archive index */
@@ -190,15 +130,42 @@ async function downloadOnce(url, target) {
  * Read from the end of the file rather than by decompressing anything, so a
  * 400 MB archive costs a few kilobytes of reads.
  */
-async function zipEntries(path) {
+const MAX_ZIP_DIRECTORY = 16 * 1024 * 1024;
+const MAX_ARCHIVE_OUTPUT = 2 * 1024 * 1024 * 1024;
+const MAX_ENTRY_OUTPUT = 1024 * 1024 * 1024;
+
+function consumeChunks(consume) {
+  return new Writable({
+    write(chunk, _encoding, done) {
+      try {
+        consume(chunk);
+        done();
+      } catch (error) {
+        done(error);
+      }
+    },
+  });
+}
+
+async function readBlock(handle, offset, length) {
+  const bytes = Buffer.alloc(length);
+  let done = 0;
+  while (done < length) {
+    const read = await handle.read(bytes, done, length - done, offset + done);
+    if (!read.bytesRead) throw new Error("truncated archive");
+    done += read.bytesRead;
+  }
+  return bytes;
+}
+
+export async function zipEntries(path, maxOutput = MAX_ARCHIVE_OUTPUT) {
   const handle = await open(path, "r");
   try {
     const { size } = await handle.stat();
     // The end-of-central-directory record is within the last 64 KiB + 22 bytes,
     // because the comment field it may carry is capped at 64 KiB.
     const tailLength = Math.min(size, 65_557);
-    const tail = Buffer.alloc(tailLength);
-    await handle.read(tail, 0, tailLength, size - tailLength);
+    const tail = await readBlock(handle, size - tailLength, tailLength);
 
     let eocd = -1;
     for (let i = tail.length - 22; i >= 0; i -= 1) {
@@ -209,8 +176,8 @@ async function zipEntries(path) {
     }
     if (eocd === -1) return null;
 
-    let count = tail.readUInt16LE(eocd + 10);
-    let directoryStart = tail.readUInt32LE(eocd + 16);
+    const count = tail.readUInt16LE(eocd + 10);
+    const directoryStart = tail.readUInt32LE(eocd + 16);
     const directorySize = tail.readUInt32LE(eocd + 12);
 
     // Zip64: the 32-bit fields saturate and the real values live in a separate
@@ -220,27 +187,37 @@ async function zipEntries(path) {
       return null;
     }
 
-    const directory = Buffer.alloc(directorySize);
-    await handle.read(directory, 0, directorySize, directoryStart);
+    const directoryEnd = size - tailLength + eocd;
+    if (directorySize > MAX_ZIP_DIRECTORY || directoryStart > directoryEnd ||
+        directorySize > directoryEnd - directoryStart || count * 46 > directorySize) {
+      throw new Error("invalid or oversized ZIP central directory");
+    }
+    const directory = await readBlock(handle, directoryStart, directorySize);
 
     const entries = [];
     let offset = 0;
     while (offset < directory.length && entries.length < count) {
-      if (directory.readUInt32LE(offset) !== 0x0201_4b50) break;
+      if (directory.length - offset < 46 || directory.readUInt32LE(offset) !== 0x0201_4b50) throw new Error("invalid ZIP central header");
       const nameLength = directory.readUInt16LE(offset + 28);
       const extraLength = directory.readUInt16LE(offset + 30);
       const commentLength = directory.readUInt16LE(offset + 32);
+      const next = offset + 46 + nameLength + extraLength + commentLength;
+      if (next > directory.length) throw new Error("truncated ZIP central entry");
       entries.push({
         name: directory.toString("utf8", offset + 46, offset + 46 + nameLength),
         method: directory.readUInt16LE(offset + 10),
         compressedSize: directory.readUInt32LE(offset + 20),
         localOffset: directory.readUInt32LE(offset + 42),
       });
-      offset += 46 + nameLength + extraLength + commentLength;
+      offset = next;
     }
 
+    if (entries.length !== count) throw new Error("incomplete ZIP central directory");
+    let remaining = maxOutput;
     for (const entry of entries) {
-      entry.size = entry.name.endsWith("/") ? 0 : await inflatedLength(handle, entry);
+      entry.size = await inflatedLength(handle, entry, directoryStart, Math.min(MAX_ENTRY_OUTPUT, remaining));
+      remaining -= entry.size;
+      if (entry.name.endsWith("/") && entry.size !== 0) throw new Error("nonempty ZIP directory");
     }
     return entries;
   } finally {
@@ -260,62 +237,84 @@ async function zipEntries(path) {
  * A ceiling measured off the declaration would be measured against a number
  * the installer does not use.
  */
-async function inflatedLength(handle, entry) {
+async function inflatedLength(handle, entry, end, limit) {
+  if (entry.localOffset + 30 > end) throw new Error("invalid local ZIP header offset");
+  const header = await readBlock(handle, entry.localOffset, 30);
+  if (header.readUInt32LE(0) !== 0x0403_4b50 || header.readUInt16LE(8) !== entry.method) {
+    throw new Error("invalid local ZIP header");
+  }
+  const start = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
+  if (start > end || entry.compressedSize > end - start) throw new Error("truncated ZIP payload");
+  if (entry.method === 0) {
+    if (entry.compressedSize > limit) throw new Error("ZIP output exceeds the pinning limit");
+    return entry.compressedSize;
+  }
+  if (entry.method !== 8) throw new Error("unsupported ZIP compression method");
   if (entry.compressedSize === 0) return 0;
 
-  const header = Buffer.alloc(30);
-  await handle.read(header, 0, 30, entry.localOffset);
-  if (header.readUInt32LE(0) !== 0x0403_4b50) {
-    die(`${entry.name}: no local file header at offset ${entry.localOffset}`);
-  }
-  // The local header repeats the name and may carry different extra data, so
-  // the payload starts after *its* lengths, not the central directory's.
-  const dataStart = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
-
-  const compressed = Buffer.alloc(entry.compressedSize);
-  await handle.read(compressed, 0, entry.compressedSize, dataStart);
-
-  if (entry.method === 0) return compressed.length; // stored
-  if (entry.method === 8) return inflateRawSync(compressed).length; // deflate
-  return die(
-    `${entry.name} uses zip compression method ${entry.method}. The installer builds the ` +
-      `zip crate with the "deflate" feature only, so it could not read this entry either.`
-  );
+  let count = 0;
+  const compressed = handle.createReadStream({ start, end: start + entry.compressedSize - 1, autoClose: false });
+  await pipeline(compressed, createInflateRaw(), consumeChunks((chunk) => {
+    if (chunk.length > limit - count) throw new Error("ZIP output exceeds the pinning limit");
+    count += chunk.length;
+  }));
+  return count;
 }
 
-/** Entries in a tar, by walking 512-byte headers. Shared by the tar.gz and
- * tar.xz readers below, which differ only in how they get from a compressed
- * file on disk to this uncompressed `Buffer`.
- *
- * A tar entry's body length *is* the size in its header -- the `tar` crate
- * reads the body through an `io::Take` over that field -- so unlike a zip there
- * is nothing to decompress and compare it against. */
-function tarEntriesFromBuffer(tar) {
-  const entries = [];
+/** Accumulate entry metadata while skipping payload bytes as they arrive. */
+export class TarIndex {
+  constructor(limit = MAX_ARCHIVE_OUTPUT) {
+    this.remaining = limit;
+    this.header = Buffer.alloc(512);
+    this.headerBytes = 0;
+    this.skip = 0;
+    this.headers = 0;
+    this.ended = false;
+    this.entries = [];
+  }
 
-  for (let offset = 0; offset + 512 <= tar.length; ) {
-    const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
-    if (name === "") break; // Two zero blocks end the archive.
-
-    const sizeField = tar.toString("utf8", offset + 124, offset + 136).replace(/\0.*$/, "").trim();
-    const size = Number.parseInt(sizeField, 8) || 0;
-
-    // A `pax` or `gnu` long-name record describes the *next* entry rather than
-    // being one, so it is skipped instead of listed.
-    const typeFlag = tar.toString("utf8", offset + 156, offset + 157);
-    if (!["x", "g", "L", "K"].includes(typeFlag)) {
-      // Only a regular file contributes to what gets written: directories,
-      // symlinks and hard links carry a size of 0 in the header anyway, and
-      // `install::extract_tar` skips anything `entry_type().is_file()` is
-      // false for.
-      const isFile = typeFlag === "0" || typeFlag === "\0" || typeFlag === "";
-      entries.push({ name, size: isFile ? size : 0 });
+  write(chunk) {
+    if (chunk.length > this.remaining) throw new Error("tar output exceeds the pinning limit");
+    this.remaining -= chunk.length;
+    let offset = 0;
+    while (offset < chunk.length && !this.ended) {
+      if (this.skip) {
+        const consumed = Math.min(chunk.length - offset, this.skip);
+        this.skip -= consumed;
+        offset += consumed;
+        continue;
+      }
+      const copied = chunk.copy(this.header, this.headerBytes, offset, offset + 512 - this.headerBytes);
+      this.headerBytes += copied;
+      offset += copied;
+      if (this.headerBytes !== 512) continue;
+      this.headerBytes = 0;
+      if (this.header.every((byte) => byte === 0)) {
+        this.ended = true;
+        continue;
+      }
+      if (++this.headers > 100_000) throw new Error("tar archive has too many entries");
+      const name = this.header.toString("utf8", 0, 100).replace(/\0.*$/, "");
+      const field = this.header.toString("latin1", 124, 136);
+      if (!name || !/^ *[0-7]+[\0 ]*$/.test(field)) throw new Error("invalid tar entry size or name");
+      const size = Number.parseInt(field, 8);
+      if (size > MAX_ENTRY_OUTPUT) throw new Error("tar entry exceeds the pinning limit");
+      const type = this.header.toString("latin1", 156, 157);
+      if (!["x", "g", "L", "K"].includes(type)) {
+        this.entries.push({ name, size: type === "0" || type === "\0" ? size : 0 });
+      }
+      this.skip = Math.ceil(size / 512) * 512;
     }
-
-    offset += 512 + Math.ceil(size / 512) * 512;
   }
-  return entries;
+
+  finish() {
+    if (this.headerBytes) throw new Error("truncated tar header");
+    if (this.skip) throw new Error("truncated tar entry");
+    return this.entries;
+  }
 }
+
+
 
 /**
  * The archive-internal directory whose contents get installed. Mirrors
@@ -357,72 +356,35 @@ function extractedBytes(entries, payloadDir) {
 
 /** Entry names in a tar.gz, by gunzipping (Node's `zlib` does this natively)
  * and walking 512-byte headers. */
-function tarGzEntries(path) {
-  return tarEntriesFromBuffer(gunzipSync(readFileSync(path)));
+export async function tarGzEntries(path, limit = MAX_ARCHIVE_OUTPUT) {
+  const index = new TarIndex(limit);
+  await pipeline(createReadStream(path), createGunzip(), consumeChunks((chunk) => index.write(chunk)));
+  return index.finish();
 }
 
-/**
- * Entry names in a tar.xz, by decompressing with the system `xz` binary and
- * walking 512-byte headers the same way `tarGzEntries` does.
- *
- * Node's `zlib` module decodes gzip natively but has no XZ/LZMA decoder, and
- * writing one for a tool that only ever runs on a maintainer's machine or in
- * CI -- never inside the shipped application -- is not worth it: the
- * application's own installer uses `lzma-rs` (pure Rust) precisely so it does
- * not need a system binary. This tool is not the application, so shelling out
- * to `xz` here is the pragmatic choice.
- */
-function tarXzEntries(path) {
-  const result = spawnSync("xz", ["--decompress", "--stdout", "--keep", path], {
-    maxBuffer: 1024 * 1024 * 1024,
+/** Use the system codecs for xz and bzip2. Only one stream chunk and the
+ * bounded tar header index are retained in the parent process. */
+export async function tarCommandEntries(path, command, limit = MAX_ARCHIVE_OUTPUT) {
+  const index = new TarIndex(limit);
+  const child = spawn(command, ["--decompress", "--stdout", "--keep", path], {
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
   });
-  if (result.error) {
-    die(
-      `could not run the system "xz" binary to read ${path}: ${result.error.message}. Install ` +
-        `xz (e.g. "apt install xz-utils", "brew install xz"; it ships with Git for Windows) to ` +
-        "pin a tar.xz asset."
-    );
-  }
-  if (result.status !== 0) {
-    die(`"xz --decompress" exited ${result.status} on ${path}:\n${result.stderr.toString("utf8")}`);
-  }
-  return tarEntriesFromBuffer(result.stdout);
-}
-
-/**
- * Entry names in a tar.bz2, by decompressing with the system `bzip2` binary
- * and walking 512-byte headers the same way `tarGzEntries` does.
- *
- * Same reasoning as `tarXzEntries` above: Node's `zlib` has no bzip2 decoder,
- * and this tool never ships inside the application, so shelling out to the
- * system `bzip2` binary (present on every CI image this project targets, and
- * bundled with Git for Windows) is the pragmatic choice here too. The Rust
- * installer uses `bzip2-rs` (pure Rust) instead -- see
- * `crates/sidecar/src/install.rs`. sherpa-onnx is the reason this exists: 276
- * of its 303 release assets are `.tar.bz2`, including every desktop binary
- * bundle and all four model archives the provider registry points at.
- */
-function tarBz2Entries(path) {
-  // sherpa-onnx's static (self-contained, no separate .so/.dylib) desktop
-  // bundles decompress to more than 1 GiB -- comfortably over the 1 GiB
-  // `tarXzEntries` uses for ffmpeg's much smaller tar.xz -- so this needs a
-  // larger ceiling.
-  const result = spawnSync("bzip2", ["--decompress", "--stdout", "--keep", path], {
-    maxBuffer: 2 * 1024 * 1024 * 1024,
+  const exited = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(command + " could not decompress the archive (exit " + code + ")"));
+    });
   });
-  if (result.error) {
-    die(
-      `could not run the system "bzip2" binary to read ${path}: ${result.error.message}. Install ` +
-        `bzip2 (e.g. "apt install bzip2", "brew install bzip2"; it ships with Git for Windows) ` +
-        "to pin a tar.bz2 asset."
-    );
-  }
-  if (result.status !== 0) {
-    die(
-      `"bzip2 --decompress" exited ${result.status} on ${path}:\n${result.stderr.toString("utf8")}`
-    );
-  }
-  return tarEntriesFromBuffer(result.stdout);
+  const parsed = pipeline(child.stdout, consumeChunks((chunk) => index.write(chunk))).catch((error) => {
+    child.kill();
+    throw error;
+  });
+  const [output, processExit] = await Promise.allSettled([parsed, exited]);
+  if (output.status === "rejected") throw output.reason;
+  if (processExit.status === "rejected") throw processExit.reason;
+  return index.finish();
 }
 
 /**
@@ -476,10 +438,10 @@ async function entriesOf(path, kind) {
     kind === "zip"
       ? await zipEntries(path)
       : kind === "tar-gz"
-        ? tarGzEntries(path)
+        ? await tarGzEntries(path)
         : kind === "tar-xz"
-          ? tarXzEntries(path)
-          : tarBz2Entries(path);
+          ? await tarCommandEntries(path, "xz")
+          : await tarCommandEntries(path, "bzip2");
   if (entries === null) {
     die("the archive index could not be read (zip64 archives are not supported)");
   }
@@ -527,7 +489,7 @@ function withHeadroom(measured) {
  * bytes that are not the pinned bytes pins the wrong number, and quietly.
  */
 async function measureExtracted(name, target, spec) {
-  const measured = await download(spec.url, `${name}-${target}`);
+  const measured = await download(spec.url, `${name}-${target}`, { expectedSize: spec.sizeBytes });
   try {
     if (measured.sha256 !== spec.sha256) {
       die(
@@ -547,7 +509,7 @@ async function measureExtracted(name, target, spec) {
     const extracted = extractedBytes(entries, payloadDirOf(spec.executableInArchive));
     return { extracted, ceiling: withHeadroom(extracted) };
   } finally {
-    rmSync(measured.path, { force: true });
+    await measured.cleanup();
   }
 }
 
@@ -654,7 +616,7 @@ async function measure({ repo, release, asset, executable, bare }) {
       maxExtractedSizeBytes: withHeadroom(extracted),
     };
   } finally {
-    rmSync(measured.path, { force: true });
+    await measured.cleanup();
   }
 }
 
@@ -683,9 +645,10 @@ async function verify(only) {
 
       let measured;
       try {
-        measured = await download(spec.url, `${sidecar.name}-${target}`);
+        measured = await download(spec.url, `${sidecar.name}-${target}`, { expectedSize: spec.sizeBytes });
       } catch (error) {
-        unreachable.push(`${sidecar.name}/${target}: ${describe(error)}`);
+        if (error instanceof PinMismatch) checked += 1;
+        (error instanceof PinMismatch ? wrong : unreachable).push(`${sidecar.name}/${target}: ${describe(error)}`);
         continue;
       }
       checked += 1;
@@ -731,7 +694,7 @@ async function verify(only) {
           }
         }
       } finally {
-        rmSync(measured.path, { force: true });
+        await measured.cleanup();
       }
     }
   }
@@ -808,6 +771,7 @@ if (isMain) {
   try {
     await main(process.argv.slice(2));
   } catch (error) {
-    die(describe(error));
+    console.error("sidecar-pin: " + describe(error));
+    process.exitCode = 1;
   }
 }

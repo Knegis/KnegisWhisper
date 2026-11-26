@@ -17,12 +17,15 @@
 pub mod document;
 pub mod notes;
 pub mod people;
+#[cfg(unix)]
+pub mod private_files;
 pub mod recording_state;
 pub mod recordings;
 pub mod sharing;
 pub mod speaker_labels;
 pub mod speakers;
 pub mod transcript;
+pub mod transcript_page;
 pub mod trash;
 
 pub use notes::{

@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 /** Renders authoritative dictation state; the floating control shares the same pipeline. */
 import { useEffect, useRef, useState } from "react";
-import { getDictationState, onDictationState, onDictationOutcome, toggleDictation, getOverlayPreferences, onOverlayPreferences, dragOverlay, setOverlayMessage, setOverlayLanguageMenu, type SessionState, type OverlayPreferences } from "./lib/ipc";
+import { getDictationState, onDictationState, onOverlayDictationError, toggleOverlayDictation, getOverlayPreferences, onOverlayPreferences, dragOverlay, setOverlayMessage, setOverlayLanguageMenu, type SessionState, type OverlayPreferences } from "./lib/ipc";
 import { microphoneState, isMicrophoneDrag } from "./lib/microphone";
 import { Icon } from "./components/Icon";
 import { LevelMeter } from "./components/LevelMeter";
@@ -51,8 +51,7 @@ export function Overlay() {
         onOverlayPreferences(value => { prefRevision++; if (!disposed) {
           setPrefs(value);
         } }),
-        onDictationOutcome(value => { if (!disposed && value.outcome === "failed")
-          setError(value.message); }),
+        onOverlayDictationError(message => { if (!disposed) setError(message); }),
       ].map(async (subscription) => {
         const stop = await subscription;
         if (disposed)
@@ -99,9 +98,7 @@ export function Overlay() {
     setPending(true);
     setError(null);
     try {
-      const outcome = await toggleDictation();
-      if (outcome.outcome === "failed")
-        setError(outcome.message);
+      await toggleOverlayDictation();
     }
     catch (e) {
       setError(String(e));

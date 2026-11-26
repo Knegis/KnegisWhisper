@@ -109,6 +109,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
       <p>Imports a separate copy. Existing folders and notes won’t change.</p>
       <label className="folder-sharing-name">Folder name<input autoFocus value={name} maxLength={1024} onChange={event => setName(event.target.value)} /></label>
       <p>{status.preview.notes.length} notes · {sharingBytes(status.preview.totalBytes)}</p>
+      <p>Recordings will use {sharingBytes(status.preview.notes.reduce((total, note) => total + note.recordingBytes, 0))} of disk space.</p>
       <p>Includes: {contentChoices.filter(([key]) => status.preview?.options[key]).map(([, label]) => label).join(", ") || "Titles, dates and participants only"}.</p>
       <div className="folder-sharing-notes">{status.preview.notes.map(note => <p key={note.id}>{note.title || "Untitled note"}</p>)}</div>
       <p>If that folder name exists, a number will be added.</p>

@@ -344,17 +344,17 @@ export function SettingsIntelligence({
                 <option
                   key={p.id}
                   value={p.id}
-                  disabled={p.dispatch.state !== "ready"}
+                  disabled={p.dispatch.state !== "ready" && !(p.credentialSlot === "corti-models" && p.dispatch.state === "needs-config")}
                 >
                   {p.name}
-                  {p.dispatch.state === "ready" ? "" : " — not usable yet"}
+                  {p.dispatch.state === "ready" ? "" : p.credentialSlot === "corti-models" ? " — add a Models key" : " — not usable yet"}
                 </option>
               ))}
             </select>
             {/* The key, where the provider is chosen (KNEG-572). It was a trip
                 to Providers and back. Not for this computer, which has no key,
                 nor a company account, which has a form of its own. */}
-            {!selfHosted && chosen && !chosen.enterprise && chosen.credentialSlot ? (
+            {!selfHosted && chosen && chosen.dispatch.state !== "unresolvable" && !chosen.enterprise && chosen.credentialSlot ? (
               <ProviderKeyForm slot={chosen.credentialSlot} name={chosen.name} stored={chosen.configured} onSaved={reload} />
             ) : null}
           </span>

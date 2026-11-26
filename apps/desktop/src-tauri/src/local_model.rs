@@ -371,31 +371,9 @@ impl LocalTranscription {
         }
     }
 
-    /// Clean up a server a previous run left behind.
-    ///
-    /// Called at startup, before any port is allocated. The reaper reads the live
-    /// process's command first and refuses to signal anything it cannot prove is
-    /// ours, so a reused process id is safe.
+    /// Clear bookkeeping left before startup. Only the launcher owns process lifetime.
     pub async fn reap_stale(&self) {
-        let Some(spec) = self.catalog.get(SIDECAR) else {
-            return;
-        };
-
-        let outcome = kw_sidecar::reap_one(
-            spec,
-            &self.pids,
-            &kw_sidecar::SystemProcessTable,
-            kw_sidecar::reap::Timings::default(),
-        )
-        .await;
-
-        match outcome {
-            kw_sidecar::Outcome::NoRecord => {}
-            kw_sidecar::Outcome::AlreadyExited => tracing::debug!(
-                "the local model server had already ended; its PID record was cleared"
-            ),
-            other => tracing::info!(?other, "reaped a stale local model server"),
-        }
+        kw_sidecar::reap::discard_stale_record(&self.pids, SIDECAR);
     }
 
     /// Stop the server, if one is running.
@@ -2493,7 +2471,10 @@ mod tests {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let peer = kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+            .unwrap();
         tokio::spawn(async move {
+            let _peer = peer;
             while let Ok((mut stream, _)) = listener.accept().await {
                 tokio::spawn(async move {
                     let mut request = [0_u8; 1024];

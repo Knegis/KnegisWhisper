@@ -1319,7 +1319,19 @@ export function choosePlayerSpeed(container, rate) {
 /** Note `id`'s transcript rows, words and all, as the page's own `note_transcript_rows` answers. */
 export function noteTranscriptRows(id) {
   return source(`
-    return window.__TAURI_INTERNALS__.invoke('note_transcript_rows', { id: ${JSON.stringify(id)} });
+    return (async () => {
+      const rows = [];
+      let continuation = null;
+      do {
+        const page = await window.__TAURI_INTERNALS__.invoke('note_transcript_rows', { id: ${JSON.stringify(id)}, continuation });
+        for (const row of page.rows) {
+          const label = row.speaker === null ? null : page.speakers[row.speaker];
+          rows.push({ ...row, speaker: label?.name ?? null, speakerId: label?.id ?? null });
+        }
+        continuation = page.continuation;
+      } while (continuation !== null);
+      return rows;
+    })();
   `);
 }
 
@@ -2354,7 +2366,16 @@ export function injectLongTranscript(id, count) {
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
       if (cmd === 'note_transcript_rows' && args?.id === id) {
         record.resolvedAt = performance.now();
-        return rows.map((row) => ({ ...row, words: row.words.map((word) => ({ ...word })) }));
+        const offset = Number(args.continuation ?? 0);
+        const speakers = [];
+        const part = rows.slice(offset, offset + 256).map(({speaker, speakerId, ...row}) => {
+          if (speaker === null && speakerId === null) return {...row, speaker:null};
+          let index = speakers.findIndex(s => s.name === speaker && s.id === speakerId);
+          if (index < 0) index = speakers.push({name:speaker,id:speakerId}) - 1;
+          return {...row,speaker:index};
+        });
+        const next = offset + part.length;
+        return {rows:part, speakers, continuation:next < rows.length ? String(next) : null};
       }
       return original(cmd, args, options);
     };

@@ -107,8 +107,9 @@ pub async fn enqueue_automatic(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT OR IGNORE INTO note_summary_jobs(note_id,status,automatic,settings_json,source_transcript,source_participants,expected_revision)
         SELECT n.id,'queued',1,s.value,n.transcript,n.participants,0 FROM notes n JOIN settings s ON s.key='reasoning.summaries'
-        WHERE n.id=? AND n.note_type IN ('meeting','import') AND n.transcript IS NOT NULL AND length(trim(n.transcript))>2
-        AND n.enhanced_content IS NULL AND json_valid(s.value) AND json_extract(s.value,'$.enabled')=1")
+        WHERE n.id=? AND n.trashed_at IS NULL AND n.note_type IN ('meeting','import') AND n.transcript IS NOT NULL AND length(trim(n.transcript))>2
+        AND n.enhanced_content IS NULL AND CASE WHEN json_valid(s.value)
+        THEN json_type(s.value,'$.enabled')='true' ELSE 0 END")
         .bind(id).execute(connection).await?;
     Ok(())
 }
@@ -262,25 +263,50 @@ pub(crate) async fn cancel_on(
     sqlx::query("UPDATE note_summary_jobs SET status='cancelled',generation=generation+1,error=NULL WHERE note_id=? AND status IN ('queued','processing')").bind(id).execute(connection).await?;
     Ok(())
 }
-pub async fn cancel_automatic(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE note_summary_jobs SET status='cancelled',generation=generation+1 WHERE automatic=1 AND status='queued'").execute(pool).await?;
+pub async fn save_settings(
+    pool: &SqlitePool,
+    settings: &SummarySettings,
+) -> Result<(), kw_storage::StorageError> {
+    let mut tx = pool.begin().await?;
+    kw_storage::settings::set_on(&mut *tx, "reasoning.summaries", settings).await?;
+    if !settings.enabled {
+        sqlx::query("UPDATE note_summary_jobs SET status='cancelled',generation=generation+1 WHERE automatic=1 AND status IN ('queued','processing')").execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 /// Readable export: remove generated citation links and heading markers.
 pub fn plain_text(markdown: &str) -> String {
-    let mut text = markdown.to_owned();
-    while let Some(start) = text.find("](#summary-source-") {
-        let Some(end) = text[start..].find(')') else {
+    let mut text = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some((before, target)) = rest.split_once("](#summary-source-") {
+        let Some((_, after)) = target.split_once(')') else {
             break;
         };
-        text.replace_range(start..=start + end, "]");
+        text.push_str(before);
+        text.push(']');
+        rest = after;
     }
-    text.lines()
-        .map(|line| line.trim_start_matches('#').trim_start())
-        .collect::<Vec<_>>()
-        .join("\n")
+    text.push_str(rest);
+    let mut output = String::with_capacity(text.len());
+    for (index, line) in text.lines().enumerate() {
+        if index != 0 {
+            output.push('\n');
+        }
+        output.push_str(line.trim_start_matches('#').trim_start());
+    }
+    output
 }
 pub async fn recover(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE note_summary_jobs SET status='cancelled',generation=generation+1
+        WHERE status IN ('queued','processing') AND (
+            NOT EXISTS (SELECT 1 FROM notes n WHERE n.id=note_id AND n.trashed_at IS NULL)
+            OR (automatic=1 AND NOT EXISTS (SELECT 1 FROM settings WHERE key='reasoning.summaries'
+            AND CASE WHEN json_valid(value) THEN json_type(value,'$.enabled')='true' ELSE 0 END)))",
+    )
+    .execute(pool)
+    .await?;
     sqlx::query("UPDATE note_summary_jobs SET status='interrupted',error='Summary generation was interrupted. Retry to continue.' WHERE status='processing'").execute(pool).await?;
     Ok(())
 }
@@ -299,14 +325,18 @@ pub async fn claim(pool: &SqlitePool) -> Result<Option<Job>, sqlx::Error> {
          SET status='processing', error=NULL,
              source_participants=(SELECT participants FROM notes WHERE id=note_summary_jobs.note_id),
              chunks_json=CASE WHEN source_participants IS (SELECT participants FROM notes WHERE id=note_summary_jobs.note_id) THEN chunks_json ELSE '{}' END
-         WHERE note_id=(SELECT note_id FROM note_summary_jobs WHERE status='queued' ORDER BY created_at,note_id LIMIT 1)
+         WHERE note_id=(SELECT j.note_id FROM note_summary_jobs j JOIN notes n ON n.id=j.note_id
+            WHERE j.status='queued' AND n.trashed_at IS NULL AND (j.automatic=0 OR EXISTS (
+                SELECT 1 FROM settings WHERE key='reasoning.summaries' AND CASE WHEN json_valid(value)
+                THEN json_type(value,'$.enabled')='true' ELSE 0 END))
+            ORDER BY j.created_at,j.note_id LIMIT 1)
          RETURNING note_id,generation,settings_json,source_transcript,source_participants,expected_revision,chunks_json",
     )
     .fetch_optional(pool)
     .await
 }
 pub async fn active(pool: &SqlitePool, job: &Job) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM note_summary_jobs j JOIN notes n ON n.id=j.note_id LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE j.note_id=? AND j.generation=? AND j.status='processing' AND n.transcript=j.source_transcript AND n.participants IS j.source_participants AND COALESCE(m.revision,0)=j.expected_revision)").bind(job.note_id).bind(job.generation).fetch_one(pool).await
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM note_summary_jobs j JOIN notes n ON n.id=j.note_id LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE j.note_id=? AND j.generation=? AND j.status='processing' AND n.trashed_at IS NULL AND n.transcript=j.source_transcript AND n.participants IS j.source_participants AND COALESCE(m.revision,0)=j.expected_revision AND (j.automatic=0 OR EXISTS (SELECT 1 FROM settings WHERE key='reasoning.summaries' AND CASE WHEN json_valid(value) THEN json_type(value,'$.enabled')='true' ELSE 0 END)))").bind(job.note_id).bind(job.generation).fetch_one(pool).await
 }
 pub async fn progress(
     pool: &SqlitePool,
@@ -337,7 +367,7 @@ pub async fn finish(
         return Err("The source or summary changed; this result was not saved.".into());
     }
     let refs = serde_json::to_string(refs).map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,references_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,references_json=excluded.references_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=1,generated_at=CURRENT_TIMESTAMP")
+    sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,references_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,2,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,references_json=excluded.references_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=excluded.prompt_version,generated_at=CURRENT_TIMESTAMP")
       .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(refs).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("UPDATE notes SET enhanced_content=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(content)
@@ -377,6 +407,30 @@ impl std::fmt::Debug for Job {
 mod tests {
     use super::*;
     use crate::notes::{self, NewNote};
+    #[test]
+    fn plain_text_preserves_surrounding_text_and_an_unfinished_citation() {
+        let source = "[word](#summary-source-1) ".repeat(256);
+        let markdown = format!("## Heading\n{source}[last](#summary-source-");
+        assert_eq!(
+            plain_text(&markdown),
+            format!("Heading\n{}[last](#summary-source-", "[word] ".repeat(256))
+        );
+    }
+
+    #[test]
+    fn plain_text_handles_an_entire_note_of_short_lines_and_citations() {
+        let line = "## [A](#summary-source-1)\r\n\n";
+        let repeats = crate::sharing::MAX_NOTE as usize / line.len();
+        let markdown = line.repeat(repeats);
+        let rendered = plain_text(&markdown);
+        let mut lines = rendered.split('\n');
+        for _ in 0..repeats {
+            assert_eq!(lines.next(), Some("[A]"));
+            assert_eq!(lines.next(), Some(""));
+        }
+        assert_eq!(lines.next(), None);
+    }
+
     async fn fixture(enabled: bool) -> (kw_storage::Db, SummarySettings, i64) {
         let db = kw_storage::Db::open_in_memory().await.unwrap();
         let settings = SummarySettings {
@@ -421,6 +475,28 @@ mod tests {
         assert!(state(db.pool(), personal).await.unwrap().status.is_none());
         let (disabled, _, _) = fixture(false).await;
         assert!(claim(disabled.pool()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn unreadable_or_non_boolean_consent_never_queues_a_transcript() {
+        let (db, _, id) = fixture(false).await;
+        for value in [r#"{"enabled":1}"#, r#"{"enabled":"true"}"#, "invalid"] {
+            sqlx::query("UPDATE settings SET value=? WHERE key=?")
+                .bind(value)
+                .bind(SETTINGS_KEY)
+                .execute(db.pool())
+                .await
+                .unwrap();
+            let mut connection = db.pool().acquire().await.unwrap();
+            enqueue_automatic(&mut connection, id).await.unwrap();
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM note_summary_jobs WHERE note_id=?")
+                    .bind(id)
+                    .fetch_one(&mut *connection)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0);
+        }
     }
     #[tokio::test]
     async fn imported_recording_and_job_roll_back_together() {
@@ -696,9 +772,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabling_cancels_only_queued_automatic_jobs() {
+    async fn disabling_summaries_cancels_automatic_jobs_and_preserves_manual_requests() {
         let (db, settings, id) = fixture(true).await;
-        cancel_automatic(db.pool()).await.unwrap();
+        save_settings(
+            db.pool(),
+            &SummarySettings {
+                enabled: false,
+                ..settings.clone()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             state(db.pool(), id).await.unwrap().status.as_deref(),
             Some("cancelled")
@@ -706,11 +790,57 @@ mod tests {
         enqueue(db.pool(), id, &settings, 0, false, false)
             .await
             .unwrap();
-        cancel_automatic(db.pool()).await.unwrap();
+        save_settings(
+            db.pool(),
+            &SummarySettings {
+                enabled: false,
+                ..settings.clone()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             state(db.pool(), id).await.unwrap().status.as_deref(),
             Some("queued")
         );
+    }
+    #[tokio::test]
+    async fn stale_automatic_jobs_require_current_permission_before_claim_and_dispatch() {
+        let (db, settings, id) = fixture(true).await;
+        let job = claim(db.pool()).await.unwrap().unwrap();
+        assert!(active(db.pool(), &job).await.unwrap());
+        save_settings(
+            db.pool(),
+            &SummarySettings {
+                enabled: false,
+                ..settings.clone()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!active(db.pool(), &job).await.unwrap());
+        sqlx::query("UPDATE note_summary_jobs SET status='queued' WHERE note_id=?")
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(claim(db.pool()).await.unwrap().is_none());
+        recover(db.pool()).await.unwrap();
+        assert_eq!(
+            state(db.pool(), id).await.unwrap().status.as_deref(),
+            Some("cancelled")
+        );
+        save_settings(db.pool(), &settings).await.unwrap();
+        sqlx::query("DELETE FROM note_summary_jobs WHERE note_id=?")
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        crate::trash::trash(db.pool(), id).await.unwrap();
+        let mut connection = db.pool().acquire().await.unwrap();
+        enqueue_automatic(&mut connection, id).await.unwrap();
+        drop(connection);
+        assert!(claim(db.pool()).await.unwrap().is_none());
     }
     #[test]
     fn debug_output_never_contains_prose_or_endpoints() {

@@ -138,7 +138,12 @@ impl kw_local_api::runtime::Runtime for DesktopRuntime {
             .cancel_job(id)
             .await
     }
-    async fn recording_start(&self, provider: &str, system_audio: bool) -> Result<Value, ApiError> {
+    async fn recording_start(
+        &self,
+        provider: &str,
+        system_audio: bool,
+        guard: Option<std::sync::Arc<kw_local_api::discovery::AccessGuard>>,
+    ) -> Result<Value, ApiError> {
         if exiting() {
             return Err(ApiError::new(
                 ErrorCode::Unavailable,
@@ -165,11 +170,13 @@ impl kw_local_api::runtime::Runtime for DesktopRuntime {
             runtime
                 // The API has no title or folder input; resolve its calendar
                 // snapshot automatically, exactly as the desktop Start does.
-                .start(
+                .start_authorized(
                     provider,
                     system_audio,
                     crate::meeting::MeetingPlan::default(),
                     crate::meeting::CalendarLinkChoice::Auto,
+                    None,
+                    guard.as_deref(),
                 )
                 .await
                 .map_err(unavailable)?,

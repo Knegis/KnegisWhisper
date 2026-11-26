@@ -5,9 +5,28 @@
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+/// Isolate one model installation while downloading and verifying its files.
+pub fn model_staging(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".model-download-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(target_os = "macos")]
+    verify_publication_parent(&std::path::absolute(parent)?).map_err(std::io::Error::other)?;
+    let dir = builder.tempdir_in(parent)?;
+    #[cfg(target_os = "macos")]
+    crate::macos_acl::private(&open_acl_directory(dir.path())?, true)?;
+    Ok(dir)
+}
+
 #[derive(Debug)]
 pub struct PrivateDirectory {
     path: PathBuf,
+    #[cfg(unix)]
+    _directory: std::fs::File,
     // Deny rename/replacement for the lifetime of every path-based writer.
     #[cfg(windows)]
     _pins: Vec<std::fs::File>,
@@ -18,8 +37,68 @@ impl PrivateDirectory {
         &self.path
     }
 
+    /// Prepare an explicit development profile, including missing parent directories.
+    /// Keep every component pinned for the lifetime of the database or browser using it.
+    #[cfg(windows)]
+    pub fn development_profile(path: &Path) -> Result<Self, String> {
+        use std::{io::ErrorKind, path::Prefix};
+
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return Err("the development profile requires an absolute local path".into());
+        };
+        if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            || components.next() != Some(Component::RootDir)
+            || components.clone().next().is_none()
+        {
+            return Err("the development profile requires a directory on a local drive".into());
+        }
+        let mut current = PathBuf::from(prefix.as_os_str());
+        current.push(Component::RootDir);
+        let mut pins = vec![pin_windows_directory(&current, false)?];
+        let mut parts = components.peekable();
+        while let Some(component) = parts.next() {
+            let Component::Normal(name) = component else {
+                return Err("invalid development profile path component".into());
+            };
+            let name_text = name.to_string_lossy();
+            if name_text.contains(':') || name_text.ends_with([' ', '.']) {
+                return Err("invalid development profile directory name".into());
+            }
+            current.push(name);
+            let missing = match std::fs::symlink_metadata(&current) {
+                Ok(_) => false,
+                Err(error) if error.kind() == ErrorKind::NotFound => true,
+                Err(error) => return Err(error.to_string()),
+            };
+            if missing {
+                crate::file_acl::create_private_directory(&current)?;
+            }
+            let directory = pin_windows_directory(&current, false)?;
+            if missing || parts.peek().is_none() {
+                crate::file_acl::verify_private_directory_handle(&directory)?;
+            }
+            pins.push(directory);
+        }
+        Ok(Self {
+            path: current,
+            _pins: pins,
+        })
+    }
+
     /// Create one private child of an existing trusted directory.
     pub fn create(parent: &Path, name: &str) -> Result<Self, String> {
+        Self::create_inner(parent, name, false)
+    }
+
+    /// Hold the destination ancestry against replacement while allowing an atomic file rename.
+    pub fn create_for_publication(parent: &Path, name: &str) -> Result<Self, String> {
+        Self::create_inner(parent, name, true)
+    }
+
+    fn create_inner(parent: &Path, name: &str, publication: bool) -> Result<Self, String> {
+        #[cfg(not(windows))]
+        let _ = publication;
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err("invalid private directory name".into());
         }
@@ -47,11 +126,11 @@ impl PrivateDirectory {
                     }
                     _ => {}
                 }
-                pins.push(pin_windows_directory(&cumulative)?);
+                pins.push(pin_windows_directory(&cumulative, publication)?);
             }
             let path = parent.join(name);
             crate::file_acl::create_private_directory(&path)?;
-            let leaf = pin_windows_directory(&path)?;
+            let leaf = pin_windows_directory(&path, publication)?;
             crate::file_acl::verify_private_directory_handle(&leaf)?;
             pins.push(leaf);
             Ok(Self { path, _pins: pins })
@@ -66,6 +145,14 @@ impl PrivateDirectory {
 
 /// Stable ASCII discriminator; no account names or profile paths in shared names.
 pub fn scratch_name(profile: &Path) -> Result<String, String> {
+    profile_directory_name("audio", profile)
+}
+
+pub fn model_cache_name(profile: &Path) -> Result<String, String> {
+    profile_directory_name("models", profile)
+}
+
+fn profile_directory_name(purpose: &str, profile: &Path) -> Result<String, String> {
     use sha2::{Digest as _, Sha256};
     #[cfg(unix)]
     // SAFETY: geteuid has no arguments or memory requirements.
@@ -78,13 +165,51 @@ pub fn scratch_name(profile: &Path) -> Result<String, String> {
     hash.update(user.as_bytes());
     hash.update([0]);
     hash.update(profile.as_os_str().as_encoded_bytes());
-    Ok(format!("knegiswhisper-audio-v1-{:x}", hash.finalize()))
+    Ok(format!("knegiswhisper-{purpose}-v1-{:x}", hash.finalize()))
 }
 
 #[cfg(unix)]
-fn verify_unix_parent(path: &Path) -> Result<(), String> {
+pub fn verify_publication_parent(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("export requires a trusted absolute destination directory".into());
+    }
+    for ancestor in path.ancestors() {
+        verify_unix_parent(ancestor)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_unix_parent(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if meta.is_symlink() && meta.uid() == 0 {
+        // macOS provides these root-level aliases for its private directories.
+        // Verify both the literal target and its ancestors before using it.
+        let name = match path.to_str() {
+            Some("/var") => "var",
+            Some("/tmp") => "tmp",
+            _ => return Err("unexpected directory symlink".into()),
+        };
+        let target = std::fs::read_link(path).map_err(|e| e.to_string())?;
+        let expected = Path::new("/private").join(name);
+        if Path::new("/").join(target) != expected {
+            return Err("unexpected system directory alias target".into());
+        }
+        for parent in [Path::new("/"), Path::new("/private")] {
+            let info = std::fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+            if !info.is_dir() || info.uid() != 0 || info.mode() & 0o022 != 0 {
+                return Err("untrusted system directory alias parent".into());
+            }
+            verify_unix_parent(parent)?;
+        }
+        return verify_unix_parent(&expected);
+    }
     // SAFETY: geteuid has no arguments or memory requirements.
     let uid = unsafe { libc::geteuid() };
     if !meta.is_dir()
@@ -93,37 +218,138 @@ fn verify_unix_parent(path: &Path) -> Result<(), String> {
     {
         return Err("scratch parent is not a trusted directory".into());
     }
+    #[cfg(target_os = "macos")]
+    {
+        let dir = open_acl_directory(path).map_err(|e| e.to_string())?;
+        let held = dir.metadata().map_err(|e| e.to_string())?;
+        if (held.dev(), held.ino()) != (meta.dev(), meta.ino()) {
+            return Err("directory changed during permission check".into());
+        }
+        crate::macos_acl::check_ancestor(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_acl_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Ancestors such as /private/var/folders may be searchable without
+    // granting directory listing. Open for metadata without listing contents.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+#[cfg(unix)]
+pub fn prepare_profile(path: &Path, migrate_existing: bool) -> std::io::Result<()> {
+    use std::fs::{DirBuilder, OpenOptions, Permissions};
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::path::Component;
+
+    let denied = || {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            "unsafe application profile directory",
+        )
+    };
+    let parent = path
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(denied)?;
+    let mut current = PathBuf::from("/");
+    #[cfg(target_os = "macos")]
+    verify_unix_parent(&current).map_err(Error::other)?;
+    for part in parent.components() {
+        match part {
+            Component::RootDir => continue,
+            Component::Normal(name) => current.push(name),
+            _ => return Err(denied()),
+        }
+        if let Err(error) = DirBuilder::new().mode(0o700).create(&current) {
+            if error.kind() != ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        verify_unix_parent(&current).map_err(Error::other)?;
+    }
+    if path.file_name().is_none() {
+        return Err(denied());
+    }
+    let _created = match DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(error),
+    };
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(path)?;
+    let meta = directory.metadata()?;
+    // SAFETY: geteuid reads the current process identity.
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+        return Err(denied());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // As for a group-writable mode above, a writable pre-existing
+        // profile cannot be trusted merely by tightening it after the fact.
+        if !_created && migrate_existing {
+            crate::macos_acl::check_ancestor(&directory)?;
+        }
+        crate::macos_acl::private(&directory, _created || migrate_existing)?;
+    }
+    if meta.mode() & 0o777 != 0o700 {
+        if !migrate_existing {
+            return Err(denied());
+        }
+        directory.set_permissions(Permissions::from_mode(0o700))?;
+    }
     Ok(())
 }
 
 #[cfg(unix)]
 fn create_unix_leaf(parent: &Path, name: &str) -> Result<PrivateDirectory, String> {
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
     let path = parent.join(name);
-    match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+    let _created = match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(e) => return Err(e.to_string()),
-    }
-    let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    };
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let meta = directory.metadata().map_err(|e| e.to_string())?;
     // SAFETY: geteuid has no arguments or memory requirements.
     let uid = unsafe { libc::geteuid() };
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
         return Err("scratch directory is not private and owned by this user".into());
     }
-    Ok(PrivateDirectory { path })
+    #[cfg(target_os = "macos")]
+    crate::macos_acl::private(&directory, _created).map_err(|e| e.to_string())?;
+    Ok(PrivateDirectory {
+        path,
+        _directory: directory,
+    })
 }
 
 #[cfg(windows)]
-fn pin_windows_directory(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn pin_windows_directory(
+    path: &Path,
+    publication: bool,
+) -> Result<std::fs::File, String> {
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_GENERIC_READ, FILE_SHARE_READ,
+        FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let file = std::fs::OpenOptions::new()
         .access_mode(FILE_GENERIC_READ.0)
-        .share_mode(FILE_SHARE_READ.0)
+        .share_mode(FILE_SHARE_READ.0 | if publication { FILE_SHARE_WRITE.0 } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)
         .map_err(|e| e.to_string())?;
@@ -134,10 +360,246 @@ fn pin_windows_directory(path: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// Open a local regular file before inspecting its length or passing it to an async reader.
+/// Directory handles pin Windows path components while the file is being opened.
+pub fn open_local_input(path: &Path) -> std::io::Result<std::fs::File> {
+    open_input(path, false)
+}
+
+/// A person chose this path using a native dialog. Preserve file sharing for
+/// open databases and allow explicitly selected network shares on Windows.
+pub fn open_picker_input(path: &Path) -> std::io::Result<std::fs::File> {
+    open_input(path, true)
+}
+
+fn open_input(path: &Path, from_picker: bool) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidInput,
+            "choose a regular file on a local drive",
+        )
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::path::Prefix;
+        use windows::Win32::Storage::FileSystem::{
+            GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_READ,
+        };
+        let absolute = std::path::absolute(path)?;
+        let mut components = absolute.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return Err(invalid());
+        };
+        let mut current = match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                let root = [u16::from(drive), 58, 92, 0];
+                // SAFETY: root is a null-terminated drive root.
+                if !from_picker
+                    && !matches!(
+                        unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) },
+                        2 | 3 | 5 | 6
+                    )
+                {
+                    return Err(invalid());
+                }
+                PathBuf::from(format!(r"\\?\{}:\", char::from(drive)))
+            }
+            Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _) if from_picker => {
+                PathBuf::from(prefix.as_os_str())
+            }
+            _ => return Err(invalid()),
+        };
+        let mut pins = Vec::new();
+        let mut parts = components.peekable();
+        while let Some(component) = parts.next() {
+            match component {
+                Component::RootDir => continue,
+                Component::Normal(part) if !part.to_string_lossy().contains(':') => {
+                    current.push(part)
+                }
+                _ => return Err(invalid()),
+            }
+            if parts.peek().is_some() {
+                pins.push(pin_windows_directory(&current, true).map_err(Error::other)?);
+            }
+        }
+        let sharing = if from_picker {
+            FILE_SHARE_READ.0
+                | windows::Win32::Storage::FileSystem::FILE_SHARE_WRITE.0
+                | windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE.0
+        } else {
+            FILE_SHARE_READ.0
+        };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(sharing)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(current)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(invalid());
+        }
+        file
+    };
+    #[cfg(unix)]
+    let file = {
+        if from_picker {
+            open_picker_at(path)?
+        } else {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .open(path)?
+        }
+    };
+    if !file.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_picker_at(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    #[cfg(target_os = "macos")]
+    let expanded = ["/tmp", "/var"]
+        .into_iter()
+        .find_map(|alias| {
+            let remainder = path.strip_prefix(alias).ok()?;
+            if !std::fs::symlink_metadata(alias).is_ok_and(|metadata| metadata.is_symlink()) {
+                return None;
+            }
+            Some(
+                verify_unix_parent(Path::new(alias))
+                    .map_err(std::io::Error::other)
+                    .map(|()| {
+                        Path::new("/private")
+                            .join(alias.trim_start_matches('/'))
+                            .join(remainder)
+                    }),
+            )
+        })
+        .transpose()?;
+    #[cfg(target_os = "macos")]
+    let path = expanded.as_deref().unwrap_or(path);
+    let mut current = std::fs::File::open("/")?;
+    let mut components = path
+        .strip_prefix("/")
+        .map_err(std::io::Error::other)?
+        .components()
+        .peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(part) = component else {
+            return Err(std::io::Error::other("Invalid picker path"));
+        };
+        let part = std::ffi::CString::new(part.as_bytes())?;
+        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        if components.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: the parent descriptor and nul-terminated single component live through openat.
+        let fd = unsafe { libc::openat(current.as_raw_fd(), part.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a successful openat transferred a new descriptor to this scope.
+        current = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    Ok(current)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn concurrent_model_downloads_have_separate_private_staging() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = super::model_staging(parent.path()).unwrap();
+        let second = super::model_staging(parent.path()).unwrap();
+        assert_ne!(first.path(), second.path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                first.path().metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        std::fs::write(first.path().join("model"), b"first").unwrap();
+        std::fs::write(second.path().join("model"), b"second").unwrap();
+        drop(second);
+        assert_eq!(std::fs::read(first.path().join("model")).unwrap(), b"first");
+    }
+
     use super::*;
+
+    #[test]
+    fn local_input_reads_the_selected_regular_file_handle() {
+        use std::io::Read as _;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sample.wav");
+        std::fs::write(&path, b"fixture").unwrap();
+        let mut data = Vec::new();
+        open_local_input(&path)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, b"fixture");
+        assert!(open_local_input(temp.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn picker_handle_anchors_the_selected_object_and_refuses_symbolic_components() {
+        use std::io::Read as _;
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("dir");
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("picked.wav");
+        std::fs::write(&file, b"chosen fixture").unwrap();
+        let mut held = open_picker_input(&file).unwrap();
+        std::os::unix::fs::symlink(&directory, root.path().join("alias")).unwrap();
+        std::os::unix::fs::symlink(&file, directory.join("alias.wav")).unwrap();
+        assert!(open_picker_input(&root.path().join("alias/picked.wav")).is_err());
+        assert!(open_picker_input(&directory.join("alias.wav")).is_err());
+        std::fs::rename(&file, directory.join("previous.wav")).unwrap();
+        std::fs::write(&file, b"other fixture").unwrap();
+        let mut content = Vec::new();
+        held.read_to_end(&mut content).unwrap();
+        assert_eq!(content, b"chosen fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_input_refuses_device_and_unc_names_as_invalid_inputs() {
+        for path in [
+            r"\\.\pipe\kw-test-input",
+            r"\\localhost\kw-fixture\file.wav",
+        ] {
+            let error = open_local_input(Path::new(path)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_input_refuses_a_fifo_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fixture");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a valid null-terminated path inside the private fixture.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            open_local_input(&path).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
 
     // Test leaf creation on a real Unix filesystem even when the repository
     // lives on DrvFS. Production create() additionally verifies all ancestors.
@@ -151,6 +613,27 @@ mod tests {
         {
             PrivateDirectory::create(parent, name)
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn existing_profiles_are_hardened_only_when_owned_and_safe_to_migrate() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        prepare_profile(&profile, false).unwrap();
+        let mode = || profile.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o700);
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prepare_profile(&profile, false).is_err());
+        assert_eq!(mode(), 0o755);
+        prepare_profile(&profile, true).unwrap();
+        assert_eq!(mode(), 0o700);
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(prepare_profile(&profile, true).is_err());
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&profile, &alias).unwrap();
+        assert!(prepare_profile(&alias, true).is_err());
     }
 
     #[test]

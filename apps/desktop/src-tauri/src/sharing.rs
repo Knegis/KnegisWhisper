@@ -366,12 +366,56 @@ pub fn folder_share_import<R: Runtime>(
             .staged
             .take()
             .ok_or("This import preview is no longer available.")?;
-        entry.status.stage = "saving".into();
+        entry.status.stage = "extracting".into();
         (folder, entry.cancel.clone())
     };
     let runtime = runtime.inner().clone();
     let state = state.inner().clone();
     tauri::async_runtime::spawn(async move {
+        let job = operation_id.clone();
+        let stop = cancel.clone();
+        let tracker = runtime.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let mut folder = folder;
+            sharing::stage_recordings(
+                &mut folder,
+                &stop,
+                crate::recording_attach::available_bytes,
+                |bytes| tracker.progress(&job, bytes),
+            )?;
+            Ok::<_, String>(folder)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        let folder = match result {
+            Ok(folder) if !cancel.load(Ordering::Relaxed) => folder,
+            Ok(_) => {
+                runtime
+                    .failed(&state, &operation_id, &cancel, "Sharing cancelled.".into())
+                    .await;
+                return;
+            }
+            Err(error) => {
+                runtime.failed(&state, &operation_id, &cancel, error).await;
+                return;
+            }
+        };
+        // Stop accepting cancellation and check its flag under the same lock
+        // used by folder_share_cancel, before moving any accepted recordings.
+        let mut saving = false;
+        runtime.change(&operation_id, |entry| {
+            if !entry.cancel.load(Ordering::Relaxed) {
+                entry.status.stage = "saving".into();
+                saving = true;
+            }
+        });
+        if !saving {
+            runtime
+                .failed(&state, &operation_id, &cancel, "Sharing cancelled.".into())
+                .await;
+            return;
+        }
         match sharing::restore(
             state.db().pool(),
             state.recording_directory(),

@@ -191,6 +191,8 @@ struct RawEventTime {
 #[derive(Debug, Deserialize)]
 struct RawOrganizer {
     email: Option<String>,
+    #[serde(rename = "self", default)]
+    is_self: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,6 +254,15 @@ fn parse_window_page(
             end_time,
             is_all_day,
             status: event.status,
+            owner_response: if event.organizer.as_ref().is_some_and(|o| o.is_self) {
+                Some("organizer".to_owned())
+            } else {
+                event
+                    .attendees
+                    .iter()
+                    .find(|a| a.is_self)
+                    .and_then(|a| a.response_status.clone())
+            },
             hangout_link: event.hangout_link,
             conference_data: event
                 .conference_data
@@ -352,6 +363,8 @@ mod tests {
         assert_eq!(snapshot.rows[0].start_time, "2026-11-11T08:00:00Z");
         assert_eq!(snapshot.rows[1].start_time, "2026-11-11T14:00:00Z");
         assert_eq!(snapshot.rows[2].start_time, "2026-11-11T09:00:00Z");
+        assert_eq!(snapshot.rows[2].owner_response.as_deref(), Some("accepted"));
+        assert_eq!(snapshot.rows[3].owner_response, None);
         assert!(snapshot.rows[3].is_all_day);
         assert_eq!(snapshot.rows[3].end_time, "2026-11-12");
         assert_eq!(

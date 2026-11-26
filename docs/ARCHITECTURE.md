@@ -159,8 +159,9 @@ enum KeytermSupport {
 }
 ```
 
-because AssemblyAI caps at 100 terms, Deepgram uses repeated query params, Corti uses a JSON
-config block, and OpenAI Realtime and Tinfoil **silently ignore keyterms entirely**. It also
+because AssemblyAI caps at 100 terms, Deepgram uses repeated query parameters, and
+OpenAI Realtime has no keyterm support in this client. Corti meeting transcription is
+unavailable pending an opt-in workflow for provider-stored interactions. The capability model also
 carries `audio_leaves_device`, `session_limit` (OpenAI: 60 minutes), `token_rotation` (Deepgram
 only), `sample_rates`, `max_audio_bytes`, `speaker_labels`, `partials`, `finals`,
 `language_detection`, `reconnect`, and `batch_fallback`.

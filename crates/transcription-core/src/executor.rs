@@ -65,12 +65,8 @@ pub enum TranscriptionError {
     #[error("{0}")]
     Credential(#[from] kw_security::CredentialError),
 
-    #[error("{provider} returned HTTP {status}: {body}")]
-    ProviderRejected {
-        provider: String,
-        status: u16,
-        body: String,
-    },
+    #[error("{provider} returned HTTP {status}")]
+    ProviderRejected { provider: String, status: u16 },
 
     #[error(
         "{provider} answered successfully but sent no transcript. The request reached the \
@@ -110,19 +106,6 @@ pub enum TranscriptionError {
 
     #[error("the local model server refused the request: {detail}")]
     LocalFailed { detail: String },
-}
-
-/// How much of a provider's error body may be reported.
-const BODY_LIMIT: usize = 400;
-
-fn truncate(mut s: String) -> String {
-    if s.chars().count() <= BODY_LIMIT {
-        return s;
-    }
-    let cut = s.char_indices().nth(BODY_LIMIT).map_or(s.len(), |(i, _)| i);
-    s.truncate(cut);
-    s.push('…');
-    s
 }
 
 /// Everything one batch request needs, gathered so the send function has a
@@ -234,6 +217,31 @@ impl<'a> Executor<'a> {
                 max_upload_bytes,
                 language,
             } => {
+                let registry = kw_provider_registry::registry().map_err(|_| {
+                    TranscriptionError::Transport {
+                        provider: provider.clone(),
+                        detail: "The provider registry could not be loaded.".into(),
+                    }
+                })?;
+                if matches!(provider.as_str(), "tinfoil" | "corti")
+                    || auth.key_ref.as_ref().is_some_and(|k| {
+                        matches!(
+                            k.slot(),
+                            "tinfoil"
+                                | "corti"
+                                | "corti-models"
+                                | kw_security::corti_speech::VAULT_SLOT
+                        )
+                    })
+                    || crate::route::is_tinfoil_host(registry, endpoint).is_some()
+                {
+                    return Err(TranscriptionError::ClientNotImplemented {
+                        provider: provider.clone(),
+                        reason:
+                            "This destination or credential requires a provider-specific client."
+                                .into(),
+                    });
+                }
                 self.check_size(provider, *max_upload_bytes, wav.len())?;
 
                 let credential = self.resolve_credential(auth, endpoint)?;
@@ -384,14 +392,6 @@ impl<'a> Executor<'a> {
                 slot: shaped.provider.to_owned(),
             })?;
 
-        // Corti's stored secret is a client secret, not a bearer token, so it is
-        // exchanged first. The other two send it directly.
-        let bearer = if shaped.provider == "corti" {
-            self.corti_token(shaped, &stored).await?
-        } else {
-            stored
-        };
-
         let part = reqwest::multipart::Part::bytes(wav)
             .file_name("audio.wav")
             .mime_str("audio/wav")
@@ -409,7 +409,7 @@ impl<'a> Executor<'a> {
         for (name, value) in &shaped.headers {
             request = request.header(name, value);
         }
-        request = request.bearer_auth(bearer.expose());
+        request = request.bearer_auth(stored.expose());
 
         let response =
             request
@@ -422,76 +422,17 @@ impl<'a> Executor<'a> {
                 })?;
 
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|e| TranscriptionError::Transport {
-                provider: shaped.provider.to_owned(),
-                detail: e.to_string(),
-            })?;
+        let body = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|e| TranscriptionError::Transport {
+            provider: shaped.provider.to_owned(),
+            detail: e.to_string(),
+        })?;
 
         crate::clients::interpret(shaped.provider, model, status, &body)
-    }
-
-    /// Exchange Corti client credentials for an access token.
-    ///
-    /// A request of its own, under the same purpose: it is one action the user
-    /// configured. The client id is the tenant header the shaped request already
-    /// carries, which is why this takes the whole request rather than two strings.
-    async fn corti_token(
-        &self,
-        shaped: &crate::clients::ShapedRequest,
-        client_secret: &Secret,
-    ) -> Result<Secret, TranscriptionError> {
-        let client_id = shaped
-            .headers
-            .iter()
-            .find(|(name, _)| name == "Tenant-Name")
-            .map(|(_, value)| value.as_str())
-            .ok_or_else(|| TranscriptionError::ClientNotImplemented {
-                provider: "corti".to_owned(),
-                reason: "the shaped request carries no tenant, so there is nothing to \
-                         authenticate as"
-                    .to_owned(),
-            })?;
-
-        // The environment is in the endpoint host, which the client built.
-        let environment = shaped
-            .endpoint
-            .strip_prefix("https://api.")
-            .and_then(|rest| rest.split('.').next())
-            .unwrap_or("eu");
-
-        let form = crate::clients::corti_token_request(client_id, client_secret);
-
-        let response = self
-            .policy
-            .post(
-                shaped.purpose,
-                &crate::clients::corti_token_endpoint(environment)?,
-            )?
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded",
-            )
-            .body(form.expose().to_owned())
-            .send()
-            .await
-            .map_err(|e| TranscriptionError::Transport {
-                provider: "corti (token exchange)".to_owned(),
-                detail: e.to_string(),
-            })?;
-
-        let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|e| TranscriptionError::Transport {
-                provider: "corti (token exchange)".to_owned(),
-                detail: e.to_string(),
-            })?;
-
-        crate::clients::interpret_token(status, &body)
     }
 
     async fn post_multipart(
@@ -555,13 +496,15 @@ impl<'a> Executor<'a> {
                 })?;
 
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|e| TranscriptionError::Transport {
-                provider: provider.to_owned(),
-                detail: e.to_string(),
-            })?;
+        let body = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|e| TranscriptionError::Transport {
+            provider: provider.to_owned(),
+            detail: e.to_string(),
+        })?;
 
         interpret_response(provider, model, status, &body)
     }
@@ -599,7 +542,6 @@ pub fn interpret_response(
         return Err(TranscriptionError::ProviderRejected {
             provider: provider.to_owned(),
             status,
-            body: truncate(body.to_owned()),
         });
     }
 
@@ -677,6 +619,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn generic_transcription_refuses_provider_specific_slots_before_key_lookup() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let executor = Executor::new(&policy, &creds);
+        for slot in [
+            "corti",
+            "corti-models",
+            kw_security::corti_speech::VAULT_SLOT,
+            "tinfoil",
+        ] {
+            let transport = Transport::HttpBatch {
+                endpoint: "http://127.0.0.1:9/v1/audio/transcriptions".into(),
+                provider: "custom".into(),
+                model: "fixture".into(),
+                auth: Auth {
+                    scheme: AuthScheme::Bearer,
+                    key_ref: KeyRef::new(slot),
+                },
+                max_upload_bytes: None,
+                language: None,
+            };
+            let err = executor.transcribe(&transport, vec![]).await.unwrap_err();
+            assert!(matches!(
+                err,
+                TranscriptionError::ClientNotImplemented { .. }
+            ));
+        }
+    }
+
     #[derive(Debug)]
     struct PromptProbe;
     #[async_trait::async_trait]
@@ -749,31 +721,10 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_error_carries_the_status_and_a_bounded_body() {
-        let err = interpret_response("groq", "m", 429, r#"{"error":"slow down"}"#).unwrap_err();
-        match err {
-            TranscriptionError::ProviderRejected {
-                provider,
-                status,
-                body,
-            } => {
-                assert_eq!(provider, "groq");
-                assert_eq!(status, 429);
-                assert!(body.contains("slow down"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_enormous_error_body_is_truncated() {
-        let err = interpret_response("openai", "m", 500, &"x".repeat(10_000)).unwrap_err();
-        match err {
-            TranscriptionError::ProviderRejected { body, .. } => {
-                assert!(body.chars().count() <= BODY_LIMIT + 1);
-            }
-            other => panic!("{other:?}"),
-        }
+    fn a_provider_error_reports_status_without_echoing_private_text() {
+        let err = interpret_response("groq", "m", 429, "private diagnostic fixture").unwrap_err();
+        assert_eq!(err.to_string(), "groq returned HTTP 429");
+        assert!(!format!("{err:?}").contains("private diagnostic fixture"));
     }
 
     #[test]
@@ -1194,7 +1145,6 @@ mod tests {
             TranscriptionError::ProviderRejected {
                 provider: "openai".to_owned(),
                 status: 401,
-                body: "invalid key".to_owned(),
             },
             TranscriptionError::NoTranscript {
                 provider: "groq".to_owned(),

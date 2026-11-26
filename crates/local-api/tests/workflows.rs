@@ -18,8 +18,23 @@ struct FakeRuntime {
 
 #[tokio::test]
 async fn disconnected_upload_removes_partial_file_without_submitting_job() {
+    check_interrupted_upload(false).await;
+}
+
+#[tokio::test]
+async fn server_shutdown_cleans_an_unfinished_upload_while_client_remains_connected() {
+    check_interrupted_upload(true).await;
+}
+
+async fn check_interrupted_upload(stop_server: bool) {
     use tokio::io::AsyncWriteExt as _;
     let db = Db::open_in_memory().await.unwrap();
+    #[cfg(unix)]
+    let dir = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .tempdir()
+        .unwrap();
+    #[cfg(not(unix))]
     let dir = tempfile::tempdir().unwrap();
     let uploads = dir.path().join("uploads");
     let runtime = Arc::new(FakeRuntime {
@@ -32,7 +47,21 @@ async fn disconnected_upload_removes_partial_file_without_submitting_job() {
             .with_runtime(runtime.clone(), uploads.clone()),
     )
     .unwrap();
-    let mut connection = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+    let connection = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+        .await
+        .unwrap();
+    use tokio_rustls::rustls;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.certificate().to_vec().into()).unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let mut connection = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect("127.0.0.1".try_into().unwrap(), connection)
         .await
         .unwrap();
     let request = format!("POST /v1/jobs/transcriptions HTTP/1.1\r\nHost: localhost\r\nAuthorization: {}\r\nContent-Type: multipart/form-data; boundary=smoke\r\nContent-Length: 100000\r\n\r\n--smoke\r\nContent-Disposition: form-data; name=\"file\"; filename=\"partial.wav\"\r\n\r\n", token.header_value());
@@ -48,7 +77,34 @@ async fn disconnected_upload_removes_partial_file_without_submitting_job() {
     })
     .await
     .unwrap();
-    drop(connection);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let partial = std::fs::read_dir(&uploads)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            partial.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            uploads.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    let mut server = Some(server);
+    if stop_server {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server.take().unwrap().shutdown(),
+        )
+        .await
+        .unwrap();
+    } else {
+        drop(connection);
+    }
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if std::fs::read_dir(&uploads).unwrap().next().is_none() {
@@ -60,7 +116,9 @@ async fn disconnected_upload_removes_partial_file_without_submitting_job() {
     .await
     .unwrap();
     assert!(runtime.paths.lock().unwrap().is_empty());
-    server.shutdown().await;
+    if let Some(server) = server {
+        server.shutdown().await;
+    }
 }
 #[async_trait::async_trait]
 impl Runtime for FakeRuntime {
@@ -72,7 +130,12 @@ impl Runtime for FakeRuntime {
     async fn cancel(&self, id: &str) -> Result<Value, ApiError> {
         Ok(json!({"id":id,"cancellation_requested":true}))
     }
-    async fn recording_start(&self, provider: &str, system_audio: bool) -> Result<Value, ApiError> {
+    async fn recording_start(
+        &self,
+        provider: &str,
+        system_audio: bool,
+        _guard: Option<std::sync::Arc<kw_local_api::discovery::AccessGuard>>,
+    ) -> Result<Value, ApiError> {
         Ok(json!({"provider":provider,"system_audio":system_audio}))
     }
     async fn recording_stop(&self) -> Result<Value, ApiError> {
@@ -99,8 +162,8 @@ async fn uploads_stream_beyond_json_limit_and_do_not_use_client_paths() {
             .with_runtime(runtime.clone(), dir.path().join("uploads")),
     )
     .unwrap();
-    let base = format!("http://127.0.0.1:{}", server.port());
-    let client = reqwest::Client::new();
+    let base = format!("https://127.0.0.1:{}", server.port());
+    let client = kw_local_api::transport::client(server.certificate()).unwrap();
     let upload = || {
         reqwest::multipart::Form::new().part(
             "file",
@@ -213,8 +276,8 @@ async fn create_export_search_and_durable_restart() {
         ApiState::new(db.pool().clone(), token.clone()),
     )
     .unwrap();
-    let base = format!("http://127.0.0.1:{}", server.port());
-    let client = reqwest::Client::new();
+    let base = format!("https://127.0.0.1:{}", server.port());
+    let client = kw_local_api::transport::client(server.certificate()).unwrap();
     let response = client
         .post(format!("{base}/v1/notes"))
         .header("Authorization", token.header_value())

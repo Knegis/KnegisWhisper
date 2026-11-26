@@ -37,7 +37,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::assemblyai::{self, Incoming, AUTH_HEADER, PROVIDER_ID, PURPOSE};
 use crate::capabilities::MeetingProviderCapabilities;
-use crate::fault::{close_reason, SessionFault};
+use crate::fault::{close_reason, socket_error, SessionFault};
+use crate::transcript_budget::{websocket_config, TranscriptBudget};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     MeetingTranscriptionProvider, TranscriptEvent,
@@ -60,6 +61,7 @@ pub struct AssemblyAiRealtime {
     system: Option<Connection>,
     /// Everything both sockets have said, in arrival order.
     events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
+    budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`].
     fault: SessionFault,
@@ -117,6 +119,7 @@ impl AssemblyAiRealtime {
             mic: None,
             system: None,
             events: Arc::new(std::sync::Mutex::new(Vec::new())),
+            budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
             started: None,
@@ -186,15 +189,13 @@ impl AssemblyAiRealtime {
             );
         }
 
-        let (socket, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .map_err(|err| MeetingError::Rejected {
-                provider: PROVIDER_ID.to_owned(),
-                // The handshake failure, which for a bad key is worth
-                // repeating verbatim -- it is the difference between "your key
-                // is wrong" and "the network is down".
-                detail: err.to_string(),
-            })?;
+        let (socket, _) =
+            tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false)
+                .await
+                .map_err(|err| MeetingError::Rejected {
+                    provider: PROVIDER_ID.to_owned(),
+                    detail: socket_error(&err),
+                })?;
 
         let (sink, stream) = socket.split();
 
@@ -205,6 +206,7 @@ impl AssemblyAiRealtime {
             stream,
             source,
             Arc::clone(&self.events),
+            Arc::clone(&self.budget),
             self.live.clone(),
             self.started.unwrap_or_else(Instant::now),
             self.fault.clone(),
@@ -226,6 +228,7 @@ async fn read(
     mut stream: futures::stream::SplitStream<Socket>,
     source: AudioSource,
     events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
+    budget: Arc<TranscriptBudget>,
     live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
     started: Instant,
     fault: SessionFault,
@@ -239,24 +242,17 @@ async fn read(
         let text = match frame {
             Ok(Message::Text(text)) => text,
             Ok(Message::Close(frame)) => {
-                // The code and the reason are the useful part and used to be
-                // discarded here -- this arm was a `debug!` with neither in it.
-                // `openai_socket` learned that lesson on 2026-08-28 against a
-                // live server; this client has never met one, which is the
-                // reason to have the words ready rather than a reason not to.
-                let said = close_reason(
-                    frame.as_ref().map(|f| u16::from(f.code)),
-                    frame.as_ref().map_or("", |f| f.reason.as_ref()),
-                );
+                let code = frame.as_ref().map(|f| u16::from(f.code));
+                let said = close_reason(code);
                 tracing::warn!(?source, %said, "the transcription socket was closed");
-                fault.closed(source, &said);
+                fault.closed(source, code);
                 return;
             }
             // Ping, pong and binary. tungstenite answers pings itself.
             Ok(_) => continue,
-            Err(err) => {
-                tracing::warn!(error = %err, ?source, "the transcription socket failed");
-                fault.transport(source, &err.to_string());
+            Err(_) => {
+                tracing::warn!(?source, "the transcription socket failed");
+                fault.transport(source, "the transcription socket failed");
                 return;
             }
         };
@@ -284,6 +280,9 @@ async fn read(
                     started.elapsed().as_secs_f64(),
                     source,
                 );
+                if !budget.admit(&event) {
+                    continue;
+                }
                 if let Some(sink) = &live {
                     // A closed receiver is not a reason to stop reading: the
                     // transcript is still being kept.
@@ -295,7 +294,7 @@ async fn read(
             }
             // An empty transcript mid-turn, which is most frames.
             Incoming::Transcript { .. } | Incoming::Ready => {}
-            Incoming::Failed { message } => {
+            Incoming::Failed { .. } => {
                 // Recorded, not only logged. Until 2026-08-31 this arm *was*
                 // the defect: the warning went to a log nobody in the room can
                 // see and `send_audio` carried on succeeding, so a provider
@@ -307,19 +306,18 @@ async fn read(
                 // the wiring below is verified by the tests at the bottom of
                 // this file and the behaviour against a real provider error is
                 // not verified at all.
-                tracing::warn!(?source, %message, "the provider reported an error");
-                fault.reported(source, &message);
+                tracing::warn!(?source, "the provider reported an error");
+                fault.reported(source);
                 // Reading continues even though the session is over: a provider
                 // often follows an error frame with a close frame, and seeing
                 // the whole sequence in the log is what made the five OpenAI
                 // faults of 2026-08-28 diagnosable one at a time. First-wins
                 // keeps the better sentence whatever follows.
             }
-            Incoming::Unreadable { preview } => {
-                if fault.unreadable(source, &preview, understood) {
+            Incoming::Unreadable { .. } => {
+                if fault.unreadable(source, understood) {
                     tracing::warn!(
                         ?source,
-                        %preview,
                         "the provider's first frame could not be read -- ending the session"
                     );
                     // Unlike the arm above, this one stops: by definition
@@ -330,10 +328,10 @@ async fn read(
                 // A frame this parser does not recognise on a socket that has
                 // been speaking its language. Worth seeing; not worth ending a
                 // working meeting over -- see `fault::ends_the_session`.
-                tracing::warn!(?source, %preview, "a frame from the provider could not be read");
+                tracing::warn!(?source, "a frame from the provider could not be read");
             }
-            Incoming::Other { kind } => {
-                tracing::trace!(?source, %kind, "an event this client does not act on");
+            Incoming::Other { .. } => {
+                tracing::trace!(?source, "an event this client does not act on");
             }
         }
     }
@@ -347,20 +345,8 @@ impl MeetingTranscriptionProvider for AssemblyAiRealtime {
         self.caps = Some(caps);
         self.config = Some(config);
         self.started = Some(Instant::now());
-        // A fresh cell per session. `SessionFault` cannot be cleared -- an
-        // `OnceLock` behind an `Arc` has no way to be unset -- so a second
-        // meeting on a reused provider gets its own rather than inheriting the
-        // first one's verdict.
-        self.fault = SessionFault::new();
-        // A fresh cell per session. `SessionFault` cannot be cleared -- an
-        // `OnceLock` behind an `Arc` has no way to be unset -- so a second
-        // meeting on a reused provider gets its own rather than inheriting the
-        // first one's verdict.
-        self.fault = SessionFault::new();
-        // A fresh cell per session. `SessionFault` cannot be cleared -- an
-        // `OnceLock` behind an `Arc` has no way to be unset -- so a second
-        // meeting on a reused provider gets its own rather than inheriting the
-        // first one's verdict.
+        self.events = Arc::default();
+        self.budget = Arc::new(TranscriptBudget::default());
         self.fault = SessionFault::new();
 
         // Both, before returning. A session with only the microphone open
@@ -405,7 +391,7 @@ impl MeetingTranscriptionProvider for AssemblyAiRealtime {
             .await
             .map_err(|err| MeetingError::Disconnected {
                 provider: PROVIDER_ID.to_owned(),
-                detail: err.to_string(),
+                detail: socket_error(&err),
             })
     }
 
@@ -450,7 +436,9 @@ impl MeetingTranscriptionProvider for AssemblyAiRealtime {
             .started
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
 
-        Ok(assemblyai::transcript(events, duration))
+        let mut transcript = assemblyai::transcript(events, duration);
+        transcript.gaps += self.budget.gaps();
+        Ok(transcript)
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {
@@ -568,10 +556,7 @@ mod tests {
         // provider exists on any machine this project has touched, so how it
         // behaves against a real provider error is still unverified.
         let mut provider = AssemblyAiRealtime::new(store());
-        provider.fault.reported(
-            AudioSource::System,
-            "the session configuration was rejected",
-        );
+        provider.fault.reported(AudioSource::System);
 
         let err = provider
             .send_audio(AudioChunk {
@@ -583,10 +568,7 @@ mod tests {
         match err {
             MeetingError::ProviderFault { provider, detail } => {
                 assert_eq!(provider, PROVIDER_ID);
-                assert!(
-                    detail.contains("session configuration was rejected"),
-                    "{detail}"
-                );
+                assert!(detail.contains("provider reported an error"), "{detail}");
                 assert!(
                     detail.contains("system audio"),
                     "one cell for both sockets, so the sentence has to say which: {detail}"
@@ -604,16 +586,14 @@ mod tests {
         // exactly the sentence a quiet room gets.
         let mut provider = AssemblyAiRealtime::new(store());
         assert!(
-            provider
-                .fault
-                .unreadable(AudioSource::Mic, "<html>502 Bad Gateway</html>", false),
+            provider.fault.unreadable(AudioSource::Mic, false),
             "garbage where a session-accepted frame belonged ends the session"
         );
 
         let err = provider.finish().await.unwrap_err();
         match err {
             MeetingError::ProviderFault { detail, .. } => {
-                assert!(detail.contains("502 Bad Gateway"), "{detail}");
+                assert!(detail.contains("could not be read"), "{detail}");
             }
             other => panic!("{other:?}"),
         }

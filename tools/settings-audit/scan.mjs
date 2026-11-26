@@ -228,7 +228,7 @@ export function callSites(sources) {
   const sites = [];
   for (const [file, source] of Object.entries(sources)) {
     const fns = functions(source);
-    const re = /(?:kw_storage::)?settings::(get_or|get|set_on|set|remove_on|remove)\s*(?:::<[^>]*>)?\s*\(/g;
+    const re = /(?:kw_storage::)?settings::(get_strict|get_or|get|set_on|set|remove_on|remove)\s*(?:::<[^>]*>)?\s*\(/g;
     let m;
     while ((m = re.exec(source)) !== null) {
       // `settings::get` is a prefix of `settings::get_or`; the alternation is
@@ -409,6 +409,21 @@ export function violations({
 
   // --- the source side ------------------------------------------------------
   const sites = callSites(backend);
+  // The summary command writes the setting and cancels queued jobs in one
+  // transaction owned by notes-core. Count only writes present in the actual
+  // helper and only while the registered command actually calls it.
+  const summarySource = backend["summaries.rs"] ?? "";
+  const summaryFns = functions(summarySource);
+  const setter = summaryFns.findIndex(fn => fn.name === "summary_settings_set" && fn.isCommand);
+  if (setter >= 0) {
+    const body = summarySource.slice(summaryFns[setter].at, summaryFns[setter + 1]?.at);
+    if (/\bsummary::save_settings\s*\(/.test(body)) {
+      const file = "crates/notes-core/src/summary.rs";
+      const writes = callSites({ [file]: readSource(file) ?? "" })
+        .filter(site => site.fn === "save_settings" && site.op === "set");
+      sites.push(...writes.map(site => ({ ...site, fn: "summary_settings_set", isCommand: true })));
+    }
+  }
   const seen = new Map(); // key -> ["file:line", ...]
   const writtenByCommand = new Map(); // command -> Set(key)
   const genericCommands = new Set();

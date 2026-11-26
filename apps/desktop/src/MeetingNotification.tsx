@@ -38,14 +38,13 @@ import {
   dismissMeetingOffer,
   getMeetingStatus,
   getMeetingNotes,
-  getMeetingProvider,
+  acceptMeetingOffer,
   onMeetingOffer,
   onMeetingOutcome,
   onMeetingState,
   onMeetingPlanChanged,
   onMeetingTranscript,
   saveMeetingNotificationPlacement,
-  startMeeting,
   type MeetingState,
   type MeetingStatus,
   type Offer,
@@ -55,13 +54,6 @@ import { meetingIsLive, offerReason } from "./lib/labels";
 import { liveElapsed } from "./lib/meetingView";
 import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
-
-/**
- * Which provider a detected application is recorded with before anybody has
- * chosen one under Settings > Meetings. Once somebody has, that choice is
- * used here too, so the offer and the screen agree (KNEG-317).
- */
-const RECORD_WITH = "local";
 
 export function MeetingNotification() {
   const finalisation = useFinalisationProgress();
@@ -110,6 +102,9 @@ export function MeetingNotification() {
       if (entering) {
         setSession((value) => value + 1);
         setNotes(null);
+        captureExcluded = false;
+        setNotificationCaptureExcluded(false);
+        setCalendarStatus(null);
         setTranscript(emptyLiveTranscript());
         notesReady = false;
       }
@@ -147,7 +142,12 @@ export function MeetingNotification() {
           setNotificationCaptureExcluded(excluded);
         })
         .catch((err: unknown) => {
-          if (!disposed && requested === revision) setStateReadProblem(String(err));
+          if (!disposed && requested === revision) {
+            captureExcluded = false;
+            setNotificationCaptureExcluded(false);
+            setTranscript(emptyLiveTranscript());
+            setStateReadProblem(String(err));
+          }
         });
     };
 
@@ -253,8 +253,7 @@ export function MeetingNotification() {
           className="notify-record"
           onClick={() => {
             setProblem(null);
-            void getMeetingProvider()
-              .then((saved) => startMeeting(saved ?? RECORD_WITH, true))
+            void acceptMeetingOffer()
               .catch((err: unknown) => {
                 // Shown here rather than swallowed. The most likely cause is no
                 // local model server running, and being told that beats a button

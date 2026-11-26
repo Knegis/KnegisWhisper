@@ -112,9 +112,7 @@ use plan::*;
 use save::*;
 mod watcher;
 
-use config::{
-    draft_config, resolve_client, resolve_corti_scope, resolve_key_ref, resolve_provider_config,
-};
+use config::{draft_config, resolve_client, resolve_key_ref, resolve_provider_config};
 
 #[cfg(test)]
 use notes::segment;
@@ -936,19 +934,25 @@ impl MeetingRuntime {
 
         match transition {
             Transition::Offer(offer) => {
-                tracing::info!(
-                    provider = %offer.provider,
-                    evidence = %offer.evidence,
-                    "a meeting appears to be in progress; offering to record it"
-                );
-                if let Err(err) = self.app.emit(OFFER_EVENT, &offer) {
+                tracing::info!("meeting detected; recording offered");
+                if let Err(err) = crate::window_ipc::deliver(
+                    &self.app,
+                    crate::meeting_window::LABEL,
+                    OFFER_EVENT,
+                    &offer,
+                ) {
                     tracing::warn!(error = %err, "could not deliver the recording offer");
                 }
                 crate::meeting_window::show(&self.app, crate::meeting_window::Mode::Compact);
             }
-            Transition::Withdraw(provider) => {
-                tracing::info!(%provider, "the meeting behind the recording offer ended");
-                if let Err(err) = self.app.emit(OFFER_EVENT, Option::<Offer>::None) {
+            Transition::Withdraw => {
+                tracing::info!("the meeting behind the recording offer ended");
+                if let Err(err) = crate::window_ipc::deliver(
+                    &self.app,
+                    crate::meeting_window::LABEL,
+                    OFFER_EVENT,
+                    &Option::<Offer>::None,
+                ) {
                     tracing::warn!(error = %err, "could not withdraw the recording offer");
                 }
                 crate::meeting_window::hide(&self.app);
@@ -973,9 +977,23 @@ impl MeetingRuntime {
     /// stops a dismissed offer coming back five seconds later without swallowing
     /// the next call in a client that remains open.
     pub async fn dismiss(&self) {
-        self.watch.lock().await.watcher.dismiss();
+        let lifecycle = self.lifecycle.lock().await;
+        if !lifecycle.may_poll() {
+            return;
+        }
+        let mut watch = self.watch.lock().await;
+        if watch.watcher.outstanding_offer().is_none() {
+            return;
+        }
+        watch.watcher.dismiss();
+        drop(watch);
         crate::meeting_window::hide(&self.app);
-        if let Err(err) = self.app.emit(OFFER_EVENT, Option::<Offer>::None) {
+        if let Err(err) = crate::window_ipc::deliver(
+            &self.app,
+            crate::meeting_window::LABEL,
+            OFFER_EVENT,
+            &Option::<Offer>::None,
+        ) {
             tracing::warn!(error = %err, "could not clear the recording offer");
         }
     }
@@ -1123,31 +1141,6 @@ impl MeetingRuntime {
                 ))
                 .with_live_events(events),
             ))),
-            Client::CortiRealtime => {
-                // Read from the same settings the batch Corti client uses,
-                // not a second pair of meeting-only ones -- see
-                // `kw_meeting_core::corti`'s module documentation.
-                // `resolve_corti_scope` refuses by name when either is
-                // missing, exactly like `route.rs`'s `required` does for the
-                // same reason.
-                let settings: kw_transcription_core::RouteSettings =
-                    kw_storage::settings::get(self.db.pool(), crate::dictation::ROUTE_SETTINGS_KEY)
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                let (environment, tenant) = resolve_corti_scope(&settings)?;
-
-                Ok(ProviderBuild::without_stream_lease(Box::new(
-                    kw_meeting_core::corti_socket::CortiRealtime::new(
-                        Arc::clone(&self.credentials),
-                        self.policy.clone(),
-                        environment,
-                        tenant,
-                    )
-                    .with_live_events(events),
-                )))
-            }
         }
     }
 
@@ -1163,15 +1156,36 @@ impl MeetingRuntime {
         plan: MeetingPlan,
         calendar: CalendarLinkChoice,
     ) -> Result<Sources, String> {
+        self.start_authorized(provider_id, system_audio, plan, calendar, None, None)
+            .await
+    }
+
+    pub(crate) async fn start_authorized(
+        &self,
+        provider_id: &str,
+        system_audio: bool,
+        plan: MeetingPlan,
+        calendar: CalendarLinkChoice,
+        offer_generation: Option<u64>,
+        api_guard: Option<&kw_local_api::discovery::AccessGuard>,
+    ) -> Result<Sources, String> {
         let _microphone_use = crate::capture_interlock::CaptureInterlock::shared().recording()?;
         // Kept for the entire start, including provider connection. Polling and
         // stop therefore see `Starting`, never a transient idle slot between
         // reserving the session and publishing `Live`.
         let mut lifecycle = self.lifecycle.lock().await;
+        if let Some(expected) = offer_generation {
+            let watch = self.watch.lock().await;
+            if watch.watcher.offer_generation() != Some(expected) {
+                return Err("The meeting offer has ended.".into());
+            }
+        }
+        let plan = plan_at_start(&self.db, plan, provider_id, calendar).await?;
         let generation = lifecycle.begin_start().map_err(str::to_owned)?;
-
-        let plan = plan_at_start(&self.db, plan, provider_id, calendar).await;
-        match self.start_live(provider_id, system_audio, plan).await {
+        match self
+            .start_live(provider_id, system_audio, plan, api_guard)
+            .await
+        {
             Ok(sources) => {
                 if !lifecycle.started(generation) {
                     return Err("the meeting start was superseded".to_owned());
@@ -1208,22 +1222,6 @@ impl MeetingRuntime {
             return Ok(Vec::new());
         }
         recovery::scan(&self.db, &crate::recordings::recording_dir()).await
-    }
-
-    /// Delete one recording that has no note, and what was kept beside it.
-    ///
-    /// Only while nothing is being recorded, saved or recovered, and the
-    /// lifecycle lock is held until the files are gone: a recovery, or a
-    /// Start, that began in between would be working on a file this removes.
-    pub async fn delete_recording(&self, storage_key: &str) -> Result<(), String> {
-        let lifecycle = self.lifecycle.lock().await;
-        if !lifecycle.may_poll() {
-            return Err(
-                "A meeting is being recorded or saved. Delete the recording once that has finished."
-                    .to_owned(),
-            );
-        }
-        recovery::delete(&self.db, &crate::recordings::recording_dir(), storage_key).await
     }
 
     /// Recover one interrupted recording using the normal whole-file engine.
@@ -1338,6 +1336,7 @@ impl MeetingRuntime {
         provider_id: &str,
         system_audio: bool,
         resolved: calendar_link::StartPlan,
+        api_guard: Option<&kw_local_api::discovery::AccessGuard>,
     ) -> Result<Sources, String> {
         let calendar_link::StartPlan {
             mut plan,
@@ -1424,13 +1423,20 @@ impl MeetingRuntime {
         // The microphone chosen on the Dictation page: one choice for both
         // tasks (KNEG-341). Until this a meeting always opened the default.
         let microphone = crate::dictation::load_device(&self.db).await;
+        let open = || spawn_recorder(path.clone(), system_audio, microphone);
+        let recorder = match api_guard {
+            Some(guard) => guard.while_active(open).unwrap_or_else(|| {
+                Err("Local API access was revoked before capture started.".into())
+            }),
+            None => open(),
+        };
         let Recorder {
             audio,
             commands,
             sources,
             ended: recorder_end,
             levels,
-        } = match spawn_recorder(path.clone(), system_audio, microphone) {
+        } = match recorder {
             Ok(recorder) => recorder,
             Err(err) => {
                 cancel_provider(provider.as_mut()).await;
@@ -1608,9 +1614,7 @@ impl MeetingRuntime {
             // even if Zoom never quit in between.
             self.watch.lock().await.watcher.forget(&provider_id);
 
-            if let Err(err) = self.app.emit(OUTCOME_EVENT, &outcome) {
-                tracing::warn!(error = %err, "could not report the meeting outcome");
-            }
+            deliver_meeting_event(&self.app, OUTCOME_EVENT, &outcome);
         }
         Ok(outcome)
     }
@@ -1723,16 +1727,28 @@ impl MeetingRuntime {
             let _ = self.lifecycle.lock().await.finished(generation);
             return Err("no meeting is being recorded".to_owned());
         };
+        if let Err(error) = draft::mark_discard(&live.recording_path) {
+            self.live.lock().await.replace(live);
+            self.lifecycle.lock().await.phase = SessionPhase::Recording;
+            return Err(format!(
+                "The meeting is still recording. Could not record the discard request: {error}"
+            ));
+        }
         let notes = self.notes.take();
         self.notes.flush().await;
         let recording_path = live.recording_path.clone();
 
-        let _ = live.commands.send(RecorderCommand::Cancel);
+        let (reply, deleted) = tokio::sync::oneshot::channel();
+        let _ = live.commands.send(RecorderCommand::Cancel { reply });
         let _ = live.cancel_pump.send(());
         if let Err(err) = live.pump.await {
             tracing::warn!(error = %err, "the transcription task failed while cancelling");
         }
         self.release_stream(live.stream_lease).await;
+        let deletion = match deleted.await {
+            Ok(result) => result,
+            Err(_) => draft::remove_discarded_audio(&recording_path).map_err(|e| e.to_string()),
+        };
         draft::clear_unfinished(&recording_path);
         if self.lifecycle.lock().await.finished(generation) {
             self.emit_state(MeetingState::Idle);
@@ -1749,14 +1765,15 @@ impl MeetingRuntime {
             )
             .await;
 
-            if let Err(err) = self
-                .app
-                .emit(OUTCOME_EVENT, MeetingOutcome::Cancelled { note_id })
-            {
-                tracing::warn!(error = %err, "could not report the cancellation");
-            }
+            let outcome = match &deletion {
+                Ok(()) => MeetingOutcome::Cancelled { note_id },
+                Err(_) => MeetingOutcome::Failed {
+                    message: "Recording deletion is pending. KnegisWhisper will retry it.".into(),
+                },
+            };
+            deliver_meeting_event(&self.app, OUTCOME_EVENT, &outcome);
         }
-        Ok(())
+        deletion.map_err(|error| format!("Recording deletion is pending: {error}"))
     }
 
     /// Close a meeting that is being recorded because the application is
@@ -2199,22 +2216,12 @@ impl MeetingRuntime {
     }
 }
 
-/// Whether a meeting starting now deletes its recording once saved. A
-/// setting that cannot be read keeps the recording.
-async fn delete_recordings(db: &Db) -> bool {
-    match kw_storage::settings::get_or(
-        db.pool(),
-        DELETE_RECORDINGS_KEY,
-        DELETE_RECORDINGS_BY_DEFAULT,
-    )
-    .await
-    {
-        Ok(delete) => delete,
-        Err(error) => {
-            tracing::warn!(%error, "could not read whether to delete meeting recordings; keeping them");
-            DELETE_RECORDINGS_BY_DEFAULT
-        }
-    }
+/// Read the retention choice before creating a recording or recovering a legacy plan.
+async fn delete_recordings(db: &Db) -> Result<bool, String> {
+    kw_storage::settings::get_strict(db.pool(), DELETE_RECORDINGS_KEY)
+        .await
+        .map(|stored| stored.unwrap_or(DELETE_RECORDINGS_BY_DEFAULT))
+        .map_err(|error| format!("Could not read the meeting recording retention setting: {error}"))
 }
 
 /// Ask the recorder to stop, and wait for what it wrote.
@@ -2309,9 +2316,7 @@ fn failed_message(recording_path: &str, reason: &str) -> String {
 fn emit_state(app: &AppHandle, state: MeetingState) {
     crate::tray::meeting(app, state.is_running());
 
-    if let Err(err) = app.emit(STATE_EVENT, state) {
-        tracing::warn!(error = %err, "could not report the meeting state");
-    }
+    deliver_meeting_event(app, STATE_EVENT, &state);
 }
 
 /// Why the live transcription is no longer running, in the words a screen uses.
@@ -2531,20 +2536,24 @@ async fn pump_audio(
         // Drained after sending, so a window transcribed during this call is
         // reported in this call rather than one tick later.
         while let Ok(event) = events.try_recv() {
-            if let Err(err) = app.emit(TRANSCRIPT_EVENT, &event) {
-                tracing::warn!(error = %err, "could not deliver a transcript event");
-            }
+            deliver_meeting_event(&app, TRANSCRIPT_EVENT, &event);
         }
     }
 
     let transcript = provider.finish().await?;
     while let Ok(event) = events.try_recv() {
-        if let Err(err) = app.emit(TRANSCRIPT_EVENT, &event) {
-            tracing::warn!(error = %err, "could not deliver a transcript event");
-        }
+        deliver_meeting_event(&app, TRANSCRIPT_EVENT, &event);
     }
 
     Ok(transcript)
+}
+
+fn deliver_meeting_event(app: &AppHandle, name: &'static str, payload: &impl Serialize) {
+    for label in ["main", crate::meeting_window::LABEL] {
+        if let Err(err) = crate::window_ipc::deliver(app, label, name, payload) {
+            tracing::warn!(error = %err, event = name, window = label, "could not deliver a meeting event");
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ commands */
@@ -2587,15 +2596,49 @@ pub async fn meeting_recover_recording(
     runtime.recover_recording(&storage_key).await
 }
 
-/// Delete an interrupted recording the person chose not to recover
-/// (KNEG-575). `storage_key` is a bare file name, resolved inside the
-/// recordings folder and refused unless recovery would still offer it.
+/// Confirm deletion of a single recoverable recording or the entire current list.
+/// Older desktop callers can still supply one bare `storage_key`.
 #[tauri::command]
 pub async fn meeting_delete_recording(
+    window: tauri::WebviewWindow,
     runtime: State<'_, Arc<MeetingRuntime>>,
-    storage_key: String,
+    storage_key: Option<String>,
+    storage_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
-    runtime.delete_recording(&storage_key).await
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    static CONFIRMATION: Mutex<()> = Mutex::const_new(());
+    let _pending = CONFIRMATION
+        .try_lock()
+        .map_err(|_| "A recording deletion confirmation is already open.")?;
+    let keys = match (storage_key, storage_keys) {
+        (Some(key), None) => vec![key],
+        (None, Some(keys)) => keys,
+        _ => return Err("Choose a recording to delete.".into()),
+    };
+    recovery::delete_confirmed(
+        &runtime.lifecycle,
+        &runtime.db,
+        &crate::recordings::recording_dir(),
+        &keys,
+        |question| async move {
+            let (send, received) = oneshot::channel();
+            window
+                .dialog()
+                .message(question)
+                .parent(&window)
+                .title("Delete recoverable recordings")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Delete".into(),
+                    "Cancel".into(),
+                ))
+                .show(move |approved| {
+                    let _ = send.send(approved);
+                });
+            received.await.unwrap_or(false)
+        },
+    )
+    .await
 }
 
 /// Start recording a meeting, saved under `title` in `folder_id` (KNEG-365).
@@ -2635,6 +2678,57 @@ pub async fn meeting_set_calendar(
     choice: CalendarSetChoice,
 ) -> Result<(), String> {
     runtime.set_calendar(&session_id, choice).await
+}
+
+/// Auxiliary content may request confirmation for a real, still-pending offer.
+/// It cannot choose a different provider or authorize capture on the user's behalf.
+#[tauri::command]
+pub async fn meeting_accept_offer(runtime: State<'_, Arc<MeetingRuntime>>) -> Result<(), String> {
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons};
+    static CONFIRMATION: Mutex<()> = Mutex::const_new(());
+    let _pending = CONFIRMATION
+        .try_lock()
+        .map_err(|_| "A recording confirmation is already open.")?;
+    let generation = {
+        let watch = runtime.watch.lock().await;
+        watch
+            .watcher
+            .offer_generation()
+            .ok_or("There is no current meeting offer.")?
+    };
+    let provider = kw_storage::settings::get::<String>(runtime.db.pool(), PROVIDER_KEY)
+        .await
+        .map_err(|e| format!("Could not read the meeting provider: {e}"))?
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "local".into());
+    let (send, received) = oneshot::channel();
+    runtime
+        .app
+        .dialog()
+        .message(format!(
+            "Record microphone and available system audio using {provider}?"
+        ))
+        .title("Start meeting recording")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Record".into(),
+            "Cancel".into(),
+        ))
+        .show(move |answer| {
+            let _ = send.send(answer);
+        });
+    if received.await.unwrap_or(false) {
+        runtime
+            .start_authorized(
+                &provider,
+                true,
+                MeetingPlan::default(),
+                CalendarLinkChoice::default(),
+                Some(generation),
+                None,
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2709,15 +2803,8 @@ pub async fn meeting_set_language(
 /// The provider last chosen on Settings > Meetings, or `None` before anybody
 /// has.
 ///
-/// Read by that screen to seed its select, by the Meetings page to say who
-/// will transcribe and to pass to `meeting_start`, and by the notification
-/// window when an offer's Record button is pressed, so the ways into a meeting
-/// agree on the provider once a usable one has been saved. Nothing here reads
-/// it at start: `meeting_start` is given its provider by the caller. Before
-/// this key existed the screen fell back to the first
-/// usable provider on every mount and the offer always recorded with the local
-/// one, so a choice of the local provider was forgotten by the next start
-/// (KNEG-317).
+/// The dashboard seeds its selection from this key. An accepted detection
+/// offer reads the same saved choice inside the native recording command.
 #[tauri::command]
 pub async fn meeting_provider(
     state: State<'_, crate::state::AppState>,
@@ -2788,13 +2875,7 @@ pub async fn meeting_set_local_model(
 pub async fn meeting_delete_recordings(
     state: State<'_, crate::state::AppState>,
 ) -> Result<bool, String> {
-    kw_storage::settings::get_or(
-        state.db().pool(),
-        DELETE_RECORDINGS_KEY,
-        DELETE_RECORDINGS_BY_DEFAULT,
-    )
-    .await
-    .map_err(|e| format!("could not read the recordings setting: {e}"))
+    delete_recordings(state.db()).await
 }
 
 /// Delete each meeting's recording once its transcript is saved, or stop. A
@@ -3425,6 +3506,24 @@ mod tests {
 
     /* ------------------------------ deleting the recording once saved (KNEG-409) */
 
+    #[tokio::test]
+    async fn unreadable_retention_prevents_a_meeting_plan() {
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        kw_storage::settings::set(db.pool(), DELETE_RECORDINGS_KEY, &"unknown")
+            .await
+            .unwrap();
+        assert!(plan_at_start(
+            &db,
+            MeetingPlan::default(),
+            "fixture",
+            CalendarLinkChoice::None
+        )
+        .await
+        .is_err());
+        db.pool().close().await;
+        assert!(delete_recordings(&db).await.is_err());
+    }
+
     async fn deleting(db: &kw_storage::Db, on: bool) {
         kw_storage::settings::set(db.pool(), DELETE_RECORDINGS_KEY, &on)
             .await
@@ -3477,6 +3576,7 @@ mod tests {
         assert_eq!(
             plan_at_start(&db, asked, "openai-realtime", CalendarLinkChoice::Auto)
                 .await
+                .unwrap()
                 .plan,
             MeetingPlan {
                 title: Some("Board review".into()),
@@ -3495,6 +3595,7 @@ mod tests {
             CalendarLinkChoice::Auto,
         )
         .await
+        .unwrap()
         .plan;
         assert!(plan.delete_recording);
         // Turned off while the meeting runs: the session's plan and the one
@@ -3515,6 +3616,7 @@ mod tests {
                 CalendarLinkChoice::Auto
             )
             .await
+            .unwrap()
             .plan
             .delete_recording
         );

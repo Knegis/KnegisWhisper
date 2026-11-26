@@ -304,12 +304,7 @@ mod tests {
             }}]}}"#
         );
         let err = Catalog::parse(&json).unwrap_err().to_string();
-        for expected in [
-            "directory name",
-            "reversed",
-            "never be reaped",
-            "no targets",
-        ] {
+        for expected in ["directory name", "reversed", "no targets"] {
             assert!(err.contains(expected), "{expected:?} missing from {err}");
         }
     }

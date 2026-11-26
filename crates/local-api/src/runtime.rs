@@ -26,7 +26,12 @@ impl Drop for Upload {
 pub trait Runtime: Send + Sync {
     async fn transcribe(&self, upload: Upload) -> Result<Value, ApiError>;
     async fn cancel(&self, id: &str) -> Result<Value, ApiError>;
-    async fn recording_start(&self, provider: &str, system_audio: bool) -> Result<Value, ApiError>;
+    async fn recording_start(
+        &self,
+        provider: &str,
+        system_audio: bool,
+        guard: Option<std::sync::Arc<crate::discovery::AccessGuard>>,
+    ) -> Result<Value, ApiError>;
     async fn recording_stop(&self) -> Result<Value, ApiError>;
     async fn status(&self) -> Result<Value, ApiError>;
     async fn models(&self) -> Result<Value, ApiError>;

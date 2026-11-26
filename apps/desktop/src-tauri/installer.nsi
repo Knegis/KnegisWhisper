@@ -75,6 +75,16 @@ Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
 Var WixMode
+Var MachineStage
+!macro CheckMachineRoot PATH MODE
+  ClearErrors
+  ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" ${MODE} "${PATH}\."' $R9
+  ${If} ${Errors}
+  ${OrIf} $R9 <> 0
+    SetErrorLevel 2
+    Abort "Choose an administrator-protected local installation directory. Check the folder, its parent directories and installed executables."
+  ${EndIf}
+!macroend
 Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
@@ -357,10 +367,8 @@ Function PageLeaveReinstall
       ExecWait '$R1' $0
     ${Else}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "NSISUninstallString"
-  ${If} $R1 == ""
-    ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-  ${EndIf}
+      !insertmacro CheckMachineRoot "$4" "--check-installed-root"
+      StrCpy $R1 '"$4\uninstall.exe"'
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
@@ -446,7 +454,60 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
+Function CreateMachineStage
+  ClearErrors
+  GetTempFileName $0 "$PROGRAMFILES64"
+  IfErrors machine_stage_failed
+  StrCpy $MachineStage "$0.dir"
+  ; NSIS is a 32-bit process, including the pinned x64 Tauri bundler's
+  ; x86-unicode plugin host. SECURITY_ATTRIBUTES is 12 bytes in this process.
+  System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", i 1, *p .r2, p 0)i.r1'
+  StrCmp $1 0 machine_stage_release_marker
+  System::Call '*(i 12, p r2, i 0)p.r3'
+  StrCpy $1 0
+  StrCmp $3 0 machine_stage_release_descriptor
+  System::Call 'kernel32::CreateDirectoryW(w "$MachineStage", p r3)i.r1'
+  System::Free $3
+  machine_stage_release_descriptor:
+  System::Call 'kernel32::LocalFree(p r2)'
+  machine_stage_release_marker:
+  Delete "$0"
+  StrCmp $1 1 machine_stage_ready
+  machine_stage_failed:
+    StrCpy $MachineStage ""
+    SetErrorLevel 2
+    Abort "Could not create a protected installer staging directory under Program Files."
+  machine_stage_ready:
+  SetOutPath "$MachineStage"
+  {{#each binaries}}
+    !if "{{this}}" == "knegiswhisper-uninstall.exe"
+      File "/oname=$MachineStage\knegiswhisper-uninstall.exe" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+FunctionEnd
+
+Function CleanupMachineStage
+  StrCmp $MachineStage "" machine_stage_done
+  Delete "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
+  Delete "$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+  Delete "$MachineStage\knegiswhisper-uninstall.exe"
+  ${If} $OUTDIR == $MachineStage
+    SetOutPath "$PROGRAMFILES64"
+  ${EndIf}
+  RMDir "$MachineStage"
+  StrCpy $MachineStage ""
+  machine_stage_done:
+FunctionEnd
+
+Function .onGUIEnd
+  Call CleanupMachineStage
+FunctionEnd
+Function .onInstFailed
+  Call CleanupMachineStage
+FunctionEnd
+
 Function .onInit
+  Call CreateMachineStage
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -497,6 +558,7 @@ FunctionEnd
 
 
 Section EarlyChecks
+  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -532,9 +594,9 @@ Section WebView2
     ; Skip if updating
     ${If} $UpdateMode <> 1
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        Delete "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
         DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
         Pop $0
         ${If} $0 == "success"
           DetailPrint "$(webview2DownloadSuccess)"
@@ -542,23 +604,23 @@ Section WebView2
           DetailPrint "$(webview2DownloadError)"
           Abort "$(webview2AbortError)"
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "bootstrapper"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        Delete "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
+        File "/oname=$MachineStage\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "bootstrapper"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        Delete "$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        File "/oname=$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        StrCpy $6 "offline"
         Goto install_webview2
       !endif
 
@@ -566,8 +628,11 @@ Section WebView2
 
       install_webview2:
         DetailPrint "$(installingWebview2)"
-        ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ; The helper selects the fixed staged image and validates its signer before launch.
+        ClearErrors
+        ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" --install-webview2 $6 ${WEBVIEW2INSTALLERARGS}' $1
+        IfErrors 0 +2
+          Abort "$(webview2AbortError)"
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -587,13 +652,14 @@ Section WebView2
           ${Else}
             ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
-          ${If} $R1 == ""
-            ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
-          ${EndIf}
+
           ${If} $R1 != ""
             ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
             ; Modified from "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft EdgeWebView\ModifyPath"
-            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
+            ClearErrors
+            ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" --update-webview2' $1
+            IfErrors 0 +2
+              Abort "$(webview2AbortError)"
             ${If} $1 = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
@@ -718,6 +784,7 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
+  Call CleanupMachineStage
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
@@ -756,14 +823,18 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
-  Pop $R0
-  ${If} $R0 <> 1
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${MAINBINARYNAME}.exe", i 0x80010000, i 0, p 0, i 3, i 0, p 0)p.r0'
+    ${If} $0 <> -1
+      System::Call 'kernel32::CloseHandle(p r0)'
+      Goto uninstall_image_idle
+    ${EndIf}
     IfSilent uninstall_running_abort
     ${IfThen} $PassiveMode <> 1 ${|} MessageBox MB_OK "Close KnegisWhisper before uninstalling, then retry." ${|}
     uninstall_running_abort:
     SetErrorLevel 2
     Quit
+    uninstall_image_idle:
   ${EndIf}
 
   ; Delete the app directory and its content from disk

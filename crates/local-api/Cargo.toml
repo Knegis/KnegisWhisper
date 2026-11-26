@@ -12,6 +12,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+reqwest.workspace = true
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 axum = { workspace = true, features = ["multipart"] }
 async-trait.workspace = true
 serde.workspace = true
@@ -26,8 +29,11 @@ uuid.workspace = true
 kw-notes-core.workspace = true
 kw-security.workspace = true
 kw-storage.workspace = true
+rcgen = { version = "0.13.2", default-features = false, features = ["crypto", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
+futures.workspace = true
+tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true
-reqwest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net"] }

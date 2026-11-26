@@ -109,9 +109,14 @@ impl Client {
         &self,
         path: &std::path::Path,
     ) -> Result<serde_json::Value, CliError> {
-        let file = tokio::fs::File::open(path)
-            .await
-            .map_err(|e| CliError::Usage(format!("could not open media: {e}")))?;
+        let selected = path.to_owned();
+        let file = tokio::task::spawn_blocking(move || {
+            kw_security::private_directory::open_local_input(&selected)
+        })
+        .await
+        .map_err(|e| CliError::Usage(format!("could not open media: {e}")))?
+        .map_err(|e| CliError::Usage(format!("could not open media: {e}")))?;
+        let file = tokio::fs::File::from_std(file);
         let metadata = file
             .metadata()
             .await
@@ -128,8 +133,11 @@ impl Client {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| CliError::Usage("media needs a UTF-8 filename".into()))?;
+        use tokio::io::AsyncReadExt;
+        let size = metadata.len();
+        let stream = tokio_util::io::ReaderStream::new(file.take(size));
         let part =
-            reqwest::multipart::Part::stream_with_length(reqwest::Body::from(file), metadata.len())
+            reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), size)
                 .file_name(filename.to_owned());
         let response = self
             .http
@@ -169,23 +177,26 @@ impl Client {
             return Err(CliError::NotRunning);
         }
 
-        let (port, token) =
-            discovery::read(discovery_path).map_err(|err| CliError::UnusableDiscovery {
+        let (port, token, certificate) =
+            discovery::read_session(discovery_path).map_err(|err| CliError::UnusableDiscovery {
                 path: discovery_path.to_path_buf(),
                 detail: err.to_string(),
             })?;
 
-        Ok(Self::new(port, token))
+        Self::new(port, token, &certificate)
     }
 
     /// Connect to a known port with a known token. Used by tests.
-    #[must_use]
-    pub fn new(port: u16, token: LocalApiToken) -> Self {
-        Self {
-            base: format!("http://127.0.0.1:{port}"),
+    pub fn new(port: u16, token: LocalApiToken, certificate: &[u8]) -> Result<Self, CliError> {
+        let http =
+            kw_local_api::transport::client(certificate).map_err(|e| CliError::Transport {
+                detail: e.to_string(),
+            })?;
+        Ok(Self {
+            base: format!("https://127.0.0.1:{port}"),
             token,
-            http: reqwest::Client::new(),
-        }
+            http,
+        })
     }
 
     /// Send a request and interpret the answer.

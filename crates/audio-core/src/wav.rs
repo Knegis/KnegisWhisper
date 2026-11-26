@@ -220,15 +220,21 @@ pub struct WavWriter {
 impl WavWriter {
     /// Create the file and write a placeholder header.
     pub fn create(path: &Path, sample_rate: u32) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        kw_security::private_content::verify_file_parent(path)?;
+        #[cfg(not(target_os = "macos"))]
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            let mut dirs = fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+            dirs.recursive(true).create(parent)?;
         }
         // An unfinished meeting may already live at this name. Never replace
         // its audio while starting a new recording.
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.write(true).create_new(true).open(path)?;
         file.write_all(&header(0, sample_rate, 1))?;
 
         Ok(Self {
@@ -353,7 +359,44 @@ pub fn duration_ms(sample_count: usize, sample_rate: u32) -> u64 {
     clippy::indexing_slicing
 )]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn fresh_live_recording_uses_private_modes_from_creation() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("recordings");
+        let wav = directory.join("fresh.wav");
+        let _writer = super::WavWriter::create(&wav, 16000).unwrap();
+        assert_eq!(directory.metadata().unwrap().mode() & 0o777, 0o700);
+        assert_eq!(wav.metadata().unwrap().mode() & 0o777, 0o600);
+    }
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_wav_requires_a_parent_that_cannot_hand_read_access_to_new_files() {
+        use kw_security::file_acl::{self, PathKind};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("recordings");
+        kw_security::private_content::ensure_directory(&dir).unwrap();
+        let set = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow list,file_inherit"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            set.status.success(),
+            "{}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+        let path = dir.join("meeting.wav");
+        assert!(WavWriter::create(&path, 16_000).is_err());
+        assert!(!path.exists());
+        kw_security::private_content::ensure_directory(&dir).unwrap();
+        let mut writer = WavWriter::create(&path, 16_000).unwrap();
+        writer.append(&[0.0; 160]).unwrap();
+        assert!(file_acl::verify(&path, PathKind::File).is_confirmed());
+    }
 
     fn u32_at(bytes: &[u8], offset: usize) -> u32 {
         u32::from_le_bytes([

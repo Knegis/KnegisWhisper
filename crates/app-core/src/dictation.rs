@@ -224,7 +224,15 @@ pub struct Dictation {
     inserter: Arc<dyn Inserter>,
     history: Arc<dyn History>,
     sink: Arc<dyn StateSink>,
-    state: std::sync::Mutex<SessionState>,
+    state: std::sync::Mutex<RecordingState>,
+    /// One owner may open, finish, or cancel the microphone and publish its resulting state.
+    operation: tokio::sync::Mutex<()>,
+}
+
+struct RecordingState {
+    phase: SessionState,
+    generation: u64,
+    started_route: Option<Transport>,
 }
 
 impl std::fmt::Debug for Dictation {
@@ -251,22 +259,57 @@ impl Dictation {
             inserter,
             history,
             sink,
-            state: std::sync::Mutex::new(SessionState::Idle),
+            state: std::sync::Mutex::new(RecordingState {
+                phase: SessionState::Idle,
+                generation: 0,
+                started_route: None,
+            }),
+            operation: tokio::sync::Mutex::new(()),
         }
     }
 
     #[must_use]
     pub fn state(&self) -> SessionState {
-        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.snapshot().0
+    }
+
+    /// A control taking action after an await must still refer to this recording.
+    #[must_use]
+    pub fn snapshot(&self) -> (SessionState, u64) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.phase, state.generation)
     }
 
     fn set_state(&self, next: SessionState) {
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.phase = next;
+            if next == SessionState::Idle {
+                state.started_route = None;
+            }
+        }
         self.sink.state_changed(next);
     }
 
     /// Start recording.
     pub async fn start(&self) -> Result<(), DictationError> {
+        self.start_recording().await.map(|_| ())
+    }
+
+    pub async fn start_recording(&self) -> Result<u64, DictationError> {
+        self.start_with_route(None).await
+    }
+
+    /// Snapshot the selected destination before opening the microphone.
+    pub async fn start_recording_on(&self, route: Transport) -> Result<u64, DictationError> {
+        self.start_with_route(Some(route)).await
+    }
+
+    async fn start_with_route(&self, route: Option<Transport>) -> Result<u64, DictationError> {
+        let _operation = self
+            .operation
+            .try_lock()
+            .map_err(|_| DictationError::Busy)?;
         if self.state().is_busy() {
             return Err(DictationError::Busy);
         }
@@ -274,13 +317,34 @@ impl Dictation {
         self.recorder.start().await?;
         // The state is set only after the microphone is actually open, so the
         // overlay never shows "recording" over a failed start.
-        self.set_state(SessionState::Recording);
-        Ok(())
+        let generation = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.phase = SessionState::Recording;
+            state.generation = state.generation.wrapping_add(1);
+            state.started_route = route;
+            state.generation
+        };
+        self.sink.state_changed(SessionState::Recording);
+        Ok(generation)
     }
 
     /// Discard the recording without transcribing.
     pub async fn cancel(&self) -> Outcome {
-        if !self.state().is_recording() {
+        let (state, generation) = self.snapshot();
+        self.cancel_recording(state.is_recording().then_some(generation))
+            .await
+    }
+
+    pub async fn cancel_recording(&self, expected: Option<u64>) -> Outcome {
+        if matches!(
+            self.state(),
+            SessionState::Transcribing | SessionState::Inserting
+        ) {
+            return Outcome::Cancelled;
+        }
+        let _operation = self.operation.lock().await;
+        let (state, generation) = self.snapshot();
+        if !state.is_recording() || expected.is_some_and(|id| id != generation) {
             return Outcome::Cancelled;
         }
         self.recorder.cancel().await;
@@ -293,14 +357,46 @@ impl Dictation {
     /// Always returns to [`SessionState::Idle`], on every path, so a failure
     /// cannot leave the session wedged and the hotkey dead.
     pub async fn finish(&self, route: &Transport) -> Outcome {
-        if !self.state().is_recording() {
+        self.finish_recording(self.snapshot().1, route).await
+    }
+
+    pub async fn finish_recording(&self, generation: u64, route: &Transport) -> Outcome {
+        self.finish_using(generation, Some(route)).await
+    }
+
+    pub async fn finish_at_recorded_destination(&self, generation: u64) -> Outcome {
+        self.finish_using(generation, None).await
+    }
+
+    async fn finish_using(&self, generation: u64, supplied: Option<&Transport>) -> Outcome {
+        let Ok(_operation) = self.operation.try_lock() else {
+            return Outcome::Failed {
+                message: DictationError::Busy.to_string(),
+                history_id: None,
+            };
+        };
+        if self.snapshot() != (SessionState::Recording, generation) {
             return Outcome::Failed {
                 message: DictationError::NotRecording.to_string(),
                 history_id: None,
             };
         }
 
-        let outcome = self.run(route).await;
+        let recorded = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .started_route
+            .clone();
+        let outcome = if let Some(route) = recorded.as_ref().or(supplied) {
+            self.run(route).await
+        } else {
+            self.recorder.cancel().await;
+            Outcome::Failed {
+                message: "No transcription destination was recorded at capture start.".into(),
+                history_id: None,
+            }
+        };
         self.set_state(SessionState::Idle);
         outcome
     }
@@ -480,6 +576,7 @@ mod tests {
         capture: Mutex<Option<Capture>>,
         start_fails: bool,
         finish_fails: bool,
+        finish_gate: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl FakeRecorder {
@@ -531,6 +628,9 @@ mod tests {
         }
 
         async fn finish(&self) -> Result<Capture, DictationError> {
+            if let Some(gate) = &self.finish_gate {
+                gate.notified().await;
+            }
             if self.finish_fails {
                 return Err(DictationError::Microphone("stream died".to_owned()));
             }
@@ -548,6 +648,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeTranscriber {
+        routes: Mutex<Vec<Transport>>,
         calls: AtomicUsize,
         text: Mutex<String>,
         fails: bool,
@@ -566,10 +667,11 @@ mod tests {
     impl Transcriber for FakeTranscriber {
         async fn transcribe(
             &self,
-            _transport: &Transport,
+            transport: &Transport,
             _wav: Vec<u8>,
         ) -> Result<Transcribed, DictationError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.routes.lock().unwrap().push(transport.clone());
             if self.fails {
                 return Err(DictationError::Transcription(
                     "provider returned 500".to_owned(),
@@ -747,6 +849,45 @@ mod tests {
     /* ------------------------------------------------------- the happy path */
 
     #[tokio::test]
+    async fn overlapping_finishes_cannot_clear_a_later_recording_indicator() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut recorder = FakeRecorder::with(silence());
+        recorder.finish_gate = Some(release.clone());
+        let h = harness(
+            recorder,
+            FakeTranscriber::default(),
+            FakeInserter::default(),
+            FakeHistory::default(),
+            FakeCleanup::default(),
+            false,
+        );
+        let first = h.dictation.start_recording().await.unwrap();
+        let route = route();
+        let finish = h.dictation.finish(&route);
+        tokio::pin!(finish);
+        tokio::select! { biased; _ = &mut finish => panic!("fixture is paused"), _ = tokio::task::yield_now() => {} };
+        assert!(matches!(
+            h.dictation.finish(&route).await,
+            Outcome::Failed { .. }
+        ));
+        assert!(h.dictation.start().await.is_err());
+        assert_eq!(h.dictation.state(), SessionState::Recording);
+        release.notify_one();
+        assert!(matches!(finish.await, Outcome::NothingToTranscribe { .. }));
+        let second = h.dictation.start_recording().await.unwrap();
+        assert_ne!(first, second);
+        assert!(matches!(
+            h.dictation.finish_recording(first, &route).await,
+            Outcome::Failed { .. }
+        ));
+        h.dictation.cancel_recording(Some(first)).await;
+        assert_eq!(h.dictation.state(), SessionState::Recording);
+        h.dictation.cancel().await;
+        assert_eq!(h.recorder.cancelled.load(Ordering::SeqCst), 1);
+        assert_eq!(h.dictation.state(), SessionState::Idle);
+    }
+
+    #[tokio::test]
     async fn a_dictation_records_transcribes_inserts_and_is_recorded() {
         let h = harness(
             FakeRecorder::with(speech()),
@@ -783,6 +924,34 @@ mod tests {
             vec!["hello there"]
         );
         assert_eq!(h.dictation.state(), SessionState::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_recording_keeps_its_start_destination_when_finished_with_a_different_route() {
+        let h = harness(
+            FakeRecorder::with(speech()),
+            FakeTranscriber::saying("fixture"),
+            FakeInserter::default(),
+            FakeHistory::default(),
+            FakeCleanup::default(),
+            false,
+        );
+        let original = route();
+        let changed = Transport::HttpBatch {
+            provider: "self-hosted".into(),
+            endpoint: "https://fixture.invalid".into(),
+            model: "fixture".into(),
+            language: None,
+            auth: kw_transcription_core::route::Auth::none(),
+            max_upload_bytes: None,
+        };
+        let id = h
+            .dictation
+            .start_recording_on(original.clone())
+            .await
+            .unwrap();
+        h.dictation.finish_recording(id, &changed).await;
+        assert_eq!(*h.transcriber.routes.lock().unwrap(), vec![original]);
     }
 
     #[tokio::test]

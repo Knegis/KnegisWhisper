@@ -36,14 +36,17 @@ test("the comparison server contains decoded paths and symlinks while serving ch
     for (const dir of [boards, out]) await symlink(outside, join(dir, "escape"), process.platform === "win32" ? "junction" : "dir");
     const started = await serve({ boards, runtime, out });
     server = started.server;
-    const { port } = started;
+    const { port, prefix } = started;
+    for (const path of ["/Dictation.dc.html", "/shots/view.png", "/support.js", "/pair", "/unrelated/Dictation.dc.html"]) {
+      assert.equal((await request(port, path)).status, 404);
+    }
     for (const [path, body] of [
       ["/Dictation.dc.html", "board"],
       ["/nested/%C3%85%20space.js", "nested asset"],
       ["/shots/view.png", "screenshot"],
       ["/support.js", "selected runtime"],
       ["/nested/support.js", "selected runtime"],
-    ]) assert.deepEqual(await request(port, path), { status: 200, body });
+    ]) assert.deepEqual(await request(port, prefix + path), { status: 200, body });
     for (const path of [
       "/..%2fsecret.txt", "/%2e%2e%2Fsecret.txt", "/..%5csecret.txt",
       "/shots/..%2fsecret.txt", "/shots/..%2f..%2fsecret.txt",
@@ -51,13 +54,13 @@ test("the comparison server contains decoded paths and symlinks while serving ch
       "/shots/%2fsecret.txt", "/C:%5csecret.txt", "/%5c%5cserver%5cshare",
       "/escape/secret.txt", "/shots/escape/secret.txt", "/bad%00name", "/bad%ZZ",
     ]) {
-      const reply = await request(port, path);
+      const reply = await request(port, prefix + path);
       assert.equal(reply.status, 404, path);
       assert.ok(!reply.body.includes("outside marker"), path);
     }
-    const pair = await request(port, "/pair?a=view.png&b=%22%3E%3Cscript%3E");
+    const pair = await request(port, prefix + "/pair?a=view.png&b=%22%3E%3Cscript%3E");
     assert.equal(pair.status, 200);
-    assert.ok(pair.body.includes('/shots/view.png'));
+    assert.ok(pair.body.includes('./shots/view.png'));
     assert.ok(!pair.body.includes("<script>"));
   } finally {
     if (server) await new Promise((done, reject) => server.close((err) => err ? reject(err) : done()));

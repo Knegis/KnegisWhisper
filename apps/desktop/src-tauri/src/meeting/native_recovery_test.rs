@@ -69,6 +69,7 @@ fn recovered_provider_and_lightweight_notes_cross_native_ipc() {
         "openai-realtime",
         CalendarLinkChoice::Auto,
     ))
+    .unwrap()
     .plan;
     draft::write_plan(&wav, &plan).unwrap();
     let finished = Arc::new(AtomicBool::new(false));

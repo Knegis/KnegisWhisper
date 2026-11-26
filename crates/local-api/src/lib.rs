@@ -27,6 +27,7 @@
 pub mod discovery;
 pub mod runtime;
 pub mod server;
+pub mod transport;
 pub mod wire;
 
 pub use discovery::{Discovery, DiscoveryError, Permissions};

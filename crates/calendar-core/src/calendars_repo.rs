@@ -42,6 +42,48 @@ fn table(kind: CalendarProviderKind) -> &'static str {
     }
 }
 
+/// Publish the owner in the same transaction which replaces its cache.
+pub async fn bind_cache_on<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    provider: &str,
+    email: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO calendar_cache_bindings (provider, account_email) VALUES (?, ?)
+         ON CONFLICT(provider) DO UPDATE SET account_email = excluded.account_email",
+    )
+    .bind(provider)
+    .bind(email)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Revoke cache visibility as part of disconnecting the provider.
+pub async fn clear_cache_binding_on<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    provider: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM calendar_cache_bindings WHERE provider = ?")
+        .bind(provider)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Imported calendars and generic settings cannot create a cache binding.
+pub async fn cache_is_bound(
+    pool: &SqlitePool,
+    provider: &str,
+    email: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM calendar_cache_bindings WHERE provider = ? AND account_email = ?)")
+        .bind(provider)
+        .bind(email)
+        .fetch_one(pool)
+        .await
+}
+
 /// Insert a newly seen Google calendar, or refresh the fields Google's own
 /// list describes for one already stored. `is_selected` is seeded from
 /// `entry.selected` on first insert only -- see the module doc.

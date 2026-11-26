@@ -31,7 +31,7 @@
  *
  * ## The size comes off the disk
  *
- * `sizeBytes` is `statSync(target).size` after the stream has closed, never
+ * `sizeBytes` comes from the open staging file after its last write, never
  * the `content-length` header, for the reason `sidecar-pin` gives: **a
  * truncated body would agree with the header and disagree with itself.** That
  * is also the whole reason this tool downloads rather than sending a HEAD
@@ -153,14 +153,14 @@
  */
 
 import { createHash } from "node:crypto";
-import { createWriteStream, readFileSync, createReadStream, renameSync, rmSync, statSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { readFileSync, createReadStream, renameSync, rmSync, statSync } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, dirname, resolve } from "node:path";
+import { basename, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pipeline } from "node:stream/promises";
 
-import { HttpError, describe, discard, removePartial, retryLine, retrying } from "./retry.mjs";
+import { createStage } from "./staging.mjs";
+import { HttpError, describe, discard, retryLine, retrying } from "./retry.mjs";
 import { isEntryPoint } from "../ci/entry.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -299,29 +299,59 @@ export async function measureFile(path, label = "file") {
  * **A dropped connection is retried, twice** (KNEG-413, `retry.mjs`), each
  * time from byte 0 and from `url` rather than the signed URL it redirected to.
  * Anything else throws, and nothing is left behind: a failed attempt's partial
- * file is removed, and `keepAt` is written as `<keepAt>.partial` and renamed
+ * file is removed, and `keepAt` is written to a unique sibling staging file and renamed
  * only once whole, so a path that exists after this returns holds every byte
  * that was hashed. `options` replaces the retry's delays and sleep, for tests.
  */
-export async function download(url, label, keepAt = null, options = {}) {
-  const target = keepAt
-    ? `${keepAt}.partial`
-    : join(tmpdir(), `model-pin-${process.pid}-${label.replace(/[^\w.-]/g, "_")}`);
-  if (keepAt) await mkdir(dirname(keepAt), { recursive: true });
+export class PinMismatch extends Error {}
 
-  const measured = await retrying(() => downloadOnce(url, label, target), {
-    ...options,
-    onRetry: (retry) => console.error(`  ${retryLine(url, retry, { fromZero: true })}`),
-  });
-  if (!keepAt) return measured;
-  renameSync(target, keepAt);
-  return { ...measured, path: keepAt };
+export async function download(url, label, keepAt = null, options = {}) {
+  const { expectedSize, expectedSha256 } = options;
+  if (expectedSize !== undefined && (!Number.isSafeInteger(expectedSize) || expectedSize < 0)) {
+    throw new Error("expected size must be a nonnegative safe integer");
+  }
+  const parent = keepAt ? dirname(keepAt) : tmpdir();
+  if (keepAt) await mkdir(parent, { recursive: true });
+  const stage = await createStage(parent);
+  let measured;
+  let cleaned = false;
+  const cleanup = async () => {
+    if (cleaned) return;
+    try {
+      stage.assertActive();
+      if (measured) rmSync(stage.path, { force: true });
+    } finally {
+      await stage.cleanup();
+      cleaned = true;
+    }
+  };
+  try {
+    measured = await retrying(() => downloadOnce(url, label, stage, expectedSize), {
+      ...options,
+      onRetry: (retry) => console.error(`  ${retryLine(url, retry, { fromZero: true })}`),
+    });
+    if (expectedSize !== undefined && measured.sizeBytes !== expectedSize) {
+      throw new PinMismatch(`expected ${expectedSize} bytes, measured ${measured.sizeBytes}`);
+    }
+    if (expectedSha256 !== undefined && measured.sha256 !== expectedSha256) {
+      throw new PinMismatch(`expected sha256 ${expectedSha256}, measured ${measured.sha256}`);
+    }
+    if (!keepAt) return { ...measured, cleanup };
+    stage.assertActive();
+    renameSync(stage.path, join(stage.parent, basename(keepAt)));
+    await stage.cleanup();
+    return { ...measured, path: keepAt };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }
 
 /** One attempt at `download`. Throws on any failure, having removed what it wrote. */
-async function downloadOnce(url, label, target) {
+async function downloadOnce(url, label, stage, expectedSize) {
+  const target = stage.path;
   let current = url;
-  let out = null;
+  let handle = null;
 
   try {
     for (let hop = 0; hop < 6; hop += 1) {
@@ -343,23 +373,29 @@ async function downloadOnce(url, label, target) {
       // Read only to size the progress bar. It is never reported as the pin.
       const declared = Number(response.headers.get("content-length")) || null;
 
+      if (expectedSize !== undefined && declared !== null && declared > expectedSize) {
+        await discard(response);
+        throw new PinMismatch(`response exceeds the expected ${expectedSize} bytes`);
+      }
+      let received = 0;
       const hash = createHash("sha256");
       const reporter = progress(label, declared);
-      out = createWriteStream(target);
-      await pipeline(
-        response.body,
-        async function* (chunks) {
-          for await (const chunk of chunks) {
-            hash.update(chunk);
-            reporter.tick(chunk.length);
-            yield chunk;
-          }
-        },
-        out
-      );
+      stage.assertActive();
+      handle = await open(target, "wx", 0o600);
+      for await (const chunk of response.body) {
+        if (expectedSize !== undefined && chunk.length > expectedSize - received) {
+          throw new PinMismatch("response exceeds the expected " + expectedSize + " bytes");
+        }
+        received += chunk.length;
+        hash.update(chunk);
+        await handle.writeFile(chunk);
+        reporter.tick(chunk.length);
+      }
       reporter.done();
 
-      const sizeBytes = statSync(target).size;
+      const sizeBytes = (await handle.stat()).size;
+      await handle.close();
+      handle = null;
       // The size on disk, not `content-length`: a truncated body would agree
       // with the header and disagree with itself. When the two differ, say so —
       // the pin is still the measured number, but a mismatch is worth a line in
@@ -381,7 +417,11 @@ async function downloadOnce(url, label, target) {
 
     throw new Error(`${url} redirected more than five times`);
   } catch (error) {
-    await removePartial(out, target);
+    if (handle) {
+      await handle.close();
+      stage.assertActive();
+      rmSync(target, { force: true });
+    }
     throw error;
   }
 }
@@ -487,9 +527,10 @@ export async function verify(only) {
     console.error(`${target.kind} / ${target.id}`);
     let measured;
     try {
-      measured = await download(target.url, `${target.kind}-${target.id}`);
+      measured = await download(target.url, `${target.kind}-${target.id}`, null, { expectedSize: target.sizeBytes });
     } catch (error) {
-      unreachable.push(`${target.kind}/${target.id}: ${describe(error)}`);
+      const failures = error instanceof PinMismatch ? wrong : unreachable;
+      failures.push(`${target.kind}/${target.id}: ${describe(error)}`);
       continue;
     }
     try {
@@ -505,7 +546,7 @@ export async function verify(only) {
         );
       }
     } finally {
-      rmSync(measured.path, { force: true });
+      await measured.cleanup();
     }
   }
 
@@ -851,11 +892,19 @@ export async function verifyStated(only) {
     // on it. No `lfs` block at all on a multi-gigabyte GGUF would itself be
     // the news, so it is reported rather than skipped.
     // Small Git-tracked token files have no LFS digest; measure their bytes.
-    const small = !entry.lfs && target.file === "tokens.txt"
-      ? await download("https://huggingface.co/" + target.repo + "/resolve/" + target.revision + "/" + target.file, target.id)
-      : null;
-    const oid = entry.lfs?.oid ?? small?.sha256;
-    if (small && small.sizeBytes !== target.sizeBytes) wrong.push(target.id + ": token file size differs");
+    let oid = entry.lfs?.oid;
+    if (!entry.lfs && target.file === "tokens.txt") {
+      const url = "https://huggingface.co/" + target.repo + "/resolve/" + target.revision + "/" + target.file;
+      try {
+        const small = await download(url, target.id, null, { expectedSize: target.sizeBytes });
+        oid = small.sha256;
+        await small.cleanup();
+      } catch (error) {
+        if (!(error instanceof PinMismatch)) throw error;
+        wrong.push(target.id + ": " + error.message);
+        continue;
+      }
+    }
     if (!oid) {
       wrong.push(`${target.id}: no lfs.oid in its tree entry — it may no longer be an LFS object`);
     } else if (oid.toLowerCase() !== target.sha256) {
@@ -1142,12 +1191,23 @@ async function main(argv) {
     );
   }
 
+  const hashOption = options["expect-sha256"];
+  const sizeOption = options["expect-size"];
+  const expectedSha256 = typeof hashOption === "string" ? hashOption.toLowerCase() : undefined;
+  const digits = typeof sizeOption === "string" ? sizeOption.replace(/[_,]/g, "") : "";
+  const expectedSize = sizeOption === undefined ? undefined : Number(digits);
+  if (hashOption !== undefined && !/^[\da-f]{64}$/.test(expectedSha256 ?? "")) {
+    die("--expect-sha256 needs a 64-digit hexadecimal SHA-256 value.");
+  }
+  if (sizeOption !== undefined && (!/^\d+$/.test(digits) || !Number.isSafeInteger(expectedSize))) {
+    die("--expect-size needs a whole nonnegative byte count.");
+  }
   const label = labelFor(options);
   const keep = typeof options.keep === "string" ? resolve(options.keep) : null;
 
   console.error(hasUrl ? `downloading ${options.url} …` : `hashing ${options.file} …`);
   const measured = hasUrl
-    ? await download(options.url, label, keep)
+    ? await download(options.url, label, keep, { expectedSize, expectedSha256 })
     : await measureFile(options.file, label);
 
   try {
@@ -1188,17 +1248,11 @@ async function main(argv) {
     // Measure-and-assert, which is what makes a first pin checkable in the
     // same run that produces it rather than in a later one.
     const failures = [];
-    if (typeof options["expect-sha256"] === "string") {
-      const expected = options["expect-sha256"].toLowerCase();
-      if (expected !== measured.sha256) {
-        failures.push(`expected sha256 ${expected}, measured ${measured.sha256}`);
-      }
+    if (expectedSha256 !== undefined && expectedSha256 !== measured.sha256) {
+      failures.push(`expected sha256 ${expectedSha256}, measured ${measured.sha256}`);
     }
-    if (typeof options["expect-size"] === "string") {
-      const expected = Number(options["expect-size"].replace(/[_,]/g, ""));
-      if (expected !== measured.sizeBytes) {
-        failures.push(`expected ${expected} bytes, measured ${measured.sizeBytes}`);
-      }
+    if (expectedSize !== undefined && expectedSize !== measured.sizeBytes) {
+      failures.push(`expected ${expectedSize} bytes, measured ${measured.sizeBytes}`);
     }
     if (failures.length > 0) {
       console.error("");
@@ -1210,7 +1264,7 @@ async function main(argv) {
   } finally {
     // The temp file always goes. A `--keep` destination is not a temp file and
     // is left where it was asked for.
-    if (!keep && hasUrl) rmSync(measured.path, { force: true });
+    if (!keep && hasUrl) await measured.cleanup();
   }
 }
 

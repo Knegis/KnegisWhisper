@@ -1,30 +1,8 @@
 //! Small ownership boundary for the pinned sherpa 1.13.4 C API.
 //! ABI: https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.4/sherpa-onnx/c-api/c-api.h
 use kw_meeting_core::diarization::Turn;
-use kw_notes_core::known_voices::{normalize, Sample, DIM};
-use std::{
-    collections::BTreeMap,
-    ffi::{c_char, c_void, CString},
-    path::Path,
-};
-type Handle = *const c_void;
-type Destroy = unsafe extern "C" fn(Handle);
-#[repr(C)]
-struct Config {
-    model: *const c_char,
-    threads: i32,
-    debug: i32,
-    provider: *const c_char,
-}
-struct Owned {
-    ptr: Handle,
-    destroy: Destroy,
-}
-impl Drop for Owned {
-    fn drop(&mut self) {
-        unsafe { (self.destroy)(self.ptr) }
-    }
-}
+use kw_notes_core::known_voices::Sample;
+use std::path::Path;
 
 pub fn extract(
     library: &Path,
@@ -42,6 +20,30 @@ pub fn extract(
     // Only our installed pinned path is supplied; dependencies use the DLL's
     // directory and system directories, never the working directory or PATH.
     unsafe {
+        use kw_notes_core::known_voices::{normalize, DIM};
+        use std::{
+            collections::BTreeMap,
+            ffi::{c_char, c_void, CString},
+        };
+        type Handle = *const c_void;
+        type Destroy = unsafe extern "C" fn(Handle);
+        #[repr(C)]
+        struct Config {
+            model: *const c_char,
+            threads: i32,
+            debug: i32,
+            provider: *const c_char,
+        }
+        struct Owned {
+            ptr: Handle,
+            destroy: Destroy,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                unsafe { (self.destroy)(self.ptr) }
+            }
+        }
+
         // Preflight the matching runtime before sherpa can dereference its API.
         // Keep this library loaded until after every sherpa object is destroyed.
         let root = library.parent().ok_or("Missing runtime directory")?;

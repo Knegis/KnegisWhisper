@@ -703,18 +703,26 @@ mod tests {
         // needed: it minted a realtime token from a removed vendor service
         // instead of asking the user for a key -- plus `custom`, your own
         // server's key, which the self-hosted route read and nothing declared
-        // (KNEG-415).
+        // (KNEG-415), and a region-bound Corti Models key separate from speech.
         let non_enterprise = r
             .credentials
             .iter()
             .filter(|c| c.kind != CredentialKind::Enterprise)
             .count();
         assert_eq!(
-            non_enterprise, 18,
+            non_enterprise, 19,
             "expected the fifteen slots in the integration manifest plus assemblyai, \
-             deepgram and custom, got {slots:?}"
+             deepgram, custom and corti-models, got {slots:?}"
         );
-        assert_eq!(slots.len(), 21, "{slots:?}");
+        assert_eq!(slots.len(), 22, "{slots:?}");
+        assert_eq!(
+            r.reasoning_provider("corti").unwrap().credential_slot,
+            "corti-models"
+        );
+        assert_eq!(
+            r.transcription_provider("corti").unwrap().credential_slot,
+            "corti"
+        );
 
         // The seven that belong to no provider, and would therefore be
         // invisible if the set were derived from the provider lists.

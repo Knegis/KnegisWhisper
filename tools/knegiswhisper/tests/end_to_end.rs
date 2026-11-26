@@ -45,21 +45,45 @@ async fn automation_commands_create_export_and_refuse_unavailable_runtime() {
     assert!(stdout(&out).contains("**Budget**"));
     let path = harness._dir.path().join("note.md");
     let name = path.to_str().unwrap();
-    assert_eq!(
-        code(&harness.run(&["notes", "export", &id, "--output", name])),
-        0
-    );
+    let first_export = harness.run(&["notes", "export", &id, "--output", name]);
+    assert_eq!(code(&first_export), 0, "{}", stderr(&first_export));
     assert_eq!(
         code(&harness.run(&["notes", "export", &id, "--output", name])),
         1
     );
-    assert_eq!(
-        code(&harness.run(&["notes", "export", &id, "--output", name, "--force"])),
-        0
-    );
+    let out = harness.run(&[
+        "notes", "export", &id, "--output", name, "--force", "--json",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["data"]["path"], name);
+    assert!(receipt["data"].get("content").is_none());
+    assert!(!stdout(&out).contains("Budget"));
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         "# Meeting\n\n**Budget**\n"
+    );
+    let update = harness._dir.path().join("update.json");
+    let linked = harness._dir.path().join("linked-export");
+    std::fs::write(&update, "fixture to preserve").unwrap();
+    std::fs::hard_link(&update, &linked).unwrap();
+    let out = harness.run(&[
+        "notes",
+        "export",
+        &id,
+        "--output",
+        linked.to_str().unwrap(),
+        "--force",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(&update).unwrap(),
+        "fixture to preserve"
+    );
+    std::fs::write(&update, r#"{"title":"Updated from file"}"#).unwrap();
+    assert_eq!(
+        code(&harness.run(&["notes", "set", &id, "--input", update.to_str().unwrap()])),
+        0
     );
     assert_eq!(
         code(&harness.run(&["history", "search", "budget", "--json"])),
@@ -157,7 +181,8 @@ impl Harness {
 
         let dir = tempfile::tempdir().unwrap();
         let discovery_path = dir.path().join("local-api.json");
-        discovery::write(&discovery_path, served.port(), &token).unwrap();
+        discovery::write_session(&discovery_path, served.port(), &token, served.certificate())
+            .unwrap();
 
         Self {
             served,
@@ -199,6 +224,35 @@ fn code(output: &Output) -> i32 {
 }
 
 // -------------------------------------------------------------- exit codes
+
+#[tokio::test(flavor = "multi_thread")]
+async fn private_note_can_be_created_from_stdin() {
+    use std::{io::Write, process::Stdio};
+    let harness = Harness::start().await;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_knegiswhisper"))
+        .arg("--discovery")
+        .arg(&harness.discovery_path)
+        .args(["notes", "create", "--input", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"title":"Fixture","content":"private stdin fixture"}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let note: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = note["data"]["id"].to_string();
+    let export = harness.run(&["notes", "export", &id]);
+    assert_eq!(code(&export), 0, "{}", stderr(&export));
+    assert!(stdout(&export).contains("private stdin fixture"));
+    harness.stop().await;
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn success_exits_zero() {
@@ -292,10 +346,11 @@ async fn a_stale_token_exits_one_rather_than_four() {
     // The application is running, so "not running" would be wrong. A token that
     // no longer matches means restart, and the message says so.
     let harness = Harness::start().await;
-    discovery::write(
+    discovery::write_session(
         &harness.discovery_path,
         harness.served.port(),
         &LocalApiToken::generate().unwrap(),
+        harness.served.certificate(),
     )
     .unwrap();
 
@@ -313,7 +368,14 @@ fn a_discovery_file_pointing_at_nothing_exits_four() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("local-api.json");
     // Port 9 is the discard service, which nothing listens on locally.
-    discovery::write(&path, 9, &LocalApiToken::generate().unwrap()).unwrap();
+    let identity = kw_local_api::transport::SessionIdentity::generate().unwrap();
+    discovery::write_session(
+        &path,
+        9,
+        &LocalApiToken::generate().unwrap(),
+        identity.certificate(),
+    )
+    .unwrap();
 
     let output = run_with_discovery(&path, &["health"]);
     assert_eq!(code(&output), 4, "stderr: {}", stderr(&output));

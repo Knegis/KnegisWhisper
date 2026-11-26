@@ -1,4 +1,3 @@
-import { useSettingsDraft } from "../components/SettingsDrafts";
 import { LocalLanguagePicker } from "../components/LocalLanguagePicker";
 /**
  * Settings > Transcription, and Settings > Transcription > Local.
@@ -193,37 +192,18 @@ export function SettingsTranscription({
    * line.
    */
   const [chosen, setChosen] = useState<string | null>(null);
-  /**
-   * Corti's two scoping values.
-   *
-   * Only one provider needs them, so they are two fields rather than a generic
-   * per-provider settings map — a map would be a shape inviting a second
-   * provider's options into it, and no other provider has any.
-   */
-  const [cortiEnvironment, setCortiEnvironment] = useState<string | null>(null);
-  const [cortiTenant, setCortiTenant] = useState<string | null>(null);
   /** The local list's language filter: a dictation language's code, or `null` for any (KNEG-330). */
   const [language, setLanguage] = useState<string | null>(null);
 
-  const cortiSaved = useRef({ environment: "", tenant: "" });
-  const scopesNow = useRef({ environment: cortiEnvironment ?? "", tenant: cortiTenant ?? "" });
-  scopesNow.current = { environment: cortiEnvironment ?? "", tenant: cortiTenant ?? "" };
-  const persistChoice = async (p: ProviderSummary) => {
+  const choose = async (p: ProviderSummary) => {
     const model = selected[p.id] ?? p.models[0];
-    if (!model) throw new Error(`${p.name} has no model to choose.`);
-    const submitted = scopesNow.current;
-    const scopes = { environment: submitted.environment.trim(), tenant: submitted.tenant.trim() };
-    if (p.id === "corti" && (!scopes.environment || !scopes.tenant)) throw new Error("Corti needs both an environment and a tenant.");
-    await setCloudProvider(p.id, model, p.id === "corti" ? scopes : undefined);
-    if (p.id === "corti") cortiSaved.current = submitted;
-    setChosen(p.configured ? `Dictation now goes to ${p.name} (${model}). Audio is sent to ${p.name}.` : `Set to ${p.name} (${model}). It needs a key: add one on its card.`);
-    await reload();
+    if (!model || p.id === "corti") return;
+    try {
+      await setCloudProvider(p.id, model);
+      setChosen(p.configured ? `Dictation now goes to ${p.name} (${model}). Audio is sent to ${p.name}.` : `Set to ${p.name} (${model}). Add a key on its card.`);
+      await reload();
+    } catch (cause) { setChosen(String(cause)); }
   };
-  const routeDraft = useSettingsDraft({ label: "Corti dictation configuration", dirty: JSON.stringify(scopesNow.current) !== JSON.stringify(cortiSaved.current),
-    save: async () => { const provider = data?.providers.find(p => p.id === "corti"); if (!provider) throw new Error("Corti is unavailable."); await persistChoice(provider); },
-    discard: () => { setCortiEnvironment(cortiSaved.current.environment); setCortiTenant(cortiSaved.current.tenant); } });
-  const choose = (p: ProviderSummary) => { void routeDraft.run(() => persistChoice(p)).catch(cause => setChosen(String(cause))); };
-
 
   /**
    * Run an install and always stop saying it is running.
@@ -326,7 +306,7 @@ export function SettingsTranscription({
 
   if (!data) {
     return (
-      <div className="view">{routeDraft.feedback}
+      <div className="view">
         {error ? <FailureLine text="This page couldn't load." detail={error} /> : <p className="muted">Loading…</p>}
       </div>
     );
@@ -358,7 +338,7 @@ export function SettingsTranscription({
   );
 
   return (
-    <div className="view">{routeDraft.feedback}
+    <div className="view">
       {jobs.length > 0 && <section aria-label="Speech model installation progress" role="status">{jobs.map(job => <p key={job.id}>{data.local.models.find(model => model.id === job.id)?.name ?? data.sherpa.models.find(model => model.id === job.id)?.name ?? (job.id === "speech-server" ? "Speech processing tools" : job.id)}: {job.progress ? progressLabel(job.progress, id => data.local.models.find(model => model.id === id)?.name ?? data.sherpa.models.find(model => model.id === id)?.name ?? id) : "Starting…"}</p>)}</section>}
       {error ? <FailureLine text="That didn't work." detail={error} /> : null}
 
@@ -424,22 +404,6 @@ export function SettingsTranscription({
                   Its key is in the credential slot <code>{p.credentialSlot}</code>.
                 </p>
               </LearnMore>
-              {p.id === "corti" ? (
-                <span className="controls">
-                  <input
-                    aria-label="Corti environment"
-                    placeholder="environment, e.g. eu"
-                    value={cortiEnvironment ?? ""}
-                    onChange={(e) => setCortiEnvironment(e.target.value)}
-                  />
-                  <input
-                    aria-label="Corti tenant"
-                    placeholder="tenant name"
-                    value={cortiTenant ?? ""}
-                    onChange={(e) => setCortiTenant(e.target.value)}
-                  />
-                </span>
-              ) : null}
               <span className="controls">
                 <select
                   aria-label={`model for ${p.name}`}
@@ -458,7 +422,7 @@ export function SettingsTranscription({
                 <button
                   type="button"
                   onClick={() => choose(p)}
-                  disabled={p.models.length === 0}
+                  disabled={p.models.length === 0 || p.id === "corti"}
                 >
                   Use for dictation
                 </button>

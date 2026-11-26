@@ -38,9 +38,6 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{AudioSource, MeetingError};
 
-/// The most of a provider's own bytes ever repeated back into a message.
-const PREVIEW_LIMIT: usize = 120;
-
 /// What kind of fault a socket saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultKind {
@@ -102,8 +99,7 @@ pub const fn ends_the_session(kind: FaultKind, understood_anything: bool) -> boo
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SocketFault {
     pub kind: FaultKind,
-    /// What to tell the person in the room. The provider's own sentence
-    /// wherever there is one, prefixed with which capture it came from.
+    /// Locally generated detail, including the affected capture.
     pub detail: String,
 }
 
@@ -167,16 +163,7 @@ impl SessionFault {
     /// comparison a later edit could invert, and no poisoned-mutex branch to
     /// write around this workspace's `unwrap_used = "deny"`.
     ///
-    /// First rather than last, because of the one real observation there is. On
-    /// 2026-08-28 an OpenAI Realtime socket produced, in this order:
-    ///
-    /// ```text
-    /// WARN the provider reported an error       The Realtime Beta API is no longer supported.
-    /// WARN the transcription socket was closed  said=... (code 4000)
-    /// ```
-    ///
-    /// The first line is the sentence that explains the meeting. The second is a
-    /// number. Last-wins would keep the number.
+    /// Keep the first failure category even if a close frame follows.
     ///
     /// A fault that does not end the session is not recorded at all, so "this
     /// cell is set" and "the session is over" are one statement rather than two,
@@ -189,13 +176,13 @@ impl SessionFault {
         true
     }
 
-    /// What a provider's error frame said. Always ends the session.
-    pub fn reported(&self, source: AudioSource, message: &str) {
+    /// The provider reported an error. The provider payload stays on the wire.
+    pub fn reported(&self, source: AudioSource) {
         self.record(
             SocketFault::new(
                 FaultKind::Reported,
                 format!(
-                    "on the {} stream the provider reported: {message}",
+                    "on the {} stream the provider reported an error",
                     source.label()
                 ),
             ),
@@ -204,18 +191,18 @@ impl SessionFault {
     }
 
     /// Why the provider closed the socket. Always ends the session.
-    pub fn closed(&self, source: AudioSource, said: &str) {
+    pub fn closed(&self, source: AudioSource, code: Option<u16>) {
         self.record(
             SocketFault::new(
                 FaultKind::Reported,
-                format!("on the {} stream, {said}", source.label()),
+                format!("on the {} stream, {}", source.label(), close_reason(code)),
             ),
             true,
         );
     }
 
     /// The transport failed. Always ends the session.
-    pub fn transport(&self, source: AudioSource, error: &str) {
+    pub fn transport(&self, source: AudioSource, error: &'static str) {
         self.record(
             SocketFault::new(
                 FaultKind::Transport,
@@ -228,18 +215,12 @@ impl SessionFault {
     /// A frame this client could not read. Returns whether the session is over
     /// because of it — see [`ends_the_session`] for why that depends on when it
     /// arrived.
-    pub fn unreadable(
-        &self,
-        source: AudioSource,
-        preview: &str,
-        understood_anything: bool,
-    ) -> bool {
+    pub fn unreadable(&self, source: AudioSource, understood_anything: bool) -> bool {
         self.record(
             SocketFault::new(
                 FaultKind::Unreadable,
                 format!(
-                    "on the {} stream, the first thing the provider sent could not be read: \
-                     {preview}",
+                    "on the {} stream, the first thing the provider sent could not be read",
                     source.label()
                 ),
             ),
@@ -260,74 +241,34 @@ impl SessionFault {
     }
 }
 
-/// What a WebSocket close frame said, as a sentence.
-///
-/// `code` is `None` when the provider closed with no frame at all.
-///
-/// Shared because all four clients need it and only one had it. `openai_socket`
-/// gained this wording on 2026-08-28 and it is what made five separate GA-API
-/// faults diagnosable — before it, every one surfaced identically as *"WebSocket
-/// protocol error: Sending after closing is not allowed"*. The other three
-/// clients logged `"the provider closed the socket"` at `debug` and discarded
-/// the code and the reason entirely, which is the position OpenAI's client was
-/// in for the five attempts nobody could tell apart.
+/// Status metadata that is safe for logs and user-visible errors.
 #[must_use]
-pub fn close_reason(code: Option<u16>, reason: &str) -> String {
-    let reason = reason.trim();
-    match (code, reason.is_empty()) {
-        (None, _) => "the provider closed the connection without saying why".to_owned(),
-        (Some(code), true) => format!("the provider closed the connection (code {code})"),
-        (Some(code), false) => {
-            format!("the provider closed the connection: {reason} (code {code})")
-        }
+pub fn close_reason(code: Option<u16>) -> String {
+    match code {
+        Some(code) => format!("the provider closed the connection (code {code})"),
+        None => "the provider closed the connection without a status code".to_owned(),
     }
 }
 
-/// A provider's own bytes, made safe to put in a log field or a sentence on
-/// screen.
-///
-/// Provider responses are outside this application's trust boundary — the same
-/// reasoning as `deepgram_socket`'s `MAX_MESSAGE_BYTES` — and this text reaches
-/// both a `tracing` field and [`MeetingError::ProviderFault`]'s message. So:
-/// control characters and newlines become single spaces, runs of them collapse,
-/// and the whole thing is capped.
-///
-/// It keeps the frame rather than discarding it because *"the server sent
-/// something that is not JSON"* is worth very little next to `<html>502 Bad
-/// Gateway</html>`, and the wire most likely to produce one of these is Corti's,
-/// which was invented with no vendor documentation to check it against.
+/// Strip provider-controlled content from handshake and transport errors.
+pub(crate) fn socket_error(error: &tokio_tungstenite::tungstenite::Error) -> String {
+    use tokio_tungstenite::tungstenite::Error;
+    match error {
+        Error::Http(response) => format!(
+            "the provider rejected the handshake (HTTP {})",
+            response.status().as_u16()
+        ),
+        Error::Io(io) => format!("the socket I/O failed ({:?})", io.kind()),
+        Error::Tls(_) => "the encrypted connection failed".to_owned(),
+        Error::Capacity(_) => "the socket exceeded its configured size limit".to_owned(),
+        _ => "the transcription socket failed".to_owned(),
+    }
+}
+
+/// Describe an unreadable frame without retaining provider-controlled content.
 #[must_use]
 pub fn preview(frame: &str) -> String {
-    let mut out = String::new();
-    let mut kept = 0_usize;
-    let mut truncated = false;
-
-    for ch in frame.chars() {
-        let ch = if ch.is_control() || ch.is_whitespace() {
-            ' '
-        } else {
-            ch
-        };
-        if ch == ' ' && (out.is_empty() || out.ends_with(' ')) {
-            continue;
-        }
-        if kept == PREVIEW_LIMIT {
-            truncated = true;
-            break;
-        }
-        out.push(ch);
-        kept += 1;
-    }
-
-    let trimmed = out.trim_end();
-    if trimmed.is_empty() {
-        return "a frame with nothing readable in it".to_owned();
-    }
-    if truncated {
-        format!("{trimmed}…")
-    } else {
-        trimmed.to_owned()
-    }
+    format!("unreadable frame ({} bytes)", frame.len())
 }
 
 #[cfg(test)]
@@ -362,25 +303,21 @@ mod tests {
 
     #[test]
     fn the_first_fault_wins_and_a_cascade_after_it_does_not_bury_it() {
-        // The recorded order from the real 2026-08-28 meeting: the sentence
-        // first, then the close code. The sentence is the one worth keeping.
+        // A following close code must preserve the first failure category.
         let fault = SessionFault::new();
-        fault.reported(
-            AudioSource::System,
-            "The Realtime Beta API is no longer supported.",
-        );
-        fault.closed(
-            AudioSource::System,
-            "the provider closed the connection (code 4000)",
-        );
+        fault.reported(AudioSource::System);
+        fault.closed(AudioSource::System, Some(4000));
         fault.transport(AudioSource::System, "Sending after closing is not allowed");
 
         let held = fault.take().unwrap();
         assert_eq!(held.kind, FaultKind::Reported);
-        assert!(held.detail.contains("Realtime Beta API"), "{held:?}");
+        assert!(
+            held.detail.contains("provider reported an error"),
+            "{held:?}"
+        );
         assert!(
             !held.detail.contains("4000"),
-            "the close code buried the sentence: {held:?}"
+            "the close code displaced the first fault: {held:?}"
         );
     }
 
@@ -390,22 +327,26 @@ mod tests {
         // provider sends later -- first-wins turned against itself.
         let fault = SessionFault::new();
         assert!(
-            !fault.unreadable(AudioSource::Mic, "PONG", true),
+            !fault.unreadable(AudioSource::Mic, true),
             "an unreadable frame after a readable one does not end the session"
         );
         assert!(fault.take().is_none(), "and so is not recorded");
 
-        fault.reported(AudioSource::Mic, "invalid sample rate");
-        assert!(fault.take().unwrap().detail.contains("invalid sample rate"));
+        fault.reported(AudioSource::Mic);
+        assert!(fault
+            .take()
+            .unwrap()
+            .detail
+            .contains("provider reported an error"));
     }
 
     #[test]
     fn an_unreadable_first_frame_is_recorded_and_ends_the_session() {
         let fault = SessionFault::new();
-        assert!(fault.unreadable(AudioSource::Mic, "<html>502 Bad Gateway</html>", false));
+        assert!(fault.unreadable(AudioSource::Mic, false));
         let held = fault.take().unwrap();
         assert_eq!(held.kind, FaultKind::Unreadable);
-        assert!(held.detail.contains("502 Bad Gateway"), "{held:?}");
+        assert!(held.detail.contains("could not be read"), "{held:?}");
     }
 
     #[test]
@@ -415,7 +356,7 @@ mod tests {
         // microphone's next chunk.
         let session = SessionFault::new();
         let reader = session.clone();
-        reader.reported(AudioSource::System, "session config rejected");
+        reader.reported(AudioSource::System);
         assert!(
             session.take().is_some(),
             "the writer sees the reader's fault"
@@ -428,7 +369,7 @@ mod tests {
         // and `finish` asks afterwards, and a session that faulted stays
         // faulted.
         let fault = SessionFault::new();
-        fault.reported(AudioSource::Mic, "boom");
+        fault.reported(AudioSource::Mic);
         assert_eq!(fault.take(), fault.take());
         assert!(fault.take().is_some());
     }
@@ -443,11 +384,11 @@ mod tests {
         // Both sockets share one cell and the first fault wins, so the sentence
         // that survives has to say where it came from.
         let mic = SessionFault::new();
-        mic.reported(AudioSource::Mic, "x");
+        mic.reported(AudioSource::Mic);
         assert!(mic.take().unwrap().detail.contains("microphone"));
 
         let system = SessionFault::new();
-        system.reported(AudioSource::System, "x");
+        system.reported(AudioSource::System);
         assert!(system.take().unwrap().detail.contains("system audio"));
     }
 
@@ -487,29 +428,35 @@ mod tests {
     }
 
     #[test]
-    fn a_close_frame_keeps_its_code_and_its_reason() {
+    fn close_diagnostics_only_contain_status_metadata() {
         assert_eq!(
-            close_reason(Some(4000), "The Realtime Beta API is no longer supported."),
-            "the provider closed the connection: The Realtime Beta API is no longer supported. \
-             (code 4000)"
+            close_reason(Some(4000)),
+            "the provider closed the connection (code 4000)"
         );
         assert_eq!(
-            close_reason(Some(1000), "   "),
-            "the provider closed the connection (code 1000)"
-        );
-        assert_eq!(
-            close_reason(None, ""),
-            "the provider closed the connection without saying why"
+            close_reason(None),
+            "the provider closed the connection without a status code"
         );
     }
 
     #[test]
-    fn a_preview_keeps_the_useful_part_of_a_frame_and_flattens_the_rest() {
+    fn failed_handshakes_keep_the_status_and_discard_headers_and_body() {
+        use tokio_tungstenite::tungstenite::{http::Response, Error};
+        let response = Response::builder()
+            .status(403)
+            .header("x-test-detail", "test-private-header")
+            .body(Some(b"test-private-body".to_vec()))
+            .unwrap();
         assert_eq!(
-            preview("<html>\n  <body>502 Bad Gateway</body>\r\n</html>"),
-            "<html> <body>502 Bad Gateway</body> </html>"
+            socket_error(&Error::Http(response)),
+            "the provider rejected the handshake (HTTP 403)"
         );
-        assert_eq!(preview("  PONG  "), "PONG");
+    }
+
+    #[test]
+    fn previews_only_contain_the_frame_size() {
+        assert_eq!(preview("test private data"), "unreadable frame (17 bytes)");
+        assert_eq!(preview(""), "unreadable frame (0 bytes)");
     }
 
     /// Four copies of one decision is exactly how one gets missed.
@@ -530,11 +477,10 @@ mod tests {
     /// will be written by copying one of them.
     #[test]
     fn all_four_cloud_clients_record_a_fault_and_consult_it_at_both_ends() {
-        const CLIENTS: [(&str, &str); 4] = [
+        const CLIENTS: [(&str, &str); 3] = [
             ("openai_socket.rs", include_str!("openai_socket.rs")),
             ("assemblyai_socket.rs", include_str!("assemblyai_socket.rs")),
             ("deepgram_socket.rs", include_str!("deepgram_socket.rs")),
-            ("corti_socket.rs", include_str!("corti_socket.rs")),
         ];
 
         for (name, source) in CLIENTS {
@@ -547,8 +493,8 @@ mod tests {
             // production call sites and not the hand-recorded faults in each
             // module's own tests.
             for (method, what) in [
-                ("fault.reported(source,", "an error frame the provider sent"),
-                ("fault.closed(source,", "a close frame's code and reason"),
+                ("fault.reported(source)", "an error frame the provider sent"),
+                ("fault.closed(source,", "a close frame's code"),
                 ("fault.transport(source,", "a transport failure"),
                 ("fault.unreadable(source,", "a frame it could not read"),
             ] {
@@ -566,21 +512,5 @@ mod tests {
                  lost"
             );
         }
-    }
-
-    #[test]
-    fn a_preview_is_capped_and_stays_on_a_character_boundary() {
-        // Provider bytes are untrusted; a megabyte of them must not reach a log
-        // line, and slicing a multi-byte character in half must not panic.
-        let long = "å".repeat(1_000);
-        let previewed = preview(&long);
-        assert_eq!(previewed.chars().count(), PREVIEW_LIMIT + 1, "{previewed}");
-        assert!(previewed.ends_with('…'));
-
-        assert_eq!(
-            preview("\u{0}\u{1}\u{2}"),
-            "a frame with nothing readable in it"
-        );
-        assert_eq!(preview(""), "a frame with nothing readable in it");
     }
 }

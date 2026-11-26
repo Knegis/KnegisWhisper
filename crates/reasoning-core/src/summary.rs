@@ -114,11 +114,17 @@ impl Summary {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct SummaryChunk {
+    pub text: String,
+    pub sources: BTreeSet<String>,
+}
+
 /// Conservative UTF-8 byte budget: a byte cannot cost more than one fallback token.
 /// A row too large for one request is split on character boundaries and keeps its ID.
-pub fn chunks(rows: &[(String, String)], budget: usize) -> Vec<String> {
+pub fn chunks(rows: &[(String, String)], budget: usize) -> Vec<SummaryChunk> {
     let mut result = Vec::new();
-    let mut current = String::new();
+    let mut current = SummaryChunk::default();
     for (id, text) in rows {
         let prefix = format!("[{id}] ");
         let limit = budget.saturating_sub(prefix.len() + 1).max(4);
@@ -128,6 +134,7 @@ pub fn chunks(rows: &[(String, String)], budget: usize) -> Vec<String> {
                 append(
                     &mut result,
                     &mut current,
+                    id,
                     &format!("{prefix}{piece}\n"),
                     budget,
                 );
@@ -139,21 +146,29 @@ pub fn chunks(rows: &[(String, String)], budget: usize) -> Vec<String> {
             append(
                 &mut result,
                 &mut current,
+                id,
                 &format!("{prefix}{piece}\n"),
                 budget,
             );
         }
     }
-    if !current.is_empty() {
+    if !current.text.is_empty() {
         result.push(current);
     }
     result
 }
-fn append(result: &mut Vec<String>, current: &mut String, line: &str, budget: usize) {
-    if !current.is_empty() && current.len() + line.len() > budget {
+fn append(
+    result: &mut Vec<SummaryChunk>,
+    current: &mut SummaryChunk,
+    id: &str,
+    line: &str,
+    budget: usize,
+) {
+    if !current.text.is_empty() && current.text.len() + line.len() > budget {
         result.push(std::mem::take(current));
     }
-    current.push_str(line);
+    current.text.push_str(line);
+    current.sources.insert(id.to_owned());
 }
 pub fn dominant_language<'a>(summaries: impl Iterator<Item = (&'a Summary, usize)>) -> String {
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -195,13 +210,32 @@ mod tests {
     fn unicode_chunks_preserve_every_word_and_stay_bounded() {
         let text = "Åsa säger hej. ".repeat(100);
         let all = chunks(&[("s0".into(), text.clone())], 100);
-        assert!(all.iter().all(|c| c.len() <= 100));
+        assert!(all.iter().all(|c| c.text.len() <= 100));
         let restored = all
             .iter()
-            .map(|c| c.trim_end_matches('\n').strip_prefix("[s0] ").unwrap())
+            .map(|c| c.text.trim_end_matches('\n').strip_prefix("[s0] ").unwrap())
             .collect::<String>();
         assert_eq!(restored, text);
     }
+    #[test]
+    fn literal_source_labels_in_user_text_do_not_change_chunk_membership() {
+        let chunks = chunks(
+            &[
+                ("s1".into(), "words [s2] words".into()),
+                ("s2".into(), "other row".into()),
+            ],
+            22,
+        );
+        assert_eq!(
+            chunks.first().unwrap().sources,
+            BTreeSet::from(["s1".into()])
+        );
+        assert_eq!(
+            chunks.last().unwrap().sources,
+            BTreeSet::from(["s2".into()])
+        );
+    }
+
     #[test]
     fn unknown_citations_are_rejected() {
         assert!(Summary::parse(r#"{"language":"sv","overview":[{"text":"Beslut","sources":["s9"]}],"decisions":[],"actions":[],"questions":[]}"#,&BTreeSet::from(["s0".into()])).is_err());

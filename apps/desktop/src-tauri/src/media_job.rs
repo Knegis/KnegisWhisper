@@ -27,13 +27,24 @@ impl ImportStage {
 }
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct ImportCompletion {
+    pub note_id: i64,
+    pub retained_bytes: u64,
+    pub provider: String,
+    pub model: Option<String>,
+    pub duration_ms: u64,
+    pub source: crate::media::MediaImportSource,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportSnapshot {
     pub operation_id: String,
     pub stage: ImportStage,
     pub elapsed_seconds: f64,
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub result: Option<MediaImportResult>,
+    pub result: Option<ImportCompletion>,
     pub error: Option<String>,
 }
 struct Entry {
@@ -228,7 +239,14 @@ impl ImportLease {
         self.update(|s| match result {
             Ok(r) => {
                 s.stage = ImportStage::Succeeded;
-                s.result = Some(r.clone());
+                s.result = Some(ImportCompletion {
+                    note_id: r.note_id,
+                    retained_bytes: r.retained_bytes,
+                    provider: r.provider.clone(),
+                    model: r.model.clone(),
+                    duration_ms: r.duration_ms,
+                    source: r.source.clone(),
+                });
             }
             Err(e) => {
                 s.stage = ImportStage::Failed;
@@ -394,6 +412,40 @@ mod tests {
         assert_eq!(jobs.snapshot().unwrap().stage, ImportStage::Failed);
         assert!(jobs.begin().is_ok());
     }
+    #[test]
+    fn completed_status_retains_only_the_import_receipt() {
+        let jobs = ImportJobs::default();
+        let lease = jobs.begin().unwrap();
+        let result = MediaImportResult {
+            note_id: 2,
+            retained_bytes: 42,
+            provider: "local".into(),
+            model: None,
+            duration_ms: 0,
+            source: crate::media::MediaImportSource::Audio,
+            text: "fixture transcript".into(),
+            segments: vec![crate::media::ImportedSegment {
+                text: "fixture segment".into(),
+                timestamp: 0.0,
+                end_timestamp: 0.0,
+            }],
+            recording: kw_notes_core::recordings::NoteRecording {
+                note_id: 2,
+                storage_key: "fixture.wav".into(),
+                duration_seconds: None,
+                original_filename: None,
+                created_at: None,
+            },
+        };
+        lease.finish(&Ok(result));
+        let status = serde_json::to_value(jobs.snapshot().unwrap()).unwrap();
+        let receipt = status.get("result").unwrap();
+        assert_eq!(receipt.get("noteId").unwrap(), 2);
+        for field in ["text", "segments", "recording"] {
+            assert!(receipt.get(field).is_none());
+        }
+    }
+
     #[test]
     fn concurrent_attempt_is_rejected() {
         let jobs = ImportJobs::default();

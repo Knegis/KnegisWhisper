@@ -143,7 +143,7 @@ import {
   onMeetingOutcome,
   onMeetingState,
   onMeetingTranscript,
-  deleteMeetingRecording,
+  deleteMeetingRecordings,
   recoverMeetingRecording,
   setInputDevice,
   setSummarySettings,
@@ -191,7 +191,7 @@ import {
   sameMeetingStart,
   summaryPrivacyLine,
 } from "../lib/meetingView";
-import { deleteUnfinishedQuestion, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_SHOWN_OPEN } from "../lib/interruptedNotice";
+import { interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_SHOWN_OPEN } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
 import { localProviderProblem, meetingReadiness } from "../lib/readiness";
 import { summaryConfigured } from "../lib/summaryConfigured";
@@ -825,13 +825,11 @@ export function Meetings({
    */
   const deleteRecordings = (candidates: readonly RecoverableRecording[]) => {
     void (async () => {
-      const question = deleteUnfinishedQuestion(candidates.length, candidates.some((c) => c.hasNotes));
-      if (!(await askConfirm(question, { confirm: candidates.length === 1 ? "Delete recording" : `Delete ${candidates.length} recordings`, destructive: true }))) return;
       setDeletingKey(candidates.length === 1 ? candidates[0]!.storageKey : "*");
       setRecoveryError(null);
       setRecoveryOutcome(null);
       try {
-        for (const candidate of candidates) await deleteMeetingRecording(candidate.storageKey);
+        await deleteMeetingRecordings(candidates.map((candidate) => candidate.storageKey));
       } catch (cause: unknown) {
         setRecoveryError(String(cause));
       } finally {

@@ -5,7 +5,8 @@
 Keep the desktop app running and enable **Settings > Developer > Local API**. Both clients use its
 authenticated loopback API; the desktop owns transcription, storage and recording.
 The default discovery file is `~/.knegiswhisper/local-api.json` (under your Windows user
-profile on Windows). It contains the port and bearer token and should not be shared.
+profile on Windows). Version 2 contains the port, bearer token and per-session TLS
+certificate. Keep this file private. Use matching desktop, CLI and MCP builds.
 
 Build the clients from the repository root:
 

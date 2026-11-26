@@ -18,6 +18,7 @@ contact sheet to look at.
 
 The comparison server rejects paths and symlinks outside the selected board and
 screenshot directories. The selected runtime is the only additional file it serves.
+Each comparison uses a fresh bearer URL and drives Edge through inherited pipes.
 Run its fixture checks with `node --test tools/visual-check/design-server.test.mjs`.
 
 ```powershell
@@ -1104,12 +1105,10 @@ Run `node tools/visual-check/meetings-calendar.mjs --url http://127.0.0.1:5183/ 
 
 ## Running application windows
 
-Launch the running development application with its WebView2 debugger exposed:
+From the repository root, launch a development instance with a fresh data directory, in-memory credentials, and a disposable WebView2 profile.
 
 ```powershell
-cd apps/desktop
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'
-npm run tauri:dev
+node tools/visual-check/start-app.mjs 9222
 ```
 
 Then run one command, for example:
@@ -1119,6 +1118,8 @@ node tools/visual-check/app-windows.mjs run-all
 ```
 
 The subcommands are `status`, `start`, `watch`, `theme`, `stop`, and `run-all`.
+They check the native log location and the launcher's session marker before reading meeting state.
+Set up the local test model in that disposable instance before exercising recording.
 The normal route drives the Meetings UI; `--via invoke` is an explicit fallback.
 `start` waits up to 180 seconds by default because the local streaming sidecar
 can take time to load. `watch` samples the notification DOM every 500ms and its
@@ -1129,8 +1130,7 @@ window hiding, and the still-existing hidden meeting target.
 This WebView2 remote-debugging route was **measured on 2026-09-07**: with the
 variable set before `npm run tauri:dev`, all four webviews (`main`, `#overlay`,
 `#meeting`, `#update`) appear on the port and `__TAURI_INTERNALS__.invoke` works
-from `Runtime.evaluate`. If the loopback port does not answer, the tool repeats
-the environment-variable launch command rather than treating an empty target
-list as absence of application windows. Its output directory also
+from `Runtime.evaluate`. If the loopback port does not answer, the tool gives
+the isolated launch command. Its output directory also
 contains append-only-in-practice `report.json` and `report.md` records for the
 chosen command sequence.

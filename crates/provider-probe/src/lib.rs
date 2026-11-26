@@ -32,10 +32,8 @@
 //! decision rather than a property of the provider — [`ProbeOutcome`] has no
 //! warning state, and the caller decides what to do with a failure.
 //!
-//! Secrets: a credential reaches [`ProbeTransport`] and nothing else. No probe
-//! detail string is built from a credential, and every detail is truncated
-//! before it is stored, so a provider that echoes a request back cannot put an
-//! unbounded body into a log line.
+//! Probe reports contain status, check outcomes and locally pinned model IDs.
+//! They omit provider text, which can contain credentials or speech.
 
 use std::collections::BTreeSet;
 
@@ -58,6 +56,8 @@ pub enum ProbeKind {
     Chat,
     /// A real transcription request.
     Voice,
+    /// A Speech OAuth client authenticated. No audio was submitted.
+    Authentication,
 }
 
 impl ProbeKind {
@@ -67,6 +67,7 @@ impl ProbeKind {
             Self::Catalog => "catalog",
             Self::Chat => "chat",
             Self::Voice => "voice",
+            Self::Authentication => "authentication",
         }
     }
 }
@@ -142,6 +143,8 @@ fn truncate(mut s: String) -> String {
 /// One probe's result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ProbeResult {
+    /// Identifies the service tested. Corti speech and Corti Models have
+    /// separate credentials and independent connection status.
     pub provider: String,
     pub kind: ProbeKind,
     pub outcome: ProbeOutcome,
@@ -262,9 +265,9 @@ impl ProbeReport {
             .iter()
             .filter(|r| r.provider == provider)
             .collect();
-        let ran = mine
-            .iter()
-            .any(|r| !matches!(r.outcome, ProbeOutcome::Skipped(_)));
+        let ran = mine.iter().any(|r| {
+            r.kind != ProbeKind::Authentication && !matches!(r.outcome, ProbeOutcome::Skipped(_))
+        });
         ran && !mine.iter().any(|r| r.outcome.failed())
     }
 
@@ -284,12 +287,12 @@ impl ProbeReport {
 #[must_use]
 pub fn interpret_chat(status: u16, body: &str) -> ProbeOutcome {
     if !(200..300).contains(&status) {
-        return ProbeOutcome::fail(format!("HTTP {status}: {body}"));
+        return ProbeOutcome::fail(format!("HTTP {status}"));
     }
 
     let parsed: serde_json::Value = match serde_json::from_str(body) {
         Ok(v) => v,
-        Err(e) => return ProbeOutcome::fail(format!("2xx but the body is not JSON ({e}): {body}")),
+        Err(_) => return ProbeOutcome::fail("2xx but the body is not JSON"),
     };
 
     let content = parsed
@@ -305,38 +308,36 @@ pub fn interpret_chat(status: u16, body: &str) -> ProbeOutcome {
         // The rule that matters. A provider answering 200 with no content is
         // not working, and calling this a pass is how a broken integration
         // comes to be shown as connected.
-        return ProbeOutcome::fail(format!("2xx but no completion content: {body}"));
+        return ProbeOutcome::fail("2xx but no completion content");
     }
 
-    ProbeOutcome::pass(format!("replied {content:?}"))
+    ProbeOutcome::pass("received a nonempty completion")
 }
 
 /// Interpret a transcription response.
 #[must_use]
 pub fn interpret_voice(status: u16, body: &str, audio: AudioKind) -> ProbeOutcome {
     if !(200..300).contains(&status) {
-        return ProbeOutcome::fail(format!("HTTP {status}: {body}"));
+        return ProbeOutcome::fail(format!("HTTP {status}"));
     }
 
     let parsed: serde_json::Value = match serde_json::from_str(body) {
         Ok(v) => v,
-        Err(e) => return ProbeOutcome::fail(format!("2xx but the body is not JSON ({e}): {body}")),
+        Err(_) => return ProbeOutcome::fail("2xx but the body is not JSON"),
     };
 
     // The contract is a `text` field. Its being absent is a failure even
     // though the status was 2xx: it means the route worked and the model did not.
-    let Some(text) = parsed.get("text").and_then(serde_json::Value::as_str) else {
-        return ProbeOutcome::fail(format!("2xx but no \"text\" field: {body}"));
-    };
+    if !parsed.get("text").is_some_and(serde_json::Value::is_string) {
+        return ProbeOutcome::fail("2xx but no \"text\" field");
+    }
 
     match audio {
-        AudioKind::Speech => ProbeOutcome::pass(format!("transcript {:?}", text.trim())),
+        AudioKind::Speech => ProbeOutcome::pass("received a transcript"),
         // Being explicit about the weaker claim, in the detail the user reads.
-        AudioKind::Tone => ProbeOutcome::pass(format!(
-            "endpoint, credential and model accepted; tone audio cannot verify recognition \
-             (transcript {:?})",
-            text.trim()
-        )),
+        AudioKind::Tone => ProbeOutcome::pass(
+            "endpoint, credential and model accepted; tone audio cannot verify recognition",
+        ),
     }
 }
 
@@ -348,16 +349,16 @@ pub fn interpret_voice(status: u16, body: &str, audio: AudioKind) -> ProbeOutcom
 #[must_use]
 pub fn interpret_catalog(status: u16, body: &str, pinned: &[String]) -> ProbeOutcome {
     if !(200..300).contains(&status) {
-        return ProbeOutcome::fail(format!("HTTP {status}: {body}"));
+        return ProbeOutcome::fail(format!("HTTP {status}"));
     }
 
     let parsed: serde_json::Value = match serde_json::from_str(body) {
         Ok(v) => v,
-        Err(e) => return ProbeOutcome::fail(format!("2xx but the body is not JSON ({e}): {body}")),
+        Err(_) => return ProbeOutcome::fail("2xx but the body is not JSON"),
     };
 
     let Some(entries) = parsed.get("data").and_then(serde_json::Value::as_array) else {
-        return ProbeOutcome::fail(format!("2xx but no \"data\" array: {body}"));
+        return ProbeOutcome::fail("2xx but no \"data\" array");
     };
 
     let mut live = BTreeSet::new();
@@ -428,6 +429,12 @@ pub fn interpret_catalog(status: u16, body: &str, pinned: &[String]) -> ProbeOut
 /// `kw_network_policy`.
 #[async_trait::async_trait]
 pub trait ProbeTransport: Send + Sync {
+    /// Exchange a bound Corti Speech client for a token, then discard the token.
+    async fn speech_authentication(
+        &self,
+        client: &kw_security::corti_speech::SpeechClient,
+    ) -> Result<(), String>;
+
     /// `GET url` with a bearer credential. Returns status and body.
     async fn get(
         &self,
@@ -473,6 +480,20 @@ impl PolicyTransport {
 
 #[async_trait::async_trait]
 impl ProbeTransport for PolicyTransport {
+    async fn speech_authentication(
+        &self,
+        client: &kw_security::corti_speech::SpeechClient,
+    ) -> Result<(), String> {
+        let request = self
+            .policy
+            .post(
+                RequestPurpose::UserConfiguredTranscriptionProvider,
+                &client.token_endpoint(),
+            )
+            .map_err(|_| "Corti authentication destination was refused.".to_owned())?;
+        send_speech_authentication(request, client).await
+    }
+
     async fn get(
         &self,
         url: &str,
@@ -539,20 +560,103 @@ impl ProbeTransport for PolicyTransport {
     }
 }
 
+async fn send_speech_authentication(
+    request: reqwest::RequestBuilder,
+    client: &kw_security::corti_speech::SpeechClient,
+) -> Result<(), String> {
+    let request = request
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(client.token_form().expose().to_owned());
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "Could not reach the Corti authentication service.".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Corti authentication returned HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    let body = kw_network_policy::read_success_text(response, 64 * 1024)
+        .await
+        .map_err(|_| "Could not read the Corti authentication response.".to_owned())?;
+    validate_speech_token(&body)
+}
+
 async fn read(response: reqwest::Response) -> Result<(u16, String), String> {
     let status = response.status().as_u16();
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    let body = kw_network_policy::read_success_text(
+        response,
+        kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     Ok((status, body))
 }
 
 /* -------------------------------------------------------------- orchestration */
+
+fn validate_speech_token(body: &str) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Token<'a> {
+        access_token: &'a str,
+        token_type: &'a str,
+    }
+    let valid = serde_json::from_str::<Token<'_>>(body).is_ok_and(|token| {
+        token.token_type.eq_ignore_ascii_case("bearer") && !token.access_token.trim().is_empty()
+    });
+    if valid {
+        Ok(())
+    } else {
+        Err("Corti did not return a bearer access token.".into())
+    }
+}
+
+pub async fn probe_transcription_provider(
+    registry: &Registry,
+    provider_id: &str,
+    credentials: &dyn CredentialStore,
+    transport: &dyn ProbeTransport,
+    audio: &ProbeAudio,
+) -> Result<Vec<ProbeResult>, ProbeError> {
+    let mut results =
+        probe_models_and_audio(registry, provider_id, credentials, transport, audio).await?;
+    if provider_id == "corti" {
+        if let Some(slot) = kw_security::corti_speech::provider_key("corti") {
+            if credentials.contains(&slot) {
+                let outcome = match credentials.get(&slot).ok().and_then(|record| {
+                    kw_security::corti_speech::SpeechClient::decode(&record).ok()
+                }) {
+                    Some(client) => match transport.speech_authentication(&client).await {
+                        Ok(()) => ProbeOutcome::pass(
+                            "Speech OAuth authenticated. Audio transcription was not tested.",
+                        ),
+                        Err(error) => ProbeOutcome::fail(error),
+                    },
+                    None => ProbeOutcome::fail(
+                        "Re-enter the Speech region, tenant, client ID and client secret.",
+                    ),
+                };
+                results.push(ProbeResult {
+                    provider: "corti".into(),
+                    kind: ProbeKind::Authentication,
+                    outcome,
+                });
+            }
+        }
+    }
+    Ok(results)
+}
 
 /// Probe one transcription provider from the registry.
 ///
 /// Returns the three results in a stable order. A provider with no stored
 /// credential yields three `Skipped` results rather than an error: not being
 /// configured is not a failure.
-pub async fn probe_transcription_provider(
+async fn probe_models_and_audio(
     registry: &Registry,
     provider_id: &str,
     credentials: &dyn CredentialStore,
@@ -570,73 +674,91 @@ pub async fn probe_transcription_provider(
                 source: e,
             })?;
 
+    let corti_models = provider_id == "corti";
     let result = |kind, outcome| ProbeResult {
-        provider: provider_id.to_owned(),
+        provider: if corti_models && !matches!(kind, ProbeKind::Voice) {
+            kw_reasoning_core::corti::MODELS_SLOT
+        } else {
+            provider_id
+        }
+        .to_owned(),
         kind,
         outcome,
     };
 
-    let Some(base) = provider.base_url.as_deref() else {
-        let reason = SkipReason::NotSupported {
-            detail: "this provider has no fixed base URL, so there is nothing to probe \
-                     until an endpoint is configured"
-                .to_owned(),
-        };
-        return Ok(vec![
+    let skip_all = |reason: SkipReason| {
+        vec![
             result(ProbeKind::Catalog, ProbeOutcome::Skipped(reason.clone())),
             result(ProbeKind::Chat, ProbeOutcome::Skipped(reason.clone())),
-            result(ProbeKind::Voice, ProbeOutcome::Skipped(reason)),
-        ]);
-    };
-
-    let slot = KeyRef::new(&provider.credential_slot).ok_or_else(|| ProbeError::InvalidSlot {
-        slot: provider.credential_slot.clone(),
-    })?;
-
-    let Ok(key) = credentials.get(&slot) else {
-        return Ok(vec![
-            result(
-                ProbeKind::Catalog,
-                ProbeOutcome::Skipped(SkipReason::NoCredential),
-            ),
-            result(
-                ProbeKind::Chat,
-                ProbeOutcome::Skipped(SkipReason::NoCredential),
-            ),
             result(
                 ProbeKind::Voice,
-                ProbeOutcome::Skipped(SkipReason::NoCredential),
+                ProbeOutcome::Skipped(if corti_models {
+                    SkipReason::NotSupported {
+                        detail: CORTI_VOICE_DIAGNOSTIC.into(),
+                    }
+                } else {
+                    reason
+                }),
             ),
-        ]);
+        ]
     };
-    if key.is_empty() {
-        return Ok(vec![
-            result(
-                ProbeKind::Catalog,
-                ProbeOutcome::Skipped(SkipReason::NoCredential),
-            ),
-            result(
-                ProbeKind::Chat,
-                ProbeOutcome::Skipped(SkipReason::NoCredential),
-            ),
-            result(
-                ProbeKind::Voice,
-                ProbeOutcome::Skipped(SkipReason::NoCredential),
-            ),
-        ]);
-    }
 
-    let base = base.trim_end_matches('/');
+    let (base, key, pinned, catalog_purpose) = if corti_models {
+        let saved = match kw_reasoning_core::corti::ModelsKey::load(credentials) {
+            Ok(saved) => saved,
+            Err(detail) => {
+                return Ok(skip_all(SkipReason::NotSupported {
+                    detail: detail.into(),
+                }))
+            }
+        };
+        let pinned = registry
+            .reasoning_provider(provider_id)
+            .ok()
+            .into_iter()
+            .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
+            .collect::<Vec<_>>();
+        (
+            saved.base,
+            saved.key,
+            pinned,
+            RequestPurpose::UserConfiguredAiProvider,
+        )
+    } else {
+        if provider.auth_scheme != kw_provider_registry::AuthScheme::Bearer {
+            return Ok(skip_all(SkipReason::NotSupported {
+                detail: format!(
+                    "{} requires a provider-specific diagnostic client.",
+                    provider.name
+                ),
+            }));
+        }
+        let Some(base) = provider.base_url.as_deref() else {
+            return Ok(skip_all(SkipReason::NotSupported {
+                detail: "This provider has no fixed base URL to test.".into(),
+            }));
+        };
+        let slot =
+            KeyRef::new(&provider.credential_slot).ok_or_else(|| ProbeError::InvalidSlot {
+                slot: provider.credential_slot.clone(),
+            })?;
+        let Some(key) = credentials.get(&slot).ok().filter(|key| !key.is_empty()) else {
+            return Ok(skip_all(SkipReason::NoCredential));
+        };
+        let pinned = provider.models.iter().map(|m| m.id.clone()).collect();
+        (
+            base.trim_end_matches('/'),
+            key,
+            pinned,
+            RequestPurpose::UserConfiguredTranscriptionProvider,
+        )
+    };
+
     let mut results = Vec::with_capacity(3);
 
     // Catalogue.
-    let pinned: Vec<String> = provider.models.iter().map(|m| m.id.clone()).collect();
     let catalog = match transport
-        .get(
-            &format!("{base}/models"),
-            &key,
-            RequestPurpose::UserConfiguredTranscriptionProvider,
-        )
+        .get(&format!("{base}/models"), &key, catalog_purpose)
         .await
     {
         Ok((status, body)) => interpret_catalog(status, &body, &pinned),
@@ -674,6 +796,15 @@ pub async fn probe_transcription_provider(
     results.push(result(ProbeKind::Chat, chat));
 
     // Voice.
+    if corti_models {
+        results.push(result(
+            ProbeKind::Voice,
+            ProbeOutcome::Skipped(SkipReason::NotSupported {
+                detail: CORTI_VOICE_DIAGNOSTIC.into(),
+            }),
+        ));
+        return Ok(results);
+    }
     let voice = match provider.models.first() {
         Some(model) => match transport
             .post_audio(
@@ -696,6 +827,10 @@ pub async fn probe_transcription_provider(
 
     Ok(results)
 }
+
+/// Voice diagnostics have no speech client or tenant configuration.
+const CORTI_VOICE_DIAGNOSTIC: &str =
+    "Corti file transcription requires a stored interaction and recording. Audio was not sent.";
 
 /// The chat probe body.
 ///
@@ -806,6 +941,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ProbeTransport for StubTransport {
+        async fn speech_authentication(
+            &self,
+            client: &kw_security::corti_speech::SpeechClient,
+        ) -> Result<(), String> {
+            self.note(&client.token_endpoint(), &client.token_form());
+            Ok(())
+        }
+
         async fn get(
             &self,
             url: &str,
@@ -940,11 +1083,11 @@ mod tests {
     }
 
     #[test]
-    fn a_real_completion_passes_and_quotes_the_reply() {
+    fn a_real_completion_passes_without_quoting_the_reply() {
         let outcome = interpret_chat(200, r#"{"choices":[{"message":{"content":"OK"}}]}"#);
         assert!(outcome.passed());
         match outcome {
-            ProbeOutcome::Pass { detail } => assert!(detail.contains("OK")),
+            ProbeOutcome::Pass { detail } => assert!(!detail.contains("OK")),
             other => panic!("expected Pass, got {other:?}"),
         }
     }
@@ -996,7 +1139,7 @@ mod tests {
         match outcome {
             ProbeOutcome::Pass { detail } => {
                 assert!(!detail.contains("cannot verify"));
-                assert!(detail.contains("quick brown fox"));
+                assert!(!detail.contains("quick brown fox"));
             }
             other => panic!("expected Pass, got {other:?}"),
         }
@@ -1052,6 +1195,174 @@ mod tests {
     }
 
     /* --------------------------------------------------- nothing-probed is not a pass */
+
+    #[tokio::test]
+    async fn bound_speech_auth_is_independent_of_models_and_never_submits_audio() {
+        let creds = MemoryCredentialStore::new();
+        let legacy = KeyRef::new("corti").unwrap();
+        let slot = kw_security::corti_speech::provider_key("corti").unwrap();
+        let record = Secret::new(
+            r#"{"region":"us","tenant":"base","clientId":"id+x","secret":"a &=+%"}"#.into(),
+        );
+        creds.set(&legacy, &record).unwrap();
+        let stub = StubTransport::default();
+        let run = || probe_transcription_provider(registry(), "corti", &creds, &stub, &AUDIO);
+        static AUDIO: std::sync::LazyLock<ProbeAudio> = std::sync::LazyLock::new(ProbeAudio::tone);
+        assert!(run().await.unwrap().iter().all(|r| !r.outcome.passed()));
+        assert!(stub.seen_urls.lock().unwrap().is_empty());
+        creds.set(&slot, &record).unwrap();
+        let results = run().await.unwrap();
+        assert!(results
+            .iter()
+            .any(|r| r.kind == ProbeKind::Authentication && r.outcome.passed()));
+        assert!(!ProbeReport {
+            results,
+            audio: AudioKind::Tone
+        }
+        .is_connected("corti"));
+        assert_eq!(
+            *stub.seen_urls.lock().unwrap(),
+            ["https://auth.us.corti.app/realms/base/protocol/openid-connect/token"]
+        );
+        assert_eq!(*stub.seen_credentials.lock().unwrap(), ["grant_type=client_credentials&scope=openid&client_id=id%2Bx&client_secret=a+%26%3D%2B%25"]);
+    }
+
+    #[tokio::test]
+    async fn speech_oauth_writes_an_encoded_form_and_keeps_the_returned_token_out_of_diagnostics() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!(
+            "http://{}/realms/clinic/protocol/openid-connect/token",
+            listener.local_addr().unwrap()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let lower = head.to_ascii_lowercase();
+            assert!(head.starts_with("POST /realms/clinic/protocol/openid-connect/token HTTP/1.1"));
+            assert!(lower.contains("content-type: application/x-www-form-urlencoded"));
+            assert!(!lower.contains("authorization:"));
+            let len = lower
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(body, b"grant_type=client_credentials&scope=openid&client_id=distinct%2Bid&client_secret=x%26y%3Dz%2B");
+            let reply = r#"{"token_type":"Bearer","access_token":"synthetic-response-only"}"#;
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            )
+            .unwrap();
+        });
+        let client = kw_security::corti_speech::SpeechClient::decode(&Secret::new(
+            r#"{"region":"eu","tenant":"clinic","clientId":"distinct+id","secret":"x&y=z+"}"#
+                .into(),
+        ))
+        .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        send_speech_authentication(http.post(url), &client)
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert!(validate_speech_token(r#"{"token_type":"Bearer","access_token":""}"#).is_err());
+        assert!(
+            validate_speech_token(r#"{"token_type":"unexpected","access_token":"fixture"}"#)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_speech_and_attested_keys_never_reach_the_bearer_probe() {
+        let creds = MemoryCredentialStore::new();
+        let stub = StubTransport::default();
+        for id in ["tinfoil", "corti"] {
+            creds
+                .set(&KeyRef::new(id).unwrap(), &Secret::new("fixture".into()))
+                .unwrap();
+            let results =
+                probe_transcription_provider(registry(), id, &creds, &stub, &ProbeAudio::tone())
+                    .await
+                    .unwrap();
+            assert!(results
+                .iter()
+                .all(|r| matches!(r.outcome, ProbeOutcome::Skipped(_))));
+        }
+        assert!(stub.seen_urls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn corti_models_probes_only_the_key_region_and_never_sends_audio() {
+        let creds = MemoryCredentialStore::new();
+        creds
+            .set(
+                &KeyRef::new("corti").unwrap(),
+                &Secret::new("speech-fixture".into()),
+            )
+            .unwrap();
+        let models = KeyRef::new(kw_reasoning_core::corti::MODELS_SLOT).unwrap();
+        let entries: Vec<_> = registry()
+            .reasoning_provider("corti")
+            .unwrap()
+            .models
+            .iter()
+            .map(|m| serde_json::json!({"id": m.id}))
+            .collect();
+        let catalog = serde_json::json!({"data": entries}).to_string();
+        for region in ["eu", "us"] {
+            let stub = StubTransport::with(
+                (200, &catalog),
+                (200, r#"{"choices":[{"message":{"content":"OK"}}]}"#),
+                (500, ""),
+            );
+            let stored = serde_json::json!({"key":"models-fixture", "region":region});
+            creds
+                .set(&models, &Secret::new(stored.to_string()))
+                .unwrap();
+            let results = probe_transcription_provider(
+                registry(),
+                "corti",
+                &creds,
+                &stub,
+                &ProbeAudio::tone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                *stub.seen_urls.lock().unwrap(),
+                [
+                    format!("https://ai.{region}.corti.app/v1/models"),
+                    format!("https://ai.{region}.corti.app/v1/chat/completions"),
+                ]
+            );
+            assert_eq!(
+                *stub.seen_credentials.lock().unwrap(),
+                ["models-fixture", "models-fixture"]
+            );
+            assert_eq!(results[0].provider, "corti-models");
+            assert_eq!(results[1].provider, "corti-models");
+            assert!(results[0].outcome.passed() && results[1].outcome.passed());
+            assert_eq!(results[2].provider, "corti");
+            assert!(matches!(results[2].outcome, ProbeOutcome::Skipped(_)));
+        }
+        for invalid in ["legacy-fixture", r#"{"key":"fixture","region":"other"}"#] {
+            let stub = StubTransport::default();
+            creds.set(&models, &Secret::new(invalid.into())).unwrap();
+            probe_transcription_provider(registry(), "corti", &creds, &stub, &ProbeAudio::tone())
+                .await
+                .unwrap();
+            assert!(stub.seen_urls.lock().unwrap().is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn a_provider_with_no_credential_is_skipped_not_failed() {
@@ -1234,16 +1545,8 @@ mod tests {
             .iter()
             .any(|c| c == "sk-super-secret-value"));
 
-        // A provider echoing a key back is the provider's failure, and we
-        // faithfully report what it said; what must not happen is this crate
-        // constructing a detail from the credential itself. Assert the only
-        // occurrence is inside the body the provider returned.
         let serialised = serde_json::to_string(&results).unwrap();
-        assert_eq!(
-            serialised.matches("sk-super-secret-value").count(),
-            1,
-            "the credential should appear only in the provider's own echoed body"
-        );
+        assert!(!serialised.contains("sk-super-secret-value"));
     }
 
     #[test]

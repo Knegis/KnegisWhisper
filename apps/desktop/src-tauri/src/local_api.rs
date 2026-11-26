@@ -14,7 +14,10 @@
 
 use std::sync::Arc;
 
-use kw_local_api::{discovery, serve, ApiState, Permissions, Served};
+use kw_local_api::{
+    discovery, server::serve_with_identity, transport::SessionIdentity, ApiState, Permissions,
+    Served,
+};
 use kw_security::LocalApiToken;
 use kw_storage::Db;
 use serde::Serialize;
@@ -192,8 +195,10 @@ impl LocalApiRuntime {
 
         let path = self.discovery_path.clone();
         let write_token = token.clone();
+        let identity = SessionIdentity::generate().map_err(|e| e.to_string())?;
+        let certificate = identity.certificate().to_vec();
         let permissions = match tokio::task::spawn_blocking(move || {
-            discovery::write(&path, port, &write_token)
+            discovery::write_session(&path, port, &write_token, &certificate)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -218,14 +223,18 @@ impl LocalApiRuntime {
             self.discovery_path.clone(),
             permissions,
         ));
-        let served = match serve(listener, {
-            let state =
-                ApiState::new(self.db.pool().clone(), token).with_access_guard(Arc::clone(&guard));
-            match &self.runtime {
-                Some(runtime) => state.with_runtime(Arc::clone(runtime), self.uploads.clone()),
-                None => state,
-            }
-        }) {
+        let served = match serve_with_identity(
+            listener,
+            {
+                let state = ApiState::new(self.db.pool().clone(), token)
+                    .with_access_guard(Arc::clone(&guard));
+                match &self.runtime {
+                    Some(runtime) => state.with_runtime(Arc::clone(runtime), self.uploads.clone()),
+                    None => state,
+                }
+            },
+            identity,
+        ) {
             Ok(served) => served,
             Err(error) => {
                 let _ = discovery::remove(&self.discovery_path);
@@ -304,6 +313,14 @@ impl LocalApiRuntime {
     pub async fn stop(&self) {
         let _operation = self.operation.lock().await;
         let mut held = self.served.lock().await;
+        if let Some(guard) = self
+            .guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            guard.revoke();
+        }
         if let Some(served) = held.take() {
             served.shutdown().await;
         }
@@ -565,11 +582,11 @@ mod tests {
     async fn revoked_token_cannot_be_reused_after_explicit_retry() {
         let (api, _db, _dir) = runtime().await;
         let port = api.start().await.unwrap();
-        let (_, old_token) = discovery::read(&api.discovery_path).unwrap();
+        let (_, old_token, old_cert) = discovery::read_session(&api.discovery_path).unwrap();
         discovery::remove(&api.discovery_path).unwrap();
-        let client = reqwest::Client::new();
+        let client = kw_local_api::transport::client(&old_cert).unwrap();
         let response = client
-            .get(format!("http://127.0.0.1:{port}/v1/health"))
+            .get(format!("https://127.0.0.1:{port}/v1/health"))
             .bearer_auth(old_token.expose())
             .send()
             .await
@@ -578,9 +595,16 @@ mod tests {
         assert!(!api.is_running());
         assert!(api.blocked_reason().is_some());
         let port = api.start().await.unwrap();
-        let (_, new_token) = discovery::read(&api.discovery_path).unwrap();
+        let (_, new_token, new_cert) = discovery::read_session(&api.discovery_path).unwrap();
+        assert_ne!(old_cert, new_cert);
+        assert!(client
+            .get(format!("https://127.0.0.1:{port}/v1/health"))
+            .send()
+            .await
+            .is_err());
+        let client = kw_local_api::transport::client(&new_cert).unwrap();
         assert_ne!(old_token.expose(), new_token.expose());
-        let url = format!("http://127.0.0.1:{port}/v1/health");
+        let url = format!("https://127.0.0.1:{port}/v1/health");
         assert_eq!(
             client
                 .get(&url)

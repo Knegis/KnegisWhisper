@@ -151,10 +151,16 @@ async fn main() {
         .await
         .expect("the model archive should download");
 
-    let downloaded_bytes = std::fs::metadata(&archive)
-        .expect("the archive exists")
-        .len();
-    println!("downloaded {} bytes", downloaded_bytes);
+    let digest = kw_sidecar::Sha256Digest::parse(
+        model
+            .sha256
+            .as_deref()
+            .expect("the probed model carries a pinned SHA-256"),
+    )
+    .expect("the registered SHA-256 must be valid");
+    kw_sidecar::integrity::verify(&archive, expected_size, &digest)
+        .expect("the downloaded model must match both registered pins before extraction");
+    println!("verified {expected_size} downloaded bytes");
 
     let models_dir = root.path().join("models");
     std::fs::create_dir_all(&models_dir).expect("create the extraction directory");

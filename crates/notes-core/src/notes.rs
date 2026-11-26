@@ -336,6 +336,35 @@ pub async fn get(pool: &SqlitePool, id: i64) -> Result<Option<Note>, StorageErro
         .await?)
 }
 
+/// The editor loads transcript rows through the paged reader. This projection
+/// keeps even very old oversized transcripts out of its first IPC response.
+#[derive(Debug, Serialize, FromRow, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceNote {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub note: Note,
+    pub has_transcript: bool,
+}
+
+pub async fn workspace_note(
+    pool: &SqlitePool,
+    id: i64,
+) -> Result<Option<WorkspaceNote>, StorageError> {
+    let columns = COLUMNS.replace(", transcript,", ", NULL AS transcript,");
+    let sql = format!(
+        "SELECT {columns},
+        CASE WHEN octet_length(transcript) > ? THEN 1
+             WHEN json_valid(transcript) THEN json_array_length(transcript) > 0
+             ELSE 0 END AS has_transcript FROM notes WHERE id = ?"
+    );
+    Ok(sqlx::query_as::<_, WorkspaceNote>(&sql)
+        .bind(crate::transcript_page::MAX_RAW_BYTES as i64)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
+}
+
 /// Notes, newest first. `limit` is clamped so a frontend cannot ask for the
 /// whole table.
 pub async fn list(

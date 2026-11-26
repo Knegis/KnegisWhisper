@@ -343,7 +343,7 @@ pub(super) async fn save_recovered_labelling(
     let plan = match draft::read_plan(recording) {
         Some(plan) => plan,
         None => MeetingPlan {
-            delete_recording: delete_recordings(db).await,
+            delete_recording: delete_recordings(db).await?,
             ..MeetingPlan::default()
         },
     };

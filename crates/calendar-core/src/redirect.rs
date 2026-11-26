@@ -2,13 +2,8 @@
 //!
 //! A public client with no server component has nowhere to receive an OAuth
 //! redirect except itself. This binds an OS-assigned port on `127.0.0.1`,
-//! accepts exactly one connection -- the browser, after the user approves or
-//! denies access -- reads the request line it sent, answers with one static
-//! HTML page, and closes. That is the whole job, and it is deliberately not
-//! served by a router: `axum` lives in this workspace, but pulling it in for
-//! a single throwaway response would be more surface than the job, and every
-//! extra route would be one more thing that could end up echoing a query
-//! parameter back into the page.
+//! waits for the pending request's callback path and state, answers the
+//! matching browser with a static HTML page, and closes.
 //!
 //! Binds `127.0.0.1` only, and only that -- never `0.0.0.0`. The entire point
 //! of the loopback redirect flow (RFC 8252) is that nothing outside this
@@ -22,17 +17,14 @@ use tokio::time::timeout;
 
 /// Bound on the best-effort courtesy-page write, once the callback has
 /// already been parsed. Independent of the caller's own `wait` deadline
-/// (`LoopbackReceiver::receive`) -- see that function's doc for why the two
+/// (`LoopbackReceiver::receive_matching`) -- see that function's doc for why the two
 /// must not be the same budget. Generous for a page under 200 bytes on
 /// loopback; short enough that a peer holding the connection open without
 /// reading cannot delay returning the already-secured result for long.
 const RESPONSE_WRITE_BUDGET: Duration = Duration::from_secs(2);
 
 /// Upper bound on how much of the request line this will buffer before
-/// giving up. The only client that can reach this listener is the user's own
-/// browser, but the bound is cheap insurance against a malformed connection
-/// (or a port collision with something unexpected) tying up memory instead of
-/// failing promptly.
+/// giving up. Other local clients can also connect while waiting for the browser.
 const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 
@@ -135,33 +127,36 @@ impl LoopbackReceiver {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
-    /// Accept exactly one connection, extract what it carried, and return it.
-    ///
-    /// `wait` is a single deadline over accepting the connection, reading the
-    /// request line, and parsing it -- that is where the unbounded hang this
-    /// type exists to avoid actually lived. A connection that is accepted and
-    /// then stalls before sending anything (a hung browser, or any other
-    /// local process that wins the race to this port) is exactly as much of a
-    /// hang as nobody connecting at all: the listener is one-shot, its single
-    /// connection slot is already spent, and there is no recovery short of
-    /// restarting the application. Two independent timeouts here -- one for
-    /// `accept`, a separate one for the read -- would still let a stalled
-    /// read consume its own full allowance on top of whatever the accept wait
-    /// already used, so this is one `timeout` around accept-read-parse.
-    ///
-    /// Once the callback parses, the authorization code (if any) is already
-    /// obtained, and nothing after that point may take it away: the courtesy
-    /// page is written back on a *separate*, best-effort budget
-    /// ([`RESPONSE_WRITE_BUDGET`]), and this returns `Ok` regardless of
-    /// whether that write succeeds, times out, or errors. A browser tab left
-    /// showing a blank page instead of "you can close this window" is
-    /// cosmetic; reporting a completed handshake as a timeout because the
-    /// courtesy page was slow to send is not.
-    pub async fn receive(self, wait: Duration) -> Result<CallbackParams, RedirectError> {
-        let listener = self.listener;
-        let (mut stream, params) = timeout(wait, accept_and_parse(listener))
-            .await
-            .map_err(|_elapsed| RedirectError::TimedOut)??;
+    /// Wait for a GET on the registered path whose state belongs to the pending grant.
+    /// Each connection has a bounded request line and read time. Separate readers let an
+    /// unrelated, idle connection coexist with the browser's callback under one deadline.
+    pub async fn receive_matching(
+        self,
+        wait: Duration,
+        path: &'static str,
+        matches: impl Fn(&CallbackParams) -> bool,
+    ) -> Result<CallbackParams, RedirectError> {
+        let (mut stream, params) = timeout(wait, async {
+            let mut readers = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    ready = readers.join_next(), if !readers.is_empty() => {
+                        if let Some(Ok(Some((stream, callback)))) = ready {
+                            if matches(&callback) { return Ok::<_, RedirectError>((stream, callback)); }
+                        }
+                    }
+                    accepted = self.listener.accept(), if readers.len() < 16 => {
+                        let (mut stream, _) = accepted.map_err(RedirectError::Accept)?;
+                        readers.spawn(async move {
+                            let line = timeout(Duration::from_secs(2), read_request_line(&mut stream)).await.ok()?.ok()?;
+                            Some((stream, parse_callback_for(&line, path).ok()?))
+                        });
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| RedirectError::TimedOut)??;
 
         let _ = timeout(RESPONSE_WRITE_BUDGET, async {
             // Closing with unread HTTP headers can reset the connection on
@@ -190,18 +185,6 @@ async fn read_headers(stream: &mut (impl AsyncRead + Unpin)) -> Result<(), Redir
         }
     }
     Err(RedirectError::MalformedRequest)
-}
-
-/// Accept one connection, read its request line, and parse the callback --
-/// the part of [`LoopbackReceiver::receive`] that sits under its single
-/// deadline.
-async fn accept_and_parse(
-    listener: TcpListener,
-) -> Result<(TcpStream, CallbackParams), RedirectError> {
-    let (mut stream, _addr) = listener.accept().await.map_err(RedirectError::Accept)?;
-    let line = read_request_line(&mut stream).await?;
-    let params = parse_callback(&line)?;
-    Ok((stream, params))
 }
 
 /// Write the static courtesy page, best-effort. Called only after the
@@ -248,19 +231,18 @@ async fn read_request_line(stream: &mut (impl AsyncRead + Unpin)) -> Result<Stri
 }
 
 /// Parse `GET /path?code=...&state=... HTTP/1.1` into its query parameters.
-fn parse_callback(request_line: &str) -> Result<CallbackParams, RedirectError> {
-    let target = request_line
-        .split_whitespace()
-        .nth(1)
-        .ok_or(RedirectError::MalformedRequest)?;
-
-    // A fixed, local base: the target is a request path, never a full URL,
-    // so nothing about where this resolves is influenced by the request.
-    let base =
-        url::Url::parse("http://127.0.0.1").map_err(|_err| RedirectError::MalformedRequest)?;
-    let url = base
-        .join(target)
-        .map_err(|_err| RedirectError::MalformedRequest)?;
+fn parse_callback_for(request_line: &str, path: &str) -> Result<CallbackParams, RedirectError> {
+    let mut fields = request_line.split_ascii_whitespace();
+    let (Some("GET"), Some(target), Some("HTTP/1.0" | "HTTP/1.1"), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(RedirectError::MalformedRequest);
+    };
+    if target.split('?').next() != Some(path) {
+        return Err(RedirectError::MalformedRequest);
+    }
+    let url = url::Url::parse(&format!("http://127.0.0.1{target}"))
+        .map_err(|_| RedirectError::MalformedRequest)?;
 
     let mut code = None;
     let mut state = None;
@@ -293,6 +275,10 @@ fn parse_callback(request_line: &str) -> Result<CallbackParams, RedirectError> {
 )]
 mod tests {
     use super::*;
+
+    fn parse_callback(line: &str) -> Result<CallbackParams, RedirectError> {
+        parse_callback_for(line, "/callback")
+    }
 
     #[test]
     fn callback_params_never_show_the_code_or_state_in_debug_output() {
@@ -372,7 +358,10 @@ mod tests {
             String::from_utf8(body).unwrap()
         });
 
-        let params = receiver.receive(Duration::from_secs(5)).await.unwrap();
+        let params = receiver
+            .receive_matching(Duration::from_secs(5), "/callback", |_| true)
+            .await
+            .unwrap();
         assert_eq!(params.code, Some("the-code".to_owned()));
         assert_eq!(params.state, Some("the-state".to_owned()));
 
@@ -388,10 +377,36 @@ mod tests {
     async fn a_browser_that_never_arrives_times_out_rather_than_hanging() {
         let receiver = LoopbackReceiver::bind().await.unwrap();
         let err = receiver
-            .receive(Duration::from_millis(50))
+            .receive_matching(Duration::from_millis(50), "/callback", |_| true)
             .await
             .unwrap_err();
         assert!(matches!(err, RedirectError::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn unrelated_connections_leave_the_browser_callback_pending() {
+        let receiver = LoopbackReceiver::bind().await.unwrap();
+        let port = receiver.port();
+        let idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let callback = receiver.receive_matching(Duration::from_secs(3), "/callback", |params| {
+            params.state.as_deref() == Some("expected")
+        });
+        let requests = async {
+            for path in [
+                "/other?code=no&state=expected",
+                "/callback?code=no&state=unrelated",
+                "/callback?code=yes&state=expected",
+            ] {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                stream
+                    .write_all(format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(callback, requests);
+        assert_eq!(result.unwrap().code.as_deref(), Some("yes"));
+        drop(idle);
     }
 
     #[tokio::test]
@@ -416,7 +431,7 @@ mod tests {
 
         let started = std::time::Instant::now();
         let err = receiver
-            .receive(Duration::from_millis(50))
+            .receive_matching(Duration::from_millis(50), "/callback", |_| true)
             .await
             .unwrap_err();
         assert!(matches!(err, RedirectError::TimedOut));
@@ -453,7 +468,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
         });
 
-        let params = receiver.receive(Duration::from_secs(5)).await.unwrap();
+        let params = receiver
+            .receive_matching(Duration::from_secs(5), "/callback", |_| true)
+            .await
+            .unwrap();
         assert_eq!(params.code, Some("the-code".to_owned()));
         assert_eq!(params.state, Some("the-state".to_owned()));
 
@@ -495,7 +513,7 @@ mod tests {
             client.shutdown().await.unwrap();
             assert_eq!(
                 receiver
-                    .receive(Duration::from_secs(5))
+                    .receive_matching(Duration::from_secs(5), "/callback", |_| true)
                     .await
                     .unwrap()
                     .code
@@ -517,7 +535,7 @@ mod tests {
             .unwrap();
         let params = timeout(
             RESPONSE_WRITE_BUDGET + Duration::from_secs(1),
-            receiver.receive(Duration::from_secs(5)),
+            receiver.receive_matching(Duration::from_secs(5), "/callback", |_| true),
         )
         .await
         .unwrap()

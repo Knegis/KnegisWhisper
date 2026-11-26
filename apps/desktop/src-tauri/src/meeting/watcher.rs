@@ -28,7 +28,7 @@ use super::Offer;
 #[derive(Debug)]
 pub enum Transition {
     Offer(Offer),
-    Withdraw(String),
+    Withdraw,
     None,
 }
 
@@ -54,6 +54,8 @@ pub struct Watcher {
     /// cannot be recovered by a window that mounts after the broadcast; status
     /// reads this same offer back rather than inventing a second source.
     outstanding: Option<Offer>,
+    /// Distinguishes successive offers, including new calls in the same app.
+    offer_generation: u64,
 }
 
 impl Watcher {
@@ -73,15 +75,10 @@ impl Watcher {
             .collect();
         self.offered.retain(|provider| live.contains(provider));
 
-        let withdrawn = if self
+        let withdrawn = self
             .outstanding
-            .as_ref()
-            .is_some_and(|offer| !live.contains(&offer.provider))
-        {
-            self.outstanding.take().map(|offer| offer.provider)
-        } else {
-            None
-        };
+            .take_if(|offer| !live.contains(&offer.provider))
+            .is_some();
 
         // Detection keeps folding while prompts are disabled so switching the
         // setting on halfway through a call does not immediately offer that old
@@ -89,13 +86,8 @@ impl Watcher {
         // withdraw it now.
         if !prompt {
             self.offered.extend(live);
-            return if let Some(provider) = self
-                .outstanding
-                .take()
-                .map(|offer| offer.provider)
-                .or(withdrawn)
-            {
-                Transition::Withdraw(provider)
+            return if self.outstanding.take().is_some() || withdrawn {
+                Transition::Withdraw
             } else {
                 Transition::None
             };
@@ -104,8 +96,8 @@ impl Watcher {
         // Clear the ended call before offering another one. This gives the
         // renderer one unambiguous event per poll and prevents an old window
         // from being silently overwritten with a different provider.
-        if let Some(provider) = withdrawn {
-            return Transition::Withdraw(provider);
+        if withdrawn {
+            return Transition::Withdraw;
         }
 
         if self.outstanding.is_some() {
@@ -132,6 +124,7 @@ impl Watcher {
         let offer = Offer::from(candidate);
         self.offered.insert(offer.provider.clone());
         self.outstanding = Some(offer.clone());
+        self.offer_generation = self.offer_generation.wrapping_add(1);
         Transition::Offer(offer)
     }
 
@@ -176,6 +169,10 @@ impl Watcher {
     #[must_use]
     pub fn outstanding_offer(&self) -> Option<&Offer> {
         self.outstanding.as_ref()
+    }
+
+    pub fn offer_generation(&self) -> Option<u64> {
+        self.outstanding_offer().map(|_| self.offer_generation)
     }
 
     /// Whether `provider` has an outstanding offer.
@@ -256,6 +253,21 @@ mod tests {
     }
 
     #[test]
+    fn recording_confirmation_belongs_to_one_outstanding_offer() {
+        let mut watcher = Watcher::default();
+        assert!(watcher.offer_generation().is_none());
+        offer(&mut watcher, &[detected("zoom", true)]);
+        let first = watcher.offer_generation().unwrap();
+        watcher.dismiss();
+        assert!(watcher.offer_generation().is_none());
+        watcher.consider(&[], true);
+        offer(&mut watcher, &[detected("zoom", true)]);
+        assert_ne!(watcher.offer_generation().unwrap(), first);
+        watcher.recording_started();
+        assert!(watcher.offer_generation().is_none());
+    }
+
+    #[test]
     fn an_offer_carries_the_signal_that_produced_it() {
         // The offer window says why it appeared, and "Teams is holding your
         // microphone" and "Zoom started a call process" are different claims
@@ -332,10 +344,7 @@ mod tests {
         let mut watcher = Watcher::default();
         let _ = offer(&mut watcher, &[detected("zoom", true)]);
 
-        assert!(matches!(
-            watcher.consider(&[], true),
-            Transition::Withdraw(provider) if provider == "zoom"
-        ));
+        assert!(matches!(watcher.consider(&[], true), Transition::Withdraw));
         assert!(watcher.outstanding_offer().is_none());
     }
 
@@ -375,10 +384,7 @@ mod tests {
 
         let _ = offer(&mut watcher, &running);
         // Zoom quits.
-        assert!(matches!(
-            watcher.consider(&[], true),
-            Transition::Withdraw(provider) if provider == "zoom"
-        ));
+        assert!(matches!(watcher.consider(&[], true), Transition::Withdraw));
         assert!(!watcher.has_offered("zoom"), "the suppression was released");
         // And a new call is offered.
         let _ = offer(&mut watcher, &running);
@@ -395,7 +401,7 @@ mod tests {
         let _ = offer(&mut watcher, &calling);
         assert!(matches!(
             watcher.consider(&open, true),
-            Transition::Withdraw(provider) if provider == "teams"
+            Transition::Withdraw
         ));
         assert_eq!(watcher.outstanding(), None);
         assert!(!watcher.has_offered("teams"));
@@ -489,7 +495,7 @@ mod tests {
         let _ = offer(&mut watcher, &calling);
         assert!(matches!(
             watcher.consider(&calling, false),
-            Transition::Withdraw(provider) if provider == "zoom"
+            Transition::Withdraw
         ));
         assert_eq!(watcher.outstanding(), None);
         // The same call remains suppressed when prompts are enabled again.

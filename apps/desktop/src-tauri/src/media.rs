@@ -9,8 +9,8 @@
 //! * **Audio** and **video** import both hand the source file to the pinned
 //!   `ffmpeg` sidecar, which strips it to 16 kHz mono WAV
 //!   ([`kw_audio_core::wav::TARGET_SAMPLE_RATE`]) regardless of whether the
-//!   source had a video track. There is nothing else to tell them apart, so
-//!   [`MediaImportRuntime::import_local_file`] serves both.
+//!   source had a video track. Both picker commands use the same private
+//!   staging and conversion pipeline.
 //! * **URL** import hands the URL to the pinned `yt-dlp` sidecar, which
 //!   fetches it, and then joins the same ffmpeg conversion step.
 //!
@@ -382,20 +382,22 @@ fn validate_import_url(url: &str) -> Result<url::Url, MediaImportError> {
 
 const MAX_CONVERTED_BYTES: u64 = 512 * 1024 * 1024;
 
+fn conversion_limit(free_bytes: u64) -> Result<u64, MediaImportError> {
+    let limit = free_bytes
+        .saturating_sub(64 * 1024 * 1024)
+        .min(MAX_CONVERTED_BYTES);
+    if limit <= 44 {
+        return Err(MediaImportError::Conversion {
+            detail: "insufficient disk space for decoded audio".into(),
+        });
+    }
+    Ok(limit)
+}
+
 /// The demuxers an imported file may be read with: the containers behind
 /// every extension the import dialog and the upload route accept (`mov`
 /// covers mp4, m4a and m4v; `ogg` covers opus; `asf` covers wma).
 const MEDIA_FORMAT_WHITELIST: &str = "wav,mp3,mov,matroska,webm,ogg,flac,aac,asf,avi,aiff";
-
-/// Uploaded media is also capped at [`MAX_CONVERTED_BYTES`] of decoded WAV, a
-/// cap a file the owner picked themselves does not need.
-fn uploaded_ffmpeg_args(input: &Path, output: &Path) -> Vec<String> {
-    // -fs is an output option; insert it immediately before the output filename.
-    let mut args = ffmpeg_convert_args(input, output);
-    let destination = args.pop().unwrap_or_default();
-    args.extend(["-fs".into(), MAX_CONVERTED_BYTES.to_string(), destination]);
-    args
-}
 
 /// The ffmpeg arguments that convert any readable audio or video file to 16
 /// kHz mono WAV.
@@ -407,7 +409,7 @@ fn uploaded_ffmpeg_args(input: &Path, output: &Path) -> Vec<String> {
 /// The input cannot select playlist demuxers or network protocols, whether it
 /// came from the upload route or the import dialog: a file named `.mp4` can
 /// hold an HLS or DASH playlist, and the dialog's filter checks only the name.
-fn ffmpeg_convert_args(input: &Path, output: &Path) -> Vec<String> {
+fn ffmpeg_convert_args(input: &Path, output: &Path, limit: u64) -> Vec<String> {
     vec![
         "-hide_banner".to_owned(),
         "-loglevel".to_owned(),
@@ -426,6 +428,8 @@ fn ffmpeg_convert_args(input: &Path, output: &Path) -> Vec<String> {
         kw_audio_core::wav::TARGET_SAMPLE_RATE.to_string(),
         "-f".to_owned(),
         "wav".to_owned(),
+        "-fs".to_owned(),
+        limit.to_string(),
         output.display().to_string(),
     ]
 }
@@ -508,20 +512,8 @@ fn tail_bytes(bytes: &[u8], max: usize) -> &[u8] {
     bytes.get(start..).unwrap_or(bytes)
 }
 
-/// Whether `path` names a file that can be imported.
-///
-/// `path` is the canonical path [`crate::commands::DialogGrants::authorise`]
-/// returned, not a string the renderer supplied -- *whether this path may be
-/// read at all* is decided in the command, before this. What is left here is
-/// whether the granted path still names a file: a directory canonicalises
-/// perfectly well, and a file picked and then deleted keeps its grant for the
-/// rest of the session.
-///
-/// Extracted so this check is unit-testable on its own: nothing outside a
-/// running application can construct a real `tauri::AppHandle`, so any
-/// function that needs one -- as [`MediaImportRuntime::import_local_file`]
-/// does, to report progress -- cannot be called from a plain unit test at
-/// all, not even to reach a branch that never uses it.
+/// Check an internally staged upload before converting it. Native picker
+/// imports read from a held file handle through `PickedInput::stage_media`.
 fn check_importable_file(path: &Path) -> Result<PathBuf, MediaImportError> {
     if !path.is_file() {
         return Err(MediaImportError::io(
@@ -671,7 +663,8 @@ fn new_scratch_dir(id: &str) -> Result<PathBuf, MediaImportError> {
         MediaImportError::io(std::path::Path::new("private audio scratch"), source)
     })?;
     let dir = root.join("import").join(id);
-    std::fs::create_dir_all(&dir).map_err(|source| MediaImportError::io(&dir, source))?;
+    kw_storage::paths::ensure_private_directory(&dir)
+        .map_err(|source| MediaImportError::io(&dir, source))?;
     Ok(dir)
 }
 
@@ -831,13 +824,13 @@ impl MediaImportRuntime {
     async fn run_import<R: Runtime>(
         &self,
         app: &AppHandle<R>,
-        path: &Path,
+        input: ImportInput<'_>,
         source: MediaImportSource,
         lease: crate::media_job::ImportLease,
         prepared: PreparedImport,
     ) -> Result<MediaImportResult, MediaImportError> {
         let result = self
-            .import_local_inner(app, path, source, &lease, prepared)
+            .import_local_inner(app, input, source, &lease, prepared)
             .await;
         if result.is_err() {
             let cancelled = lease.is_cancelled();
@@ -878,7 +871,7 @@ impl MediaImportRuntime {
             let _ = runtime
                 .run_import(
                     &app,
-                    upload.path(),
+                    ImportInput::Internal(upload.path()),
                     MediaImportSource::Audio,
                     lease,
                     prepared,
@@ -1125,26 +1118,9 @@ impl MediaImportRuntime {
     /// and the same resolver dictation uses. Not cached: settings can change
     /// between imports.
     async fn route_transport(&self) -> Result<Transport, MediaImportError> {
-        let registry =
-            kw_provider_registry::registry().map_err(|err| MediaImportError::RouteUnresolved {
-                detail: err.to_string(),
-            })?;
-
-        let settings: kw_transcription_core::RouteSettings =
-            kw_storage::settings::get(self.db.pool(), crate::dictation::ROUTE_SETTINGS_KEY)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-
-        kw_transcription_core::route::resolve(
-            registry,
-            &settings,
-            &kw_transcription_core::RouteRequest::default(),
-        )
-        .map_err(|err| MediaImportError::RouteUnresolved {
-            detail: err.to_string(),
-        })
+        crate::dictation::resolve_saved_route(&self.db)
+            .await
+            .map_err(|detail| MediaImportError::RouteUnresolved { detail })
     }
 
     /// Send `wav` down the existing transcription route. Not a second path to
@@ -1236,11 +1212,22 @@ impl MediaImportRuntime {
         let _ = app;
 
         let output = scratch.join("converted.wav");
-        let args = if prepared.upload_name.is_some() {
-            uploaded_ffmpeg_args(input, &output)
-        } else {
-            ffmpeg_convert_args(input, &output)
-        };
+        let free = crate::recording_attach::available_bytes(scratch)
+            .map_err(|e| MediaImportError::io(scratch, e))?;
+        let limit = conversion_limit(free)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // ffmpeg truncates the supplied output with -y. Establish its private
+            // inode before the subprocess can write the first decoded sample.
+            std::fs::File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&output)
+                .map_err(|error| MediaImportError::io(&output, error))?;
+        }
+        let args = ffmpeg_convert_args(input, &output, limit);
         let outcome = run_cancellable_sidecar(ffmpeg, &args, lease)
             .await
             .map_err(|source| MediaImportError::io(ffmpeg, source))?;
@@ -1257,20 +1244,32 @@ impl MediaImportRuntime {
             });
         }
 
-        if prepared.upload_name.is_some()
-            && tokio::fs::metadata(&output)
-                .await
-                .map_err(|e| MediaImportError::io(&output, e))?
-                .len()
-                >= MAX_CONVERTED_BYTES
+        use tokio::io::AsyncReadExt as _;
+        let decoded = tokio::fs::File::open(&output)
+            .await
+            .map_err(|e| MediaImportError::io(&output, e))?;
+        if decoded
+            .metadata()
+            .await
+            .map_err(|e| MediaImportError::io(&output, e))?
+            .len()
+            >= limit
         {
             return Err(MediaImportError::Conversion {
-                detail: "decoded media exceeds 512 MiB".into(),
+                detail: "decoded media reached the conversion storage limit".into(),
             });
         }
-        let wav = tokio::fs::read(&output)
+        let mut wav = Vec::new();
+        decoded
+            .take(limit)
+            .read_to_end(&mut wav)
             .await
             .map_err(|source| MediaImportError::io(&output, source))?;
+        if wav.len() as u64 >= limit {
+            return Err(MediaImportError::Conversion {
+                detail: "decoded media reached the conversion storage limit".into(),
+            });
+        }
         if wav.len() <= WAV_HEADER_LEN {
             return Err(MediaImportError::Conversion {
                 detail: "the converted file has no audio in it. The source may have no audio \
@@ -1300,42 +1299,58 @@ impl MediaImportRuntime {
         Ok((transcript, duration_ms))
     }
 
-    /// Import an already-local audio or video file.
-    ///
-    /// `path` is a path a real OS dialog returned, authorised by
-    /// [`crate::commands::DialogGrants`] in the command above this. Nothing
-    /// here re-derives that: this function is reachable only through
-    /// [`media_import_audio`] and [`media_import_video`], both of which
-    /// authorise first.
-    pub async fn import_local_file<R: Runtime>(
+    /// Exercise internally staged inputs through the normal progress pipeline.
+    #[cfg(all(test, feature = "tauri-test"))]
+    async fn import_local_file<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         path: &Path,
         source: MediaImportSource,
     ) -> Result<MediaImportResult, MediaImportError> {
         let (lease, prepared) = self.begin_import(true).await?;
-        self.run_import(app, path, source, lease, prepared).await
+        self.run_import(app, ImportInput::Internal(path), source, lease, prepared)
+            .await
+    }
+
+    async fn import_picked<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        input: Arc<crate::picked_input::PickedInput>,
+        source: MediaImportSource,
+    ) -> Result<MediaImportResult, MediaImportError> {
+        let (lease, prepared) = self.begin_import(true).await?;
+        self.run_import(app, ImportInput::Picked(input), source, lease, prepared)
+            .await
     }
 
     async fn import_local_inner<R: Runtime>(
         &self,
         app: &AppHandle<R>,
-        path: &Path,
+        input: ImportInput<'_>,
         source: MediaImportSource,
         lease: &crate::media_job::ImportLease,
         prepared: PreparedImport,
     ) -> Result<MediaImportResult, MediaImportError> {
-        let input = check_importable_file(path)?;
-
-        let ffmpeg = self.locate_executable(MediaSidecar::Ffmpeg)?;
         let scratch = new_scratch_dir(lease.id())?;
         let _cleanup = ScratchCleanup(scratch.clone());
-
+        let (input, selected) = match input {
+            ImportInput::Internal(path) => (check_importable_file(path)?, path.to_path_buf()),
+            ImportInput::Picked(file) => {
+                let selected = file.path.clone();
+                let dest = scratch.clone();
+                let staged = tokio::task::spawn_blocking(move || file.stage_media(&dest))
+                    .await
+                    .map_err(|e| MediaImportError::io(&selected, std::io::Error::other(e)))?
+                    .map_err(|e| MediaImportError::io(&selected, e))?;
+                (staged, selected)
+            }
+        };
+        let ffmpeg = self.locate_executable(MediaSidecar::Ffmpeg)?;
         let original = prepared
             .upload_name
             .as_ref()
             .map(PathBuf::from)
-            .unwrap_or_else(|| input.clone());
+            .unwrap_or(selected);
         let outcome = self
             .convert_prepared(app, &ffmpeg, &input, &scratch, Some(lease), prepared)
             .await;
@@ -1587,7 +1602,7 @@ pub async fn media_import_audio<R: Runtime>(
     let runtime = Arc::clone(runtime.inner());
     tokio::spawn(async move {
         runtime
-            .import_local_file(&app, &granted, MediaImportSource::Audio)
+            .import_picked(&app, granted, MediaImportSource::Audio)
             .await
     })
     .await
@@ -1609,12 +1624,17 @@ pub async fn media_import_video<R: Runtime>(
     let runtime = Arc::clone(runtime.inner());
     tokio::spawn(async move {
         runtime
-            .import_local_file(&app, &granted, MediaImportSource::Video)
+            .import_picked(&app, granted, MediaImportSource::Video)
             .await
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|err| err.to_string())
+}
+
+enum ImportInput<'a> {
+    Internal(&'a Path),
+    Picked(Arc<crate::picked_input::PickedInput>),
 }
 
 struct ScratchCleanup(PathBuf);
@@ -1815,7 +1835,11 @@ mod tests {
 
     #[test]
     fn the_ffmpeg_conversion_targets_the_shared_sample_rate() {
-        let args = ffmpeg_convert_args(Path::new("in.mp4"), Path::new("out.wav"));
+        let args = ffmpeg_convert_args(
+            Path::new("in.mp4"),
+            Path::new("out.wav"),
+            MAX_CONVERTED_BYTES,
+        );
         assert!(args.contains(&kw_audio_core::wav::TARGET_SAMPLE_RATE.to_string()));
         assert!(args.contains(&"-vn".to_owned()), "video is always dropped");
         assert!(args.contains(&"1".to_owned()), "mono");
@@ -1827,10 +1851,11 @@ mod tests {
     fn every_ffmpeg_input_is_held_to_local_files_and_known_containers() {
         // Dialog imports as well as uploads: both whitelists are input
         // options, so both must come before `-i`.
-        for args in [
-            ffmpeg_convert_args(Path::new("in.mp4"), Path::new("out.wav")),
-            uploaded_ffmpeg_args(Path::new("in.mp4"), Path::new("out.wav")),
-        ] {
+        for args in [ffmpeg_convert_args(
+            Path::new("in.mp4"),
+            Path::new("out.wav"),
+            MAX_CONVERTED_BYTES,
+        )] {
             let input = args.iter().position(|a| a == "-i").unwrap();
             let value = |flag: &str| {
                 let at = args.iter().position(|a| a == flag).unwrap();
@@ -1848,10 +1873,12 @@ mod tests {
     }
 
     #[test]
-    fn only_uploads_are_size_capped() {
-        let picked = ffmpeg_convert_args(Path::new("in.mp4"), Path::new("out.wav"));
-        let uploaded = uploaded_ffmpeg_args(Path::new("in.mp4"), Path::new("out.wav"));
-        assert!(!picked.contains(&"-fs".to_owned()));
+    fn every_media_conversion_is_size_capped() {
+        let reserve = 64 * 1024 * 1024;
+        assert!(conversion_limit(reserve).is_err());
+        assert_eq!(conversion_limit(reserve + 1024).unwrap(), 1024);
+        let limit = conversion_limit(u64::MAX).unwrap();
+        let uploaded = ffmpeg_convert_args(Path::new("in.mp4"), Path::new("out.wav"), limit);
         let fs = uploaded.iter().position(|a| a == "-fs").unwrap();
         assert_eq!(uploaded[fs + 1], MAX_CONVERTED_BYTES.to_string());
         assert_eq!(
@@ -2076,10 +2103,10 @@ mod tests {
         // Before the dialog: existing, readable, ordinary -- and refused. This
         // test used to assert the first three alone, which made it a false
         // negative once the grant became the thing that decides.
-        assert!(grants.authorise(file.to_str().unwrap()).is_err());
+        assert!(grants.authorised_path(file.to_str().unwrap()).is_err());
 
         let granted = grants.grant(&file).unwrap();
-        let authorised = grants.authorise(file.to_str().unwrap()).unwrap();
+        let authorised = grants.authorised_path(file.to_str().unwrap()).unwrap();
         assert_eq!(authorised, granted);
         assert_eq!(check_importable_file(&authorised).unwrap(), granted);
     }
@@ -2095,8 +2122,10 @@ mod tests {
 
         // A sibling in the very directory the user did pick from is still not
         // the file they picked.
-        assert!(grants.authorise(never_picked.to_str().unwrap()).is_err());
-        assert!(grants.authorise(picked.to_str().unwrap()).is_ok());
+        assert!(grants
+            .authorised_path(never_picked.to_str().unwrap())
+            .is_err());
+        assert!(grants.authorised_path(picked.to_str().unwrap()).is_ok());
     }
 
     #[test]
@@ -2111,8 +2140,8 @@ mod tests {
         let grants = DialogGrants::default();
         grants.grant(&file).unwrap();
 
-        let first = grants.authorise(file.to_str().unwrap()).unwrap();
-        let second = grants.authorise(file.to_str().unwrap()).unwrap();
+        let first = grants.authorised_path(file.to_str().unwrap()).unwrap();
+        let second = grants.authorised_path(file.to_str().unwrap()).unwrap();
         assert_eq!(first, second);
     }
 
@@ -2210,14 +2239,14 @@ mod tests {
         }
 
         assert!(
-            grants.authorise(oldest.to_str().unwrap()).is_err(),
+            grants.authorised_path(oldest.to_str().unwrap()).is_err(),
             "the oldest grant should have been evicted"
         );
         let newest = dir.path().join(format!(
             "later-{}.mp3",
             crate::commands::MAX_DIALOG_GRANTS - 1
         ));
-        assert!(grants.authorise(newest.to_str().unwrap()).is_ok());
+        assert!(grants.authorised_path(newest.to_str().unwrap()).is_ok());
     }
 
     #[test]
@@ -2236,7 +2265,9 @@ mod tests {
         grants.grant(&innocuous).unwrap();
 
         for hostile in [&credentials, &ssh_key] {
-            let err = grants.authorise(hostile.to_str().unwrap()).unwrap_err();
+            let err = grants
+                .authorised_path(hostile.to_str().unwrap())
+                .unwrap_err();
             assert!(
                 err.contains("not chosen through the import dialog"),
                 "expected a refusal naming the dialog, got {err}"
@@ -2254,7 +2285,7 @@ mod tests {
             std::fs::canonicalize(&credentials).unwrap(),
             "the traversal should reach the same file, or this asserts nothing"
         );
-        assert!(grants.authorise(traversal.to_str().unwrap()).is_err());
+        assert!(grants.authorised_path(traversal.to_str().unwrap()).is_err());
     }
 }
 
@@ -2405,8 +2436,11 @@ mod retained_import_tests {
                 (&original, MediaImportSource::Audio),
                 (&video, MediaImportSource::Video),
             ] {
+                let grants = crate::commands::DialogGrants::default();
+                grants.grant(path).unwrap();
+                let selected = grants.authorise(path.to_str().unwrap()).unwrap();
                 let result = runtime
-                    .import_local_file(app.handle(), path, kind)
+                    .import_picked(app.handle(), selected, kind)
                     .await
                     .unwrap();
                 assert!(!result.text.is_empty());

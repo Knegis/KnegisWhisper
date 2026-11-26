@@ -225,6 +225,10 @@ fn render() -> String {
             crate::commands::ExportedTranscript,
             kw_notes_core::transcript::Word,
             kw_notes_core::transcript::TranscriptRow,
+            kw_notes_core::notes::WorkspaceNote,
+            kw_notes_core::transcript_page::PageSpeaker,
+            kw_notes_core::transcript_page::PagedTranscriptRow,
+            kw_notes_core::transcript_page::TranscriptPage,
             kw_notes_core::recordings::NoteRecording,
             kw_notes_core::recording_state::NoteRecordingState,
         ],
@@ -293,6 +297,7 @@ fn render() -> String {
             crate::media::MediaImportResult,
             crate::media::MediaImportProgress,
             crate::media_job::ImportStage,
+            crate::media_job::ImportCompletion,
             crate::media_job::ImportSnapshot,
         ],
         "updater" => [

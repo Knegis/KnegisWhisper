@@ -28,6 +28,9 @@ kw-overlay.workspace = true
 # build, so relying on another crate happening to enable one would be a
 # dependency on nothing declared anywhere -- the reasoning `crates/security`
 # already writes out at length.
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5.4.1"
+
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [

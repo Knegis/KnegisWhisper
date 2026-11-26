@@ -7,11 +7,9 @@
 //! Only children join: putting the application in the job would also capture
 //! Explorer and browsers it opens, which must survive Quit.
 //!
-//! Assignment failure is reported to the caller to warn and carry on: a model
-//! can still run, and PID-based reaping remains the fallback. The short window
-//! between spawn and assignment is not covered. Neither are macOS and Linux,
-//! where assignment is a no-op. No UI or other limits are set, so this plain
-//! job can nest inside a job already containing the application.
+//! The launcher stops its own child if assignment fails. Windows does not
+//! cover the interval between spawn and assignment. No UI or other limits
+//! are set, so the job can nest within another job containing the application.
 
 /// Why a child could not be tied to the application's lifetime.
 #[derive(Debug, thiserror::Error)]

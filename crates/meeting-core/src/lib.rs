@@ -31,8 +31,6 @@
 pub mod assemblyai;
 pub mod assemblyai_socket;
 pub mod capabilities;
-pub mod corti;
-pub mod corti_socket;
 pub mod deepgram;
 pub mod deepgram_socket;
 pub mod diarization;
@@ -43,6 +41,7 @@ pub mod nemotron;
 pub mod nemotron_socket;
 pub mod openai;
 pub mod openai_socket;
+mod transcript_budget;
 
 pub use fault::{ends_the_session, FaultKind, SessionFault, SocketFault};
 
@@ -182,8 +181,8 @@ pub enum MeetingError {
     /// [`fault`].
     ///
     /// `detail` reaches the person in the room through
-    /// `MeetingOutcome::Failed`, so it carries the provider's own sentence and
-    /// which capture it came from rather than a code.
+    /// `MeetingOutcome::Failed`. It contains a locally generated description
+    /// and identifies the affected capture.
     #[error("{provider} accepted the connection and then stopped transcribing: {detail}")]
     ProviderFault { provider: String, detail: String },
 

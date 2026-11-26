@@ -54,10 +54,6 @@ use kw_meeting_core::{
     AudioChunk, AudioSource, MeetingProviderConfig, MeetingTranscriptionProvider,
 };
 
-/// A port well clear of every range `config/sidecars.json` allocates from, so a
-/// run of this test cannot collide with a server the application started.
-const PORT: u16 = 8_291;
-
 fn from_env(name: &str) -> PathBuf {
     PathBuf::from(
         std::env::var(name)
@@ -125,10 +121,22 @@ impl Drop for Server {
     }
 }
 
-async fn start_server(executable: &Path, model: &Path) -> Server {
+struct StreamingFixture {
+    child: Server,
+    peer: kw_network_policy::managed_peer::ManagedPeer,
+    port: u16,
+}
+
+async fn start_server(executable: &Path, model: &Path) -> StreamingFixture {
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let mut command = std::process::Command::new(executable);
     command
-        .arg(format!("--port={PORT}"))
+        .arg("--host=127.0.0.1")
+        .arg(format!("--port={port}"))
         .arg(format!("--tokens={}", model.join("tokens.txt").display()))
         .arg(format!("--encoder={}", onnx(model, "encoder").display()))
         .arg(format!("--decoder={}", onnx(model, "decoder").display()))
@@ -143,27 +151,35 @@ async fn start_server(executable: &Path, model: &Path) -> Server {
         .arg(format!(
             "--log-file={}",
             std::env::temp_dir()
-                .join("kw-nemotron-stream-test.log")
+                .join(format!("kw-nemotron-stream-test-{port}.log"))
                 .display()
         ))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
 
     let child = Server(command.spawn().expect("the server starts"));
+    let peer = kw_network_policy::managed_peer::ManagedPeer::register(port, child.0.id()).unwrap();
+    let mut server = StreamingFixture { child, peer, port };
 
     // Polled, not slept: loading a 630 MB model takes as long as it takes, and a
     // fixed sleep long enough to be reliable is longer than this needs.
-    let address = format!("ws://127.0.0.1:{PORT}/");
+    let address = format!("ws://127.0.0.1:{port}/");
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if tokio_tungstenite::connect_async(address.as_str())
-            .await
-            .is_ok()
-        {
-            return child;
+        assert!(
+            server.child.0.try_wait().unwrap().is_none(),
+            "a streaming server supporting --host=127.0.0.1 is required"
+        );
+        if let Ok(socket) = server.peer.connect().await {
+            if tokio_tungstenite::client_async(address.as_str(), socket)
+                .await
+                .is_ok()
+            {
+                return server;
+            }
         }
     }
-    panic!("the server never answered a handshake on {PORT}");
+    panic!("the server never answered an authenticated handshake on {port}");
 }
 
 #[tokio::test]
@@ -172,11 +188,11 @@ async fn the_shipped_client_transcribes_against_the_real_server() {
     let executable = from_env("KW_SHERPA_SERVER");
     let model = from_env("KW_SHERPA_STREAM_MODEL");
 
-    let _server = start_server(&executable, &model).await;
+    let server = start_server(&executable, &model).await;
 
     let mut client = LocalStreaming::new(
         kw_network_policy::NetworkPolicy::new().expect("a policy"),
-        PORT,
+        server.port,
     );
 
     client
@@ -243,10 +259,10 @@ async fn both_sources_finish_with_settled_text() {
     let executable = from_env("KW_SHERPA_SERVER");
     let model = from_env("KW_SHERPA_STREAM_MODEL");
     let pcm = wav_pcm(&test_wav(&model));
-    let _server = start_server(&executable, &model).await;
+    let server = start_server(&executable, &model).await;
     let mut client = LocalStreaming::new(
         kw_network_policy::NetworkPolicy::new().expect("a policy"),
-        PORT,
+        server.port,
     );
     client
         .connect(MeetingProviderConfig {
@@ -307,7 +323,7 @@ async fn a_server_that_dies_mid_session_reaches_the_caller_as_an_error() {
 
     let mut client = LocalStreaming::new(
         kw_network_policy::NetworkPolicy::new().expect("a policy"),
-        PORT,
+        server.port,
     );
     client
         .connect(MeetingProviderConfig {

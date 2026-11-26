@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /** Exercises the running Tauri application's windows through WebView2 CDP. */
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { parseAppArgs, appUsage } from "./args.mjs";
 import { jsonAt } from "./browser.mjs";
 import { connectCdp } from "./cdp.mjs";
@@ -19,11 +20,7 @@ const title = "KnegisWhisper meeting";
 function remoteDebuggingFailure(port, cause) {
   const guidance = [
     `WebView2 debugging port ${port} did not answer.`,
-    "Launch the application from apps/desktop after setting",
-    `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=${port};`,
-    "in PowerShell:",
-    `$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=${port}';`,
-    "npm run tauri:dev.",
+    `From the repository root, run node tools/visual-check/start-app.mjs ${port} to start a disposable development instance.`,
     cause?.message ?? "",
   ].join(" ");
   return new Error(guidance);
@@ -319,7 +316,27 @@ async function commandStop(ctx) {
   }
 }
 
+export async function requireVisualSession(logFile, port) {
+  const log = await realpath(logFile);
+  const root = dirname(dirname(dirname(log)));
+  if (relative(await realpath(tmpdir()), dirname(root)) !== "" ||
+      !/^kw-native-visual-[A-Za-z0-9]+$/.test(basename(root)) ||
+      relative(join(root, "data", "logs", "knegiswhisper.log"), log) !== "") {
+    throw new Error("The connected desktop is not using the launcher's disposable profile.");
+  }
+  const marker = JSON.parse(await readFile(join(root, "visual-session.json"), "utf8"));
+  if (marker.port !== port || !Number.isSafeInteger(marker.launcher) || marker.launcher <= 0) {
+    throw new Error("The disposable visual-check session does not match this debugger.");
+  }
+  process.kill(marker.launcher, 0);
+}
+
 export async function runAppWindows(options) {
+  const { cdp } = await targetClient(options.port, "main");
+  try {
+    const diagnostics = await cdp.evaluate(snippets.invoke("diagnostics"));
+    await requireVisualSession(diagnostics.logFile, options.port);
+  } finally { await cdp.close(); }
   const out = resolve(options.out);
   await mkdir(out, { recursive: true });
   const report = await loadReport(out, {

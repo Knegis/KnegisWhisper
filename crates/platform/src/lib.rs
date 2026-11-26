@@ -21,6 +21,75 @@ pub mod microphone;
 pub mod portal_shortcuts;
 pub mod window;
 
+/// Submit an HTTPS URL through the user's desktop session bus. Keep the caller
+/// connection alive while the portal delivers the request to the browser.
+#[cfg(target_os = "linux")]
+pub async fn open_browser_uri(uri: &str) -> std::io::Result<()> {
+    static BUS: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
+    let bus = BUS
+        .get_or_try_init(zbus::Connection::session)
+        .await
+        .map_err(std::io::Error::other)?;
+    let options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+    bus.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.OpenURI"),
+        "OpenURI",
+        &("", uri, options),
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod browser_portal_tests {
+    use std::collections::HashMap;
+    use tokio::sync::mpsc;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+    struct BrowserPortal(mpsc::Sender<String>);
+
+    #[zbus::interface(name = "org.freedesktop.portal.OpenURI")]
+    impl BrowserPortal {
+        #[zbus(name = "OpenURI")]
+        async fn open_uri(
+            &self,
+            parent: String,
+            uri: String,
+            options: HashMap<String, OwnedValue>,
+        ) -> zbus::fdo::Result<OwnedObjectPath> {
+            assert!(parent.is_empty() && options.is_empty());
+            self.0
+                .send(uri)
+                .await
+                .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/request/test/browser")
+                .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated dbus-run-session"]
+    async fn browser_launch_uses_the_session_portal() -> Result<(), Box<dyn std::error::Error>> {
+        let (sent, mut received) = mpsc::channel(1);
+        let _service = zbus::connection::Builder::session()?
+            .name("org.freedesktop.portal.Desktop")?
+            .serve_at("/org/freedesktop/portal/desktop", BrowserPortal(sent))?
+            .build()
+            .await?;
+        let uri = "https://calendar.example.invalid/authorize?state=fixture&scope=calendar";
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            super::open_browser_uri(uri),
+        )
+        .await??;
+        assert_eq!(received.try_recv()?.as_str(), uri);
+        Ok(())
+    }
+}
+
 /// Failures from talking to the operating system.
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {

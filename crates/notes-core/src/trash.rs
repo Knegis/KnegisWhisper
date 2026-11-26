@@ -90,17 +90,19 @@ pub async fn trash(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
 /// a condition of it: if it cannot be queued the note is still restored, and
 /// the note's own Generate summary is there.
 pub async fn restore(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
+    let mut tx = pool.begin().await?;
     let result =
         sqlx::query("UPDATE notes SET trashed_at = NULL WHERE id = ? AND trashed_at IS NOT NULL")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
     let restored = result.rows_affected() > 0;
     if restored {
-        if let Err(error) = crate::speaker_labels::restored(pool, id).await {
+        if let Err(error) = crate::speaker_labels::restored(&mut tx, id).await {
             tracing::warn!(%error, note_id = id, "could not queue the restored note's summary");
         }
     }
+    tx.commit().await?;
     Ok(restored)
 }
 

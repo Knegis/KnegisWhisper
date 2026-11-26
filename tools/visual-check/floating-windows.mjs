@@ -10,6 +10,7 @@
 // what is drawn here is compared with that rectangle in persistent_overlay.rs.
 import { launchEdge, killBrowser } from "./browser.mjs";
 import { connectCdp } from "./cdp.mjs";
+import { waitFor } from "./interactions.mjs";
 import { removeFixtureBanner } from "./snippets.mjs";
 import { join, resolve } from "node:path";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,14 +23,18 @@ const edge = await launchEdge({ port: 9374, out, url, width: 1000, height: 800 }
 const c = await connectCdp(edge.target.webSocketDebuggerUrl);
 const shots = [];
 const results = [];
-const check = (name, ok, detail = "") => results.push(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  " + detail : ""}`);
+const check = (name, ok, detail = "") => {
+  results.push(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  " + detail : ""}`);
+  if (!ok) process.exitCode = 1;
+};
 
 async function open(hash, width, height) {
   await c.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: false });
   await c.send("Page.navigate", { url: "about:blank" });
   await delay(100);
   await c.send("Page.navigate", { url: url + hash });
-  await delay(1200);
+  await waitFor(c, "typeof window.kw !== 'undefined'", "the window fixture");
+  await waitFor(c, "document.getElementById('root')?.childElementCount > 0", "the window content");
   await c.evaluate(removeFixtureBanner());
   await c.send("Emulation.setDefaultBackgroundColorOverride", { color: scheme === "dark" ? { r: 40, g: 42, b: 48, a: 1 } : { r: 236, g: 234, b: 240, a: 1 } });
   await c.evaluate(`document.documentElement.style.background = 'transparent'; document.body.style.background = 'transparent'; true`);
@@ -111,11 +116,31 @@ try {
   await shot("offer-call", 392, 102);
   const fit = await c.evaluate(`(() => { const n = document.querySelector('.notify'); const a = n.querySelector('.notify-actions').getBoundingClientRect(); return { sh: n.scrollHeight, ch: n.clientHeight, actionsBottom: a.bottom, win: innerHeight }; })()`);
   check("the offer's buttons fit its window", fit.sh <= fit.ch && fit.actionsBottom <= fit.win, JSON.stringify(fit));
-  await emit("meeting-offer", { provider: "meeting-detect:teams", name: "Microsoft Teams", evidence: "ms-teams.exe", signal: "microphone" });
+  await c.evaluate(`window.dispatchEvent(new CustomEvent("meeting-offer", { detail: { provider: "meeting-detect:teams", name: "Microsoft Teams", evidence: "ms-teams.exe", signal: "microphone" } })); true`);
   await shot("offer-microphone", 392, 102);
   await open("#meeting", 392, 102);
   await c.evaluate(`kw.meetingState('finishing'); kw.meetingProgress({ revision: 9, progress: { operationId: 'a', kind: 'finishing', stage: 'transcribing', elapsedSeconds: 43 } }); true`).catch(() => null);
   await shot("finishing", 392, 102);
+  await open("#meeting", 440, 560);
+  await c.evaluate(`(() => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const original = ipc.invoke.bind(ipc);
+    ipc.invoke = async (command, args, options) => {
+      const result = await original(command, args, options);
+      if (command === "meeting_notes_get") return "Fixture private draft";
+      if (command === "meeting_status") return { ...result, notificationExcluded: { state: "unsupported" },
+        plan: { ...result.plan, calendar: { title: "Fixture private calendar" } } };
+      return result;
+    };
+    kw.meetingState("recording");
+    return true;
+  })()`);
+  await waitFor(c, `document.querySelector(".notify-recording") && [...document.querySelectorAll("button")].some(b => b.textContent.includes("Show notes and calendar"))`, "the privacy control");
+  const hidden = await c.evaluate(`!document.body.textContent.includes("Fixture private") && !document.querySelector(".note-editor-host") && !!document.querySelector(".notify-record")`);
+  check("unprotected recordings keep the indicator and withhold private calendar and draft text", hidden);
+  await c.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("Show notes and calendar")).click(); true`);
+  await waitFor(c, `document.body.textContent.includes("Fixture private draft") && document.body.textContent.includes("Fixture private calendar")`, "the revealed draft and calendar");
+  check("an explicit reveal restores this session's editor and calendar", true);
   await open("#meeting", 440, 560);
   await c.evaluate(`(() => { const t = window.__TAURI_INTERNALS__; const orig = t.invoke.bind(t); t.invoke = async (cmd, args, opts) => { const r = await orig(cmd, args, opts); return cmd.startsWith('meeting_status') || cmd === 'get_meeting_status' ? { ...r, notificationExcluded: { state: 'active', evidence: 'stub' } } : r; }; return true; })()`);
   await c.evaluate(`kw.meetingState('recording'); true`);

@@ -19,7 +19,7 @@ const slot = (over: Partial<CredentialSlotStatus> & Pick<CredentialSlotStatus, "
 
 const openai = slot({ slot: "openai", name: "OpenAI", usedFor: ["transcription", "reasoning"], stored: true });
 const anthropic = slot({ slot: "anthropic", name: "Anthropic", usedFor: ["reasoning"] });
-// Narrowed to speech alone: a slot the registry also uses for reasoning keeps its + (see below).
+// This fixture exercises a missing speech client.
 const groq = slot({ slot: "groq", name: "Groq", usedFor: ["transcription"] });
 const tinfoil = slot({ slot: "tinfoil", name: "Tinfoil", usedFor: ["transcription", "reasoning"] });
 const noteFormatting = slot({ slot: "note-formatting-custom", name: "Note formatting", kind: "custom-endpoint", feature: "note-formatting" });
@@ -74,11 +74,9 @@ test("an unstored key whose speech client is missing is available and marked uns
   });
 });
 
-test("a missing speech client does not mark a key unsupported while the key has another use", () => {
-  // Tinfoil's transcription is refused and its reasoning is not, so a key for
-  // it still does something: the + stays, and Settings > Providers still stores it.
+test("Tinfoil requires an attested client for speech and reasoning", () => {
   const { available } = providerRows(slots, transcription);
-  assert.equal(bySlot(available, "tinfoil")?.unsupported, false);
+  assert.equal(bySlot(available, "tinfoil")?.unsupported, true);
 });
 
 test("custom endpoints and enterprise connectors get their own lists", () => {

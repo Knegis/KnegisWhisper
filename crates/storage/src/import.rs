@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use futures::TryStreamExt;
 use kw_security::{CredentialStore, KeyRef, Secret};
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -428,15 +429,43 @@ struct PendingCredential {
     record: RelocatedCredential,
 }
 
+/// Pin SQLite's read snapshot while the native picker copies authorized file handles.
+pub async fn hold_picker_read_transaction(
+    path: &Path,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StorageError> {
+    let pool = open_source_read_only(path).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT rootpage FROM sqlite_schema LIMIT 1")
+        .fetch_optional(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 async fn open_source_read_only(path: &Path) -> Result<SqlitePool, StorageError> {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .read_only(true)
+        .row_buffer_size(1)
         .create_if_missing(false)
         .foreign_keys(false);
 
     SqlitePoolOptions::new()
         .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                let mut handle = connection.lock_handle().await?;
+                // SAFETY: SQLx grants exclusive access to this live connection.
+                // SQLite enforces the encoded row limit before sending data to Rust.
+                unsafe {
+                    libsqlite3_sys::sqlite3_limit(
+                        handle.as_raw_handle().as_ptr(),
+                        libsqlite3_sys::SQLITE_LIMIT_LENGTH,
+                        32 * 1024 * 1024,
+                    );
+                }
+                Ok(())
+            })
+        })
         .connect_with(options)
         .await
         .map_err(|e| {
@@ -448,7 +477,7 @@ async fn open_source_read_only(path: &Path) -> Result<SqlitePool, StorageError> 
         })
 }
 
-async fn ensure_target_is_empty(pool: &SqlitePool) -> Result<(), StorageError> {
+pub async fn ensure_target_is_empty(pool: &SqlitePool) -> Result<(), StorageError> {
     for table in MUST_BE_EMPTY {
         // Safe interpolation: `table` is from the MUST_BE_EMPTY constant.
         let sql = format!("SELECT count(*) FROM {table}");
@@ -483,14 +512,19 @@ async fn ensure_target_is_empty(pool: &SqlitePool) -> Result<(), StorageError> {
 }
 
 async fn table_names(pool: &SqlitePool) -> Result<BTreeSet<String>, StorageError> {
-    let rows = sqlx::query(
+    let mut rows = sqlx::query(
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
     )
-    .fetch_all(pool)
-    .await?;
+    .fetch(pool);
     let mut set = BTreeSet::new();
-    for row in rows {
-        set.insert(row.try_get::<String, _>("name")?);
+    while let Some(row) = rows.try_next().await? {
+        let name: String = row.try_get("name")?;
+        if set.len() >= 4096 || name.len() > 1024 {
+            return Err(StorageError::Import(
+                "source database schema exceeds the import limit".into(),
+            ));
+        }
+        set.insert(name);
     }
     Ok(set)
 }
@@ -515,21 +549,14 @@ async fn left_behind_tables(
     src: &SqlitePool,
     names: &BTreeSet<String>,
 ) -> Result<Vec<LeftBehindTable>, StorageError> {
-    let definitions: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT name, sql FROM sqlite_schema WHERE type = 'table'")
-            .fetch_all(src)
-            .await?;
-    let virtual_tables: Vec<String> = definitions
-        .into_iter()
-        .filter_map(|(name, sql)| {
-            sql.filter(|sql| {
-                sql.trim_start()
-                    .to_ascii_uppercase()
-                    .starts_with("CREATE VIRTUAL TABLE")
-            })
-            .map(|_| name)
-        })
-        .collect();
+    let virtual_tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND upper(ltrim(sql)) LIKE 'CREATE VIRTUAL TABLE%' LIMIT 4097"
+    ).fetch_all(src).await?;
+    if virtual_tables.len() > 4096 {
+        return Err(StorageError::Import(
+            "source database schema exceeds the import limit".into(),
+        ));
+    }
     let mut result = Vec::new();
     for name in names {
         if COPY_PLAN.iter().any(|(table, _)| *table == name)
@@ -552,13 +579,17 @@ async fn left_behind_tables(
 }
 
 async fn column_names(pool: &SqlitePool, table: &str) -> Result<BTreeSet<String>, StorageError> {
-    let rows = sqlx::query("SELECT name FROM pragma_table_info(?)")
+    let mut rows = sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info(?)")
         .bind(table)
-        .fetch_all(pool)
-        .await?;
+        .fetch(pool);
     let mut set = BTreeSet::new();
-    for row in rows {
-        set.insert(row.try_get::<String, _>("name")?);
+    while let Some(name) = rows.try_next().await? {
+        if name.len() > 1024 {
+            return Err(StorageError::Import(
+                "source column name exceeds the import limit".into(),
+            ));
+        }
+        set.insert(name);
     }
     Ok(set)
 }
@@ -621,16 +652,30 @@ async fn copy_table(
         columns.join(", ")
     );
 
-    let rows = sqlx::query(&select).fetch_all(src).await.map_err(|e| {
-        StorageError::Import(format!("reading {table} from the source database: {e}"))
-    })?;
+    let mut rows = sqlx::query(&select).fetch(src);
 
     let mut copied = 0_u64;
     let mut skipped = 0_u64;
     let mut first_skip_reason: Option<String> = None;
 
-    for row in &rows {
-        let cells = read_row(row)?;
+    while let Some(row) = rows.try_next().await.map_err(|e| {
+        StorageError::Import(format!("reading {table} from the source database: {e}"))
+    })? {
+        let cells = read_row(&row)?;
+        for (name, cell) in columns.iter().zip(&cells) {
+            let numeric_key = (*name == "id" && MUST_BE_EMPTY.contains(&table))
+                || matches!(
+                    *name,
+                    "note_id" | "folder_id" | "conversation_id" | "profile_id"
+                );
+            // Leave half of JavaScript's exact integer range for future local IDs.
+            const MAX_IMPORTED_ID: i64 = (1_i64 << 52) - 1;
+            if numeric_key && !matches!(cell, Cell::Null | Cell::Int(1..=MAX_IMPORTED_ID)) {
+                return Err(StorageError::Import(format!(
+                    "unsupported numeric identifier in {table}.{name}"
+                )));
+            }
+        }
 
         let mut q = sqlx::query(&insert);
         for cell in &cells {
@@ -717,6 +762,7 @@ async fn plan_credential_relocation(
     src_tables: &BTreeSet<String>,
 ) -> Result<Vec<PendingCredential>, StorageError> {
     let mut pending = Vec::new();
+    let mut credential_bytes = 0_usize;
 
     for (table, email_column, slot_prefix) in [
         ("google_calendar_tokens", "google_email", "calendar-google"),
@@ -757,16 +803,15 @@ async fn plan_credential_relocation(
             if has("scope") { ", scope" } else { "" },
         );
 
-        let rows = sqlx::query(&select).fetch_all(src).await.map_err(|e| {
-            StorageError::Import(format!("reading {table} from the source database: {e}"))
-        })?;
-
-        for (index, row) in rows.iter().enumerate() {
+        let mut rows = sqlx::query(&select).fetch(src);
+        let mut position = 0_u64;
+        while let Some(row) = rows.try_next().await? {
+            position += 1;
             let email: String = row.try_get(email_column)?;
 
             // The slot name is derived from position, not from the address: an
             // email address contains characters a credential slot may not.
-            let slot_name = format!("{slot_prefix}-{}", index + 1);
+            let slot_name = format!("{slot_prefix}-{position}");
             let Some(slot) = KeyRef::new(&slot_name) else {
                 return Err(StorageError::Import(format!(
                     "derived an invalid slot name {slot_name}"
@@ -791,6 +836,14 @@ async fn plan_credential_relocation(
             }
 
             let encoded = serde_json::Value::Object(bundle).to_string();
+            credential_bytes = credential_bytes
+                .saturating_add(encoded.len())
+                .saturating_add(email.len());
+            if pending.len() >= 1024 || credential_bytes > 4 * 1024 * 1024 {
+                return Err(StorageError::Import(
+                    "calendar credential import exceeds its storage budget".into(),
+                ));
+            }
 
             let expires_at: i64 = if has("expires_at") {
                 row.try_get::<Option<i64>, _>("expires_at")?.unwrap_or(0)
@@ -993,6 +1046,55 @@ mod tests {
         let creds = MemoryCredentialStore::new();
         let report = from_openwhispr(&target, &src_path, &creds).await.unwrap();
         (report, target, creds, dir)
+    }
+
+    #[tokio::test]
+    async fn oversized_source_row_is_refused_without_partial_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("size-fixture.db");
+        let fixture = openwhispr_fixture(&source).await;
+        sqlx::query("INSERT INTO notes(title,content) VALUES ('oversized',zeroblob(33554433))")
+            .execute(&fixture)
+            .await
+            .unwrap();
+        fixture.close().await;
+        let target = Db::open(&dir.path().join("target.db")).await.unwrap();
+        let error = from_openwhispr(&target, &source, &MemoryCredentialStore::new())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().to_lowercase().contains("too big"),
+            "{error}"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+            .fetch_one(target.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn unsafe_source_ids_roll_back_the_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.db");
+        let fixture = openwhispr_fixture(&source).await;
+        sqlx::query("INSERT INTO notes (id,title,content) VALUES (?,?,?)")
+            .bind(i64::MAX)
+            .bind("fixture")
+            .bind("fixture")
+            .execute(&fixture)
+            .await
+            .unwrap();
+        fixture.close().await;
+        let target = Db::open(&dir.path().join("target.db")).await.unwrap();
+        let creds = MemoryCredentialStore::new();
+        let error = from_openwhispr(&target, &source, &creds).await.unwrap_err();
+        assert!(error.to_string().contains("unsupported numeric identifier"));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notes")
+            .fetch_one(target.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]

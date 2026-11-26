@@ -15,6 +15,15 @@ pub fn is_meeting_like(row: &EventRow) -> bool {
     !row.attendees.is_empty() || row.hangout_link.is_some() || row.conference_data.is_some()
 }
 
+#[must_use]
+pub fn eligible_for_automatic_link(row: &EventRow) -> bool {
+    is_meeting_like(row)
+        && matches!(
+            row.owner_response.as_deref(),
+            Some("accepted" | "organizer")
+        )
+}
+
 /// Include ongoing meetings and meetings starting within the next seven days.
 /// The horizon and event end are exclusive. Apply the cap after filtering and
 /// ordering so `has_more` describes eligible rows, including when the cap is zero.
@@ -49,7 +58,7 @@ pub fn time_matches(at: DateTime<Utc>, rows: &[EventRow]) -> Vec<EventRow> {
 pub fn link_matches(at: DateTime<Utc>, rows: &[EventRow]) -> Vec<EventRow> {
     time_matches(at, rows)
         .into_iter()
-        .filter(is_meeting_like)
+        .filter(eligible_for_automatic_link)
         .collect()
 }
 
@@ -88,6 +97,28 @@ mod tests {
         parse_row_instant(value).unwrap()
     }
 
+    #[test]
+    fn unanswered_events_remain_selectable_without_automatic_linking() {
+        let at = instant("2026-11-11T10:00:00Z");
+        let mut event = row("event", "2026-11-11T10:00:00Z", "2026-11-11T11:00:00Z");
+        for response in [
+            None,
+            Some("needsAction"),
+            Some("notResponded"),
+            Some("tentative"),
+            Some("accepted"),
+            Some("organizer"),
+        ] {
+            event.owner_response = response.map(str::to_owned);
+            let events = std::slice::from_ref(&event);
+            assert_eq!(time_matches(at, events).len(), 1);
+            assert_eq!(
+                link_matches(at, events).len(),
+                usize::from(matches!(response, Some("accepted" | "organizer")))
+            );
+        }
+    }
+
     fn row(id: &str, start: &str, end: &str) -> EventRow {
         EventRow {
             id: id.to_owned(),
@@ -98,6 +129,7 @@ mod tests {
             end_time: end.to_owned(),
             is_all_day: false,
             status: "confirmed".to_owned(),
+            owner_response: Some("accepted".into()),
             hangout_link: Some("https://meet.example/test".to_owned()),
             conference_data: None,
             organizer_email: None,

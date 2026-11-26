@@ -396,8 +396,9 @@ pub struct SidecarSpec {
     pub source: Source,
     /// Loopback server or stdio child. See [`Transport`].
     pub transport: Transport,
-    /// Substrings that must appear in a running process's command before this
-    /// application will signal it. See `crate::reap`.
+    /// Process-name hints retained for compatibility with older catalogues.
+    /// The launcher never uses these strings as process identity.
+    #[serde(default)]
     pub command_fragments: Vec<String>,
     /// Per-target availability. A target absent from this map is reported as
     /// unknown rather than unsupported — the difference matters, because one is
@@ -460,13 +461,6 @@ impl SidecarSpec {
                     range.first, range.last
                 ));
             }
-        }
-        if self.command_fragments.is_empty() {
-            problems.push(format!(
-                "{} declares no command fragments, so a stale process could never be \
-                 identified and would never be reaped",
-                self.name
-            ));
         }
         if self.targets.is_empty() {
             problems.push(format!("{} has no targets at all", self.name));
@@ -848,15 +842,10 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_with_no_command_fragments_is_a_problem() {
-        // Without a fragment the reaper can never confirm a PID is ours, so it
-        // would either never kill a stale sidecar or kill something innocent.
+    fn a_spec_no_longer_needs_command_fragments_to_manage_its_child() {
         let mut spec = spec();
         spec.command_fragments.clear();
-        assert!(spec
-            .problems()
-            .iter()
-            .any(|p| p.contains("never be reaped")));
+        assert!(spec.problems().is_empty());
     }
 
     #[test]
@@ -959,7 +948,7 @@ mod tests {
         spec.transport = Transport::Loopback {
             port_range: PortRange { first: 0, last: 0 },
         };
-        assert_eq!(spec.problems().len(), 3, "{:?}", spec.problems());
+        assert_eq!(spec.problems().len(), 2, "{:?}", spec.problems());
     }
 
     #[test]

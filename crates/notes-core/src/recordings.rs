@@ -503,6 +503,17 @@ pub async fn get(pool: &SqlitePool, note_id: i64) -> Result<Option<NoteRecording
     .await?)
 }
 
+/// A playback request may only resolve an attachment retained by an active note.
+pub async fn playable_key(pool: &SqlitePool, note_id: i64) -> Result<Option<String>, StorageError> {
+    Ok(sqlx::query_scalar(
+        "SELECT r.storage_key FROM note_recordings r JOIN notes n ON n.id = r.note_id
+         WHERE n.id = ? AND n.trashed_at IS NULL",
+    )
+    .bind(note_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// Bare names of all recordings already owned by notes.
 pub async fn storage_keys(pool: &SqlitePool) -> Result<Vec<String>, StorageError> {
     Ok(
@@ -585,6 +596,26 @@ mod tests {
         attach(db.pool(), id, "one.wav", None, None).await.unwrap();
 
         assert!(attach(db.pool(), id, "two.wav", None, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn playback_requires_an_active_note_and_resumes_after_restore() {
+        let db = db().await;
+        let p = db.pool();
+        let id = note(p, "Playback").await;
+        attach(p, id, "voice.wav", None, None).await.unwrap();
+        assert_eq!(
+            playable_key(p, id).await.unwrap().as_deref(),
+            Some("voice.wav")
+        );
+        crate::trash::trash(p, id).await.unwrap();
+        assert!(playable_key(p, id).await.unwrap().is_none());
+        assert!(get(p, id).await.unwrap().is_some());
+        crate::trash::restore(p, id).await.unwrap();
+        assert_eq!(
+            playable_key(p, id).await.unwrap().as_deref(),
+            Some("voice.wav")
+        );
     }
 
     #[tokio::test]

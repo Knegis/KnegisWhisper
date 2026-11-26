@@ -211,8 +211,7 @@ pub fn interpret(frame: &str) -> Incoming {
         // Not `Failed`. An HTML error body and a keepalive this parser does not
         // recognise both land here, and only one of them should end a meeting;
         // the caller decides which, with `crate::fault::ends_the_session`. The
-        // frame itself is repeated back — bounded and flattened — because "not
-        // JSON" is worth very little next to what the provider actually sent.
+        // diagnostic contains only the frame size.
         return Incoming::Unreadable {
             preview: crate::fault::preview(frame),
         };
@@ -591,11 +590,10 @@ mod tests {
     fn a_frame_that_is_not_json_is_unreadable_and_not_a_transcript() {
         // `Unreadable` rather than `Failed`: whether this ends the session
         // depends on when it arrived, and `crate::fault::ends_the_session` holds
-        // that rule. The frame is repeated back rather than replaced with "not
-        // JSON" — see `crate::fault::preview` for why, and for the bound on it.
+        // that rule. Diagnostics contain the frame size only.
         match interpret("<html>502 Bad Gateway</html>") {
             Incoming::Unreadable { preview } => {
-                assert_eq!(preview, "<html>502 Bad Gateway</html>");
+                assert_eq!(preview, "unreadable frame (28 bytes)");
             }
             other => panic!("{other:?}"),
         }

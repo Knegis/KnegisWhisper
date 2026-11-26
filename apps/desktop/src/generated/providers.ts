@@ -42,7 +42,7 @@ export const DIARIZATION_MODEL_IDS = ["3dspeaker-campplus-en", "sherpa-onnx-pyan
 export type DiarizationModelId = (typeof DIARIZATION_MODEL_IDS)[number];
 
 /** OS credential-store slots, in registry order. Twenty-one: twelve providers, five per-feature custom endpoints, your own server's key (custom) and three enterprise connectors. */
-export const CREDENTIAL_SLOTS = ["openai", "anthropic", "gemini", "groq", "berget", "xai", "mistral", "openrouter", "tinfoil", "corti", "note-formatting-custom", "translation-custom", "dictation-agent-custom", "dictation-agent-vision-custom", "chat-agent-custom", "bedrock", "azure", "vertex", "assemblyai", "deepgram", "custom"] as const;
+export const CREDENTIAL_SLOTS = ["openai", "anthropic", "gemini", "groq", "berget", "xai", "mistral", "openrouter", "tinfoil", "corti", "note-formatting-custom", "translation-custom", "dictation-agent-custom", "dictation-agent-vision-custom", "chat-agent-custom", "corti-models", "bedrock", "azure", "vertex", "assemblyai", "deepgram", "custom"] as const;
 export type CredentialSlot = (typeof CREDENTIAL_SLOTS)[number];
 
 export type AuthScheme =
@@ -383,12 +383,11 @@ export const PROVIDER_REGISTRY = {
     },
     {
       "slot": "corti",
-      "name": "Corti",
+      "name": "Corti speech",
       "kind": "provider",
       "env": "CORTI_API_KEY",
       "usedFor": [
-        "transcription",
-        "reasoning"
+        "transcription"
       ]
     },
     {
@@ -430,6 +429,15 @@ export const PROVIDER_REGISTRY = {
       "env": "CHAT_AGENT_CUSTOM_API_KEY",
       "usedFor": [],
       "feature": "chat-agent"
+    },
+    {
+      "slot": "corti-models",
+      "name": "Corti Models",
+      "kind": "provider",
+      "env": "CORTI_MODELS_CONFIG",
+      "usedFor": [
+        "reasoning"
+      ]
     },
     {
       "slot": "bedrock",
@@ -965,8 +973,8 @@ export const PROVIDER_REGISTRY = {
     {
       "id": "corti",
       "name": "Corti",
-      "authScheme": "oauth2-client-credentials",
-      "credentialSlot": "corti",
+      "authScheme": "bearer",
+      "credentialSlot": "corti-models",
       "allowCustomModelId": false,
       "models": [
         {

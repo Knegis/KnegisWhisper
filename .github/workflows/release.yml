@@ -33,7 +33,10 @@ env:
 jobs:
   windows:
     name: Windows x64 preview
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    outputs:
+      verified_sha: ${{ steps.verify_source.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,9 +61,17 @@ jobs:
               if (error.status !== 404) throw error;
             }
       - name: Check out exact tag
+        id: verify_source
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-        run: git checkout --detach "refs/tags/$env:RELEASE_TAG"
+        run: |
+          $sha = git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}"
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') { throw 'Invalid release commit' }
+          git merge-base --is-ancestor $sha refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit is outside main' }
+          git checkout --detach $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the verified release commit' }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
       - name: Preflight and release-tool tests
         env:
           KW_GOOGLE_CALENDAR_CLIENT_ID: ${{ vars.KW_GOOGLE_CALENDAR_CLIENT_ID }}
@@ -158,8 +169,18 @@ jobs:
         uses: actions/github-script@v7
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          VERIFIED_SHA: ${{ needs.windows.outputs.verified_sha }}
         with:
           script: |
+            const {data: ref} = await github.rest.git.getRef({...context.repo, ref: 'tags/' + process.env.RELEASE_TAG});
+            let object = ref.object;
+            while (object.type === 'tag') {
+              const {data} = await github.rest.git.getTag({...context.repo, tag_sha: object.sha});
+              object = data.object;
+            }
+            if (object.type !== 'commit' || object.sha !== process.env.VERIFIED_SHA) {
+              throw new Error('Release tag no longer refers to the verified commit');
+            }
             try {
               const {data} = await github.rest.repos.getReleaseByTag({...context.repo, tag: process.env.RELEASE_TAG});
               if (!data.draft) throw new Error('Release was published while building; refusing replacement');
@@ -169,6 +190,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ needs.windows.outputs.verified_sha }}
           name: KnegisWhisper ${{ inputs.tag }} - Windows preview
           draft: true
           prerelease: true
@@ -191,7 +213,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ needs.windows.outputs.verified_sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7

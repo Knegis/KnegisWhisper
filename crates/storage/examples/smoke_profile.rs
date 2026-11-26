@@ -3,6 +3,9 @@
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile = kw_storage::paths::debug_profile()
         .ok_or("set KW_AUTOMATION_PROFILE to an absolute, fresh directory (debug builds only)")?;
+    #[cfg(windows)]
+    let _pinned_profile =
+        kw_security::private_directory::PrivateDirectory::development_profile(&profile)?;
     let path = profile.join("knegiswhisper.db");
     if path.exists() {
         return Err("refusing to overwrite an existing profile".into());

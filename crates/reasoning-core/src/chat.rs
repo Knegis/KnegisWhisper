@@ -27,6 +27,7 @@ use crate::route::ChatRoute;
 /// that reads it. `Debug` is safe to derive because [`Secret`] redacts itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalServer {
+    pub peer: kw_network_policy::managed_peer::ManagedPeer,
     pub port: u16,
     pub key: Secret,
 }
@@ -34,18 +35,16 @@ pub struct LocalServer {
 /// Why a reasoning request failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
+    #[error("Approve this self-hosted destination in settings before sending transcript content.")]
+    TranscriptDestination,
     #[error("no credential is stored for {slot}. Add one in settings.")]
     MissingCredential { slot: String },
 
     #[error("{0}")]
     Credential(#[from] kw_security::CredentialError),
 
-    #[error("{provider} returned HTTP {status}: {body}")]
-    ProviderRejected {
-        provider: String,
-        status: u16,
-        body: String,
-    },
+    #[error("{provider} returned HTTP {status}")]
+    ProviderRejected { provider: String, status: u16 },
 
     #[error("{provider} answered but sent no message content")]
     NoContent { provider: String },
@@ -64,18 +63,6 @@ pub enum ChatError {
     /// read, or does not match the provider it was selected for.
     #[error("{provider}")]
     ShapeNotImplemented { provider: String },
-}
-
-const BODY_LIMIT: usize = 400;
-
-fn truncate(mut s: String) -> String {
-    if s.chars().count() <= BODY_LIMIT {
-        return s;
-    }
-    let cut = s.char_indices().nth(BODY_LIMIT).map_or(s.len(), |(i, _)| i);
-    s.truncate(cut);
-    s.push('…');
-    s
 }
 
 /// The cleanup instruction.
@@ -198,6 +185,29 @@ impl<'a> Chat<'a> {
         // so getting this wrong makes a local llama.cpp server unreachable, with
         // the policy layer refusing the scheme before anything is sent.
         let (provider, base_url, key_ref, shape, purpose) = match route {
+            ChatRoute::CortiModels => {
+                let saved = crate::corti::ModelsKey::load(self.credentials).map_err(|detail| {
+                    ChatError::ShapeNotImplemented {
+                        provider: detail.into(),
+                    }
+                })?;
+                let body = build_body(
+                    &shape_for(registry, "corti", model),
+                    model,
+                    messages,
+                    options,
+                );
+                return self
+                    .post(
+                        "corti",
+                        &format!("{}/chat/completions", saved.base),
+                        RequestPurpose::UserConfiguredAiProvider,
+                        Some(&saved.key),
+                        &body,
+                        None,
+                    )
+                    .await;
+            }
             ChatRoute::Provider {
                 id,
                 base_url,
@@ -245,8 +255,28 @@ impl<'a> Chat<'a> {
             }
         };
 
+        if matches!(provider.as_str(), "corti" | "tinfoil")
+            || key_ref.as_ref().is_some_and(|k| {
+                matches!(
+                    k.slot(),
+                    "corti"
+                        | crate::corti::MODELS_SLOT
+                        | kw_security::corti_speech::VAULT_SLOT
+                        | "tinfoil"
+                )
+            })
+            || kw_transcription_core::route::is_tinfoil_host(registry, &base_url).is_some()
+        {
+            return Err(ChatError::ShapeNotImplemented {
+                provider: "This destination or credential requires a provider-specific client."
+                    .into(),
+            });
+        }
         let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let credential = match (route, &self.local, &key_ref) {
+            (ChatRoute::SelfHosted { .. }, _, Some(slot)) if slot.slot() != "custom" => {
+                return Err(kw_security::CredentialError::InvalidSlot.into());
+            }
             // The key this application started its own server with. Matched on
             // the route, so no other destination can ever be sent it.
             (ChatRoute::Local, Some(server), _) => Some(server.key.clone()),
@@ -275,8 +305,31 @@ impl<'a> Chat<'a> {
 
         let body = build_body(&shape, model, messages, options);
 
-        self.post(&provider, &endpoint, purpose, credential.as_ref(), &body)
-            .await
+        if matches!(route, ChatRoute::SelfHosted { .. }) && credential.is_none() {
+            use kw_security::endpoint_credential::TranscriptUse;
+            let usage = if self.summary_request {
+                TranscriptUse::Summary
+            } else {
+                TranscriptUse::Cleanup
+            };
+            if !usage.approved(self.credentials, &endpoint)? {
+                return Err(ChatError::TranscriptDestination);
+            }
+        }
+
+        let peer = match route {
+            ChatRoute::Local => self.local.as_ref().map(|server| &server.peer),
+            _ => None,
+        };
+        self.post(
+            &provider,
+            &endpoint,
+            purpose,
+            credential.as_ref(),
+            &body,
+            peer,
+        )
+        .await
     }
 
     /// Send to Bedrock, Azure or Vertex.
@@ -310,7 +363,7 @@ impl<'a> Chat<'a> {
                 provider: format!("the stored {id} configuration could not be read: {e}"),
             })?;
         config
-            .validate()
+            .validate_for(id)
             .map_err(|detail| ChatError::ShapeNotImplemented {
                 provider: format!("the stored {id} configuration is invalid: {detail}"),
             })?;
@@ -358,7 +411,12 @@ impl<'a> Chat<'a> {
                 })?;
 
         let status = response.status().as_u16();
-        let text = response.text().await.map_err(|e| ChatError::Transport {
+        let text = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|e| ChatError::Transport {
             provider: id.to_owned(),
             detail: e.to_string(),
         })?;
@@ -420,7 +478,12 @@ impl<'a> Chat<'a> {
             })?;
 
         let status = response.status().as_u16();
-        let text = response.text().await.map_err(|e| ChatError::Transport {
+        let text = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_TOKEN_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|e| ChatError::Transport {
             provider: "vertex (token exchange)".to_owned(),
             detail: e.to_string(),
         })?;
@@ -435,6 +498,7 @@ impl<'a> Chat<'a> {
         purpose: RequestPurpose,
         credential: Option<&Secret>,
         body: &Value,
+        peer: Option<&kw_network_policy::managed_peer::ManagedPeer>,
     ) -> Result<String, ChatError> {
         // Never the prompt, never the transcript. The transcript is the user's
         // speech and the brief forbids logging it.
@@ -449,18 +513,25 @@ impl<'a> Chat<'a> {
         if self.summary_request {
             outbound = outbound.timeout(std::time::Duration::from_secs(600));
         }
-        let response = outbound
+        let request = outbound
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|e| ChatError::Transport {
-                provider: provider.to_owned(),
-                detail: e.to_string(),
-            })?;
+            .body(body.to_string());
+        let response = match peer {
+            Some(peer) => peer.send(request).await.map_err(|e| e.to_string()),
+            None => request.send().await.map_err(|e| e.to_string()),
+        }
+        .map_err(|detail| ChatError::Transport {
+            provider: provider.to_owned(),
+            detail,
+        })?;
 
         let status = response.status().as_u16();
-        let text = response.text().await.map_err(|e| ChatError::Transport {
+        let text = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|e| ChatError::Transport {
             provider: provider.to_owned(),
             detail: e.to_string(),
         })?;
@@ -482,7 +553,6 @@ pub fn interpret_completion(provider: &str, status: u16, body: &str) -> Result<S
         return Err(ChatError::ProviderRejected {
             provider: provider.to_owned(),
             status,
-            body: truncate(body.to_owned()),
         });
     }
 
@@ -619,14 +689,10 @@ mod tests {
     }
 
     #[test]
-    fn a_rejection_carries_the_status_and_a_bounded_body() {
-        match interpret_completion("groq", 400, &"x".repeat(5_000)) {
-            Err(ChatError::ProviderRejected { status, body, .. }) => {
-                assert_eq!(status, 400);
-                assert!(body.chars().count() <= BODY_LIMIT + 1);
-            }
-            other => panic!("{other:?}"),
-        }
+    fn a_rejection_reports_status_without_echoing_private_text() {
+        let err = interpret_completion("groq", 400, "private diagnostic fixture").unwrap_err();
+        assert_eq!(err.to_string(), "groq returned HTTP 400");
+        assert!(!format!("{err:?}").contains("private diagnostic fixture"));
     }
 
     /* -------------------------------------------------------- truncation */
@@ -648,6 +714,53 @@ mod tests {
     }
 
     /* ------------------------------------------------- cleanup never loses text */
+
+    #[tokio::test]
+    async fn generic_chat_cannot_use_provider_specific_credentials() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let chat = Chat::new(&policy, &creds);
+        for slot in [
+            "corti",
+            crate::corti::MODELS_SLOT,
+            kw_security::corti_speech::VAULT_SLOT,
+            "tinfoil",
+        ] {
+            let route = ChatRoute::Provider {
+                id: "openai".into(),
+                base_url: "http://127.0.0.1:9/v1".into(),
+                key_ref: KeyRef::new(slot).unwrap(),
+            };
+            let err = chat
+                .complete(
+                    registry(),
+                    &route,
+                    "fixture",
+                    vec![],
+                    &RequestOptions::default(),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ChatError::ShapeNotImplemented { .. }));
+        }
+        creds
+            .set(
+                &KeyRef::new("corti").unwrap(),
+                &kw_security::Secret::new("fixture".into()),
+            )
+            .unwrap();
+        let err = chat
+            .complete(
+                registry(),
+                &ChatRoute::CortiModels,
+                "fixture",
+                vec![],
+                &RequestOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Save a Corti Models API key"));
+    }
 
     #[tokio::test]
     async fn cleanup_returns_the_original_when_the_provider_is_unreachable() {
@@ -771,7 +884,7 @@ mod tests {
             .unwrap_err();
 
         assert!(
-            format!("{err}").contains("azure"),
+            matches!(&err, ChatError::ShapeNotImplemented { provider } if provider.contains("bedrock was selected but the stored configuration is for azure")),
             "the refusal must name what was actually stored: {err}"
         );
     }
@@ -832,11 +945,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_self_hosted_route_without_a_credential_is_not_an_error() {
+    async fn an_approved_self_hosted_route_can_operate_without_a_key() {
         // llama.cpp and LM Studio need no key, so requiring one would make
         // self-hosting impossible.
         let policy = NetworkPolicy::new().unwrap();
         let creds = MemoryCredentialStore::new();
+        kw_security::endpoint_credential::TranscriptUse::Cleanup
+            .approve(&creds, "http://127.0.0.1:9")
+            .unwrap();
         let chat = Chat::new(&policy, &creds);
 
         let err = chat
@@ -858,6 +974,62 @@ mod tests {
             matches!(err, ChatError::Transport { .. }),
             "expected a connection failure rather than a credential one, got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_origin_grant_is_required_for_the_requested_use_before_connecting() {
+        use kw_security::endpoint_credential::TranscriptUse;
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let target = "http://127.0.0.1:9/v1";
+        TranscriptUse::Cleanup
+            .approve(&creds, "http://127.0.0.1:10")
+            .unwrap();
+        TranscriptUse::Summary.approve(&creds, target).unwrap();
+        let route = ChatRoute::SelfHosted {
+            base_url: target.into(),
+            key_ref: None,
+        };
+        let messages = vec![json!({"role":"user","content":"fixture"})];
+        let chat = Chat::new(&policy, &creds);
+        let wrong_slot = ChatRoute::SelfHosted {
+            base_url: target.into(),
+            key_ref: KeyRef::new("openai"),
+        };
+        assert!(matches!(
+            chat.complete(
+                registry(),
+                &wrong_slot,
+                "model",
+                messages.clone(),
+                &RequestOptions::default()
+            )
+            .await,
+            Err(ChatError::Credential(
+                kw_security::CredentialError::InvalidSlot
+            ))
+        ));
+        let refused = chat
+            .complete(
+                registry(),
+                &route,
+                "model",
+                messages.clone(),
+                &RequestOptions::default(),
+            )
+            .await;
+        assert!(matches!(refused, Err(ChatError::TranscriptDestination)));
+        let allowed = chat
+            .for_summary()
+            .complete(
+                registry(),
+                &route,
+                "model",
+                messages,
+                &RequestOptions::default(),
+            )
+            .await;
+        assert!(matches!(allowed, Err(ChatError::Transport { .. })));
     }
 
     #[tokio::test]
@@ -1026,6 +1198,8 @@ mod tests {
 
     fn local_server(port: u16) -> LocalServer {
         LocalServer {
+            peer: kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+                .unwrap(),
             port,
             key: Secret::new(LOCAL_KEY.to_owned()),
         }
@@ -1067,6 +1241,9 @@ mod tests {
         let (port, request) = answer_once("200 OK", A_REPLY);
         let policy = NetworkPolicy::new().unwrap();
         let creds = MemoryCredentialStore::new();
+        kw_security::endpoint_credential::TranscriptUse::Cleanup
+            .approve(&creds, &format!("http://127.0.0.1:{port}"))
+            .unwrap();
 
         Chat::new(&policy, &creds)
             .with_local_server(Some(local_server(1)))
@@ -1153,7 +1330,6 @@ mod tests {
             ChatError::ProviderRejected {
                 provider: "openai".to_owned(),
                 status: 401,
-                body: "invalid key".to_owned(),
             },
             ChatError::NoContent {
                 provider: "groq".to_owned(),

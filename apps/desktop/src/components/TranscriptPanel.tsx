@@ -6,6 +6,7 @@ import { extendSelection, lineAt, lineStop, navigableLines, NO_SELECTION, stepLi
 import { useFollow } from "../lib/useFollow";
 import { useLatest } from "../lib/useLatest";
 import { useReveal } from "../lib/useReveal";
+import { transcriptWindows, visibleSections, windowForRow } from "../lib/transcriptWindows";
 import { useTranscriptFind } from "../lib/useTranscriptFind";
 import { wordAt, wordsMatchText } from "../lib/wordTiming";
 import { Icon } from "./Icon";
@@ -117,6 +118,17 @@ export function TranscriptPanel({
   const [cursor, setCursor] = useState<number | null>(null);
   // The lines the arrow keys move between: the timed lines of the open sections.
   const lines = useMemo(() => navigableLines(sections, collapsed), [sections, collapsed]);
+  const windows = useMemo(() => transcriptWindows(rows), [rows]);
+  const [requestedPage, setRequestedPage] = useState(0);
+  const pageIndex = Math.min(requestedPage, Math.max(0, windows.length - 1));
+  const page = windows[pageIndex];
+  const shownSections = useMemo(() => page && windows.length > 1 ? visibleSections(sections, page) : sections, [sections, page, windows.length]);
+  const shownLines = useMemo(() => page && windows.length > 1 ? lines.filter(id => id >= page.first && id <= page.last) : lines, [lines, page, windows.length]);
+  const showRow = useCallback((id: number) => {
+    const index = windowForRow(windows, id);
+    if (index >= 0) setRequestedPage(index);
+  }, [windows]);
+
 
   // Today's playing-row predicate (`lineAt`), and only while the recording plays.
   const activeRow = useMemo(() => (playing ? lineAt(rows, currentTime) : null), [currentTime, playing, rows]);
@@ -141,15 +153,15 @@ export function TranscriptPanel({
   // The line the player is at holds through the gaps between lines and while paused, so someone
   // tabbing in then lands where the recording is rather than on line 1, and the stop does not
   // move -- redrawing the first section and turn -- at every gap.
-  const stopIndex = useMemo(() => lineStop(lines, [cursor, selection.anchor, currentIndex]), [lines, cursor, selection.anchor, currentIndex]);
+  const stopIndex = useMemo(() => lineStop(shownLines, [cursor, selection.anchor, currentIndex]), [shownLines, cursor, selection.anchor, currentIndex]);
   const stopPlace = stopIndex === null ? undefined : places.rowsAt.get(stopIndex);
 
-  const { rowRefs, reveal, revealCount, lineInBand, appScroll } = useReveal(asideRef, places.rowsAt, collapsed, setCollapsed);
+  const { rowRefs, reveal, revealCount, lineInBand, appScroll } = useReveal(asideRef, places.rowsAt, collapsed, setCollapsed, showRow);
 
   // What the lines' handlers read, so the handlers -- and the one `actions` object holding them --
   // stay the same from render to render and never redraw a memoised line by themselves.
   const canPlay = recording !== null;
-  const latest = useLatest({ noteId, readOnly, rows, sections, lines, collapsed, places, stopIndex, activeIndex, selection, canPlay, playFrom, onSelectionChange, onRename, follow, onReleaseFollow });
+  const latest = useLatest({ noteId, readOnly, rows, sections, lines, collapsed, places, stopIndex, activeIndex, selection, canPlay, playFrom, onSelectionChange, onRename, follow, onReleaseFollow, time });
 
   const openRename = useCallback((target: RenameTarget, origin?: number) => {
     if (latest.current.readOnly) return;
@@ -171,8 +183,7 @@ export function TranscriptPanel({
     if (origin === null) return;
     const target = lines.includes(origin) ? origin : stepLine(lines, origin, "ArrowDown");
     if (target === null) return;
-    rowRefs.current.get(target)?.focus({ preventScroll: true });
-    reveal(target, "nearest");
+    reveal(target, "nearest", () => rowRefs.current.get(target)?.focus({ preventScroll: true }));
   }, [renaming, reveal, rowRefs, lines]);
 
   const actions = useMemo<TranscriptActions>(() => ({
@@ -182,6 +193,7 @@ export function TranscriptPanel({
       else rowRefs.current.set(index, element);
     },
     wordsRef,
+    time: () => latest.current.time(),
     choose: (row, extend) => {
       const { rows: all, canPlay: hasRecording, playFrom: play, onSelectionChange: select } = latest.current;
       if (row.startSeconds === null) return;
@@ -206,10 +218,7 @@ export function TranscriptPanel({
       if (extend && all.some(item => item.index === target && item.startSeconds !== null)) select((previous) => extendSelection(all, previous.anchor === null ? { rows: previous.rows, anchor: row.index } : previous, target));
       // Going through the lines by key is the person moving the transcript: Follow lets go of it.
       if (following) release();
-      const element = rowRefs.current.get(target);
-      if (!element) return;
-      element.focus({ preventScroll: true });
-      reveal(target, "nearest");
+      reveal(target, "nearest", () => rowRefs.current.get(target)?.focus({ preventScroll: true }));
     },
     clear: () => {
       const { selection: now, onSelectionChange: select } = latest.current;
@@ -322,8 +331,18 @@ export function TranscriptPanel({
           </button>
         )}
       </TranscriptHeading>
+      {page && windows.length > 1 && (
+        <nav className="transcript-pages" aria-label="Transcript pages">
+          <button type="button" aria-label="Previous transcript page" disabled={pageIndex === 0 || renaming !== null}
+            onClick={() => { onReleaseFollow(); reveal(windows[pageIndex - 1]!.first, "start"); }}>Previous</button>
+          <span>Lines {page.first + 1}–{page.last + 1} of {rows.length}</span>
+          <button type="button" aria-label="Next transcript page" disabled={pageIndex + 1 === windows.length || renaming !== null}
+            onClick={() => { onReleaseFollow(); reveal(windows[pageIndex + 1]!.first, "start"); }}>Next</button>
+        </nav>
+      )}
       <TranscriptSections
-        sections={sections}
+        showSectionHeadings={sections.length > 1}
+        sections={shownSections}
         collapsed={collapsed}
         onToggle={toggleSection}
         activeIndex={activeIndex}

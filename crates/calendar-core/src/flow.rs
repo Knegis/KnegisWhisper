@@ -94,11 +94,27 @@ pub struct PendingAuthorization {
 impl std::fmt::Debug for PendingAuthorization {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingAuthorization")
-            .field("authorize_url", &self.authorize_url)
             .field("redirect_uri", &self.redirect_uri)
-            .field("state", &self.state)
             .field("verifier", &self.verifier)
-            .finish()
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingAuthorization {
+    #[must_use]
+    pub fn accepts_callback(&self, callback: &CallbackParams) -> bool {
+        callback
+            .state
+            .as_deref()
+            .is_some_and(|state| pkce::constant_time_eq(&self.state, state))
+            && (callback
+                .code
+                .as_deref()
+                .is_some_and(|code| !code.is_empty())
+                || callback
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| !error.is_empty()))
     }
 }
 
@@ -357,6 +373,8 @@ mod tests {
             begin_authorization(&provider(), &client(), "http://127.0.0.1:9/callback").unwrap();
         let rendered = format!("{pending:?}");
         assert!(rendered.contains("redacted"));
+        assert!(!rendered.contains(&pending.state));
+        assert!(!rendered.contains(&pending.authorize_url));
     }
 
     #[tokio::test]

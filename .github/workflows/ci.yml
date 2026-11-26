@@ -268,9 +268,11 @@ jobs:
             cargo test --profile ci -p kw-calendar-core redirect::tests::receives_exactly_one_real_connection_and_answers_it -- --exact || exit 1
           done
 
-      - name: Shortcut portal private-bus regression (Linux)
+      - name: Shortcut and browser portal regressions (Linux)
         if: runner.os == 'Linux'
-        run: dbus-run-session -- cargo test --profile ci -p kw-platform portal_bus_tests -- --ignored --nocapture
+        run: |
+          dbus-run-session -- cargo test --profile ci -p kw-platform portal_bus_tests -- --ignored --nocapture
+          dbus-run-session -- cargo test --profile ci -p kw-platform browser_portal_tests -- --ignored --nocapture
 
       - name: Build
         run: cargo build --profile ci --workspace

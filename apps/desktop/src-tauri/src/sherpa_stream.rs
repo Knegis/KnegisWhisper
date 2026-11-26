@@ -146,33 +146,9 @@ impl SherpaStream {
         })
     }
 
-    /// Clean up a server a previous run left behind.
-    ///
-    /// The reason `sherpa-stream` is a sidecar entry rather than a path: the
-    /// reaper reads the live process's command and refuses to signal anything it
-    /// cannot prove is ours, and `sherpa`'s own fragment (`sherpa-onnx-offline`)
-    /// does not match this executable. Without an entry a leftover server would
-    /// hold its port until the machine was restarted.
+    /// Clear bookkeeping left before startup. Only the launcher owns process lifetime.
     pub async fn reap_stale(&self) {
-        let Some(spec) = self.catalog.get(SIDECAR) else {
-            return;
-        };
-
-        let outcome = kw_sidecar::reap_one(
-            spec,
-            &self.inner.pids,
-            &kw_sidecar::SystemProcessTable,
-            kw_sidecar::reap::Timings::default(),
-        )
-        .await;
-
-        match outcome {
-            kw_sidecar::Outcome::NoRecord => {}
-            kw_sidecar::Outcome::AlreadyExited => tracing::debug!(
-                "the streaming model server had already ended; its PID record was cleared"
-            ),
-            other => tracing::info!(?other, "reaped a stale streaming model server"),
-        }
+        kw_sidecar::reap::discard_stale_record(&self.inner.pids, SIDECAR);
     }
 
     /// Start the server on `model_id`, and answer with the port it came up on.
@@ -474,8 +450,22 @@ struct WebSocketHealth;
 #[async_trait::async_trait]
 impl kw_sidecar::Health for WebSocketHealth {
     async fn is_ready(&self, port: u16) -> bool {
+        let Ok(peer) = kw_network_policy::managed_peer::ManagedPeer::for_port(port) else {
+            return false;
+        };
+        self.is_ready_for(port, &peer).await
+    }
+
+    async fn is_ready_for(
+        &self,
+        port: u16,
+        peer: &kw_network_policy::managed_peer::ManagedPeer,
+    ) -> bool {
         let address = format!("ws://{}:{port}/", std::net::Ipv4Addr::LOCALHOST);
-        match tokio_tungstenite::connect_async(address).await {
+        let Ok(stream) = peer.connect().await else {
+            return false;
+        };
+        match tokio_tungstenite::client_async(address, stream).await {
             Ok((socket, _)) => {
                 // Closed rather than dropped, so the readiness probe does not
                 // leave the server holding a decoder for a session that never
@@ -551,7 +541,8 @@ mod tests {
 
     #[test]
     fn a_server_that_cannot_be_asked_for_its_options_is_not_an_answer() {
-        let missing = std::env::temp_dir().join("kw-no-such-streaming-server.exe");
+        // A regular file cannot contain an executable child.
+        let missing = std::env::current_exe().unwrap().join("missing.exe");
         assert!(loopback_bind_supported(&missing).is_err());
         assert!(require_loopback_bind_support(&missing).is_err());
     }
@@ -579,35 +570,6 @@ mod tests {
                 "{SIDECAR} overlaps {other}"
             );
         }
-    }
-
-    #[test]
-    fn the_reaper_can_prove_the_streaming_server_is_ours() {
-        // The whole reason this is a sidecar entry rather than a path. The
-        // `sherpa` sidecar's own fragment does not match this executable, so
-        // without an entry a leftover server could never be signalled.
-        let catalog = Catalog::shipped().expect("the shipped catalogue parses");
-        let spec = catalog.get(SIDECAR).expect("sherpa-stream is declared");
-
-        let command = format!("C:\\kw\\sidecars\\sherpa\\{EXECUTABLE}.exe --port=8250");
-        let liveness = kw_sidecar::reap::Liveness::Running {
-            command: command.clone(),
-        };
-        assert!(matches!(
-            kw_sidecar::reap::verdict(&liveness, &spec.command_fragments),
-            kw_sidecar::reap::Verdict::OursToKill { .. }
-        ));
-
-        // And the offline CLI's own spec must not claim it, or stopping one
-        // would stop the other.
-        let offline = catalog.get(INSTALLED_BY).expect("sherpa is declared");
-        assert!(
-            !offline
-                .command_fragments
-                .iter()
-                .any(|f| command.contains(f.as_str())),
-            "the offline sidecar's fragments match the streaming server"
-        );
     }
 
     #[test]

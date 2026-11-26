@@ -40,8 +40,8 @@ pub enum Claim {
     Held(Held),
     /// Another copy has it.
     Taken,
-    /// The lock could not be asked for. The application starts anyway: a
-    /// folder that cannot hold a lock file is not a reason to refuse to run.
+    /// The lock could not be verified or acquired. Unix startup refuses to
+    /// modify the profile when its ownership guarantee is unavailable.
     Unknown(std::io::Error),
 }
 
@@ -49,11 +49,19 @@ pub enum Claim {
 pub fn claim(data_dir: &Path) -> Claim {
     let open = || -> std::io::Result<File> {
         std::fs::create_dir_all(data_dir)?;
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(data_dir.join("knegiswhisper.lock"))
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(data_dir.join("knegiswhisper.lock"))?;
+        #[cfg(unix)]
+        kw_security::private_content::secure_open_file(&file)?;
+        Ok(file)
     };
     let file = match open() {
         Ok(file) => file,
@@ -93,6 +101,27 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn migrates_a_legacy_lock_in_place_and_refuses_links() {
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("knegiswhisper.lock");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let inode = path.metadata().unwrap().ino();
+        let Claim::Held(lock) = claim(dir.path()) else {
+            panic!("lock not acquired");
+        };
+        assert_eq!(path.metadata().unwrap().ino(), inode);
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        drop(lock);
+        let other = dir.path().join("other");
+        std::fs::rename(&path, &other).unwrap();
+        symlink(&other, &path).unwrap();
+        assert!(matches!(claim(dir.path()), Claim::Unknown(_)));
+    }
+
+    #[test]
     fn two_data_folders_do_not_refuse_each_other() {
         let dir = tempfile::tempdir().unwrap();
         let _real = claim(&dir.path().join("real"));
@@ -100,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_cannot_hold_a_lock_does_not_stop_the_application() {
+    fn a_folder_that_cannot_hold_a_lock_returns_the_error() {
         let dir = tempfile::tempdir().unwrap();
         // A file where the folder would be: it cannot be created.
         let blocked = dir.path().join("blocked");
