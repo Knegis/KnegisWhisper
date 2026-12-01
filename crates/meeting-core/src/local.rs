@@ -17,18 +17,19 @@
 //! # Why the transcript that gets saved is not made of these windows
 //!
 //! Windows overlap by two seconds, so consecutive windows hear the words in
-//! the overlap twice. The live view shows them once: [`crate::stitch`] lays
-//! the end of one window's words over the start of the next and keeps one
-//! copy (KNEG-542). What it shows is rows that grow. Each event is a whole row
+//! the overlap twice. The live view joins them where it can: [`crate::stitch`]
+//! lays the end of one window's words over the start of the next. Speech spans
+//! bound the join when both windows' speech is known; otherwise unconfirmed
+//! held words are kept (KNEG-542). What it shows is rows that grow. Each event is a whole row
 //! so far, under the row's own timestamp, which a live view renders by
 //! replacement; a row ends at a silent window, at the end of a sentence once
-//! it is long enough, and at [`ROW_BYTES`]. Every event but the last of a
-//! source is a **partial** -- `is_final: false`.
+//! it is long enough, and at [`ROW_BYTES`]. Growing rows are **partial**
+//! (`is_final: false`); each row is delivered once as final before the next
+//! row of that source starts, or when the source ends.
 //!
-//! The join is on text, and is right most of the time, not always: a seam
-//! whisper heard two ways is shown both ways, and a row's time is an estimate
-//! because the windows are not asked for word times. `stitch.rs` has the
-//! measurement and why times are not asked for.
+//! The join compares text and can still confuse similar utterances without
+//! speech spans. A row's time is an estimate because the windows are not asked
+//! for word times. `stitch.rs` has the measurement and why times are not asked for.
 //!
 //! So the transcript that gets kept still comes from one pass over the
 //! finished recording, run by the caller that owns the file. That is not a
@@ -63,9 +64,9 @@
 //! Each source is silent for much of a meeting: the microphone while others
 //! speak, the system audio while you do. Every one of those windows was a
 //! whisper request for nothing, about 1.3 s of `ggml-base` each on the
-//! machine that measured it. So each window is searched for speech first, by
-//! the same [`FindSpeech`] the whole-recording pass uses, and one with none
-//! is skipped. The search took 51 ms (median of 33 windows; slowest 163 ms)
+//! machine that measured it. With a finder attached, each window is searched
+//! first by the same [`FindSpeech`] the whole-recording pass uses, and one
+//! with none is skipped. The search took 51 ms (median of 33 windows; slowest 163 ms)
 //! against a three-second hop. It counts against the hop like the
 //! transcription does, and a skipped window costs only the search, so a quiet
 //! stretch lets a slow model catch up rather than drop audio. On 102 s with
@@ -82,7 +83,10 @@
 //! out.
 //!
 //! A window with any speech in it goes to whisper whole, as before, not cut
-//! down to its speech: the event is placed by the window's start either way.
+//! down to its speech. Known spans decide whether windows share speech and
+//! whether their last words need to wait. Without a join or flushed held words,
+//! a new row starts at the first span, or the window start if speech is unknown;
+//! otherwise it uses the held words' time from the seam.
 //! A word clipped at an edge is safe because the windows overlap. At five
 //! seconds every three, the last two seconds of one window are the first two
 //! of the next, so speech up to two seconds long lies whole inside some
@@ -96,7 +100,7 @@ use std::time::Duration;
 use kw_audio_core::meeting::WindowFeed;
 use kw_audio_core::wav;
 use kw_transcription_core::local::{Inference, LocalTranscriber};
-use kw_transcription_core::speech::FindSpeech;
+use kw_transcription_core::speech::{FindSpeech, Span};
 use tokio::sync::mpsc;
 
 use crate::capabilities::{capabilities, MeetingProviderCapabilities};
@@ -333,6 +337,7 @@ impl LocalWindowProvider {
                 index
             }
             _ => {
+                self.settle(source);
                 self.events.push(TranscriptEvent {
                     text,
                     is_final: false,
@@ -376,12 +381,9 @@ impl LocalWindowProvider {
 
     /// Nothing was heard in a window of `source`: show the words still held
     /// back, and let the next words start a new row.
-    fn nothing_heard(&mut self, source: AudioSource, is_final: bool) {
-        let seam = &mut self.live_of(source).seam;
-        let at = seam.held_from();
-        let held = seam.pause();
-        self.show(source, &held, at, is_final);
-        self.live_of(source).row = None;
+    fn nothing_heard(&mut self, source: AudioSource) {
+        let held = self.live_of(source).seam.pause();
+        self.show(source, &held.words, held.at, true);
     }
 
     /// Transcribe every window `source` has ready, dropping audio only if the
@@ -423,15 +425,14 @@ impl LocalWindowProvider {
         Ok(())
     }
 
-    /// Whether `wav` goes to whisper: only a search that found nothing says no.
-    async fn has_speech(&mut self, wav: &[u8]) -> bool {
-        let Some(finder) = self.speech.clone() else {
-            return true;
-        };
+    /// Window-relative spans, or unknown if no finder or a failed search.
+    /// Only a successful empty search skips the window.
+    async fn find_speech(&mut self, wav: &[u8]) -> Option<Vec<Span>> {
+        let finder = self.speech.clone()?;
         match finder.find(wav).await {
             Ok(spans) => {
                 self.search_failing = false;
-                !spans.is_empty()
+                Some(spans)
             }
             Err(detail) => {
                 if self.search_failing {
@@ -440,7 +441,7 @@ impl LocalWindowProvider {
                     tracing::warn!(%detail, "could not look for speech in a window; sending every window until it can");
                 }
                 self.search_failing = true;
-                true
+                None
             }
         }
     }
@@ -458,8 +459,9 @@ impl LocalWindowProvider {
         let end_seconds = start_seconds + samples.len() as f64 / f64::from(wav::TARGET_SAMPLE_RATE);
 
         // No speech, no request (KNEG-410).
-        if !self.has_speech(&wav).await {
-            self.nothing_heard(source, is_final);
+        let speech = self.find_speech(&wav).await;
+        if speech.as_ref().is_some_and(Vec::is_empty) {
+            self.nothing_heard(source);
             return Ok(());
         }
 
@@ -487,15 +489,26 @@ impl LocalWindowProvider {
             }
         };
         if words.is_empty() {
-            self.nothing_heard(source, is_final);
+            self.nothing_heard(source);
             return Ok(());
         }
 
         // Only the words the window before did not already show (KNEG-542).
         let seam = &mut self.live_of(source).seam;
-        let at = seam.adds_from(start_seconds);
-        let fresh = seam.advance(words, start_seconds, end_seconds, is_final);
-        self.show(source, &fresh, at, is_final);
+        let speech = speech.map(|spans| {
+            spans
+                .into_iter()
+                .map(|span| Span::new(span.start + start_seconds, span.end + start_seconds))
+                .collect::<Vec<_>>()
+        });
+        let fresh = seam.advance(
+            words,
+            start_seconds,
+            end_seconds,
+            speech.as_deref(),
+            is_final,
+        );
+        self.show(source, &fresh.words, fresh.at, is_final);
 
         Ok(())
     }
@@ -578,7 +591,7 @@ impl MeetingTranscriptionProvider for LocalWindowProvider {
                     .await?;
             }
             // With no tail, the words held from the last window are the end.
-            self.nothing_heard(source, true);
+            self.nothing_heard(source);
         }
 
         self.state = State::Finished;
@@ -636,8 +649,6 @@ static FALLBACK: MeetingProviderCapabilities = MeetingProviderCapabilities {
 )]
 mod tests {
     use std::sync::Mutex;
-
-    use kw_transcription_core::speech::Span;
 
     use super::*;
 
@@ -883,6 +894,162 @@ mod tests {
         assert_eq!(shown.join(" "), said.join(" "));
     }
 
+    /// Reproduce the live consumer's per-source contract, including rows that
+    /// first arrive final because all their words were held until silence.
+    fn assert_deliveries_settle_once(deliveries: &[TranscriptEvent], rows: &[TranscriptEvent]) {
+        for source in [AudioSource::Mic, AudioSource::System] {
+            let mut open: Option<&TranscriptEvent> = None;
+            let mut settled = Vec::new();
+            for event in deliveries.iter().filter(|event| event.source == source) {
+                assert!(
+                    !settled.contains(&event.timestamp),
+                    "a settled row was delivered again"
+                );
+                if let Some(previous) = open {
+                    assert_eq!(
+                        previous.timestamp, event.timestamp,
+                        "a new row started before final"
+                    );
+                    assert!(
+                        event.text.starts_with(&previous.text),
+                        "an open row must grow"
+                    );
+                }
+                if event.is_final {
+                    settled.push(event.timestamp);
+                    open = None;
+                } else {
+                    open = Some(event);
+                }
+            }
+            assert!(open.is_none(), "finish left a row open");
+            assert_eq!(
+                settled.len(),
+                rows.iter().filter(|row| row.source == source).count()
+            );
+        }
+        assert!(rows.iter().all(|row| row.is_final));
+    }
+
+    #[tokio::test]
+    async fn silence_settles_before_another_row_with_the_same_opening() {
+        // Unknown speech holds "Yes." until silence; known speech ending
+        // early shows it immediately. Both paths must settle even if pause
+        // returns no held words, before the next "Yes." can replace it.
+        for known in [false, true] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let scripted = Scripted::saying(vec![
+                Inference::Text("Yes.".to_owned()),
+                Inference::Empty,
+                Inference::Text("Yes. we should continue".to_owned()),
+            ]);
+            let mut provider = LocalWindowProvider::new(scripted).with_live_events(tx);
+            if known {
+                provider = provider.with_speech_finder(Finder::answering(vec![
+                    Ok(vec![Span::new(0.1, 2.0)]),
+                    Ok(vec![Span::new(0.0, 5.0)]),
+                    Ok(vec![Span::new(0.4, 2.0)]),
+                ]));
+            }
+            provider.connect(config()).await.unwrap();
+            provider
+                .send_audio(pcm(11, AudioSource::Mic))
+                .await
+                .unwrap();
+            let rows = provider.finish().await.unwrap().events;
+            assert_eq!(
+                rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+                ["Yes.", "Yes. we should continue"]
+            );
+            let deliveries: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            let final_first = deliveries
+                .iter()
+                .position(|event| event.text == "Yes." && event.is_final)
+                .unwrap();
+            let start_second = deliveries
+                .iter()
+                .position(|event| event.timestamp == rows[1].timestamp)
+                .unwrap();
+            assert!(final_first < start_second);
+            assert_deliveries_settle_once(&deliveries, &rows);
+        }
+    }
+
+    #[test]
+    fn rows_ended_by_size_or_a_sentence_settle_before_the_next_row() {
+        for first in [
+            "a".repeat(ROW_BYTES),
+            format!("{}.", "b".repeat(ROW_BYTES_AT_A_SENTENCE)),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut provider =
+                LocalWindowProvider::new(Arc::new(Scripted::default())).with_live_events(tx);
+            provider.show(AudioSource::Mic, &stitch::words(&first), 1.0, false);
+            provider.show(
+                AudioSource::System,
+                &stitch::words("another source"),
+                2.0,
+                false,
+            );
+            provider.show(AudioSource::Mic, &stitch::words("next row"), 9.0, false);
+            provider.settle(AudioSource::Mic);
+            provider.settle(AudioSource::System);
+            provider.settle(AudioSource::Mic);
+            let deliveries: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert_eq!(deliveries[2].text, first);
+            assert!(deliveries[2].is_final);
+            assert_eq!(deliveries[3].text, "next row");
+            assert!(!deliveries[3].is_final);
+            assert_deliveries_settle_once(&deliveries, &provider.events);
+        }
+    }
+
+    #[tokio::test]
+    async fn speech_spans_reach_the_seam_on_the_meeting_clock() {
+        let scripted = Scripted::saying(vec![
+            Inference::Text("we should agree on the budget now".to_owned()),
+            Inference::Text("we should agree on the schedule next".to_owned()),
+        ]);
+        let finder = Finder::answering(vec![
+            Ok(vec![Span::new(0.5, 2.8)]),
+            Ok(vec![Span::new(1.6, 4.0)]),
+        ]);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut provider = LocalWindowProvider::new(scripted)
+            .with_speech_finder(finder)
+            .with_live_events(tx);
+        provider.connect(config()).await.unwrap();
+        provider.send_audio(pcm(8, AudioSource::Mic)).await.unwrap();
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.text, "we should agree on the budget now");
+        assert_eq!(first.timestamp, 0.5);
+        let next = rx.try_recv().unwrap();
+        assert_eq!(
+            next.text,
+            "we should agree on the budget now we should agree on the schedule next"
+        );
+        let rows = provider.finish().await.unwrap().events;
+        assert_eq!(rows[0].text, next.text);
+        let rest: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_deliveries_settle_once(&[vec![first, next], rest].concat(), &rows);
+    }
+
+    #[tokio::test]
+    async fn a_row_after_known_silence_starts_at_its_span_on_the_meeting_clock() {
+        let scripted = Scripted::saying(vec![Inference::Text("next utterance".to_owned())]);
+        let finder = Finder::answering(vec![Ok(vec![]), Ok(vec![Span::new(1.6, 4.0)])]);
+        let mut provider = LocalWindowProvider::new(scripted).with_speech_finder(finder);
+        provider.connect(config()).await.unwrap();
+        provider.send_audio(pcm(8, AudioSource::Mic)).await.unwrap();
+        let rows = provider.finish().await.unwrap().events;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].timestamp, 4.6,
+            "the second window begins at three seconds"
+        );
+        assert_eq!(rows[0].text, "next utterance");
+    }
+
     #[tokio::test]
     async fn the_two_sources_are_transcribed_separately_and_stay_attributed() {
         // Mixing them would make `source` on every event a guess, and that field
@@ -954,8 +1121,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_window_with_any_speech_in_it_is_sent_whole() {
-        // Not trimmed to its speech: the event is placed by the window's start,
-        // and a clipped word at an edge is better heard than cut.
+        // Not trimmed to its speech: a clipped word at an edge is better
+        // heard than cut. The first span now places a new row.
         let scripted = Scripted::saying(vec![Inference::Text("at the edge".to_owned())]);
         let finder = Finder::answering(vec![Ok(vec![Span::new(4.8, 5.0)])]);
         let mut provider = LocalWindowProvider::new(Arc::clone(&scripted) as Arc<_>)

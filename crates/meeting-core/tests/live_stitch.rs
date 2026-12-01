@@ -11,9 +11,9 @@
 //!
 //! `LocalWindowProvider` sends a five-second window every three seconds, so
 //! every two seconds of speech at a seam is transcribed twice. `stitch.rs`
-//! shows it once. Its unit tests pin the rules against words written by hand;
-//! only the real server can say what whisper returns for a word the window's
-//! edge cut, and whether its word times are good enough to join on.
+//! tries to keep one copy. Its unit tests pin the rules against words written by hand;
+//! only the real server and finder can say what whisper returns for a word
+//! the window's edge cut and how the speech bounds affect a join.
 //!
 //! # The recording
 //!
@@ -28,9 +28,10 @@
 //!
 //! One pass over the whole recording, the windows as they came (what the live
 //! view showed before) with what each costs with and without word times, and
-//! the stitched rows. The assertion is that stitching shows fewer words than
-//! the windows as they came, and within a tenth of what one pass over the
-//! whole recording heard.
+//! the stitched rows with and without the real speech finder. Both must show
+//! fewer words than the raw windows. With the finder, the count must be within
+//! a tenth of one pass; without it, between nine tenths and twelve tenths of
+//! that count.
 
 #![allow(
     clippy::unwrap_used,
@@ -46,6 +47,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kw_audio_core::meeting::WindowFeed;
+use kw_audio_core::vad::VadConfig;
 use kw_audio_core::wav;
 use kw_meeting_core::local::LocalWindowProvider;
 use kw_meeting_core::{
@@ -57,8 +59,15 @@ use kw_transcription_core::local::{
     build_args, Inference, LocalTranscriber, ServerOptions, WhisperServer, HEALTH_PATH,
 };
 use kw_transcription_core::models;
+use kw_transcription_core::speech::SpeechFinder;
 
 const SPEECH: &[u8] = include_bytes!("../../transcription-core/tests/fixtures/speech-16k-mono.wav");
+
+/// The Silero model the desktop application bundles, as in live_windows.rs.
+const VAD_MODEL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../apps/desktop/src-tauri/resources/ggml-silero-v5.1.2.bin"
+);
 
 const RATE: usize = 16_000;
 
@@ -92,8 +101,10 @@ fn text_of(inference: Inference) -> String {
 }
 
 /// The meeting as the capture would send it, one second at a time.
-async fn live(server: WhisperServer, samples: &[f32]) -> (Vec<TranscriptEvent>, Duration) {
-    let mut provider = LocalWindowProvider::new(Arc::new(server));
+async fn live(
+    mut provider: LocalWindowProvider,
+    samples: &[f32],
+) -> (Vec<TranscriptEvent>, Duration) {
     provider
         .connect(MeetingProviderConfig {
             provider: "local".to_owned(),
@@ -244,8 +255,33 @@ async fn the_words_two_windows_share_are_shown_once() {
         timed_cost.as_secs_f64() * 1000.0 / windows.len() as f64
     );
 
-    let (stitched, took) = live(server(), &samples).await;
-    let stitched = print("stitched", &stitched, took);
+    let (stitched, took) = live(LocalWindowProvider::new(Arc::new(server())), &samples).await;
+    let stitched = print("stitched without speech finder", &stitched, took);
+
+    // The finder is beside the installed server, using the same model and
+    // configuration as live_windows.rs. Some platform archives omit the tool.
+    let tool = installed.executable.with_file_name(format!(
+        "whisper-vad-speech-segments{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let searched = if tool.is_file() {
+        let finder = SpeechFinder::new(
+            tool,
+            VAD_MODEL.into(),
+            VadConfig::default(),
+            root.path().join("scratch"),
+        );
+        let provider =
+            LocalWindowProvider::new(Arc::new(server())).with_speech_finder(Arc::new(finder));
+        let (rows, took) = live(provider, &samples).await;
+        Some(print("stitched with speech finder", &rows, took))
+    } else {
+        println!(
+            "skipped speech-finder half: this platform's archive has no {}",
+            tool.display()
+        );
+        None
+    };
 
     running.stop(&PidStore::new(root.path())).await.unwrap();
 
@@ -255,7 +291,17 @@ async fn the_words_two_windows_share_are_shown_once() {
         "stitched showed {stitched} words, the windows as they came {as_they_came}"
     );
     assert!(
-        stitched >= heard * 9 / 10 && stitched <= heard * 11 / 10,
+        stitched >= heard * 9 / 10 && stitched <= heard * 12 / 10,
         "stitched showed {stitched} words; one pass over the recording heard {heard}"
     );
+    if let Some(searched) = searched {
+        assert!(
+            searched < as_they_came,
+            "with speech finder showed {searched} words, the windows as they came {as_they_came}"
+        );
+        assert!(
+            searched >= heard * 9 / 10 && searched <= heard * 11 / 10,
+            "with speech finder showed {searched} words; one pass heard {heard}"
+        );
+    }
 }
