@@ -618,22 +618,6 @@ pub async fn search(
     // One read transaction, so the note index and the row index are read as
     // of the same moment.
     let mut tx = pool.begin().await?;
-    let notes = sqlx::query_as::<_, NoteHit>(
-        "SELECT notes.id AS id,
-                notes.title AS title,
-                snippet(notes_fts, CASE WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE content MATCH ?1) THEN 1 WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE transcript_text MATCH ?1) THEN 3 ELSE -1 END, '[', ']', '…', 24) AS snippet,
-                CASE WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE content MATCH ?1) THEN 1 WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE transcript_text MATCH ?1) THEN 3 ELSE -1 END AS matched
-         FROM notes_fts
-         JOIN notes ON notes.id = notes_fts.rowid
-         WHERE notes_fts MATCH ?1 AND notes.trashed_at IS NULL
-         ORDER BY rank
-         LIMIT ?2",
-    )
-    .bind(&escaped)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
-
     let spoken: Vec<(i64, String)> = sqlx::query_as(
         "SELECT notes.id, notes.title
          FROM notes
@@ -648,7 +632,7 @@ pub async fn search(
     .fetch_all(&mut *tx)
     .await?;
 
-    let mut hits = Vec::with_capacity(notes.len());
+    let mut hits = Vec::with_capacity(spoken.len());
     for (id, title) in spoken {
         // A row that can't be shown as a row is left to the note-level hit,
         // if the note is one.
@@ -661,30 +645,50 @@ pub async fn search(
             });
         }
     }
-    for note in notes {
-        if hits.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
-            break;
+    // Fetch note-level hits only when speaker hits leave room. Keep the full
+    // limit: some notes may already be listed among the speaker hits.
+    if hits.len() < usize::try_from(limit).unwrap_or(usize::MAX) {
+        let notes = sqlx::query_as::<_, NoteHit>(
+            "SELECT notes.id AS id,
+                notes.title AS title,
+                snippet(notes_fts, CASE WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE content MATCH ?1) THEN 1 WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE transcript_text MATCH ?1) THEN 3 ELSE -1 END, '[', ']', '…', 24) AS snippet,
+                CASE WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE content MATCH ?1) THEN 1 WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE transcript_text MATCH ?1) THEN 3 ELSE -1 END AS matched
+         FROM notes_fts
+         JOIN notes ON notes.id = notes_fts.rowid
+         WHERE notes_fts MATCH ?1 AND notes.trashed_at IS NULL
+         ORDER BY rank
+         LIMIT ?2",
+        )
+        .bind(&escaped)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        for note in notes {
+            if hits.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+                break;
+            }
+            if hits.iter().any(|hit| hit.id == note.id) {
+                continue;
+            }
+            // Only a hit whose words are all in the transcript: a hit in what the
+            // person typed opens their notes, not a row.
+            let row = if note.matched == 3 {
+                transcript_row(&mut tx, &escaped, note.id).await?
+            } else {
+                None
+            };
+            let (transcript_row, snippet) = match row {
+                Some((row, snippet)) => (Some(row), snippet),
+                None => (None, note.snippet),
+            };
+            hits.push(SearchHit {
+                id: note.id,
+                title: note.title,
+                snippet,
+                transcript_row,
+            });
         }
-        if hits.iter().any(|hit| hit.id == note.id) {
-            continue;
-        }
-        // Only a hit whose words are all in the transcript: a hit in what the
-        // person typed opens their notes, not a row.
-        let row = if note.matched == 3 {
-            transcript_row(&mut tx, &escaped, note.id).await?
-        } else {
-            None
-        };
-        let (transcript_row, snippet) = match row {
-            Some((row, snippet)) => (Some(row), snippet),
-            None => (None, note.snippet),
-        };
-        hits.push(SearchHit {
-            id: note.id,
-            title: note.title,
-            snippet,
-            transcript_row,
-        });
     }
     tx.commit().await?;
 
