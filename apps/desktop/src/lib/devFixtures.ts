@@ -1,3 +1,4 @@
+import { fixtureSearch } from "./fixtureSearch.js";
 import { hasStoredTranscript } from "./noteMeta.js";
 let latestImportSnapshot: import("../generated/ipc-types").ImportSnapshot | null = null;
 /**
@@ -92,7 +93,6 @@ import type {
   ReasoningStatus,
   RecoverableRecording,
   RouteReport,
-  SearchHit,
   SessionState,
   Sources,
   SummarySettings,
@@ -2212,45 +2212,12 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     const note = notes.find(note => note.id === arg<number>(a, "id"));
     return note ? noteListItem(note) : null;
   },
-  notes_search: (a) => {
-    const query = (arg<string>(a, "query") ?? "").trim().toLowerCase();
-    if (query === "") return [] satisfies SearchHit[];
-    const marked = (text: string, at: number) =>
-      `${text.slice(Math.max(0, at - 35), at)}[${text.slice(at, at + query.length)}]${text.slice(at + query.length, at + query.length + 35)}`;
-    // As Rust answers it: the title or the notes first, with no row; otherwise
-    // the transcript row the words are in, with its time and its own snippet
-    // (KNEG-406). A plain substring here, where Rust asks FTS5 for every word. Never a note in
-    // Trash (KNEG-401). Rust lists the notes a named speaker spoke in first; this keeps list order.
-    return liveNotes().flatMap((n): SearchHit[] => {
-      const at = n.content.toLowerCase().indexOf(query);
-      if (at !== -1) return [{ id: n.id, title: n.title, snippet: marked(n.content, at), transcriptRow: null }];
-      if (n.title.toLowerCase().includes(query)) {
-        return [{ id: n.id, title: n.title, snippet: n.content.slice(0, 90), transcriptRow: null }];
-      }
-      // A name somebody gave a speaker finds their first row (KNEG-538);
-      // "You" and "Speaker 2" are not names.
-      const named = (speaker: string | null) =>
-        speaker !== null && !/^(You|Others|Unknown speaker|Speaker \d+)$/.test(speaker) ? speaker : null;
-      const rows = noteTranscriptRows.get(n.id) ?? [];
-      const spoken = rows.find((r) => named(r.speaker)?.toLowerCase().includes(query));
-      if (spoken) {
-        return [{
-          id: n.id,
-          title: n.title,
-          snippet: spoken.text.slice(0, 90),
-          transcriptRow: { index: spoken.index, startSeconds: spoken.startSeconds, speaker: named(spoken.speaker) },
-        }];
-      }
-      const row = rows.find((r) => r.text.toLowerCase().includes(query));
-      if (!row) return [];
-      return [{
-        id: n.id,
-        title: n.title,
-        snippet: marked(row.text, row.text.toLowerCase().indexOf(query)),
-        transcriptRow: { index: row.index, startSeconds: row.startSeconds, speaker: named(row.speaker) },
-      }];
-    });
-  },
+  // Never search Trash (KNEG-401). The pure matcher puts named speakers first (KNEG-538).
+  notes_search: (a) => fixtureSearch(
+    liveNotes(),
+    (id) => noteTranscriptRows.get(id) ?? [],
+    arg<string>(a, "query") ?? "",
+  ),
   notes_get: (a) => {
     const note = notes.find(n => n.id === arg<number>(a, "id"));
     return note ? { ...note, transcript: null, hasTranscript: hasStoredTranscript(note.transcript) } : null;
