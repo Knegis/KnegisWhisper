@@ -41,7 +41,7 @@
 //! (`tests/live_stitch.rs`), on 56 s of synthesised English with three pauses,
 //! which one pass over the whole recording hears as 125 words:
 //!
-//! | live view | words shown |
+//! | live view, as first built | words shown |
 //! | --- | --- |
 //! | the windows as they came | 210 |
 //! | joined on text, bounded by word times | 134 |
@@ -50,16 +50,33 @@
 //! Word times inside a five-second window were off by up to about a second.
 //! Used to bound which words may be overlaid, they cut correct overlays short
 //! three times in eighteen windows, each time a repeated phrase. Asking for
-//! them also costs `verbose_json`: 1.5 to 1.8 s a window against 0.8 to 0.9 s,
-//! over two runs, with a three-second hop to fit in. So the live windows are
+//! them also costs `verbose_json`: 1.4 to 1.8 s a window against 0.7 to 0.9 s,
+//! over five runs, with a three-second hop to fit in. So the live windows are
 //! still asked for text only, and the bounded join was not kept.
-//! These were measured before speech spans decided whether to join and before
-//! an unconfirmed held word was kept; the join has not been measured since.
 //!
-//! The test fixture four times over, 22 s with no silence: 98 words as the
-//! windows came, 64 joined, 64 in one pass. One seam of six was heard two
-//! ways ("over the lazy dog" and "over to the next one") and was shown as
-//! "over to the dog".
+//! # Measured as it is now
+//!
+//! That first join counted well and still lost words: it dropped held words
+//! an overlay disagreed with, and skipped new words opposite the disagreeing
+//! end of one. The rules above replaced it. The same test, the same day, on
+//! the same passage and on the test fixture four times over (22 s with no
+//! silence, 64 words in one pass):
+//!
+//! | live view | passage | fixture |
+//! | --- | --- | --- |
+//! | one pass over the whole recording | 125 | 64 |
+//! | the windows as they came | 210 | 98 |
+//! | joined, speech finder attached | 126 | 66 |
+//! | joined, no speech finder | 128 | 71 |
+//!
+//! With the finder, nothing the one pass heard is missing, both "Okay"s either
+//! side of a three-second pause among them; the windows heard three words of
+//! the passage differently ("3 weeks", "the size", "road map"). The words over
+//! are "road map" as two words, and in the fixture "to the", which a window
+//! invented at its edge ("jumps over to the next one"). Without the
+//! finder the words over are held words the next window heard differently,
+//! shown beside what it heard: "of this site. the size", "and Delay.
+//! deliver", "local trends. transcription", "brown fog. fox".
 //!
 //! # What text alone cannot tell
 //!
@@ -70,7 +87,9 @@
 //! Unconfirmed held words survive, but the repeated opening cannot be recovered
 //! from text alone. Known speech on separate sides of a pause prevents that join.
 //! One synthesised voice, one fixture and one model is what was measured; a real
-//! room, two people, another language or a larger model was not.
+//! room, two people, another language or a larger model was not. Nor was the
+//! case the speech spans were added for, two similar utterances in consecutive
+//! windows: that rests on the unit tests below.
 
 use kw_transcription_core::speech::Span;
 

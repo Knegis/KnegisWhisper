@@ -13,6 +13,60 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-01 — A review of the three: the live join lost words two ways, and a finished row could vanish
+
+A second reviewer (one Codex session, `gpt-6.1-sol`) read `cd6cb38` and reported four findings. All four were
+checked against the code and are fixed here, by two Codex workers under review; a fifth defect was found by
+measuring the first fix. Nothing was found in the `[BLANK_AUDIO]` change or the migration, which the reviewer
+ran on an in-memory database after the eighteen before it.
+
+**The join dropped words a window had heard (KNEG-542).** An overlay was accepted at 60% agreement, and the
+previous window's held words inside it were then dropped on the assumption that the next window had heard the
+same audio better. Two similar utterances in consecutive windows broke that: "we should agree on the budget
+now", then "we should agree on the schedule next", showed only the second. Text cannot tell the same audio
+heard twice from two similar sentences. The provider could: it already ran the speech finder on every window
+(KNEG-410) and kept only "some or none". The spans now reach the seam.
+
+- With both windows' speech known, a join is tried only when there is speech in the two seconds they share,
+  and is no longer than that much speech allows. Words are held only when speech runs to the window's edge.
+- With either unknown (no finder, or a failed search), a held word is replaced only when the next window
+  confirms it. Otherwise both are shown. That path shows more words and loses none.
+
+**The first fix lost a different word, found only by running it.** Against the real server, with the finder:
+"... the road map." then "topic is the roadmap. The first release ..." showed "... the road map. first
+release". Whisper split one word two ways, the overlay's last positions disagreed, and the new window's word
+opposite them was skipped as a repeat. The rule added: the new window's words after an overlay's last agreeing
+position are always new. This was not in the review and no unit test of the first fix would have shown it.
+
+**A finished row could be overwritten in the interface (KNEG-542).** A row the provider stopped adding to kept
+`is_final: false`, so the interface held it open and replaced it when the next row began with the same text
+("Yes." then "Yes. we should continue"). I had listed this as a limitation; the reviewer reproduced it with the
+real fold. Every row is now delivered as final when it ends, and the frontend needed no change.
+
+**Measured after both** (`tests/live_stitch.rs`, `ggml-base`, the pinned server; one pass hears 125 words of
+the passage and 64 of the fixture four times over):
+
+| live view | passage | fixture |
+| --- | --- | --- |
+| the windows as they came | 210 | 98 |
+| joined, speech finder attached | 126 | 66 |
+| joined, no speech finder | 128 | 71 |
+
+With the finder nothing the one pass heard is missing; the windows heard three words of the passage
+differently ("3 weeks", "the size", "road map"). The entry below says 125 and 64 for the first join; those
+counts were right and hid the losses, which is why the test now prints the rows as well as counting them. Its
+assertion is still a count.
+
+**The fixture search could not do the feature's main case (KNEG-538).** "anna budget" found nothing in the
+browser fixture, which matched the whole query as one substring. The matching is now a pure function with
+tests. Only the fixture was wrong; the application was not.
+
+**Search ran a query it then discarded (KNEG-538).** The note-level query ran before the speaker query even
+when speaker hits filled the limit. It now runs only when there is room. No time was measured.
+
+*Not verified:* a recorded meeting in the application. The case the spans were added for, two similar
+utterances in consecutive windows, rests on unit tests; the measured passage does not contain one.
+
 ## 2026-12-01 — Three from the backlog: the blank marker, a speaker's lines, and the live seams
 
 Three unrelated issues, done in one sitting. None has been seen in the running application; what each rests on
