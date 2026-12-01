@@ -19,6 +19,7 @@ pub mod notes;
 pub mod people;
 #[cfg(unix)]
 pub mod private_files;
+pub mod provisional;
 pub mod recording_state;
 pub mod recordings;
 pub mod sharing;
