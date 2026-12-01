@@ -137,8 +137,10 @@ computer; when its live captions came from a provider off this computer, the lin
 adds "· live captions by" that provider. A recovered meeting uses the same disclosure: its `.meeting.json` sidecar
 keeps the actual live provider selected at Start. Older sidecars without that
 field retain the local transcription attribution without guessing the live provider. A meeting saved from its live captions --
-a finished local stream, or the captions kept because the whole-recording pass
-failed -- names the live provider. Typed notes alone, notes saved before this was
+a finished local stream, the captions kept because the whole-recording pass
+failed, or the note saved at Stop while that pass has not finished
+([meeting recovery](KNEG_316_MEETING_RECOVERY.md#the-note-saved-at-stop)) --
+names the live provider. Typed notes alone, notes saved before this was
 recorded, and OpenWhispr and shared-folder imports say nothing.
 
 A note's people (KNEG-362) are chips in its meta row, each with a button that removes

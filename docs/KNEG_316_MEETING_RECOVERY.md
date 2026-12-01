@@ -25,6 +25,10 @@ lengths without changing sample bytes. It also accepts a WAV whose header was
 finished before the app stopped. A different or damaged format is refused, with
 its file and notes sidecar left in place.
 
+A recording whose meeting was stopped already has a note, saved at Stop, and
+recovering it completes that note: see [the note saved at Stop](#the-note-saved-at-stop).
+The rest of this section is a recording with no note.
+
 The existing whole-file local engine transcribes the WAV. Optional speaker
 labels follow the normal meeting setting and are added after the note is saved,
 as for Stop ([below](#speaker-labels-after-the-save)). The note's body comes only from the
@@ -74,7 +78,9 @@ typed notes are kept on this computer." -- with **Recover in Meetings**. On
 Meetings, recordings with no note come first under Recent, ahead of saved
 meetings, as one row: "3 unfinished recordings". Up to three are listed straight
 away; more wait behind **Review**. Each reads "Not a note yet · recording kept"
-and has **Recover** and **Delete**. Until 2026-11-17 they came after up to twenty
+and has **Recover** and **Delete**. A meeting cut short while it was being saved
+usually has its note already, and both the sentence and the row say that instead
+([the note saved at Stop](#the-note-saved-at-stop)). Until 2026-11-17 they came after up to twenty
 saved meetings, read "Not transcribed", and the page could say "No meetings saved
 yet." above them; read from Notes, the meeting looked deleted. From then until
 2026-11-24 each was a card of its own ahead of every saved meeting (KNEG-575).
@@ -163,13 +169,67 @@ Now the note is saved first, with its transcript unlabelled, and
   summaries are on, and offers **Add speaker labels**. If the summary cannot be
   queued the note is restored all the same.
 
-What still leaves no note is the application ending before the whole-recording
-pass finishes: a crash, the process being ended, or **Quit now**. That is the
-case the section above is for.
+Until 2026-12-01 the application ending before the whole-recording pass
+finished still left no note: a crash, the process being ended, or **Quit now**.
+The note is now saved before that pass too ([below](#the-note-saved-at-stop)).
 
 The application's log is now also written to `logs\knegiswhisper.log` in its
 data directory, with any panic, so the next such report has something to read
 ([security](SECURITY.md#logging)).
+
+## The note saved at Stop
+
+Until 2026-12-01 nothing about a meeting was in the database until its
+whole-recording pass had finished. That pass takes minutes on a long recording,
+so a process that ended during it left a recording to recover and no note. This
+is the half of KNEG-562 that moving the speaker labels did not reach.
+
+Stop now saves the note first, whenever the pass is going to run and there is
+anything to save:
+
+- **What it holds.** What was typed, and the running transcript from during the
+  meeting, with where that transcript was made: captions from a provider off
+  this computer say so (KNEG-368). Its recording details say that the whole
+  recording had not been transcribed when it was saved, and that Recover
+  finishes it if the application closed first.
+- **What it does not get yet.** No automatic summary and no speaker labels. Both
+  are queued when the note is completed. The recording is not attached either: a
+  row in `meeting_provisional_notes` (migration 0020) says which note the
+  recording belongs to. So everything this document says about a recording
+  with no owner still applies to it. It is listed, it is raised at the next
+  launch when the meeting was cut short, and it can be recovered or deleted.
+- **Completed in place.** When the pass finishes, the same note gets its
+  transcript, recording details, where it was transcribed and its length. Its
+  body, title and folder are not written, so an edit made while the pass ran is
+  kept. Then the recording is attached and the sidecars are removed, as before.
+  A pass that fails completes the note with the running transcript and says so;
+  a pass that hears nothing completes it with what was typed.
+- **Nothing in it.** If the pass hears nothing and nothing was typed, the note
+  is deleted and the meeting ends as nothing transcribed, as before. If somebody
+  wrote in the note meanwhile it is kept, and its recording stays listed.
+- **Moved to Trash or deleted while the pass ran.** A new note is created when
+  the pass finishes, as Stop always did.
+- **If the application closed first.** The window says "A meeting was cut short
+  before its whole recording was transcribed. Its note holds what was saved when
+  it stopped, and its recording is kept on this computer." The row on Meetings
+  reads "Saved as a note · whole recording not transcribed". **Recover**
+  transcribes the recording and completes that note, attaching the recording in
+  the same transaction; what was typed is not written again, because the note
+  already holds it and may have been edited. A recovery that transcribes nothing
+  changes nothing and says so. **Delete** removes the recording and leaves the
+  note, whose details then say the recording was deleted before it was
+  transcribed whole, and queues the note's summary.
+- **Not saved first.** A clean local-streaming session runs no pass and is saved
+  as before. A meeting with nothing typed and no running transcript has nothing
+  to save first, so if the application closes during its pass it is recovered
+  as a new note, as above. A first save that fails is logged and Stop carries
+  on as it did before.
+
+The alternative was a job on the note with its own worker, as speaker labels
+have. It was not built: the pass would then run beside a new meeting on the one
+local model server, and the note would need new states with their own Retry.
+Keeping the pass inside Stop keeps the next meeting waiting for it, as now, and
+the existing Recover is the retry.
 
 ## Validation
 
@@ -217,13 +277,41 @@ except the last:
    transcribed, it stays open and says the meeting has no note.
 2. Quit while a meeting is being saved. **Quit when saved** changes the tray's
    Quit line and exits by itself with the note saved. **Quit now** leaves the
-   recording raised as cut short at the next launch, and Recover saves it.
+   recording raised as cut short at the next launch, with the note saved at
+   Stop when anything was typed or heard, and Recover puts the whole transcript
+   into that note.
 3. Quit with no meeting exits at once.
 4. End the application some other way while recording, for example by signing
    out of Windows. The recording is offered for recovery and plays.
 5. With no profile set, start the application a second time. No second process
    stays, and the first window comes forward from the tray. With
    `KW_AUTOMATION_PROFILE` set, a second copy still starts.
+
+Run on 2026-12-01, for the data folder's lock only: a second copy of the debug
+build was started with `KW_AUTOMATION_PROFILE` set to the data folder of a copy
+already running. It logged "another copy of KnegisWhisper is using this data
+folder; this one is exiting" and ended within a second, and the first copy kept
+running. That is the lock, in the application. The plugin's half of step 5, with
+no profile set, was not run: a development build with no profile opens the real
+data folder.
+
+### The note saved at Stop (2026-12-01)
+
+Automated, on Windows: the claim's rules over a real SQLite database
+(`kw_notes_core::provisional`, eleven tests: saved with its claim and no jobs, a
+second claim refused, Trash and Restore, completion writing only the pass's
+fields, a queued summary re-read, speakers queued with the attachment, a failed
+attachment rolled back, a note gone or in Trash left alone, release, discard);
+the note Stop saves first, its completion with an edited body kept, a note
+moved to Trash meanwhile, a pass that heard nothing, a typed-only and a failed
+pass, recovery completing the claimed note and recovery that fails changing
+nothing, and Delete leaving the note (`meeting::tests`, twelve tests); the
+window's sentences (`tests/interruptedNotice.test.ts`).
+
+Not done: any of it in the application. No meeting has been stopped on this
+build, no process has been ended during the pass, and Recover has not been
+pressed on what that leaves. `keep`, the function that joins the tested pieces,
+is reachable only from a running meeting and has no test of its own.
 
 ### Speaker labels after the save (2026-11-17)
 

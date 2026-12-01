@@ -15,9 +15,12 @@ No installer release is claimed by this entry. See
   note at their line, and the result says who (KNEG-538).
 - The live transcript of a meeting on the local windowed model no longer repeats the words
   two windows share. It shows rows that grow, not one row per window (KNEG-542).
-- A meeting's note is saved before its speakers are analysed, so a failure or a crash during
-  speaker labels no longer leaves a meeting with no note. The note says what happened and
-  offers Retry speaker labels or Continue without speaker labels (KNEG-562).
+- A meeting's note is saved when the meeting is stopped, before its recording is transcribed
+  whole and before its speakers are analysed, so a crash or a quit during either no longer
+  leaves a meeting with no note. The note first holds what was typed and the transcript from
+  during the meeting. If KnegisWhisper closed before the whole transcript was in, Recover
+  under Meetings puts it into the same note. A failure during speaker labels shows on the
+  note, with Retry speaker labels or Continue without speaker labels (KNEG-562).
 - Quit from the tray asks before ending a meeting that is being recorded or saved, and can
   quit once the meeting is saved. Quitting no longer deletes the recording of a meeting in
   progress (KNEG-563).

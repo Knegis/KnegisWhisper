@@ -13,6 +13,51 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-01 — The note is saved before the whole-recording pass; two of the three issues had no code left
+
+Asked to implement KNEG-562, KNEG-563 and KNEG-564 together. I had offered them from their titles, as three
+ways a meeting ends with no note. Read in full, two were already built on 2026-11-20 and open only for
+checks at the tray: Quit asks during a meeting (KNEG-563) and a second copy is refused (KNEG-564). The one
+with code left was the second half of KNEG-562. Nothing was written for the other two.
+
+**What was left (KNEG-562).** Nothing about a meeting reached the database until its whole-recording pass
+had finished. A process that ended during the pass left a recording, a marker and a notice at the next
+launch, and no note. The speaker-label change of 2026-11-17 had moved the step after it, not this one.
+
+**What was built.** Stop saves the note before the pass, with what was typed and the running transcript,
+and a claim (`meeting_provisional_notes`, migration 0020) naming the note the recording belongs to. The
+recording stays unattached until the pass is in, so every existing rule about a recording with no owner
+still holds: it is listed, raised when cut short, recoverable and deletable. When the pass finishes the
+note is completed in place, body untouched. If the application closed first, Recover completes the same
+note. The rules are in `docs/KNEG_316_MEETING_RECOVERY.md` § The note saved at Stop.
+
+**The alternative, and why not.** A job on the note with its own worker, as speaker labels have
+(`note_speaker_jobs`). It would have let Stop return at once. It would also have let a new meeting start
+while the last one's pass was running on the one local model server, which today cannot happen because the
+meeting is still finishing; and the note would have needed new states with their own Retry and Continue.
+Keeping the pass inside Stop changes nothing a person sees on the way through, and the Recover that
+already exists is the retry.
+
+**Three sentences the change made untrue.** The Quit question said a meeting being saved "has no note
+yet"; the help under the interrupted recordings said Delete removes the notes for good; one error did not
+say what was left. Found by reading the first patch against every sentence that describes the state it
+changed, not by a test, and fixed in the same commit. The first brief had told the worker not to touch
+`quit.rs`, which was my mistake.
+
+**Not kept from the old behaviour.** A recording recovered into the note saved at Stop loses the two
+"Recording sources" lines that note had: recovery writes its own details. Small, and not fixed.
+
+**Measured (KNEG-564), once.** A second copy of the debug build, given the data folder of a copy already
+running, logged that another copy was using the folder and ended within a second; the first kept running.
+That is the lock in `single_instance.rs`, in the application. The plugin's half, a second launch of an
+installed build bringing the first window forward, was not run: a development build with no profile opens
+the real data folder.
+
+*Not verified:* anything about the new note in the application. No meeting was stopped on this build, no
+process was ended during a pass, and Recover was not pressed on the result. `keep` joins the tested pieces
+and has no test of its own, because nothing outside a running meeting can call it. A meeting opens the
+microphone, and I did not record the room without being asked to.
+
 ## 2026-12-01 — A review of the three: the live join lost words two ways, and a finished row could vanish
 
 A second reviewer (one Codex session, `gpt-6.1-sol`) read `cd6cb38` and reported four findings. All four were
