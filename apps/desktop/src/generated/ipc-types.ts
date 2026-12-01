@@ -1183,7 +1183,12 @@ index: number,
  * Seconds from the start of the recording, as the Transcript tab shows
  * it. `None` when the row has no time; it is still the row.
  */
-startSeconds: number | null, };
+startSeconds: number | null,
+/**
+ * The name a person gave whoever said the row (KNEG-538). `None` for a
+ * row nobody named: "You" and "Speaker 2" are not names.
+ */
+speaker: string | null, };
 
 /**
  * A new note, as the renderer sends it.
@@ -1502,7 +1507,7 @@ export type Outcome = { "outcome": "inserted", text: string,
 /**
  * Whether the user's clipboard came back as it was.
  */
-clipboardRestored: boolean, historyId: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
+clipboardRestored: boolean, historyId: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
 
 /**
  * An audio input device the user can choose.

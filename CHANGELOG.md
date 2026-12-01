@@ -8,6 +8,13 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- Dictation no longer types or saves `[BLANK_AUDIO]` when the local model hears no words. The
+  Dictation page says "Nothing was heard, so nothing was inserted." and no history row is
+  written (KNEG-576).
+- Search finds what a named speaker said: a speaker's name, alone or with a word, opens the
+  note at their line, and the result says who (KNEG-538).
+- The live transcript of a meeting on the local windowed model no longer repeats the words
+  two windows share. It shows rows that grow, not one row per window (KNEG-542).
 - A meeting's note is saved before its speakers are analysed, so a failure or a crash during
   speaker labels no longer leaves a meeting with no note. The note says what happened and
   offers Retry speaker labels or Continue without speaker labels (KNEG-562).

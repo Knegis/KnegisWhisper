@@ -1,8 +1,10 @@
 /**
- * The local provider emits overlapping windows, so consecutive live rows can
- * repeat words. The saved note uses those same partials only if the whole-file
- * pass fails; its normal transcript comes from that pass. This list is a live
- * aid, not the record.
+ * A provider sends a row again as it grows, and a row that starts with the
+ * open one's text replaces it. The local provider's windows overlap; Rust
+ * joins them and sends rows that grow (KNEG-542), so a seam it could not join
+ * can still repeat a few words. The saved note uses those same partials only
+ * if the whole-file pass fails; its normal transcript comes from that pass.
+ * This list is a live aid, not the record.
  */
 import type { AudioSource, TranscriptEvent } from "../generated/ipc-types.js";
 

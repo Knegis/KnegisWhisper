@@ -418,11 +418,24 @@ impl Transcriber for RouteTranscriber {
         } else {
             None
         };
-        let transcript = executor
+        let transcript = match executor
             .with_local_prompt(prompt.as_deref())
             .transcribe(transport, wav)
             .await
-            .map_err(|err| DictationError::Transcription(err.to_string()))?;
+        {
+            Ok(transcript) => transcript,
+            // The local model answered and heard no words. That is an empty
+            // transcript, which the session reports as "nothing was heard",
+            // not a failed dictation with a history row (KNEG-576).
+            Err(kw_transcription_core::executor::TranscriptionError::LocalEmpty) => {
+                return Ok(Transcribed {
+                    text: String::new(),
+                    provider: "local".to_owned(),
+                    model: None,
+                });
+            }
+            Err(err) => return Err(DictationError::Transcription(err.to_string())),
+        };
 
         Ok(Transcribed {
             text: transcript.text,

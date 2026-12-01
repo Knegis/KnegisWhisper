@@ -406,6 +406,9 @@ export function outcomeLabel(outcome: DictationOutcome): string {
       return outcome.reason === "silence"
         ? "Nothing was sent: the recording was silent."
         : `Nothing was sent: ${outcome.reason.replace("-", " ")}.`;
+    case "nothing-heard":
+      // The recording was transcribed, so "nothing was sent" would be false.
+      return "Nothing was heard, so nothing was inserted.";
     case "cancelled":
       return "Cancelled.";
     case "failed":

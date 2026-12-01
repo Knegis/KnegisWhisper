@@ -13,6 +13,79 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-01 — Three from the backlog: the blank marker, a speaker's lines, and the live seams
+
+Three unrelated issues, done in one sitting. None has been seen in the running application; what each rests on
+is said under it.
+
+**`[BLANK_AUDIO]` was typed and saved as a dictation (KNEG-576).** It is whisper's own output for audio it hears
+nothing in, so the server returns it as text, and `interpret` only squeezed whitespace. It is now taken out
+where the local server's answer is read (`spoken`, `crates/transcription-core/src/local.rs`), so dictation,
+import and meetings all lose it, and a row or a word that is only the marker is not a row or a word. Only this
+one marker: `[MUSIC]` and the like have not been seen and are left alone.
+
+Removing it exposed a second thing. A local model that hears nothing answers `Inference::Empty`, the executor
+turns that into `TranscriptionError::LocalEmpty`, and dictation recorded that as a *failed* dictation with a
+history row, while a cloud provider's empty answer was "nothing to transcribe". Both are now one outcome,
+`Outcome::NothingHeard`, which the Dictation page shows as "Nothing was heard, so nothing was inserted." It is
+not `NothingToTranscribe`: that one says nothing was sent, and here the recording was. The owner chose saying
+so over dropping it silently.
+
+*Not done:* the floating microphone shows nothing for it, as it shows nothing when the gate skips a silent
+recording. *Rests on:* unit tests on the response shapes, written by hand from the marker as it was found in
+history. No recording that makes whisper return the marker was made, so the token shape inside a timed row
+(` [`, `BLANK`, `_`, `AUDIO`, `]`) is believed, not seen; if it is otherwise the row's words are dropped by the
+existing spelling check and the text is still right.
+
+**Search finds what a named speaker said (KNEG-538, its first part).** `note_segments_fts` gets a second
+column, the row's speaker name, in migration `0019_speaker_search.sql`. The name is one a person gave: typed on
+the segment, or given to its label in `speaker_mappings`. "You" and "Speaker 2" are not indexed. Names live
+outside the transcript, so three triggers on `speaker_mappings` re-index the note's rows on a rename.
+
+`notes::search` asks the row index for rows that hold every word between text and name, with at least one in
+the name. Decisions the issue left open, made here:
+
+- *Where it lives:* the search that exists. No filter and no page per person.
+- *Order:* notes a named speaker spoke in come first, most recently changed first, then the notes that hold
+  the words anywhere. A name is a narrower thing to type than a word.
+- *What a hit opens:* the speaker's best matching row, the earlier on a tie, as a word hit does. One hit a
+  note. "Everything Anna said" as a list is not built.
+- *People and speakers stay separate.*
+
+The hit carries the row's speaker name, and the title bar and Notes show it before the snippet.
+
+*Not done:* the second part of the issue, the same person across notes without naming them in each, which
+waits on Known voices (KNEG-319). *Rests on:* tests against an in-memory migrated database, the rename,
+removal, transcript-rewrite, placeholder and Trash cases among them. The migration has not been run on a
+profile with real meetings.
+
+**The live local view no longer repeats the words two windows share (KNEG-542).** `kw_meeting_core::stitch`
+lays the end of one window's words over the start of the next and keeps one copy, holding each window's last
+two words until the next has heard them. The provider now sends rows that grow, one event per row, which the
+live view already renders by replacement, so nothing changed in the frontend.
+
+The issue proposed joining on word times. Measured first, as it asked (`tests/live_stitch.rs`, `ggml-base`,
+the pinned server, 2026-12-01):
+
+| 56 s of synthesised English, 125 words in one pass | words shown |
+| --- | --- |
+| the windows as they came | 210 |
+| joined on text, bounded by word times | 134 |
+| joined on text alone | 125 |
+
+Word times inside five seconds were off by up to about a second, and bounding the join by them cut three
+correct joins short. They also cost `verbose_json`: 1.5 to 1.8 s a window against 0.8 to 0.9 s. The bounded
+join was not kept, and the windows are still asked for text. On the test fixture four times over: 98 words as
+they came, 64 joined, 64 in one pass.
+
+*What it cannot do:* the same word on both sides of a short pause is shown once; a seam whisper heard two ways
+is shown both ways; a row's time is an estimate. The saved note still comes from the whole-recording pass.
+*Rests on:* the two measurements above, one synthesised voice and one model. No meeting was recorded, so the
+live view has not been watched doing it, and no second speaker, other language or larger model was tried.
+
+**Not run:** the application. Everything here is tests and one measurement against the real server.
+
+
 ## 2026-11-25 — A review of the fourteen commits: four defects, all in the UI work
 
 A second reviewer (one Codex session, `gpt-6.1-sol`) read the fourteen commits of 2026-11-24 as one diff,

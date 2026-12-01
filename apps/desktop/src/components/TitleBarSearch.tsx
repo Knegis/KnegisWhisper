@@ -79,7 +79,7 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
       }} />
     <span className="titlebar-search-key" aria-hidden="true">ctrl k</span>
     {open && <div className="titlebar-search-popup">
-      <div className="titlebar-search-status" role="status">{!query.trim() ? "Search note titles and content" : loading ? "Searching…" : error ? "Search unavailable" : hits.length ? `${hits.length} result${hits.length === 1 ? "" : "s"}` : "No matching notes"}</div>
+      <div className="titlebar-search-status" role="status">{!query.trim() ? "Search titles, notes, transcripts and speaker names" : loading ? "Searching…" : error ? "Search unavailable" : hits.length ? `${hits.length} result${hits.length === 1 ? "" : "s"}` : "No matching notes"}</div>
       {error && <p className="error" role="alert">{error}</p>}
       <div id="titlebar-search-results" role="listbox" aria-label="Matching notes">
         {hits.map((hit, index) => <button type="button" role="option" aria-selected={index === active} id={`titlebar-hit-${hit.id}`} key={hit.id}

@@ -74,6 +74,9 @@ pub enum Outcome {
     },
     /// The recording held no speech, so nothing was sent anywhere.
     NothingToTranscribe { reason: GateReason },
+    /// The recording was transcribed and no words came back. Nothing was
+    /// inserted and no history row was written.
+    NothingHeard,
     /// The user cancelled.
     Cancelled,
     /// It failed. The message is safe to show.
@@ -441,11 +444,10 @@ impl Dictation {
 
         if transcribed.text.trim().is_empty() {
             // The provider answered and heard nothing. Not a failure, and not
-            // worth pasting an empty string over the user's selection.
+            // worth pasting an empty string over the user's selection. Not
+            // `NothingToTranscribe` either: the recording was sent (KNEG-576).
             tracing::info!(provider = transcribed.provider, "the transcript was empty");
-            return Outcome::NothingToTranscribe {
-                reason: GateReason::InsufficientSpeech,
-            };
+            return Outcome::NothingHeard;
         }
 
         let raw = transcribed.text.clone();
@@ -1053,7 +1055,7 @@ mod tests {
         h.dictation.start().await.unwrap();
         let outcome = h.dictation.finish(&route()).await;
 
-        assert!(matches!(outcome, Outcome::NothingToTranscribe { .. }));
+        assert!(matches!(outcome, Outcome::NothingHeard));
         assert!(
             h.inserter.inserted.lock().unwrap().is_empty(),
             "pasting an empty string would wipe a selection"

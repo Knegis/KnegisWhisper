@@ -297,7 +297,7 @@ pub fn interpret(status: u16, body: &str) -> Inference {
     // new: they mark the utterance boundaries that came back with the timings,
     // and collapsing them is what keeps this byte-identical to what
     // `--no-timestamps` used to return.
-    let text = collapse(&text);
+    let text = spoken(&text);
     if text.is_empty() {
         return Inference::Empty;
     }
@@ -309,9 +309,28 @@ pub fn interpret(status: u16, body: &str) -> Inference {
     Inference::Timed { text, segments }
 }
 
+/// What whisper.cpp writes in place of words for audio it hears nothing in.
+///
+/// It is the model's own output, not a special token, so the server returns
+/// it as text. One was found saved as a whole dictation on 2026-11-24, which
+/// means it had also been typed into whatever application had focus
+/// (KNEG-576). This one marker is the only one seen; `[MUSIC]` and the like
+/// are left alone until one is.
+const BLANK_AUDIO: &str = "[BLANK_AUDIO]";
+
 /// Whitespace runs to single spaces, then trimmed.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// [`collapse`]d, without [`BLANK_AUDIO`]: the words somebody said. Empty
+/// when the marker was all there was, which is the model hearing nothing.
+fn spoken(text: &str) -> String {
+    if text.contains(BLANK_AUDIO) {
+        collapse(&text.replace(BLANK_AUDIO, " "))
+    } else {
+        collapse(text)
+    }
 }
 
 /// The segments that carry a real timing, in order.
@@ -327,13 +346,15 @@ fn timed_segments(bodies: &[SegmentBody]) -> Vec<TimedSegment> {
         let (Some(start), Some(end)) = (body.start, body.end) else {
             return Vec::new();
         };
-        let Some(text) = body.text.as_deref().map(collapse) else {
+        let Some(text) = body.text.as_deref().map(spoken) else {
             return Vec::new();
         };
         if text.is_empty() {
             continue;
         }
         let mut words = merge_tokens(body.words.as_array().map_or(&[], Vec::as_slice));
+        // The marker is not in the row's text, so it is not among its words.
+        words.retain(|word| word.text != BLANK_AUDIO);
         // Words are shown in place of the row's text, so words that no
         // longer spell it -- a token can be half a character, which the
         // server writes as U+FFFD -- are not kept.
@@ -1303,6 +1324,66 @@ mod tests {
         // caller shows a different message.
         assert_eq!(interpret(200, r#"{"text":"   \n"}"#), Inference::Empty);
         assert_eq!(interpret(200, r#"{"text":""}"#), Inference::Empty);
+    }
+
+    #[test]
+    fn the_blank_audio_marker_is_the_model_hearing_nothing() {
+        // KNEG-576: this was pasted into the focused application and saved as
+        // a dictation.
+        assert_eq!(
+            interpret(200, r#"{"text":" [BLANK_AUDIO]\n"}"#),
+            Inference::Empty
+        );
+        assert_eq!(
+            interpret(200, r#"{"text":" [BLANK_AUDIO]\n [BLANK_AUDIO]\n"}"#),
+            Inference::Empty
+        );
+    }
+
+    #[test]
+    fn the_blank_audio_marker_is_taken_out_of_what_was_said() {
+        assert_eq!(
+            interpret(200, r#"{"text":" Hello.\n [BLANK_AUDIO]\n Goodbye.\n"}"#),
+            Inference::Text("Hello. Goodbye.".to_owned())
+        );
+        // Brackets somebody dictated are theirs.
+        assert_eq!(
+            interpret(200, r#"{"text":" See [the appendix].\n"}"#),
+            Inference::Text("See [the appendix].".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_timed_row_that_is_only_the_marker_is_not_a_row() {
+        let body = r#"{"text":" Hello.\n [BLANK_AUDIO]\n","segments":[
+            {"text":" Hello.","start":0.0,"end":1.0,"words":[
+                {"word":" Hello","start":0.0,"end":0.8},{"word":".","start":0.8,"end":1.0}]},
+            {"text":" [BLANK_AUDIO]","start":1.0,"end":4.0,"words":[
+                {"word":" [","start":1.0,"end":1.5},{"word":"BLANK","start":1.5,"end":2.0},
+                {"word":"_","start":2.0,"end":2.5},{"word":"AUDIO","start":2.5,"end":3.0},
+                {"word":"]","start":3.0,"end":4.0}]}]}"#;
+        let Inference::Timed { text, segments } = interpret(200, body) else {
+            panic!("expected timed segments");
+        };
+        assert_eq!(text, "Hello.");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].words.len(), 1);
+    }
+
+    #[test]
+    fn the_marker_inside_a_timed_row_leaves_the_rows_words() {
+        let body = r#"{"text":" Hello [BLANK_AUDIO]\n","segments":[
+            {"text":" Hello [BLANK_AUDIO]","start":0.0,"end":4.0,"words":[
+                {"word":" Hello","start":0.0,"end":0.8},
+                {"word":" [","start":1.0,"end":1.5},{"word":"BLANK","start":1.5,"end":2.0},
+                {"word":"_","start":2.0,"end":2.5},{"word":"AUDIO","start":2.5,"end":3.0},
+                {"word":"]","start":3.0,"end":4.0}]}]}"#;
+        let Inference::Timed { segments, .. } = interpret(200, body) else {
+            panic!("expected timed segments");
+        };
+        assert_eq!(segments[0].text, "Hello");
+        assert_eq!(segments[0].words.len(), 1);
+        assert_eq!(segments[0].words[0].text, "Hello");
     }
 
     #[test]

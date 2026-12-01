@@ -1520,7 +1520,7 @@ let keepRawText = true;
  * `completed` or `failed` (`record`, `src-tauri/src/dictation.rs`); this list
  * said `ok` and `nothing-to-transcribe`, and a screen written against those
  * called every real dictation a failure. A recording that heard nothing writes
- * no row at all (`NothingToTranscribe` returns before `write_history` in
+ * no row at all (`NothingToTranscribe` and `NothingHeard` return before `write_history` in
  * `crates/app-core/src/dictation.rs`), so there is no row for it here. The two
  * failed rows are the two ways `fail` writes one: a request that failed before
  * any text came back (no text, no provider), and a paste that failed after it
@@ -2220,20 +2220,34 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     // As Rust answers it: the title or the notes first, with no row; otherwise
     // the transcript row the words are in, with its time and its own snippet
     // (KNEG-406). A plain substring here, where Rust asks FTS5 for every word. Never a note in
-    // Trash (KNEG-401).
+    // Trash (KNEG-401). Rust lists the notes a named speaker spoke in first; this keeps list order.
     return liveNotes().flatMap((n): SearchHit[] => {
       const at = n.content.toLowerCase().indexOf(query);
       if (at !== -1) return [{ id: n.id, title: n.title, snippet: marked(n.content, at), transcriptRow: null }];
       if (n.title.toLowerCase().includes(query)) {
         return [{ id: n.id, title: n.title, snippet: n.content.slice(0, 90), transcriptRow: null }];
       }
-      const row = (noteTranscriptRows.get(n.id) ?? []).find((r) => r.text.toLowerCase().includes(query));
+      // A name somebody gave a speaker finds their first row (KNEG-538);
+      // "You" and "Speaker 2" are not names.
+      const named = (speaker: string | null) =>
+        speaker !== null && !/^(You|Others|Unknown speaker|Speaker \d+)$/.test(speaker) ? speaker : null;
+      const rows = noteTranscriptRows.get(n.id) ?? [];
+      const spoken = rows.find((r) => named(r.speaker)?.toLowerCase().includes(query));
+      if (spoken) {
+        return [{
+          id: n.id,
+          title: n.title,
+          snippet: spoken.text.slice(0, 90),
+          transcriptRow: { index: spoken.index, startSeconds: spoken.startSeconds, speaker: named(spoken.speaker) },
+        }];
+      }
+      const row = rows.find((r) => r.text.toLowerCase().includes(query));
       if (!row) return [];
       return [{
         id: n.id,
         title: n.title,
         snippet: marked(row.text, row.text.toLowerCase().indexOf(query)),
-        transcriptRow: { index: row.index, startSeconds: row.startSeconds },
+        transcriptRow: { index: row.index, startSeconds: row.startSeconds, speaker: named(row.speaker) },
       }];
     });
   },

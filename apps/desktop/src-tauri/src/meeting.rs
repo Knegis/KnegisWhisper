@@ -52,9 +52,9 @@
 //! # When a whole-recording pass is needed
 //!
 //! The live events are partials, and what that costs depends on the provider:
-//! `local`'s five-second windows overlap by two and repeat words, and
-//! [`kw_meeting_core::local`] explains why deduplicating them properly is not
-//! possible with what `/inference` returns; `local-streaming` revises one event
+//! `local`'s five-second windows overlap by two, and the words they share are
+//! shown once by a join on text that is right most of the time, not always
+//! ([`kw_meeting_core::stitch`], KNEG-542); `local-streaming` revises one event
 //! per utterance in place and does not repeat at all. Windowed previews need a
 //! whole-recording pass. Local streaming sessions only need that recovery when the
 //! live provider failed, left gaps, or produced no text despite receiving audio.

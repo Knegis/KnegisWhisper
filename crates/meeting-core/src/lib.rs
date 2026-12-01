@@ -41,6 +41,7 @@ pub mod nemotron;
 pub mod nemotron_socket;
 pub mod openai;
 pub mod openai_socket;
+pub mod stitch;
 mod transcript_budget;
 
 pub use fault::{ends_the_session, FaultKind, SessionFault, SocketFault};
