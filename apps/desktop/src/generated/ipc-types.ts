@@ -971,6 +971,11 @@ reconnects: number, } | { "outcome": "cancelled", noteId: number | null, } | { "
 
 export type RecoverableRecording = { storageKey: string, hasNotes: boolean,
 /**
+ * The note that holds this meeting's typed notes and running transcript,
+ * saved when it was stopped (KNEG-562). `None` for a recording with no note.
+ */
+noteId: number | null,
+/**
  * The name the meeting was given before Start, from the plan beside it
  * (KNEG-365), tidied as the recovered note's title will be. `None` when
  * it was given none, or has no plan.

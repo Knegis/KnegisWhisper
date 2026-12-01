@@ -821,8 +821,8 @@ const interruptedCount = (() => {
 })();
 let recoverable: RecoverableRecording[] = Array.from({ length: interruptedCount }, (_, i) =>
   i === 0
-    ? { storageKey: "20261117-090000-3f2a9c1e.wav", hasNotes: true, title: "Supplier review", unfinished: true }
-    : { storageKey: `202611${String(16 - (i % 15)).padStart(2, "0")}-1${i % 10}3000-0000000${i % 10}.wav`, hasNotes: i % 3 === 0, title: null, unfinished: false },
+    ? { storageKey: "20261117-090000-3f2a9c1e.wav", hasNotes: true, title: "Supplier review", unfinished: true, noteId: null }
+    : { storageKey: `202611${String(16 - (i % 15)).padStart(2, "0")}-1${i % 10}3000-0000000${i % 10}.wav`, hasNotes: i % 3 === 0, title: null, unfinished: false, noteId: null },
 );
 
 /*
@@ -3140,8 +3140,8 @@ const devConsole = {
    * after calling this. `title` is the name it was given before Start, as
    * its plan sidecar would carry it (KNEG-365).
    */
-  interrupted(storageKey = "20260901-101500-3f2a9c1e.wav", hasNotes = true, title: string | null = null, unfinished = true) {
-    recoverable = [...recoverable.filter((r) => r.storageKey !== storageKey), { storageKey, hasNotes, title, unfinished }];
+  interrupted(storageKey = "20260901-101500-3f2a9c1e.wav", hasNotes = true, title: string | null = null, unfinished = true, noteId: number | null = null) {
+    recoverable = [...recoverable.filter((r) => r.storageKey !== storageKey), { storageKey, hasNotes, title, unfinished, noteId }];
   },
   offer(name = "Zoom") {
     const next: Offer = {

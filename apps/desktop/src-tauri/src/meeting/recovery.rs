@@ -1,10 +1,10 @@
-//! Find application-owned meeting WAVs that never acquired a note.
+//! Find application-owned meeting WAVs that are not attached to a note.
 //!
 //! The renderer receives only bare file names. Recovery resolves them inside
 //! the same recording directory used for playback and rechecks attachment
 //! state immediately before opening a file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use kw_storage::Db;
@@ -18,6 +18,9 @@ use super::draft;
 pub struct RecoverableRecording {
     pub storage_key: String,
     pub has_notes: bool,
+    /// The note that holds this meeting's typed notes and running transcript,
+    /// saved when it was stopped (KNEG-562). `None` for a recording with no note.
+    pub note_id: Option<i64>,
     /// The name the meeting was given before Start, from the plan beside it
     /// (KNEG-365), tidied as the recovered note's title will be. `None` when
     /// it was given none, or has no plan.
@@ -33,6 +36,11 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
     let owned: HashSet<String> = kw_notes_core::recordings::storage_keys(db.pool())
         .await
         .map_err(|error| format!("Could not inspect saved meeting recordings: {error}"))?
+        .into_iter()
+        .collect();
+    let claimed: HashMap<String, i64> = kw_notes_core::provisional::pending(db.pool())
+        .await
+        .map_err(|error| format!("Could not inspect provisional meeting notes: {error}"))?
         .into_iter()
         .collect();
     let entries = match std::fs::read_dir(directory) {
@@ -83,6 +91,7 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
         found.push(RecoverableRecording {
             storage_key: key.to_owned(),
             has_notes,
+            note_id: claimed.get(key).copied(),
             title,
             unfinished: draft::is_unfinished(&path),
         });
@@ -171,8 +180,14 @@ fn deletion_question(selected: &[SelectedRecording]) -> String {
             selected.len()
         )
     };
-    if selected.iter().any(|item| item.notes.is_some()) {
+    if selected
+        .iter()
+        .any(|item| item.notes.is_some() && item.recording.note_id.is_none())
+    {
         question.push_str(" The notes typed during the selected recordings will also be deleted.");
+    }
+    if selected.iter().any(|item| item.recording.note_id.is_some()) {
+        question.push_str(" A note already saved from a recording stays, with what it holds.");
     }
     question.push_str(" This cannot be undone.\n");
     for item in selected.iter().take(6) {
@@ -217,12 +232,19 @@ pub(super) async fn delete_confirmed<F: std::future::Future<Output = bool>>(
         return Err("The selected recording changed. Review the list again.".into());
     }
     for item in selected {
-        delete_files(directory, &item.recording.storage_key)?;
+        let storage_key = &item.recording.storage_key;
+        delete_files(directory, storage_key)?;
+        if item.recording.note_id.is_some() {
+            kw_notes_core::provisional::release(db.pool(), storage_key,
+                "(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)",
+                "(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)",
+            ).await.map_err(|error| format!("The recording {storage_key} was deleted, but its note could not be updated: {error}"))?;
+        }
     }
     Ok(())
 }
 
-/// Delete one recording that has no note, with what was kept beside it.
+/// Delete one unattached recording, with what was kept beside it.
 ///
 /// Until this existed a recording with no note could only be recovered, and
 /// one with nothing in it could not be: recovery refuses a recording that

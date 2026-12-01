@@ -228,7 +228,7 @@ pub(crate) async fn persist_voices(
     Ok(())
 }
 
-async fn create_on<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+pub(crate) async fn create_on<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
     pool: E,
     note: &NewNote,
 ) -> Result<i64, StorageError> {

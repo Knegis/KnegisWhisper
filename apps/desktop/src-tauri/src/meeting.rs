@@ -1253,6 +1253,9 @@ impl MeetingRuntime {
             .into_iter()
             .find(|candidate| candidate.storage_key == storage_key)
             .ok_or("This recording is no longer available for recovery")?;
+        let provisional_note_id = kw_notes_core::provisional::note_for(self.db.pool(), storage_key)
+            .await
+            .map_err(|error| error.to_string())?;
         let sidecar = draft::sidecar_path(&path);
         let notes = match std::fs::symlink_metadata(&sidecar) {
             Ok(metadata) if metadata.is_file() => {
@@ -1297,6 +1300,12 @@ impl MeetingRuntime {
                 Ok(None) => (Vec::new(), None, None),
                 Err(error) => (Vec::new(), None, Some(error)),
             };
+        claimed_recovery_failure(
+            &path,
+            provisional_note_id,
+            &segments,
+            transcription_error.as_deref(),
+        )?;
         let label_speakers = speakers_wanted && speaker_note.is_none() && !segments.is_empty();
         if segments.is_empty() && notes.trim().is_empty() {
             return Err(format!(
@@ -1305,7 +1314,11 @@ impl MeetingRuntime {
                 transcription_error.unwrap_or_else(|| "no speech was transcribed and there were no typed notes".into())
             ));
         }
-        let mut details = "Recovered after an interrupted meeting. The recording may end abruptly, and the original capture-source details are unavailable.".to_owned();
+        let mut details = if provisional_note_id.is_some() {
+            "Recovered after the application closed while this meeting was being saved. The transcript is from the whole recording, transcribed afterwards."
+        } else {
+            "Recovered after an interrupted meeting. The recording may end abruptly, and the original capture-source details are unavailable."
+        }.to_owned();
         if let Some(error) = transcription_error {
             details.push_str(&format!(
                 " The whole-recording transcription failed: {error}. Typed notes were preserved."
@@ -1317,7 +1330,7 @@ impl MeetingRuntime {
             details.push_str(&format!(" {speaker_note}"));
         }
         self.progress_stage(FinalisationStage::SavingNote).await;
-        save_recovered_labelling(
+        let outcome = save_recovered_labelling(
             &self.db,
             &path,
             storage_key,
@@ -1326,8 +1339,16 @@ impl MeetingRuntime {
             &details,
             duration,
             label_speakers,
+            provisional_note_id,
         )
-        .await
+        .await?;
+        if let MeetingOutcome::Saved { note_id, .. } = &outcome {
+            if Some(*note_id) == provisional_note_id {
+                let _ = self.app.emit(crate::speaker_labels::EVENT, note_id);
+                let _ = self.app.emit(crate::summaries::SUMMARY_EVENT, note_id);
+            }
+        }
+        Ok(outcome)
     }
 
     /// Build and publish the live resources after `start` reserves a generation.
@@ -2015,22 +2036,23 @@ impl MeetingRuntime {
         // analysis takes minutes, and a note that does not exist yet is lost
         // with whatever ends the application during them.
         let speakers_wanted = crate::diarization::is_enabled(&self.db).await;
-        let saved = select_transcript(
-            provider_id,
-            &transcript,
-            live_failure,
-            finished.mic_delivered == Delivered::Audio
-                || finished.system_delivered == Delivered::Audio,
-            async {
-                match self
-                    .transcribe_whole(&finished.path, save.whole_pass_model.as_deref())
-                    .await?
-                {
-                    Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
-                    None => Ok((Vec::new(), None)),
-                }
-            },
-        )
+        let has_audio = finished.mic_delivered == Delivered::Audio
+            || finished.system_delivered == Delivered::Audio;
+        let provisional = if notes::live_is_whole(provider_id, &transcript, live_failure, has_audio)
+        {
+            None
+        } else {
+            save_provisional(&self.db, save, &finished, &transcript, provider_id).await
+        };
+        let saved = select_transcript(provider_id, &transcript, live_failure, has_audio, async {
+            match self
+                .transcribe_whole(&finished.path, save.whole_pass_model.as_deref())
+                .await?
+            {
+                Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
+                None => Ok((Vec::new(), None)),
+            }
+        })
         .await;
         // The route of the text being saved, not of the live view (KNEG-368).
         let made_by = transcribed_by(provider_id, &saved);
@@ -2038,6 +2060,14 @@ impl MeetingRuntime {
         let from_partials = saved.from_partials;
 
         if saved.segments.is_empty() && notes.trim().is_empty() {
+            if let Some(provisional) = &provisional {
+                if let Err(error) =
+                    kw_notes_core::provisional::discard(self.db.pool(), provisional.note_id).await
+                {
+                    tracing::warn!(%error, "could not discard the empty provisional meeting note");
+                }
+            }
+
             // The distinction this whole change exists for. An empty result used
             // to become `NothingTranscribed` whatever caused it, and that is
             // what a quiet room produces -- so a provider that rejected the
@@ -2075,17 +2105,38 @@ impl MeetingRuntime {
             };
         };
         self.progress_stage(FinalisationStage::SavingNote).await;
-        match save_stopped_labelling(
-            &self.db,
-            note,
-            &save.plan,
-            &finished.path,
-            finished.duration_seconds,
-            removal,
-            label_speakers,
-        )
-        .await
-        {
+        let completed = if let Some(provisional) = &provisional {
+            match complete_stopped(&self.db, provisional, &note, &finished, removal, label_speakers).await {
+                Ok(Some(stopped)) => {
+                    let note_id = stopped.note_id;
+                    let _ = self.app.emit(crate::speaker_labels::EVENT, note_id);
+                    let _ = self.app.emit(crate::summaries::SUMMARY_EVENT, note_id);
+                    Some(stopped)
+                }
+                Ok(None) => None,
+                Err(err) => return MeetingOutcome::Failed {
+                    message: format!("The recording is at {path} but the whole transcript could not be saved to its note: {err}. The note keeps what was saved when the meeting stopped; press Recover on this recording under Meetings to try again."),
+                },
+            }
+        } else {
+            None
+        };
+        let stopped = match completed {
+            Some(stopped) => Ok(stopped),
+            None => {
+                save_stopped_labelling(
+                    &self.db,
+                    note,
+                    &save.plan,
+                    &finished.path,
+                    finished.duration_seconds,
+                    removal,
+                    label_speakers,
+                )
+                .await
+            }
+        };
+        match stopped {
             Ok(stopped) => MeetingOutcome::Saved {
                 note_id: stopped.note_id,
                 speaker_labels_pending: stopped.speaker_labels_pending,
@@ -3783,6 +3834,554 @@ mod tests {
             .unwrap()
     }
 
+    fn running_transcript() -> MeetingTranscript {
+        MeetingTranscript {
+            events: vec![
+                TranscriptEvent {
+                    text: " live words ".into(),
+                    timestamp: 3.0,
+                    source: AudioSource::System,
+                    speaker: Some("speaker-1".into()),
+                    is_final: false,
+                },
+                TranscriptEvent {
+                    text: "  ".into(),
+                    timestamp: 4.0,
+                    source: AudioSource::Mic,
+                    speaker: None,
+                    is_final: false,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    async fn provisional_fixture(
+        db: &Db,
+        directory: &std::path::Path,
+        typed: &str,
+    ) -> (SaveAs, Finished, Provisional) {
+        let save = save_as(false, typed);
+        let mut finished = finished();
+        finished.path = stopped(directory, &save.plan);
+        draft::mark_unfinished(&finished.path);
+        let provisional = save_provisional(
+            db,
+            &save,
+            &finished,
+            &running_transcript(),
+            "deepgram-realtime",
+        )
+        .await
+        .unwrap();
+        (save, finished, provisional)
+    }
+
+    #[tokio::test]
+    async fn a_provisional_note_keeps_typed_notes_and_the_live_providers_text_before_the_whole_pass(
+    ) {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed notes").await;
+        let note = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.content, save.notes);
+        assert_eq!(note.title, save.title);
+        assert_eq!(note.audio_duration_seconds, Some(12.0));
+        let segments: Vec<kw_notes_core::transcript::Segment> =
+            serde_json::from_str(note.transcript.as_deref().unwrap()).unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "live words");
+        assert_eq!(segments[0].timestamp, Some(3.0));
+        assert_eq!(segments[0].source.as_deref(), Some("system"));
+        assert_eq!(segments[0].speaker.as_deref(), Some("speaker-1"));
+        let made_by: kw_notes_core::TranscribedBy =
+            serde_json::from_str(note.transcribed_by.as_deref().unwrap()).unwrap();
+        assert_eq!(made_by.provider, "deepgram-realtime");
+        assert!(!made_by.on_this_computer);
+        assert!(note.recording_details.unwrap().starts_with(
+            "(Saved when the meeting was stopped, before the whole recording had been transcribed."
+        ));
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert_eq!(speaker_job(&db, provisional.note_id).await, None);
+        assert!(
+            kw_notes_core::recordings::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let listed = recovery::scan(&db, directory.path()).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].note_id, Some(provisional.note_id));
+        assert!(listed[0].unfinished);
+        assert_eq!(listed[0].storage_key, provisional.storage_key);
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert!(draft::plan_path(&finished.path).exists());
+    }
+
+    #[tokio::test]
+    async fn completing_a_stopped_note_preserves_edits_and_then_attaches_and_queues_speakers() {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed notes").await;
+        sqlx::query("UPDATE notes SET content='Edited during the whole pass' WHERE id=?")
+            .bind(provisional.note_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let saved = chosen(true, false, false);
+        let (note, removal) = compose_stopped(
+            &save,
+            &finished,
+            &saved,
+            0,
+            None,
+            transcribed_by("deepgram-realtime", &saved).as_ref(),
+        )
+        .unwrap();
+        let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.note_id, provisional.note_id);
+        assert!(stopped.recording_attached);
+        assert!(stopped.speaker_labels_pending);
+        let completed = kw_notes_core::notes::get(db.pool(), stopped.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.content, "Edited during the whole pass");
+        assert_eq!(completed.transcript, note.transcript);
+        assert_eq!(completed.transcribed_by, note.transcribed_by);
+        assert!(kw_notes_core::provisional::pending(db.pool())
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            speaker_job(&db, stopped.note_id).await.as_deref(),
+            Some("queued")
+        );
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert!(recovery::scan(&db, directory.path())
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!draft::sidecar_path(&finished.path).exists());
+        assert!(!draft::plan_path(&finished.path).exists());
+    }
+
+    #[tokio::test]
+    async fn completion_summarises_the_whole_transcript_once_when_labels_are_not_wanted() {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed").await;
+        let saved = chosen(true, false, false);
+        let (note, removal) = compose_stopped(&save, &finished, &saved, 0, None, None).unwrap();
+        let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.note_id, provisional.note_id);
+        assert_eq!(summary_jobs(&db).await, 1);
+        let source: String =
+            sqlx::query_scalar("SELECT source_transcript FROM note_summary_jobs WHERE note_id=?")
+                .bind(stopped.note_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(Some(source), note.transcript);
+        assert_eq!(speaker_job(&db, stopped.note_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_provisional_note_trashed_during_the_pass_is_replaced_by_the_existing_stop_save() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed").await;
+        sqlx::query("UPDATE notes SET trashed_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(provisional.note_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let (note, removal) =
+            compose_stopped(&save, &finished, &chosen(true, false, false), 0, None, None).unwrap();
+        assert!(
+            complete_stopped(&db, &provisional, &note, &finished, removal, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let stopped = save_stopped_labelling(
+            &db,
+            note,
+            &save.plan,
+            &finished.path,
+            finished.duration_seconds,
+            removal,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_ne!(stopped.note_id, provisional.note_id);
+        assert!(stopped.recording_attached);
+        assert!(kw_notes_core::provisional::pending(db.pool())
+            .await
+            .unwrap()
+            .is_empty());
+        let claims: i64 = sqlx::query_scalar("SELECT count(*) FROM meeting_provisional_notes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(claims, 0);
+    }
+
+    #[tokio::test]
+    async fn an_empty_whole_pass_discards_only_an_unedited_provisional_note() {
+        for edited in [false, true] {
+            let db = Db::open_in_memory().await.unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let (_, _, provisional) = provisional_fixture(&db, directory.path(), "").await;
+            if edited {
+                sqlx::query("UPDATE notes SET content='Added during the pass' WHERE id=?")
+                    .bind(provisional.note_id)
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                kw_notes_core::provisional::discard(db.pool(), provisional.note_id)
+                    .await
+                    .unwrap(),
+                !edited
+            );
+            let listed = recovery::scan(&db, directory.path()).await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].note_id, edited.then_some(provisional.note_id));
+            assert_eq!(
+                kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                edited
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_completes_the_claimed_note_without_overwriting_its_edited_body() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "original typed notes").await;
+        sqlx::query("UPDATE notes SET content='Edited before Recover' WHERE id=?")
+            .bind(provisional.note_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let details = "Recovered after the application closed while this meeting was being saved. The transcript is from the whole recording, transcribed afterwards.";
+        let outcome = save_recovered_labelling(
+            &db,
+            &finished.path,
+            &provisional.storage_key,
+            "old sidecar text",
+            &[segment("Recovered whole", 0.0, None)],
+            details,
+            12.0,
+            true,
+            Some(provisional.note_id),
+        )
+        .await
+        .unwrap();
+        let MeetingOutcome::Saved {
+            note_id,
+            recording_attached,
+            folder_missing,
+            ..
+        } = outcome
+        else {
+            panic!("expected a saved meeting")
+        };
+        assert_eq!(note_id, provisional.note_id);
+        assert!(recording_attached);
+        assert!(!folder_missing);
+        let note = kw_notes_core::notes::get(db.pool(), note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.content, "Edited before Recover");
+        assert_eq!(note.recording_details.as_deref(), Some(details));
+        assert!(note.transcript.unwrap().contains("Recovered whole"));
+        assert!(kw_notes_core::recordings::get(db.pool(), note_id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(!draft::sidecar_path(&finished.path).exists());
+        assert!(!draft::plan_path(&finished.path).exists());
+        assert!(recovery::scan(&db, directory.path())
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(speaker_job(&db, note_id).await.as_deref(), Some("queued"));
+    }
+
+    #[tokio::test]
+    async fn recovery_that_cannot_attach_the_recording_leaves_the_claimed_note_and_sidecars_unchanged(
+    ) {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, finished, provisional) = provisional_fixture(&db, directory.path(), "typed").await;
+        let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(before.transcript.as_deref().unwrap().contains("live words"));
+        assert!(before.recording_details.is_some());
+        sqlx::query("CREATE TRIGGER reject_attachment BEFORE INSERT ON note_recordings BEGIN SELECT RAISE(FAIL, 'injected attachment failure'); END")
+            .execute(db.pool()).await.unwrap();
+
+        let error = save_recovered_labelling(
+            &db,
+            &finished.path,
+            &provisional.storage_key,
+            "typed",
+            &[segment("Recovered whole", 0.0, None)],
+            "Recovered from the whole recording.",
+            12.0,
+            false,
+            Some(provisional.note_id),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.starts_with("Could not save the recovered meeting:"));
+        assert!(error.contains("injected attachment failure"));
+        assert!(error.ends_with(
+            ". Its note is unchanged, and the recording remains available for another attempt."
+        ));
+        let after = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(
+            kw_notes_core::provisional::note_for(db.pool(), &provisional.storage_key)
+                .await
+                .unwrap(),
+            Some(provisional.note_id)
+        );
+        assert!(finished.path.exists());
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert!(draft::plan_path(&finished.path).exists());
+    }
+
+    #[tokio::test]
+    async fn recovery_with_no_whole_transcript_leaves_the_claimed_note_and_sidecars_unchanged() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, finished, provisional) = provisional_fixture(&db, directory.path(), "typed").await;
+        let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap();
+        let error = save_recovered_labelling(
+            &db,
+            &finished.path,
+            &provisional.storage_key,
+            "typed",
+            &[],
+            "unused",
+            12.0,
+            false,
+            Some(provisional.note_id),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, format!("The whole recording at {} could not be transcribed: no speech was transcribed. Its note is unchanged, and the recording remains available for another attempt.", finished.path.display()));
+        let failed = claimed_recovery_failure(
+            &finished.path,
+            Some(provisional.note_id),
+            &[],
+            Some("transcriber failed"),
+        )
+        .unwrap_err();
+        assert_eq!(failed, format!("The whole recording at {} could not be transcribed: transcriber failed. Its note is unchanged, and the recording remains available for another attempt.", finished.path.display()));
+        assert_eq!(
+            before,
+            kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+        );
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert!(draft::plan_path(&finished.path).exists());
+        assert_eq!(
+            kw_notes_core::provisional::note_for(db.pool(), &provisional.storage_key)
+                .await
+                .unwrap(),
+            Some(provisional.note_id)
+        );
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert_eq!(speaker_job(&db, provisional.note_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn typed_only_and_failed_whole_passes_complete_the_same_note() {
+        for heard in [false, true] {
+            let db = Db::open_in_memory().await.unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let (save, finished, provisional) =
+                provisional_fixture(&db, directory.path(), "typed").await;
+            let saved = chosen(heard, true, false);
+            let (note, removal) = compose_stopped(
+                &save,
+                &finished,
+                &saved,
+                0,
+                None,
+                transcribed_by("deepgram-realtime", &saved).as_ref(),
+            )
+            .unwrap();
+            let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stopped.note_id, provisional.note_id);
+            let saved_note = kw_notes_core::notes::get(db.pool(), stopped.note_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved_note.content, "typed");
+            assert_eq!(saved_note.transcript, note.transcript);
+            assert_eq!(saved_note.recording_details, note.recording_details);
+            assert_eq!(saved_note.transcribed_by, note.transcribed_by);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_claimed_recording_keeps_its_note_and_queues_its_summary() {
+        for heard in [false, true] {
+            let db = Db::open_in_memory().await.unwrap();
+            summaries_on(&db).await;
+            let directory = tempfile::tempdir().unwrap();
+            let save = save_as(false, "typed notes");
+            let mut finished = finished();
+            finished.path = stopped(directory.path(), &save.plan);
+            let transcript = if heard {
+                running_transcript()
+            } else {
+                MeetingTranscript::default()
+            };
+            let provisional =
+                save_provisional(&db, &save, &finished, &transcript, "deepgram-realtime")
+                    .await
+                    .unwrap();
+            let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .unwrap();
+            recovery::delete_confirmed(
+                &Default::default(),
+                &db,
+                directory.path(),
+                std::slice::from_ref(&provisional.storage_key),
+                |question| async move {
+                    assert!(question.contains(
+                        " A note already saved from a recording stays, with what it holds."
+                    ));
+                    assert!(!question.contains("notes typed during"));
+                    true
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!finished.path.exists());
+            assert!(!draft::sidecar_path(&finished.path).exists());
+            assert!(!draft::plan_path(&finished.path).exists());
+            assert!(kw_notes_core::provisional::pending(db.pool())
+                .await
+                .unwrap()
+                .is_empty());
+            let note = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(note.content, before.content);
+            assert_eq!(note.transcript, before.transcript);
+            assert_eq!(note.updated_at, before.updated_at);
+            assert_eq!(
+                note.recording_details.as_deref(),
+                Some(if heard {
+                    "(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)"
+                } else {
+                    "(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)"
+                })
+            );
+            assert_eq!(summary_jobs(&db).await, i64::from(heard));
+        }
+    }
+
+    #[test]
+    fn a_typed_only_provisional_note_says_what_it_holds_and_empty_meetings_compose_nothing() {
+        let note = compose_provisional(
+            &save_as(false, "typed notes"),
+            &finished(),
+            &MeetingTranscript::default(),
+            "deepgram-realtime",
+        )
+        .unwrap();
+        assert_eq!(note.content, "typed notes");
+        assert_eq!(note.transcript, None);
+        assert_eq!(note.transcribed_by, None);
+        assert_eq!(note.recording_details.as_deref(), Some("(Saved when the meeting was stopped, before the recording had been transcribed. This note holds what was typed during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to add the transcript to this note.)\n\nRecording sources:\n- Microphone: delivered non-silent audio.\n- System audio: opened but delivered no audio blocks."));
+        assert!(compose_provisional(
+            &save_as(false, "  "),
+            &finished(),
+            &MeetingTranscript::default(),
+            "local"
+        )
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_provisional_save_uses_the_same_folder_policy_and_leaves_the_later_save_available_on_failure(
+    ) {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut save = save_as(false, "typed");
+        save.plan.folder_id = Some(99999);
+        let mut finished = finished();
+        finished.path = stopped(directory.path(), &save.plan);
+        let provisional = save_provisional(&db, &save, &finished, &running_transcript(), "local")
+            .await
+            .unwrap();
+        assert!(provisional.folder_missing);
+        assert_eq!(
+            kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .folder_id,
+            None
+        );
+        // The second claim fails atomically; Stop can still use its later save.
+        assert!(
+            save_provisional(&db, &save, &finished, &running_transcript(), "local")
+                .await
+                .is_none()
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
     #[tokio::test]
     async fn a_stopped_meeting_is_saved_whole_before_its_speakers_are_analysed() {
         // The defect this exists for: the note used to be written after the
@@ -3864,10 +4463,19 @@ mod tests {
         draft::write_plan(&wav, &told(true)).unwrap();
         let segments = [segment("hello", 0.0, None)];
 
-        let outcome =
-            save_recovered_labelling(&db, &wav, key, "typed", &segments, "Recovered.", 12.0, true)
-                .await
-                .unwrap();
+        let outcome = save_recovered_labelling(
+            &db,
+            &wav,
+            key,
+            "typed",
+            &segments,
+            "Recovered.",
+            12.0,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
         let MeetingOutcome::Saved {
             note_id,
             recording_removal,
