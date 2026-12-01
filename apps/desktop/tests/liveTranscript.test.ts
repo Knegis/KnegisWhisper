@@ -56,3 +56,16 @@ test("folding does not mutate its input", () => {
   foldTranscriptEvent(previous, event("second", 2));
   assert.deepEqual(previous, snapshot);
 });
+
+
+test("a settled row survives a new row with the same opening", () => {
+  let state = foldTranscriptEvent(emptyLiveTranscript(), event("Yes.", 1));
+  state = foldTranscriptEvent(state, event("Yes.", 1, "mic", true));
+  state = foldTranscriptEvent(state, event("Yes. we should continue", 9));
+  assert.deepEqual(liveRows(state).map(row => [row.text, row.startSeconds, row.committed]), [
+    ["Yes.", 1, true],
+    ["Yes. we should continue", 9, false],
+  ]);
+  assert.equal(state.rows.length, 1);
+  assert.equal(state.partial.mic?.startSeconds, 9);
+});
