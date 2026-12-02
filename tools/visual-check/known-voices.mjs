@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { launchEdge, killBrowser } from "./browser.mjs";
 import { connectCdp } from "./cdp.mjs";
-import { clickText, openNotesEntry, openSettingsScreen } from "./snippets.mjs";
+import { clickText, openNotesEntry, openSettingsScreen, scriptConfirm, confirmQuestions } from "./snippets.mjs";
 const url=process.argv[2] ?? "http://127.0.0.1:5197/?fixtures=1";
 const out=resolve(process.argv[3] ?? ".validation/known-voices-remediation");
 const browser=await launchEdge({port:9298,out,url,width:1440,height:900});
@@ -18,8 +18,8 @@ try {
   cdp=await connectCdp(browser.target.webSocketDebuggerUrl);await cdp.send("Page.enable");
   await until("!!window.kw && !!document.querySelector('.app-titlebar')");
   await cdp.evaluate(openSettingsScreen("Meetings"));
-  await until("document.body.innerText.includes('awaiting validation')");
-  assert.equal(await cdp.evaluate(`(()=>{const group=[...document.querySelectorAll('h2')].find(x=>x.textContent==='Known voices').parentElement;return group.querySelector('input').disabled && !group.querySelector('input').checked;})()`),true);
+  await until("!!document.querySelector('input[aria-label=\"Meeting language\"]')");
+  assert.equal(await cdp.evaluate("[...document.querySelectorAll('h2')].some(x=>x.textContent.trim()==='Known voices')"),false);
   // Deliberately override IPC only inside this isolated fixture browser.
   await cdp.evaluate(`(()=>{window.voiceCalls=[];window.voiceReason='Keep the meeting recording to remember a voice.';window.voiceEnabled=true;window.voiceProfiles=[{id:1,displayName:'Ada',compatible:true}];const invoke=window.__TAURI_INTERNALS__.invoke;window.__TAURI_INTERNALS__.invoke=async(cmd,args,options)=>{if(cmd==='known_voices_status'){window.voiceCalls.push({cmd,args});return {enabled:window.voiceEnabled,ready:true,reason:null,enrollmentReason:args?.noteId ? window.voiceReason : null,voices:window.voiceProfiles};}if(cmd==='known_voices_set_enabled'){window.voiceEnabled=args.enabled;return;}if(cmd==='known_voice_delete'){window.voiceProfiles=[];return;}if(cmd==='known_voice_enroll'){window.voiceCalls.push({cmd,args});return 1;}return invoke(cmd,args,options);};})()`);
   await cdp.evaluate(clickText("button.nav-pill","Notes"));
@@ -45,7 +45,9 @@ try {
   await cdp.evaluate(`(()=>{const g=[...document.querySelectorAll('h2')].find(x=>x.textContent==='Known voices').parentElement;g.querySelector('input[type=checkbox]').click();})()`);
   await until("window.voiceEnabled===false");
   assert.equal(await cdp.evaluate("document.body.innerText.includes('Forget voice')"),true);
+  await cdp.evaluate(scriptConfirm(true));
   await cdp.evaluate(clickText("button","Forget voice"));await until("!document.body.innerText.includes('Forget voice')");
+  assert.deepEqual(await cdp.evaluate(confirmQuestions()),["Forget the voice “Ada”? Its voice data is deleted from this computer, so this person is no longer named automatically in new meetings. Names already saved in notes stay."]);
   assert.equal(await cdp.evaluate("document.documentElement.scrollWidth > innerWidth"),false);
   await cdp.evaluate("[...document.querySelectorAll('h2')].find(x=>x.textContent==='Known voices').scrollIntoView({block:'center'})");
   await cdp.screenshot(resolve(out,"settings.png"));

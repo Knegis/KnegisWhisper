@@ -2336,6 +2336,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labeled recordings from separate days.", voices: [] }),
   known_voices_set_enabled: () => { throw new Error("Known voices has not passed validation"); },
+  known_voice_delete: () => null,
   note_speaker_rename: (a) => {
     const id = arg<number>(a, "id");
     const speakerId = arg<string>(a, "speakerId");

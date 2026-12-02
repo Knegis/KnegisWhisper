@@ -31,6 +31,22 @@ At the smallest window, 720x520, Dictation and Meetings stack and the page scrol
 Start and Stop can be below the fold. That is by design, and `level-meters` and `chip-menus`
 check 8 hold those pages to the window's width there, not its height.
 
+## Destructive confirmations
+
+```powershell
+node tools/visual-check/destructive-confirms.mjs --url http://127.0.0.1:5191/
+```
+
+1. Clear history, answered no: exact question, destructive action label, no delete, closed dialog and restored focus.
+2. Clear history, answered yes: one question and one delete.
+3. Disconnect, answered no: exact Google Calendar question, destructive action label, no disconnect and restored focus.
+4. Disconnect, answered yes: one question and one disconnect for Google.
+5. Forget voice, answered no: exact Ada question, destructive action label, no delete and restored focus.
+6. Forget voice, answered yes: one question and one delete for voice 1.
+
+What Rust deletes is not measured here; that is `cargo test`'s.
+Measured in headless Edge against dev fixtures, not in the Tauri window; a false check makes it exit 1.
+
 ## Transcript follow-ups, settings drafts and meeting progress (2026-10-12)
 
 ```powershell
@@ -40,9 +56,10 @@ node tools/visual-check/three-issues.mjs --url http://127.0.0.1:5191/ --port 926
 The probe checks stable transcript identity/state/focus at 1000/1280/1440px,
 Ctrl+F, single-line Clear, wide Replay controls and failed media. It checks
 settings Stay/Discard/Save, edits during saving, failed writes, credential-row
-replacement, shortcut/Vocabulary/Corti/company drafts, blur-save navigation and
-calendar failures. Main and compact (392x102) progress checks cover stages, stale
-events and completion in light/dark. All data and errors are invented.
+replacement, shortcut/Vocabulary/provider-key/company drafts, meeting language
+blur-save navigation and a failed calendar client save. Main and compact (392x102)
+progress checks cover stages, stale events and completion in light/dark. All data
+and errors are invented.
 
 The hidden native progress test exercises real typed-only recording recovery,
 settings persistence/validation, progress events and status, and cleanup after

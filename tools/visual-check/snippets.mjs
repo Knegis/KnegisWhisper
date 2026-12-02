@@ -617,6 +617,7 @@ export function meetingWindowSilent(silent) {
 export function scriptConfirm(answer, mergeWhileOpen = null, invokeWhileOpen = null) {
   return source(`
     window.__confirmQuestions = [];
+    window.__confirmButtons = [];
     window.__confirmScript = { answer: ${JSON.stringify(answer)}, merge: ${JSON.stringify(mergeWhileOpen)}, call: ${JSON.stringify(invokeWhileOpen)} };
     if (window.__confirmWatcher) return true;
     const asked = (dialog) => {
@@ -624,6 +625,8 @@ export function scriptConfirm(answer, mergeWhileOpen = null, invokeWhileOpen = n
       const part = (selector) => dialog.querySelector(selector)?.textContent.trim() ?? '';
       const question = [part('.confirm-dialog-title'), part('.confirm-dialog-detail')].filter(Boolean).join(' ');
       window.__confirmQuestions.push(question);
+      const action = dialog.querySelectorAll('.confirm-dialog-actions button')[1];
+      window.__confirmButtons.push({ text: action.textContent.trim(), danger: action.classList.contains('danger') });
       window.__chipStub?.log.push({ cmd: 'askConfirm', args: { question } });
       if (merge !== null) {
         const stub = window.__chipStub;
@@ -648,6 +651,13 @@ export function scriptConfirm(answer, mergeWhileOpen = null, invokeWhileOpen = n
 export function confirmQuestions() {
   return source(`
     return window.__confirmQuestions ?? [];
+  `);
+}
+
+/** Each scripted dialog's action label and whether it was drawn as destructive. */
+export function confirmButtons() {
+  return source(`
+    return window.__confirmButtons ?? [];
   `);
 }
 
