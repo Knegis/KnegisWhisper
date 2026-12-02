@@ -13,6 +13,59 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-02 — Three deletions ask first, and two browser checks that had gone stale run again
+
+Two items from KNEG-577, the list of what the 2026-11-24 design review left for later.
+
+**The three deletions.** Clear history, Calendar's Disconnect and Forget voice ran on one press with no
+undo. Each now asks in the application's confirmation dialog (`askConfirm`), with the action named on a
+destructive button. The sentences say what the Rust removes, read from the code:
+
+- `history_clear` deletes every row in `transcriptions`, while the page lists twenty. So the question
+  says "not only the ones listed here".
+- `calendar_disconnect` deletes the stored sign-in, the account's events and calendars and its sync
+  record. It does not touch notes, so the question says so.
+- `known_voice_delete` deletes the `speaker_profiles` row. Names already saved in notes stay.
+
+**Where the question is asked.** Before the screen's busy wrapper, not inside it. Calendar's and Known
+voices' wrappers disable their buttons while they run. Asked inside, the pressed button would be
+disabled while the dialog is open and the browser could not give focus back to it on a no.
+
+**Left as it is.** The calendar's Remove for a leftover connection, and a provider key's Clear, still run
+on one press. Neither was on the review's list. After a yes, the button that was pressed can be gone
+(the list is empty, the account is disconnected), and focus then falls to the page. That was so before
+this change and is not fixed by it.
+
+**Why `three-issues.mjs` failed.** Two steps drove controls the screens no longer have:
+
+- Transcription: it waited for a "Corti tenant" field. `f34f231` (2026-11-26) removed Corti's fields
+  from that screen. The step now uses the screen's one remaining draft, the key form on a cloud card.
+- Calendar: it typed a client ID, pressed Tab and expected a save on blur through
+  `calendar_set_client_id`. Since `174fa89` that screen saves only on Save changes, through
+  `calendar_set_custom_client`. The step now presses Save changes.
+
+On 2026-11-24 only the Calendar step failed, because the Transcription field still existed then.
+`known-voices.mjs` was stale as well: it waited for "awaiting validation", which Settings stopped
+drawing in `d64d449`. Found because Forget voice is pressed there.
+
+**The cause behind all three** is the one the KNEG-577 comment named: the browser checks are not in CI,
+so a screen can change and its check is not run. That is not fixed here.
+
+**Verified, in headless Edge against dev fixtures, not in the Tauri window:**
+
+- `destructive-confirms.mjs` (new): six checks, a no and a yes for each action, all true. Run against
+  the commit before the change, all six are false, so the check does see a missing question.
+- `three-issues.mjs`: 28 groups pass, light and dark. `known-voices.mjs` and `calendar-settings.mjs`
+  pass.
+- Frontend: typecheck, 648 tests, the production build. The six contract audits exit 0. Rust, with no
+  Rust file changed: fmt, Clippy with warnings denied on 1.99.0, and 2488 workspace tests.
+
+**Not verified:** nothing was pressed in the application itself. The dialog there is the one Discard
+recording and Delete forever already use.
+
+Built through `/codex-orchestrator`: one Codex worker (`gpt-6.1-sol`), one round, no repair. The worker
+could not start a browser in its sandbox, so I ran the browser checks.
+
 ## 2026-12-01 — The note is saved before the whole-recording pass; two of the three issues had no code left
 
 Asked to implement KNEG-562, KNEG-563 and KNEG-564 together. I had offered them from their titles, as three
