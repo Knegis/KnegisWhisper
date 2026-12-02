@@ -49,7 +49,8 @@ On 2026-11-24 only the Calendar step failed, because the Transcription field sti
 drawing in `d64d449`. Found because Forget voice is pressed there.
 
 **The cause behind all three** is the one the KNEG-577 comment named: the browser checks are not in CI,
-so a screen can change and its check is not run. That is not fixed here.
+so a screen can change and its check is not run. That is not fixed here; it is KNEG-579. The other
+scripts in the folder were not run, so how many of them pass today is not known.
 
 **Verified, in headless Edge against dev fixtures, not in the Tauri window:**
 
