@@ -47,6 +47,7 @@ test("every renderer snippet is syntactically valid JavaScript", () => {
     snippets.scriptConfirm(false),
     snippets.scriptConfirm(true, null, { cmd: "notes_trash", args: { id: 103 } }),
     snippets.confirmQuestions(),
+    snippets.confirmButtons(),
     snippets.meetingPageState(),
     snippets.meetingPlanState(),
     snippets.recordingsSetting("Delete each recording once its transcript is saved"),

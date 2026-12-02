@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { clearHistoryQuestion } from "../lib/destructiveQuestions";
 import { groupByDay } from "../lib/dayGroups";
 import { historyRow } from "../lib/historyRow";
 import { shortcutText } from "../lib/keycaps";
@@ -11,6 +12,7 @@ import {
 } from "../lib/ipc";
 import type { ViewId } from "../lib/navigation";
 import { Icon } from "./Icon";
+import { askConfirm } from "./ConfirmDialog";
 
 /** How long "Copied" stands in for a row's Copy. */
 const COPIED_MS = 2000;
@@ -20,9 +22,10 @@ const COPIED_MS = 2000;
  * vocabulary, the history grouped by day, and the history options.
  *
  * This is the `dictation.history` surface (`config/ui-surfaces.json`): the two
- * switches and Clear history call their IPC wrappers from this file, because
- * `tools/settings-audit` checks that the component a surface names is the one
- * that writes `history.enabled` and `history.keepRawText`.
+ * switches and Clear history call their IPC wrappers from this file, with
+ * Clear history asking first, because `tools/settings-audit` checks that the
+ * component a surface names is the one that writes `history.enabled` and
+ * `history.keepRawText`.
  *
  * # Rows
  *
@@ -204,8 +207,8 @@ export function DictationHistory({
               <button
                 type="button"
                 className="pill"
-                onClick={() => {
-                  void guard(clearHistory);
+                onClick={async () => {
+                  if (await askConfirm(clearHistoryQuestion(), { confirm: "Clear history", destructive: true })) void guard(clearHistory);
                 }}
               >
                 Clear history

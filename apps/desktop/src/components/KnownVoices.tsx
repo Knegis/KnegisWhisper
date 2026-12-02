@@ -1,4 +1,6 @@
 import { useCallback, useState } from "react";
+import { forgetVoiceQuestion } from "../lib/destructiveQuestions";
+import { askConfirm } from "./ConfirmDialog";
 import { deleteKnownVoice, getKnownVoicesStatus, renameKnownVoice, repairKnownVoices, setKnownVoicesEnabled } from "../lib/ipc";
 import { useRefresh } from "../lib/useRefresh";
 
@@ -35,7 +37,9 @@ export function KnownVoices({ refreshKey }: { refreshKey: string }) {
       }}>
         <label className="known-voice-name"><span className="sr-only">Voice name</span><input name="name" defaultValue={voice.displayName} required maxLength={100} disabled={busy} /></label>
         <button disabled={busy} type="submit">Rename</button>
-        <button disabled={busy} type="button" onClick={() => { void run(() => deleteKnownVoice(voice.id)); }}>Forget voice</button>
+        <button disabled={busy} type="button" onClick={async () => {
+          if (await askConfirm(forgetVoiceQuestion(voice.displayName), { confirm: "Forget voice", destructive: true })) void run(() => deleteKnownVoice(voice.id));
+        }}>Forget voice</button>
         {!voice.compatible ? <p className="known-voice-note">Needs a new voice sample</p> : null}
       </form>)}
       <p>Turning this off keeps remembered voices. Forgetting a voice removes its recognition data; names already saved in notes remain.</p>
