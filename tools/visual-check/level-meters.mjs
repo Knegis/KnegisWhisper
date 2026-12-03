@@ -100,11 +100,25 @@ const meters = (cdp) => cdp.evaluate(snippets.levelMeters());
 /**
  * Waits for the meter at `selector` to show `level`, then for its 80 ms fill
  * swap to finish, so the colours read are the meter's and not a frame of the
- * transition -- still well inside the 400 ms before a reading goes stale.
+ * transition. The wait and this delay took about 165 ms of the 400 ms when
+ * measured on 2026-12-03, which a busy machine can use up, so a caller that
+ * reads the meter goes through `showsLevel`.
  */
 async function settlesAt(cdp, selector, level, description) {
   await waitFor(cdp, meterShows(selector, level), description, 2_000);
   await delay(150);
+}
+
+/**
+ * One reading of `level`, seen on the meter at `selector`, and sent once more before the
+ * caller reads it. A single reading goes stale after `STALE_MS`, and the wait, the 150 ms
+ * for the fill swap and a slow round trip can use that up; the meter then reads 0. The
+ * second reading makes the read that follows a read of a fresh one.
+ */
+async function showsLevel(cdp, selector, level, description) {
+  await cdp.evaluate(snippets.emitLevel(level));
+  await settlesAt(cdp, selector, level, description);
+  await cdp.evaluate(snippets.emitLevel(level));
 }
 
 const MAIN_WINDOW = { width: 1000, height: 720 };
@@ -221,8 +235,7 @@ export async function runLevelMeters(options) {
     }, async () => {
       await dictationRecording(cdp, options.url);
       const atStart = await meters(cdp);
-      await cdp.evaluate(snippets.emitLevel(0.75));
-      await settlesAt(cdp, HERO_METER, 0.75, "the meter to show 0.75");
+      await showsLevel(cdp, HERO_METER, 0.75, "the meter to show 0.75");
       const following = await meters(cdp);
       // Moving levels for the picture, since a single reading goes stale in 400 ms.
       await cdp.evaluate(snippets.fakeLevels("dictation", true));
@@ -257,8 +270,7 @@ export async function runLevelMeters(options) {
       expectation: `one reading of 0.75 shows 7 of the hero's 9 segments lit; after ${STALE_MS + 250} ms with no reading the same meter shows 0 with none lit, and is still mounted`,
     }, async () => {
       await dictationRecording(cdp, options.url);
-      await cdp.evaluate(snippets.emitLevel(0.75));
-      await settlesAt(cdp, HERO_METER, 0.75, "the meter to show 0.75");
+      await showsLevel(cdp, HERO_METER, 0.75, "the meter to show 0.75");
       const fresh = await meters(cdp);
       await delay(STALE_MS + 250);
       const stale = await meters(cdp);
@@ -355,8 +367,7 @@ export async function runLevelMeters(options) {
     }, async () => {
       await overlay(cdp, options.url, LABEL_WINDOW, false);
       await waitFor(cdp, "Boolean(document.querySelector('.overlay .level-meter'))", "the overlay's meter");
-      await cdp.evaluate(snippets.emitLevel(0.75));
-      await settlesAt(cdp, ".overlay .level-meter", 0.75, "the overlay meter to show 0.75");
+      await showsLevel(cdp, ".overlay .level-meter", 0.75, "the overlay meter to show 0.75");
       const recording = await meters(cdp);
       const text = await cdp.evaluate("(() => { const text = document.querySelector('.overlay-text'); const rect = text.getBoundingClientRect(); return { text: text.textContent.trim(), right: rect.right }; })()");
       await cdp.evaluate(snippets.fakeLevels("dictation", true));
@@ -391,8 +402,7 @@ export async function runLevelMeters(options) {
         const name = vertical ? "vertical" : "horizontal";
         await overlay(cdp, options.url, FLOATING_WINDOW, true, vertical);
         await waitFor(cdp, "Boolean(document.querySelector('.floating-microphone .level-meter'))", "the floating microphone's meter");
-        await cdp.evaluate(snippets.emitLevel(0.75));
-        await settlesAt(cdp, ".floating-microphone .level-meter", 0.75, "the strip to show 0.75");
+        await showsLevel(cdp, ".floating-microphone .level-meter", 0.75, "the strip to show 0.75");
         const recording = await meters(cdp);
         await cdp.evaluate(snippets.fakeLevels("dictation", true));
         await delay(400);
