@@ -35,6 +35,7 @@ test("every renderer snippet is syntactically valid JavaScript", () => {
       delay: { local_server_start: 1500 },
       reject: { reasoning_set_cleanup: "a \"refusal\" and a 'quote'" },
       merge: { reasoning_status: { route: { state: "off" } } },
+      append: { providers: [{ id: "xai" }] },
     }),
     snippets.stubInvoke(),
     snippets.stubCalls("meeting_set_provider"),
