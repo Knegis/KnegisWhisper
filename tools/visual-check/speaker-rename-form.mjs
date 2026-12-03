@@ -294,7 +294,7 @@ export async function runSpeakerRenameForm(options) {
     await check({
       id: "6",
       claim: "It is drawn in the design's own pieces, and nothing leaves the form or the window, in either scheme or at the smallest window.",
-      expectation: "pill field 36 high with no border; pixel label; Iris Save; no part outside the form; no sideways scroll; in dark and light at 1440x900, and at 720x520",
+      expectation: "pill field 36 high with no border; Ndot 57 label; Iris Save; no part outside the form; no sideways scroll; in dark and light at 1440x900, and at 720x520",
     }, async () => {
       const measured = {};
       const screenshots = [];
@@ -314,7 +314,7 @@ export async function runSpeakerRenameForm(options) {
         await cdp.screenshot(resolve(out, shot));
         screenshots.push(shot);
       }
-      const good = (d) => d.inputRadius === "100px" && d.inputHeight === "36px" && d.inputBorder === "0px" && /Tiny5/.test(d.labelFont)
+      const good = (d) => d.inputRadius === "100px" && d.inputHeight === "36px" && d.inputBorder === "0px" && /Ndot 57/.test(d.labelFont)
         && d.saveImage.startsWith("linear-gradient") && d.overflow <= 0 && d.outside.length === 0 && d.pageOverflow <= 0;
       return { measured, matches: Object.values(measured).every(good), screenshots };
     });

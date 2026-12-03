@@ -506,13 +506,14 @@ export function clickStop() {
 export function installInvokeStub() {
   return source(`
     if (window.__chipStub) return { installed: false };
-    const stub = window.__chipStub = { delay: {}, reject: {}, merge: {}, log: [] };
+    const stub = window.__chipStub = { delay: {}, reject: {}, merge: {}, append: {}, log: [] };
     const original = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
       stub.log.push({ cmd, args: args ?? null });
       if (stub.delay[cmd]) await new Promise((resolve) => setTimeout(resolve, stub.delay[cmd]));
       if (stub.reject[cmd]) throw new Error(stub.reject[cmd]);
       const result = await original(cmd, args, options);
+      if (stub.append[cmd]) return [...result, ...stub.append[cmd]];
       return stub.merge[cmd] ? { ...result, ...stub.merge[cmd] } : result;
     };
     return { installed: true };
@@ -521,10 +522,11 @@ export function installInvokeStub() {
 
 /**
  * Sets what the stub does per command: `delay` (ms before the call), `reject`
- * (an error message instead of the call) and `merge` (fields laid over an
- * object the fixture returns). `null` for a command clears it.
+ * (an error message instead of the call), `merge` (fields laid over an
+ * object the fixture returns) and `append` (rows added to the end of a list
+ * the fixture returns). `null` for a command clears it.
  */
-export function stubInvoke({ delay = {}, reject = {}, merge = {} } = {}) {
+export function stubInvoke({ delay = {}, reject = {}, merge = {}, append = {} } = {}) {
   return source(`
     const stub = window.__chipStub;
     if (!stub) throw new Error('The invoke stub is not installed');
@@ -537,6 +539,7 @@ export function stubInvoke({ delay = {}, reject = {}, merge = {} } = {}) {
     apply(stub.delay, ${JSON.stringify(delay)});
     apply(stub.reject, ${JSON.stringify(reject)});
     apply(stub.merge, ${JSON.stringify(merge)});
+    apply(stub.append, ${JSON.stringify(append)});
     return true;
   `);
 }
@@ -2314,11 +2317,13 @@ export function findLineState(index) {
  * them) take turns of 1, 2, 3 and 4 lines in rotation; and every tenth row, from the first on
  * (0 s, 50 s, … 300 s, …), is timed word by word as local Whisper times it, its words spelling its
  * text. Run before the
- * note opens. `window.__longTranscript` records, with `performance.now()`, when the rows are
- * handed back (`resolvedAt`), when the first of them is in the column (`shownAt`, a
- * MutationObserver's callback after React's commit) and the next animation frame (`frameAt`, the
- * frame that paints them) and the task after it (`paintedAt`), and every long task from now until
- * `longTasksRecord` stops it (`loadTasks`).
+ * note opens. `window.__longTranscript` records, with `performance.now()`, when the last page of
+ * the rows is handed back (`resolvedAt`), when the first line is in the column after that
+ * (`shownAt`, a MutationObserver's callback after React's commit), the next animation frame
+ * (`frameAt`, the frame that paints them) and the task after it (`paintedAt`), and every long task
+ * from now until `longTasksRecord` stops it (`loadTasks`). Notes opens another note with a
+ * transcript first and a long transcript arrives in pages, so the first line counts only after
+ * the last page is handed back.
  */
 export function injectLongTranscript(id, count) {
   return source(`
@@ -2363,7 +2368,7 @@ export function injectLongTranscript(id, count) {
     loadObserver?.observe({ type: 'longtask', buffered: false });
     record.stop = () => loadObserver?.disconnect();
     const shown = new MutationObserver(() => {
-      if (record.shownAt !== null || !document.querySelector('.note-side .transcript-rows li')) return;
+      if (record.resolvedAt === null || record.shownAt !== null || !document.querySelector('.note-side .transcript-rows li')) return;
       record.shownAt = performance.now();
       shown.disconnect();
       requestAnimationFrame(() => {
@@ -2375,7 +2380,6 @@ export function injectLongTranscript(id, count) {
     const original = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
       if (cmd === 'note_transcript_rows' && args?.id === id) {
-        record.resolvedAt = performance.now();
         const offset = Number(args.continuation ?? 0);
         const speakers = [];
         const part = rows.slice(offset, offset + 256).map(({speaker, speakerId, ...row}) => {
@@ -2385,6 +2389,7 @@ export function injectLongTranscript(id, count) {
           return {...row,speaker:index};
         });
         const next = offset + part.length;
+        if (record.resolvedAt === null && next >= rows.length) record.resolvedAt = performance.now();
         return {rows:part, speakers, continuation:next < rows.length ? String(next) : null};
       }
       return original(cmd, args, options);

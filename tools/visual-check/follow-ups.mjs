@@ -104,7 +104,8 @@ try {
 
  await fresh();
  await cdp.evaluate(snippets.clickText("button.nav-pill","Meetings"));
- await waitFor(cdp,"Boolean(document.querySelector('.control-start'))");
+ // Dictation has a .control-start too and a pill press navigates asynchronously, so wait for a chip only Meetings has.
+ await waitFor(cdp,"Boolean(document.querySelector('.control-start')&&document.querySelector('button.chip[aria-label^=\"Meeting transcription: \"]'))");
  await cdp.evaluate(`window.__micOriginal=window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);window.__TAURI_INTERNALS__.invoke=(cmd,args,opt)=>cmd==='microphone_check'?new Promise(done=>{window.__finishCheck=done;}):window.__micOriginal(cmd,args,opt);true`);
  await cdp.evaluate(snippets.clickText("button.chip","System default"));
  await waitFor(cdp,"Boolean(document.querySelector('.chip-menu'))");
