@@ -13,6 +13,114 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-03 — Every browser check run once: six scripts failed, one of them rightly, and one command now runs them all
+
+KNEG-579 said nothing runs the scripts in `tools/visual-check` and that how many pass was not known.
+This entry is the count, the causes, and the runner.
+
+**What the folder holds.** The issue said "about fifty scripts". There are 50 `.mjs` files that are not
+tests. 35 are fixture checks. The other 15 are ten modules the checks import, four that drive or start
+the real application (`app-windows`, `notes-smoke`, `summary-smoke`, `start-app`), and
+`design-compare`, which needs design boards that are not in the repository.
+
+**The census.** All 35 were run once at `99ba51e`, in headless Edge against the dev fixtures. 29
+passed. Six scripts failed, with seven causes between them:
+
+| Script | Cause | Kind |
+| --- | --- | --- |
+| `chip-menus` | Walked to a greyed "Corti" row. `f34f231` made the fixture's Corti a provider with no client, which the route menu does not list. | stale |
+| `speaker-rename-form` | Expected the label in Tiny5. Compact labels are Ndot 57 since `d8dfe15`. | stale |
+| `transcript-column`, check 15 | Waited for 1,500 lines. Since `f34f231` a long transcript is drawn 128 lines a page. | stale |
+| `transcript-column`, check 3 | Read the Follow chip before the setup scroll had released Follow. False 5 runs of 8, in the second colour scheme only. | race in the check |
+| `task-loading` | Read the placeholders' first state over two round trips that can outlast the 150 ms before they show. Failed 3 runs of 4. | race in the check |
+| `follow-ups` | Waited for `.control-start` after pressing the Meetings pill; Dictation has one too, and the pill navigates asynchronously. Failed 1 run of 4, and not in 40 isolated tries, so the mechanism is read from the code, not caught in the act. | race in the check |
+| `folder-sharing` | Focus fell to the page after the Share folder dialog closed. | the application |
+
+**What the later passes found.** The first pass through the runner on the merged tree was 35 of 35.
+The second failed `task-loading` at a step the repair had not touched. The third failed
+`level-meters`, which had passed the four runs before. Both were races in the check:
+
+- `task-loading`: after pressing the Dictation pill it waited for `.task-arrival`, which the Meetings
+  page it was leaving also has. Caught in 1 try of 80, and it failed 1 run of 11 in the script. It now
+  waits for a chip only Dictation has.
+- `level-meters`: it sent one level reading, waited for the meter to show it and 150 ms more, and then
+  read the meter. A reading goes stale after 400 ms by design, and the wait takes about 165 ms on an
+  idle machine. With a 300 ms stall added, four of its six checks go false. It now sends the reading
+  again just before it reads.
+
+So five of the nine causes were races, and two passes of four turned up a new one. The fourth pass,
+on the final tree, was 35 of 35. One clean pass does not say the races are all found.
+
+**The one the application got wrong.** `FolderSharing`'s `onClose` gave focus back to the button that
+opened the dialog and, if that did not take, to the list toggle. Since the list panel slides shut
+(`67a0716`), `.list-panel[hidden]` keeps `visibility: visible` for 0.4 s. Measured: closed inside that
+time, the opener took focus and lost it to the page 316 ms later. `onClose` now asks whether the opener
+is inside a hidden element instead of trying it. The check is unchanged. A person would need to narrow
+the window and press Escape within 0.4 s to meet it, so this is small. The same mechanism can apply to
+anything else that returns focus into the panel as it hides; that is not measured and is KNEG-581.
+
+**Repairing a check without loosening it.** Each stale check now measures what the screen does. Each
+racing check waits on the thing it raced, not for longer:
+
+- `chip-menus`: the app still greys a provider with no key; only the fixtures lost one. The invoke stub
+  can now append rows to a list a command returns, and check 2 appends xAI as the registry lists it.
+  The alternative was to give the fixtures a keyless provider again. That is the better end state,
+  because the fixtures now show neither that row nor Transcription's "Add another cloud service" fold.
+  It was not done here because it changes what every screen and a dozen checks see. It is KNEG-580.
+- `transcript-column` 15 expects the first page: 128 lines in two sections, "Lines 1–128 of 1500",
+  Previous off and Next on. Its first-paint timing was also wrong, and silently: it timed from every
+  page request and from the first line of whatever note Notes opened first. It read negative. It now
+  times from the last page of the rows and read 77 to 101 ms over four loads.
+- `task-loading` records the first state in the page as the loading layout mounts.
+
+**The runner.** `node tools/visual-check/run-all.mjs` starts the fixture server on a free port, loads
+the page once, runs the 35 in sequence with the arguments each takes, and exits 1 if any failed.
+
+- Sequential, because several checks measure timing and three choose their own Edge port.
+- The first load is the guard. Nothing runs unless the title bar and `window.kw` appear, and only the
+  dev fixtures define `kw`. The checks press every button, so they must not meet another page.
+- `run-all.test.mjs` needs no browser. It fails when a `.mjs` file in the folder is in neither the list
+  of checks nor the list of files not run. CI's Contracts job runs it. That is the part of this that is
+  automatic: a new check cannot be left out of the runner unnoticed.
+- Not a CI job. A full run is about 18 minutes, CI minutes are limited, and whether headless Edge is on
+  the runner image is still not checked. So a screen can still change and its check go stale until
+  somebody runs the command. That is what remains of KNEG-579.
+
+**Two things review changed.** The brief told the runner to stop a timed-out check with `killBrowser`.
+That kills the root process first and then asks `taskkill` for its tree, which is the wrong order when
+the root is a check's Node process and the thing to reach is the Edge it launched. One timed-out run
+left nothing behind, but an Edge left on the shared debugging port would be driven by the next check.
+The runner now kills the tree from its live root. And my replacement snippet for check 3 left out a
+comment, so the worker removed it; the second round put it back.
+
+**Verified, in headless Edge against dev fixtures, not in the Tauri window:**
+
+- Through the runner, four full passes: 35 of 35, 34 (`task-loading`), 34 (`level-meters`), and 35 of
+  35 on the final tree at `94413a0`. `task-loading` then passed 30 runs of 30 on its own, and
+  `level-meters` held with the 300 ms stall that broke it before.
+- Before merging, each repaired script on the worker's tree, `folder-sharing` 3 runs of 3 with the fix.
+  The racing ones more often: `task-loading` 9 runs of 9 (6 in a scratch copy with the same edit, 3 on
+  the worker's tree), and `transcript-column` check 3 8 runs of 8 in the scratch copy.
+- The runner: a check held to 25 s was reported as timed out, the next check passed on the same port,
+  and no Edge or Vite process was left. A URL that serves no fixtures stopped it with exit 2.
+- Frontend: typecheck, 648 tests, the production build. Eight contract audits and generator checks exit
+  0, and 33 tool self-tests pass. Rust, with no Rust file changed: fmt, Clippy with warnings denied on
+  1.99.0, and 2488 workspace tests. These ran at `1a5bce7`. The two commits after it change one check
+  script each, which no test reads; the tool self-tests were run again after each.
+
+**Not verified:**
+
+- The share dialog's focus in the application itself.
+- The runner's Ctrl+C path, read from the code and not pressed. The runner on a cold Vite cache, which
+  is what the 120 s warm-up is for. The new CI step on CI: nothing is pushed.
+- Whether other checks race. A race shows only when it loses. Five were found because they lost on the
+  day, two of them only on a second and third pass.
+
+Built through `/codex-orchestrator`: two Codex workers (`gpt-6.1-sol`) in parallel, one for the runner
+and one for the repairs, one repair round each, then two one-file tasks for the later races. None could
+start a browser in its sandbox, so I traced the causes, tried each repair in a scratch copy first, and
+ran every browser check.
+
 ## 2026-12-02 — Three deletions ask first, and two browser checks that had gone stale run again
 
 Two items from KNEG-577, the list of what the 2026-11-24 design review left for later.
