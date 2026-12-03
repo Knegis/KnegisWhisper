@@ -71,7 +71,8 @@ try {
     assert.equal(await c.evaluate('window.__flashes'), 0); await c.evaluate('window.__watch.disconnect()');
     results.push(`${task}: error, unmount with outstanding read, fast revisit`);
   }
-  await pill('Dictation'); await loaded(); await gate('Dictation');
+  // Meetings has a .task-arrival too and a pill press navigates asynchronously, so wait for a chip only Dictation has.
+  await pill('Dictation'); await waitFor(c, 'Boolean(document.querySelector(".task-arrival") && document.querySelector("button[aria-label^=\\"Transcription: \\"]"))'); await gate('Dictation');
   await c.evaluate(`document.querySelector('button[aria-label^="Microphone:"]').click()`);
   await waitFor(c, 'Boolean(document.querySelector(".chip-menu-option"))');
   await c.evaluate(`document.querySelector('.chip-menu-option:not([aria-disabled="true"])').click()`);
