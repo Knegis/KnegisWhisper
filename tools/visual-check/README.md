@@ -1,5 +1,38 @@
 # Visual checks
 
+## Running every check
+
+```powershell
+node tools/visual-check/run-all.mjs
+```
+
+`run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
+the page once to warm it, runs the 35 fixture checks one after another with the arguments
+each takes, and stops the server. It prints a line per check and exits 1 if any failed.
+Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
+with a `summary.json` beside them.
+
+- `--url <url>` uses a server that is already running and starts none.
+- `--only chip-menus,trash` runs the named checks.
+- `--list` prints what would run with its arguments, and the scripts in this folder the
+  runner never runs, with the reason: `design-compare.mjs` needs the design boards, which
+  aren't in this repository, and `app-windows.mjs`, `notes-smoke.mjs`, `summary-smoke.mjs`
+  and `start-app.mjs` drive the real application.
+- `--timeout <seconds>` is the longest one check may run (default 600).
+
+The checks run in sequence on purpose: several measure timing, and three choose their own
+Edge port. Before the first check the runner waits for the title bar and for `window.kw`,
+which only the development fixtures define, and runs nothing if they don't appear.
+`screen-sweep.mjs` is run at 1280x800 in light; it judges nothing and leaves a contact sheet
+to read.
+
+On 2026-12-03 the 35 took about 17 minutes on the development machine, `transcript-column`
+4.5 of them. Nothing runs this on a schedule. Run it before a release and after a change to
+a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
+`run-all.test.mjs`, which CI runs, fails until it is.
+
+A pass is measured in headless Edge against dev fixtures, not in the Tauri window.
+
 ## Settings return and task loading
 
 `settings-return.mjs` checks Settings dismissal, saved-note return, unsaved drafts
@@ -193,6 +226,9 @@ each reload. It numbers twelve checks (3 is measured in two halves):
    does nothing; ArrowUp to a normal row and Enter chooses it; Escape closes
    with focus back on the chip; Tab closes; `aria-expanded` is right and
    `aria-controls` is present only while open.
+   The greyed row is a provider with no key, which the fixtures stopped having when Corti
+   became a provider with no client (`f34f231`), so the check appends one, xAI, to what
+   `providers` answers (`stubInvoke`'s `append`).
 3. Choosing updates the chip and the privacy line. 3a, Dictation: a cloud
    provider says "Audio is sent to X", a local model "Audio stays on this
    computer". 3b, Meetings: the provider's line changes and names it; the
@@ -503,8 +539,9 @@ checks:
     as `follow-ups.mjs` wraps it (`injectLongTranscript`), so note 106's
     `note_transcript_rows` answers 1,500 rows: 5 s apart from 0 s, three
     speakers in turns of 1 to 4 lines, every tenth row from row 1 timed word by
-    word. The column draws 1,500 lines in 13 sections of 10 minutes (the last
-    "2:00:00 – 2:05:00") and 600 turns. From the column's top, line 61 (300 s,
+    word. The column draws the first page of them, lines 1 to 128 in two sections with "Lines 1–128
+    of 1500" above them, since a long transcript is drawn a page at a time (`transcriptWindows`,
+    `f34f231`). From the column's top, line 61 (300 s,
     word-timed) pressed in its padding, which brings it to the foot of the
     visible band, plays it; the card's select sets 2x; and for 6 s a
     `PerformanceObserver` for `longtask` (not buffered, and registered only
@@ -604,7 +641,8 @@ name and offers Remove name, an unnamed one's starts empty with its label as the
 placeholder and doesn't, suggestions are the app's own pills and narrow as you type,
 a press fills the field and saves nothing, Escape closes from a pill, and nothing
 leaves the column in either scheme or at 720x520. Which names Rust suggests is
-pinned by `cargo test`, not here.
+pinned by `cargo test`, not here. The form's label is expected in Ndot 57, the face compact
+labels have used since `d8dfe15`.
 
 ## Meeting speaker labels
 
