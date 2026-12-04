@@ -2,11 +2,11 @@ import { enrollKnownVoice } from "../lib/ipc";
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { attachNoteRecording, getNoteRecording, getNoteRecordingState, getNoteMetadataForPeople, restoreNote, retryNoteRecordingDeletion, type NoteRecordingState, getNoteSpeakerLabels, retryNoteSpeakerLabels, dismissNoteSpeakerLabels, onNoteSpeakerLabelsChanged, type SpeakerLabelState, getNoteSpeakerSuggestions, getNoteTranscriptRows, renameNoteSpeaker, updateNote, type Note, type NoteUpdate } from "../lib/ipc";
+import { attachNoteRecording, getNoteRecording, getNoteRecordingState, getNoteMetadataForPeople, restoreNote, retryNoteRecordingDeletion, type NoteRecordingState, getNoteSpeakerLabels, retryNoteSpeakerLabels, dismissNoteSpeakerLabels, onNoteSpeakerLabelsChanged, type SpeakerLabelState, getNoteSpeakerSuggestions, getNoteTranscriptRows, renameNoteSpeaker, updateNote, type WorkspaceNote, type NoteUpdate } from "../lib/ipc";
 import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
 import { workspaceSaveText } from "../lib/saveStatus";
 import { transcriptToMarkdown } from "../lib/noteBody";
-import { hasStoredTranscript, noteMeta, noteWhen } from "../lib/noteMeta";
+import { noteMeta, noteWhen } from "../lib/noteMeta";
 import { lastStartedLine, NO_SELECTION, sectionMarks, selectionInterval, transcriptSections, type LineSelection } from "../lib/transcriptLayout";
 import { message } from "../lib/useRefresh";
 import { speakerLabelLine } from "../lib/speakerLabels";
@@ -161,7 +161,7 @@ const playerSlotOf = (wide: boolean, tab: Tab): PlayerSlot => tab === "replay" ?
  * playback, as before, and has no header, so no chip.
  */
 export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
-  note: Note;
+  note: WorkspaceNote;
   /**
    * A transcript row to open at, from a search hit (KNEG-406): selected and in
    * view, and the player left alone. Shown once per object, so a request
@@ -253,12 +253,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   const [columnHidden, setColumnHidden] = useState(columnHiddenChoice);
   // Read by the media listener, which is subscribed once per note, and set as the button is pressed.
   const columnHiddenNow = useRef(columnHidden);
-  // A note with no transcript has no column to show: a wide window gave a plain note a 340px one
-  // saying "This note has no transcript." (KNEG-377). Read from the note, so it is right on the
-  // first frame, and kept in a ref for the media listener. Parsed once per transcript, not on every
-  // render: playback renders about four times a second, and an hour's transcript with its word
-  // timings is over half a megabyte (KNEG-408).
-  const hasTranscript = useMemo(() => hasStoredTranscript(note.transcript), [note.transcript]);
+  const hasTranscript = note.hasTranscript;
   const hasTranscriptNow = useRef(hasTranscript);
   useLayoutEffect(() => { hasTranscriptNow.current = hasTranscript; }, [hasTranscript]);
   // The layout, rather than the width: a window at the width with the column hidden lays the note
@@ -450,15 +445,19 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     } catch (cause) { if (alive.current) setAttachmentError(message(cause)); }
     finally { deletionPending.current = false; if (alive.current) setRetryingDeletion(false); }
   };
+  const transcriptRequest = useRef(0);
   const loadTranscript = useCallback(async (rethrow = false) => {
+    const request = ++transcriptRequest.current;
+    const active = () => alive.current && request === transcriptRequest.current;
     setTranscriptError(null);
     try {
-      const [rows, recording, suggestions, disposition] = await Promise.all([getNoteTranscriptRows(note.id), getNoteRecording(note.id), getNoteSpeakerSuggestions(note.id), getNoteRecordingState(note.id)]);
-      if (alive.current) { setRecordingState(disposition); setTranscript({ rows, recording: disposition?.status === "deleted-update-failed" ? null : recording, suggestions }); }
+      const [rows, recording, suggestions, disposition] = await Promise.all([getNoteTranscriptRows(note.id, active), getNoteRecording(note.id), getNoteSpeakerSuggestions(note.id), getNoteRecordingState(note.id)]);
+      if (active()) { setRecordingState(disposition); setTranscript({ rows, recording: disposition?.status === "deleted-update-failed" ? null : recording, suggestions }); }
     } catch (cause) {
       // A rename failure belongs in its open form; the initial load uses the tab error.
+      if (!active()) return;
       if (rethrow) throw cause;
-      if (alive.current) setTranscriptError(message(cause));
+      setTranscriptError(message(cause));
     }
   }, [note.id]);
   useEffect(() => { void loadTranscript(); }, [loadTranscript]);

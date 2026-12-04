@@ -386,7 +386,52 @@ pub fn apply(path: &Path, kind: PathKind) -> Result<(), String> {
     }
 }
 
-/// Ask the operating system what `path` actually grants, and judge the answer.
+/// Inspect the same open file from which private data or credentials were read.
+#[must_use]
+pub fn verify_open_file(file: &std::fs::File) -> Permissions {
+    #[cfg(windows)]
+    {
+        windows_impl::verify_handle(file, PathKind::File)
+            .unwrap_or_else(|reason| Permissions::Unknown { reason })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match file.metadata() {
+            Ok(meta)
+                if meta.is_file()
+                    && meta.nlink() == 1
+                    && meta.uid() == unsafe { libc::geteuid() } =>
+            {
+                let mode = meta.mode() & 0o7777;
+                #[cfg(target_os = "macos")]
+                if let Err(error) = crate::macos_acl::private(file, false) {
+                    return Permissions::Unknown {
+                        reason: error.to_string(),
+                    };
+                }
+                if mode == 0o600 {
+                    Permissions::OwnerOnly
+                } else {
+                    Permissions::Wider { mode }
+                }
+            }
+            Ok(_) => Permissions::Unknown {
+                reason: "expected an owned regular file with one link".into(),
+            },
+            Err(err) => Permissions::Unknown {
+                reason: err.to_string(),
+            },
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = file;
+        Permissions::InheritedFromProfile
+    }
+}
+
+/// Inspect the permissions associated with a named filesystem entry.
 #[must_use]
 pub fn verify(path: &Path, kind: PathKind) -> Permissions {
     #[cfg(unix)]
@@ -409,18 +454,50 @@ pub fn verify(path: &Path, kind: PathKind) -> Permissions {
 #[cfg(unix)]
 mod unix_impl {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
     use std::path::Path;
 
     use super::{PathKind, Permissions};
 
+    fn owned_object(path: &Path, kind: PathKind) -> Result<fs::File, String> {
+        let parent = path
+            .parent()
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| "permission check requires an absolute path".to_owned())?;
+        for ancestor in parent.ancestors() {
+            crate::private_directory::verify_unix_parent(ancestor)?;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        let correct_type = match kind {
+            PathKind::Directory => meta.is_dir(),
+            PathKind::File => meta.is_file() && meta.nlink() == 1,
+        };
+        // SAFETY: geteuid only reads the process identity.
+        if !correct_type || meta.uid() != unsafe { libc::geteuid() } {
+            return Err("permission check requires an owned object of the expected type".into());
+        }
+        Ok(file)
+    }
+
     pub(super) fn apply(path: &Path, kind: PathKind) -> Result<(), String> {
-        fs::set_permissions(path, fs::Permissions::from_mode(kind.mode()))
+        let file = owned_object(path, kind)?;
+        #[cfg(target_os = "macos")]
+        crate::macos_acl::private(&file, true).map_err(|e| e.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(kind.mode()))
             .map_err(|err| err.to_string())
     }
 
     pub(super) fn verify(path: &Path, kind: PathKind) -> Permissions {
-        match fs::metadata(path) {
+        match owned_object(path, kind).and_then(|file| {
+            #[cfg(target_os = "macos")]
+            crate::macos_acl::private(&file, false).map_err(|e| e.to_string())?;
+            file.metadata().map_err(|e| e.to_string())
+        }) {
             Ok(metadata) => {
                 let mode = metadata.permissions().mode() & 0o777;
                 if mode == kind.mode() {
@@ -635,6 +712,21 @@ mod windows_impl {
     }
 
     pub(crate) fn verify_private_directory_handle(file: &std::fs::File) -> Result<(), String> {
+        let verdict = verify_handle(file, PathKind::Directory)?;
+        if verdict.is_confirmed() {
+            Ok(())
+        } else {
+            Err(format!(
+                "scratch directory permissions refused: {}",
+                verdict.explain()
+            ))
+        }
+    }
+
+    pub(super) fn verify_handle(
+        file: &std::fs::File,
+        kind: PathKind,
+    ) -> Result<Permissions, String> {
         use std::os::windows::io::AsRawHandle as _;
         use windows::Win32::Security::Authorization::GetSecurityInfo;
         let mut owner = PSID::default();
@@ -660,15 +752,7 @@ mod windows_impl {
         unsafe {
             let _ = LocalFree(HLOCAL(descriptor.0));
         }
-        let verdict = super::classify(&facts?, &requested(&grants()?, PathKind::Directory)?);
-        if verdict.is_confirmed() {
-            Ok(())
-        } else {
-            Err(format!(
-                "scratch directory permissions refused: {}",
-                verdict.explain()
-            ))
-        }
+        Ok(super::classify(&facts?, &requested(&grants()?, kind)?))
     }
 
     #[cfg(test)]
@@ -988,6 +1072,30 @@ pub use windows_impl::read_back;
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn permission_repair_accepts_only_the_owned_regular_file() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("original");
+        fs::write(&original, b"fixture").unwrap();
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o644)).unwrap();
+        let alias = root.path().join("alias");
+        symlink(&original, &alias).unwrap();
+        assert!(apply(&alias, PathKind::File).is_err());
+        let hard_link = root.path().join("second-name");
+        fs::hard_link(&original, &hard_link).unwrap();
+        assert!(apply(&hard_link, PathKind::File).is_err());
+        assert_eq!(
+            fs::metadata(&original).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        fs::remove_file(hard_link).unwrap();
+        apply(&original, PathKind::File).unwrap();
+        assert!(verify(&original, PathKind::File).is_confirmed());
+    }
 
     const USER: &str = "S-1-5-21-2149418485-2517401309-221634420-1001";
     const SYSTEM: &str = "S-1-5-18";

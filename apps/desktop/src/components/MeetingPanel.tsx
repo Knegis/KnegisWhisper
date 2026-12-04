@@ -61,6 +61,10 @@ export function CalendarRecordingLine({ status }: { status: CalendarStatus }) {
 
 export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowed, rows, initialNotes, onProblem, calendarStatus }: MeetingPanelProps) {
   const [tab, setTab] = useState<Tab>("notes");
+  const [revealedSession, setRevealedSession] = useState<number | null>(null);
+  const showDetails = transcriptAllowed || revealedSession === session;
+  const draft = useRef<{ session: number; content: string } | null>(null);
+  const content = draft.current?.session === session ? draft.current.content : initialNotes;
   const [stopProblem, setStopProblem] = useState<string | null>(null);
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const body = useRef<HTMLDivElement>(null);
@@ -105,7 +109,7 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
       <span className="notify-body"><strong>Recording {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
       <button type="button" className="notify-record" onClick={() => { void stop(); }}>Stop<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
-    {calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}
+    {showDetails && calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}
     <div className="notify-panel-body" data-tauri-drag-region="false" ref={body} onScroll={() => {
       const element = body.current;
       if (element && tab === "transcript") nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;
@@ -113,7 +117,13 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
       {autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
       {stopProblem && autosave.status !== "failed" && <p className="save-status error" role="alert">{stopProblem}</p>}
       <section id={`meeting-${session}-panel-notes`} role="tabpanel" aria-labelledby={`meeting-${session}-tab-notes`} hidden={tab !== "notes"}>
-        {initialNotes === null ? <p role="status">Loading your notes…</p> : <div className="note-editor-host"><NoteEditor key={session} noteId={session} initialContent={initialNotes} onChange={content => autosave.schedule({ content })} /></div>}
+        {!showDetails ? <div>
+          <p>This window may appear in screen shares. Your notes and calendar details are hidden.</p>
+          <button type="button" onClick={() => setRevealedSession(session)}>Show notes and calendar for this meeting</button>
+        </div> : content === null ? <p role="status">Loading your notes…</p> : <div className="note-editor-host"><NoteEditor key={session} noteId={session} initialContent={content} onChange={value => {
+          draft.current = { session, content: value };
+          autosave.schedule({ content: value });
+        }} /></div>}
       </section>
       <section id={`meeting-${session}-panel-transcript`} role="tabpanel" aria-labelledby={`meeting-${session}-tab-transcript`} hidden={tab !== "transcript"}>
         {transcriptAllowed ? <LiveTranscriptList rows={rows} container={body} active={tab === "transcript"} nearBottom={nearBottom} /> : <p className="muted">The live transcript is hidden because this window could not be excluded from screen capture.</p>}

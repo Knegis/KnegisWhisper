@@ -24,16 +24,21 @@ say so instead of retrying.
 Read `~/.knegiswhisper/local-api.json`:
 
 ```json
-{ "version": 1, "port": 47821, "token": "…" }
+{ "version": 2, "port": 8200, "token": "…", "serverCertificateDer": [48, 130] }
 ```
 
-- **`version`** is `1`. A file naming any other version was written by a build
+- **`version`** is `2`. A file naming any other version was written by a build
   that does not match this skill; stop rather than guessing at the differences.
 - **`port`** is allocated at start and changes between runs. Never cache it
   across launches.
 - **`token`** is a bearer token minted per run.
 
-The base URL is `http://127.0.0.1:{port}`. The file is deleted when the
+- **`serverCertificateDer`** holds the full DER certificate for this desktop session.
+  The example abbreviates the byte array. Configure a fresh TLS client with this
+  certificate as its only trust anchor. Disable proxies and redirects and require
+  verification of the server name. The bundled CLI and MCP client do this automatically.
+
+The base URL is `https://127.0.0.1:{port}`. The file is deleted when the
 application stops, so its absence means "not running", not "not installed".
 
 **Treat the token as a credential.** Do not print it, log it, copy it into a

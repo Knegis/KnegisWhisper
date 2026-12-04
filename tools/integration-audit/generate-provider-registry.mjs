@@ -106,7 +106,8 @@ const CREDENTIAL_SLOTS = {
   xai: { name: "xAI", kind: "provider" },
   mistral: { name: "Mistral", kind: "provider" },
   tinfoil: { name: "Tinfoil", kind: "provider" },
-  corti: { name: "Corti", kind: "provider" },
+  corti: { name: "Corti speech", kind: "provider" },
+  "corti-models": { name: "Corti Models", kind: "provider" },
   // No models are pinned for OpenRouter — upstream treated it as a pass-through
   // aggregator — so it appears in no provider list while still needing a key.
   openrouter: { name: "OpenRouter", kind: "provider" },
@@ -184,6 +185,7 @@ const CREDENTIAL_SLOTS = {
  * everything above came from upstream, everything here is ours.
  */
 const OWN_CREDENTIAL_SLOTS = [
+  { base: "corti-models", env: "CORTI_MODELS_CONFIG" },
   { base: "bedrock", env: "AWS_BEDROCK_CONFIG" },
   { base: "azure", env: "AZURE_OPENAI_CONFIG" },
   { base: "vertex", env: "GCP_VERTEX_CONFIG" },
@@ -247,8 +249,8 @@ const transcription = R.transcriptionProviders.map((p) => {
 const reasoning = R.cloudProviders.map((p) => ({
   id: p.id,
   name: p.name,
-  authScheme: AUTH_SCHEMES[p.id] ?? "bearer",
-  credentialSlot: p.id,
+  authScheme: p.id === "corti" ? "bearer" : AUTH_SCHEMES[p.id] ?? "bearer",
+  credentialSlot: p.id === "corti" ? "corti-models" : p.id,
   allowCustomModelId: p.allowCustomModelId === true,
   models: p.models.map((m) => ({
     id: m.id,

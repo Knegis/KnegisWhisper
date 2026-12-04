@@ -186,11 +186,14 @@ const RELIGHT_MS = 500;
 /**
  * Claim 15's long meeting (`injectLongTranscript`): this many rows in place of note 106's own,
  * 5 s apart from 0 s, so they reach 7,500 s, which `blockSecondsFor` cuts into 600 s sections --
- * thirteen, the last 2:00:00 – 2:05:00. The recording is still the 690 s one, so only the first
- * 138 lines can play.
+ * the column draws a page at a time (`transcriptWindows`: at most 128 lines). The first page
+ * holds lines 1 to 128 in two sections, "0:00 – 10:00" (120 lines) and the first 8 of
+ * "10:00 – 20:00". The recording is still the 690 s one, so only the first 138 lines can play.
  */
 const LONG_ROWS = 1500;
-const LONG_SECTIONS = 13;
+const LONG_PAGE_LINES = 128;
+const LONG_PAGE_SECTIONS = 2;
+const LONG_PAGE_LABEL = `Lines 1–${LONG_PAGE_LINES} of ${LONG_ROWS}`;
 /**
  * Claim 15 presses line 61 (300 s), timed word by word, so the word loop runs too. From the top
  * of the column the press brings it to the foot of the visible band, so the next line (305 s)
@@ -701,10 +704,13 @@ export async function runTranscriptColumn(options) {
         screenshots.push(shot);
 
         // The line playing, scrolled to by the column itself (`TranscriptPanel`'s active-line scroll).
+        const scrolledFrom = await cdp.evaluate(`document.querySelector(${JSON.stringify(SIDE_BODY)}).scrollTop`);
         await cdp.evaluate(`document.querySelector(${JSON.stringify(SIDE_BODY)}).scrollTo({ top: 0, behavior: 'instant' })`);
         await cdp.evaluate(snippets.pauseRecordingAt(CARD, PLAY_FROM));
         await settledTime(cdp);
-        // The setup scroll releases Follow (KNEG-454); restore it before measuring playback.
+        // The setup scroll releases Follow (KNEG-454), a moment after it: wait for that before restoring it.
+        // In the second scheme the column is already at its end, so the scroll to the end moves nothing and this scroll is the first to release Follow.
+        if (scrolledFrom > 1) await waited(cdp, `document.querySelector(${JSON.stringify(`${CARD} .follow-chip`)})?.getAttribute('aria-pressed') === 'false'`, "the setup scroll to release Follow", 2_000);
         if ((await cdp.evaluate(snippets.followChipState(CARD))).pressed !== "true") await pressAt(cdp, `${CARD} .follow-chip`);
         await pressAt(cdp, `${CARD} button[aria-label="Play"]`);
         const started = await waited(cdp, "Boolean(document.querySelector('.note-side .transcript-rows li[aria-current=\"true\"]'))", "a line to play", 5_000);
@@ -1694,7 +1700,7 @@ export async function runTranscriptColumn(options) {
       expectation: [
         `in each scheme: note 106's note_transcript_rows answered with ${LONG_ROWS} rows (injectLongTranscript: 5 s apart from 0 s, three speakers in`,
         "turns of 1 to 4 lines, every tenth row from row 1 timed word by word), opened at 1440x900, the column draws",
-        `${LONG_ROWS} lines in ${LONG_SECTIONS} sections. The time from the rows being handed back to the column's first frame is reported, not judged.`,
+        `the first page, ${LONG_PAGE_LINES} lines in ${LONG_PAGE_SECTIONS} sections under "${LONG_PAGE_LABEL}", with Previous disabled and Next enabled. The time from the rows being handed back to the column's first frame is reported, not judged.`,
         `From the column's top, line ${LONG_LINE + 1} (300 s, word-timed) pressed in its padding -- which brings it to the foot of the visible band --`,
         `plays it (1 play() call, from within ${LANDING_TOLERANCE}s of its start) with the card's Follow chip aria-pressed="true"; the speed set to`,
         `${LONG_RATE}x with the card's select; then for ${LONG_WATCH_MS / 1000} s a PerformanceObserver for longtask (not buffered, and only where`,
@@ -1718,7 +1724,7 @@ export async function runTranscriptColumn(options) {
         const drawn = await cdp.evaluate(snippets.markColorScheme(scheme));
         await waitFor(
           cdp,
-          `document.querySelectorAll('.note-side .transcript-rows li').length === ${LONG_ROWS} && (document.querySelector(${JSON.stringify(`${CARD} audio`)})?.readyState ?? 0) >= 1`,
+          `document.querySelectorAll('.note-side .transcript-rows li').length === ${LONG_PAGE_LINES} && (document.querySelector(${JSON.stringify(`${CARD} audio`)})?.readyState ?? 0) >= 1`,
           "the long transcript in the column and the recording's metadata",
           30_000,
         );
@@ -1730,6 +1736,9 @@ export async function runTranscriptColumn(options) {
           turns: document.querySelectorAll('.note-side .transcript-turn').length,
           wordedLines: [...document.querySelectorAll('.note-side .transcript-rows li')].filter((line) => line.querySelector('.transcript-word')).length,
           lastTitle: [...document.querySelectorAll('.note-side .transcript-section-title')].at(-1)?.textContent ?? null,
+          pages: document.querySelector('.note-side nav.transcript-pages span')?.textContent ?? null,
+          previousDisabled: document.querySelector('.note-side button[aria-label="Previous transcript page"]')?.disabled ?? null,
+          nextDisabled: document.querySelector('.note-side button[aria-label="Next transcript page"]')?.disabled ?? null,
         })`);
         // The mount's own long tasks: from the rows handed back to the frame after the column's first.
         const mountTasks = load.resolvedAt === null || load.paintedAt === null ? []
@@ -1767,7 +1776,8 @@ export async function runTranscriptColumn(options) {
         const scrolled = scrollTops.length > 0 ? Math.max(...scrollTops) - Math.min(...scrollTops) : 0;
         const parts = {
           injected: injected?.installed === true && injected.rows === LONG_ROWS && load.resolvedAt !== null,
-          laidOut: laidOut.lines === LONG_ROWS && laidOut.sections === LONG_SECTIONS,
+          laidOut: laidOut.lines === LONG_PAGE_LINES && laidOut.sections === LONG_PAGE_SECTIONS && laidOut.pages === LONG_PAGE_LABEL
+            && laidOut.previousDisabled === true && laidOut.nextDisabled === false,
           started: first.landed && first.plays === 1 && near(first.playingAt, rows[LONG_LINE].startSeconds, LANDING_TOLERANCE),
           observed: watching.supported === true && watch !== null,
           control: controlLongest >= LONG_TASK_LIMIT,

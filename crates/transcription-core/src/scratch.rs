@@ -29,6 +29,8 @@ impl ScratchWav {
         use tokio::io::AsyncWriteExt as _;
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true);
+        #[cfg(target_os = "macos")]
+        kw_security::private_content::verify_file_parent(&path).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         options.mode(0o600);
         let mut file = options.open(&path).await.map_err(|e| e.to_string())?;

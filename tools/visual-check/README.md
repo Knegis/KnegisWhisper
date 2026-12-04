@@ -1,5 +1,38 @@
 # Visual checks
 
+## Running every check
+
+```powershell
+node tools/visual-check/run-all.mjs
+```
+
+`run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
+the page once to warm it, runs the 35 fixture checks one after another with the arguments
+each takes, and stops the server. It prints a line per check and exits 1 if any failed.
+Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
+with a `summary.json` beside them.
+
+- `--url <url>` uses a server that is already running and starts none.
+- `--only chip-menus,trash` runs the named checks.
+- `--list` prints what would run with its arguments, and the scripts in this folder the
+  runner never runs, with the reason: `design-compare.mjs` needs the design boards, which
+  aren't in this repository, and `app-windows.mjs`, `notes-smoke.mjs`, `summary-smoke.mjs`
+  and `start-app.mjs` drive the real application.
+- `--timeout <seconds>` is the longest one check may run (default 600).
+
+The checks run in sequence on purpose: several measure timing, and three choose their own
+Edge port. Before the first check the runner waits for the title bar and for `window.kw`,
+which only the development fixtures define, and runs nothing if they don't appear.
+`screen-sweep.mjs` is run at 1280x800 in light; it judges nothing and leaves a contact sheet
+to read.
+
+On 2026-12-03 the 35 took about 17 minutes on the development machine, `transcript-column`
+4.5 of them. Nothing runs this on a schedule. Run it before a release and after a change to
+a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
+`run-all.test.mjs`, which CI runs, fails until it is.
+
+A pass is measured in headless Edge against dev fixtures, not in the Tauri window.
+
 ## Settings return and task loading
 
 `settings-return.mjs` checks Settings dismissal, saved-note return, unsaved drafts
@@ -18,6 +51,7 @@ contact sheet to look at.
 
 The comparison server rejects paths and symlinks outside the selected board and
 screenshot directories. The selected runtime is the only additional file it serves.
+Each comparison uses a fresh bearer URL and drives Edge through inherited pipes.
 Run its fixture checks with `node --test tools/visual-check/design-server.test.mjs`.
 
 ```powershell
@@ -30,6 +64,22 @@ At the smallest window, 720x520, Dictation and Meetings stack and the page scrol
 Start and Stop can be below the fold. That is by design, and `level-meters` and `chip-menus`
 check 8 hold those pages to the window's width there, not its height.
 
+## Destructive confirmations
+
+```powershell
+node tools/visual-check/destructive-confirms.mjs --url http://127.0.0.1:5191/
+```
+
+1. Clear history, answered no: exact question, destructive action label, no delete, closed dialog and restored focus.
+2. Clear history, answered yes: one question and one delete.
+3. Disconnect, answered no: exact Google Calendar question, destructive action label, no disconnect and restored focus.
+4. Disconnect, answered yes: one question and one disconnect for Google.
+5. Forget voice, answered no: exact Ada question, destructive action label, no delete and restored focus.
+6. Forget voice, answered yes: one question and one delete for voice 1.
+
+What Rust deletes is not measured here; that is `cargo test`'s.
+Measured in headless Edge against dev fixtures, not in the Tauri window; a false check makes it exit 1.
+
 ## Transcript follow-ups, settings drafts and meeting progress (2026-10-12)
 
 ```powershell
@@ -39,9 +89,10 @@ node tools/visual-check/three-issues.mjs --url http://127.0.0.1:5191/ --port 926
 The probe checks stable transcript identity/state/focus at 1000/1280/1440px,
 Ctrl+F, single-line Clear, wide Replay controls and failed media. It checks
 settings Stay/Discard/Save, edits during saving, failed writes, credential-row
-replacement, shortcut/Vocabulary/Corti/company drafts, blur-save navigation and
-calendar failures. Main and compact (392x102) progress checks cover stages, stale
-events and completion in light/dark. All data and errors are invented.
+replacement, shortcut/Vocabulary/provider-key/company drafts, meeting language
+blur-save navigation and a failed calendar client save. Main and compact (392x102)
+progress checks cover stages, stale events and completion in light/dark. All data
+and errors are invented.
 
 The hidden native progress test exercises real typed-only recording recovery,
 settings persistence/validation, progress events and status, and cleanup after
@@ -175,6 +226,9 @@ each reload. It numbers twelve checks (3 is measured in two halves):
    does nothing; ArrowUp to a normal row and Enter chooses it; Escape closes
    with focus back on the chip; Tab closes; `aria-expanded` is right and
    `aria-controls` is present only while open.
+   The greyed row is a provider with no key, which the fixtures stopped having when Corti
+   became a provider with no client (`f34f231`), so the check appends one, xAI, to what
+   `providers` answers (`stubInvoke`'s `append`).
 3. Choosing updates the chip and the privacy line. 3a, Dictation: a cloud
    provider says "Audio is sent to X", a local model "Audio stays on this
    computer". 3b, Meetings: the provider's line changes and names it; the
@@ -485,8 +539,9 @@ checks:
     as `follow-ups.mjs` wraps it (`injectLongTranscript`), so note 106's
     `note_transcript_rows` answers 1,500 rows: 5 s apart from 0 s, three
     speakers in turns of 1 to 4 lines, every tenth row from row 1 timed word by
-    word. The column draws 1,500 lines in 13 sections of 10 minutes (the last
-    "2:00:00 – 2:05:00") and 600 turns. From the column's top, line 61 (300 s,
+    word. The column draws the first page of them, lines 1 to 128 in two sections with "Lines 1–128
+    of 1500" above them, since a long transcript is drawn a page at a time (`transcriptWindows`,
+    `f34f231`). From the column's top, line 61 (300 s,
     word-timed) pressed in its padding, which brings it to the foot of the
     visible band, plays it; the card's select sets 2x; and for 6 s a
     `PerformanceObserver` for `longtask` (not buffered, and registered only
@@ -586,7 +641,8 @@ name and offers Remove name, an unnamed one's starts empty with its label as the
 placeholder and doesn't, suggestions are the app's own pills and narrow as you type,
 a press fills the field and saves nothing, Escape closes from a pill, and nothing
 leaves the column in either scheme or at 720x520. Which names Rust suggests is
-pinned by `cargo test`, not here.
+pinned by `cargo test`, not here. The form's label is expected in Ndot 57, the face compact
+labels have used since `d8dfe15`.
 
 ## Meeting speaker labels
 
@@ -1104,12 +1160,10 @@ Run `node tools/visual-check/meetings-calendar.mjs --url http://127.0.0.1:5183/ 
 
 ## Running application windows
 
-Launch the running development application with its WebView2 debugger exposed:
+From the repository root, launch a development instance with a fresh data directory, in-memory credentials, and a disposable WebView2 profile.
 
 ```powershell
-cd apps/desktop
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'
-npm run tauri:dev
+node tools/visual-check/start-app.mjs 9222
 ```
 
 Then run one command, for example:
@@ -1119,6 +1173,8 @@ node tools/visual-check/app-windows.mjs run-all
 ```
 
 The subcommands are `status`, `start`, `watch`, `theme`, `stop`, and `run-all`.
+They check the native log location and the launcher's session marker before reading meeting state.
+Set up the local test model in that disposable instance before exercising recording.
 The normal route drives the Meetings UI; `--via invoke` is an explicit fallback.
 `start` waits up to 180 seconds by default because the local streaming sidecar
 can take time to load. `watch` samples the notification DOM every 500ms and its
@@ -1129,8 +1185,7 @@ window hiding, and the still-existing hidden meeting target.
 This WebView2 remote-debugging route was **measured on 2026-09-07**: with the
 variable set before `npm run tauri:dev`, all four webviews (`main`, `#overlay`,
 `#meeting`, `#update`) appear on the port and `__TAURI_INTERNALS__.invoke` works
-from `Runtime.evaluate`. If the loopback port does not answer, the tool repeats
-the environment-variable launch command rather than treating an empty target
-list as absence of application windows. Its output directory also
+from `Runtime.evaluate`. If the loopback port does not answer, the tool gives
+the isolated launch command. Its output directory also
 contains append-only-in-practice `report.json` and `report.md` records for the
 chosen command sequence.

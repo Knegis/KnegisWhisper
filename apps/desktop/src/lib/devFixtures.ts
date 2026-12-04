@@ -1,3 +1,5 @@
+import { fixtureSearch } from "./fixtureSearch.js";
+import { hasStoredTranscript } from "./noteMeta.js";
 let latestImportSnapshot: import("../generated/ipc-types").ImportSnapshot | null = null;
 /**
  * Fixture data for running the UI in a plain browser, with no Rust behind it.
@@ -91,7 +93,6 @@ import type {
   ReasoningStatus,
   RecoverableRecording,
   RouteReport,
-  SearchHit,
   SessionState,
   Sources,
   SummarySettings,
@@ -319,8 +320,8 @@ const PROVIDERS: ProviderSummary[] = [
     modelCount: 1,
     models: ["premier"],
     dispatch: {
-      state: "unresolvable",
-      reason: "Corti needs an environment and a tenant before it can resolve",
+      state: "needs-client",
+      reason: "Corti file transcription requires a stored interaction and recording.",
     },
   },
 ];
@@ -345,7 +346,8 @@ const CREDENTIAL_SLOTS: CredentialSlotStatus[] = [
   { slot: "anthropic", name: "Anthropic", kind: "provider", usedFor: ["reasoning"], feature: null, stored: false },
   { slot: "groq", name: "Groq", kind: "provider", usedFor: ["transcription"], feature: null, stored: false },
   { slot: "mistral", name: "Mistral", kind: "provider", usedFor: ["transcription"], feature: null, stored: true },
-  { slot: "corti", name: "Corti", kind: "provider", usedFor: ["transcription", "reasoning"], feature: null, stored: false },
+  { slot: "corti", name: "Corti speech", kind: "provider", usedFor: ["transcription"], feature: null, stored: false },
+  { slot: "corti-models", name: "Corti Models", kind: "provider", usedFor: ["reasoning"], feature: null, stored: false },
   { slot: "note-formatting-custom", name: "Note formatting", kind: "custom-endpoint", usedFor: [], feature: "note-formatting", stored: false },
   { slot: "translation-custom", name: "Translation", kind: "custom-endpoint", usedFor: [], feature: "translation", stored: true },
   { slot: "bedrock", name: "AWS Bedrock", kind: "enterprise", usedFor: [], feature: "bedrock", stored: true },
@@ -386,7 +388,7 @@ const PROBE_REPORT: ProbeReport = {
       },
     },
     {
-      provider: "corti",
+      provider: "corti-models",
       kind: "catalog",
       outcome: { outcome: "skipped", reason: "no-credential" },
     },
@@ -819,8 +821,8 @@ const interruptedCount = (() => {
 })();
 let recoverable: RecoverableRecording[] = Array.from({ length: interruptedCount }, (_, i) =>
   i === 0
-    ? { storageKey: "20261117-090000-3f2a9c1e.wav", hasNotes: true, title: "Supplier review", unfinished: true }
-    : { storageKey: `202611${String(16 - (i % 15)).padStart(2, "0")}-1${i % 10}3000-0000000${i % 10}.wav`, hasNotes: i % 3 === 0, title: null, unfinished: false },
+    ? { storageKey: "20261117-090000-3f2a9c1e.wav", hasNotes: true, title: "Supplier review", unfinished: true, noteId: null }
+    : { storageKey: `202611${String(16 - (i % 15)).padStart(2, "0")}-1${i % 10}3000-0000000${i % 10}.wav`, hasNotes: i % 3 === 0, title: null, unfinished: false, noteId: null },
 );
 
 /*
@@ -996,6 +998,16 @@ let microphoneChecking = false;
  * no read reports it.
  */
 const dictationRoute = { useLocal: false, provider: "openai", model: "whisper-1" };
+
+function fixtureEndpointStaysOnDevice(raw: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(raw);
+    return ["http:", "https:"].includes(protocol)
+      && (/^127\.\d+\.\d+\.\d+$/.test(hostname) || hostname === "[::1]"
+        || hostname === "localhost" || hostname === "localhost."
+        || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(hostname));
+  } catch { return false; }
+}
 
 /**
  * A cloud route's `cloudLanguage` as `route::resolve` gives it for the common
@@ -1508,7 +1520,7 @@ let keepRawText = true;
  * `completed` or `failed` (`record`, `src-tauri/src/dictation.rs`); this list
  * said `ok` and `nothing-to-transcribe`, and a screen written against those
  * called every real dictation a failure. A recording that heard nothing writes
- * no row at all (`NothingToTranscribe` returns before `write_history` in
+ * no row at all (`NothingToTranscribe` and `NothingHeard` return before `write_history` in
  * `crates/app-core/src/dictation.rs`), so there is no row for it here. The two
  * failed rows are the two ways `fail` writes one: a request that failed before
  * any text came back (no text, no provider), and a paste that failed after it
@@ -1904,6 +1916,7 @@ const noteRecordings = new Map<number, NoteRecording>([
   ],
 ]);
 
+const pendingTranscriptPages = new Map<string, { id: number; rows: TranscriptRow[]; offset: number }>();
 const noteTranscriptRows = new Map<number, TranscriptRow[]>([
   [
     101,
@@ -1954,7 +1967,8 @@ function fixtureImport(result: Omit<MediaImportResult, "noteId" | "recording" | 
   noteRecordings.set(noteId, recording);
   noteTranscriptRows.set(noteId, segments.map((segment, index) => ({ index, text: segment.text, speaker: null, speakerId: null, startSeconds: segment.timestamp, endSeconds: segment.endTimestamp, words: [] })));
   const complete = { ...result, noteId, recording, retainedBytes: durationSeconds * 32000 + 44 };
-  latestImportSnapshot = { operationId: `fixture-${noteId}`, stage: "succeeded", elapsedSeconds: 1, provider: result.provider, model: result.model, result: complete, error: null };
+  const receipt = { noteId, retainedBytes: complete.retainedBytes, provider: result.provider, model: result.model, durationMs: result.durationMs, source: result.source };
+  latestImportSnapshot = { operationId: `fixture-${noteId}`, stage: "succeeded", elapsedSeconds: 1, provider: result.provider, model: result.model, result: receipt, error: null };
   return complete;
 }
 
@@ -1987,6 +2001,10 @@ let setupGuidePending = new URLSearchParams(window.location.search).has("setup")
 if (new URLSearchParams(window.location.search).get("setup") === "new") {
   for (const provider of PROVIDERS) provider.configured = false;
   for (const slot of CREDENTIAL_SLOTS) slot.stored = false;
+}
+
+function windowMessage(name: string, detail: unknown) {
+  window.dispatchEvent(new CustomEvent(name, { detail }));
 }
 
 const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -2108,7 +2126,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
             state: "ready",
             destination: `self-hosted at ${url}`,
             model: settings.model ?? "",
-            leavesDevice: !url.includes("127.0.0.1") && !url.includes("localhost"),
+            leavesDevice: !fixtureEndpointStaysOnDevice(url),
             caveat: null,
           }
         : {
@@ -2194,32 +2212,16 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     const note = notes.find(note => note.id === arg<number>(a, "id"));
     return note ? noteListItem(note) : null;
   },
-  notes_search: (a) => {
-    const query = (arg<string>(a, "query") ?? "").trim().toLowerCase();
-    if (query === "") return [] satisfies SearchHit[];
-    const marked = (text: string, at: number) =>
-      `${text.slice(Math.max(0, at - 35), at)}[${text.slice(at, at + query.length)}]${text.slice(at + query.length, at + query.length + 35)}`;
-    // As Rust answers it: the title or the notes first, with no row; otherwise
-    // the transcript row the words are in, with its time and its own snippet
-    // (KNEG-406). A plain substring here, where Rust asks FTS5 for every word. Never a note in
-    // Trash (KNEG-401).
-    return liveNotes().flatMap((n): SearchHit[] => {
-      const at = n.content.toLowerCase().indexOf(query);
-      if (at !== -1) return [{ id: n.id, title: n.title, snippet: marked(n.content, at), transcriptRow: null }];
-      if (n.title.toLowerCase().includes(query)) {
-        return [{ id: n.id, title: n.title, snippet: n.content.slice(0, 90), transcriptRow: null }];
-      }
-      const row = (noteTranscriptRows.get(n.id) ?? []).find((r) => r.text.toLowerCase().includes(query));
-      if (!row) return [];
-      return [{
-        id: n.id,
-        title: n.title,
-        snippet: marked(row.text, row.text.toLowerCase().indexOf(query)),
-        transcriptRow: { index: row.index, startSeconds: row.startSeconds },
-      }];
-    });
+  // Never search Trash (KNEG-401). The pure matcher puts named speakers first (KNEG-538).
+  notes_search: (a) => fixtureSearch(
+    liveNotes(),
+    (id) => noteTranscriptRows.get(id) ?? [],
+    arg<string>(a, "query") ?? "",
+  ),
+  notes_get: (a) => {
+    const note = notes.find(n => n.id === arg<number>(a, "id"));
+    return note ? { ...note, transcript: null, hasTranscript: hasStoredTranscript(note.transcript) } : null;
   },
-  notes_get: (a) => notes.find((n) => n.id === arg<number>(a, "id")) ?? null,
   notes_create: (a) => {
     const r = arg<NewNoteRequest>(a, "request");
     const id = nextNoteId++;
@@ -2310,10 +2312,31 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   note_transcript_rows: (a) => {
     const id = arg<number>(a, "id");
-    return typeof id === "number" ? noteTranscriptRows.get(id) ?? [] : [];
+    if (typeof id !== "number") throw new Error("There is no note with that id.");
+    const token = arg<string>(a, "continuation");
+    const snapshot = token ? pendingTranscriptPages.get(token) : { id, rows: noteTranscriptRows.get(id) ?? [], offset: 0 };
+    if (!snapshot || snapshot.id !== id) throw new Error("The transcript page has expired.");
+    if (token) pendingTranscriptPages.delete(token);
+    const { rows: all, offset } = snapshot;
+    const speakers: { name: string | null; id: string | null }[] = [];
+    const rows = all.slice(offset, offset + 256).map(({ speaker, speakerId, ...row }) => {
+      if (speaker === null && speakerId === null) return { ...row, speaker: null };
+      let index = speakers.findIndex(label => label.name === speaker && label.id === speakerId);
+      if (index < 0) index = speakers.push({ name: speaker, id: speakerId }) - 1;
+      return { ...row, speaker: index };
+    });
+    const next = offset + rows.length;
+    const continuation = next < all.length ? crypto.randomUUID() : null;
+    if (continuation) {
+      const oldest = pendingTranscriptPages.keys().next().value;
+      if (pendingTranscriptPages.size >= 2 && oldest !== undefined) pendingTranscriptPages.delete(oldest);
+      pendingTranscriptPages.set(continuation, { id, rows: all, offset: next });
+    }
+    return { rows, speakers, continuation };
   },
   known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labeled recordings from separate days.", voices: [] }),
   known_voices_set_enabled: () => { throw new Error("Known voices has not passed validation"); },
+  known_voice_delete: () => null,
   note_speaker_rename: (a) => {
     const id = arg<number>(a, "id");
     const speakerId = arg<string>(a, "speakerId");
@@ -2477,6 +2500,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   /* dictation */
   dictation_state: () => "idle" satisfies SessionState,
+  overlay_toggle: () => undefined,
   dictation_toggle: () =>
     ({
       outcome: "inserted",
@@ -2536,8 +2560,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!PROVIDERS.some((p) => p.id === provider && p.models.includes(model))) {
       throw new Error(`"${provider}" / "${model}" is not a transcription model the registry lists`);
     }
-    if (provider === "corti" && !(arg<string | null>(a, "cortiEnvironment") && arg<string | null>(a, "cortiTenant"))) {
-      throw new Error("Corti needs both an environment and a tenant.");
+    if (provider === "corti") {
+      throw new Error("Corti file transcription requires a stored interaction and recording.");
     }
     dictationRoute.useLocal = false;
     dictationRoute.provider = provider;
@@ -2663,11 +2687,16 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_recoverable_recordings: () => recoverable,
   // KNEG-575. Refused, as Rust refuses it, for a recording that is not listed.
   meeting_delete_recording: (a) => {
-    const key = arg<string>(a, "storageKey");
-    if (!recoverable.some((r) => r.storageKey === key)) {
+    const single = arg<string>(a, "storageKey");
+    const keys = arg<string[]>(a, "storageKeys") ?? (single ? [single] : []);
+    const selected = recoverable.filter((item) => keys.includes(item.storageKey));
+    if (keys.length === 0 || selected.length !== keys.length || (keys.length > 1 && selected.length !== recoverable.length)) {
       throw new Error("This recording is no longer here to delete");
     }
-    recoverable = recoverable.filter((r) => r.storageKey !== key);
+    const names = selected.map((item) => item.title ?? item.storageKey).join("\n");
+    if (window.confirm(`Permanently delete these fixture recordings and their typed notes?\n\n${names}`)) {
+      recoverable = recoverable.filter((item) => !keys.includes(item.storageKey));
+    }
     return null;
   },
   meeting_recover_recording: (a) => {
@@ -2695,6 +2724,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // The plan comes back on `meeting_status` while the meeting runs, tidied,
   // as Rust keeps it with the session (KNEG-365), with the delete choice
   // read from the setting at Start (KNEG-409).
+  meeting_accept_offer: () => {
+    HANDLERS.meeting_start!({ provider: meetingProvider ?? "local", systemAudio: true });
+  },
   meeting_start: (a) => {
     const wantsSystemAudio = arg<boolean>(a, "systemAudio") ?? false;
     const sources: Sources = {
@@ -2737,7 +2769,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_stop: () => {
     stopFakeLevels("meeting");
     const outcome = fixtureStop();
-    void emit("meeting-outcome", outcome);
+    windowMessage("meeting-outcome", outcome);
     return outcome;
   },
   meeting_cancel: () => {
@@ -2761,7 +2793,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     // there is none. Not the `idle` state event Rust sends first: no other
     // meeting command here announces a state, and an `idle` heard once would
     // outrank every later status read, so the next Start would never show.
-    void emit("meeting-outcome", { outcome: "cancelled", noteId: null } satisfies MeetingOutcome);
+    windowMessage("meeting-outcome", { outcome: "cancelled", noteId: null } satisfies MeetingOutcome);
     return null;
   },
   meeting_dismiss: () => {
@@ -2864,7 +2896,7 @@ A fixture summary of "${note.title}", written without a model.
   },
   vocabulary_review: (a) => {
     const provider = arg<string>(a, "provider");
-    const supported = ["whisper", "assemblyai-realtime", "deepgram-realtime", "corti-realtime"].includes(provider ?? "");
+    const supported = ["whisper", "assemblyai-realtime", "deepgram-realtime"].includes(provider ?? "");
     const included = supported ? meetingKeyterms.slice(0, 2) : [];
     return { supported, model: provider === "deepgram-realtime" ? "nova-3" : arg<string>(a, "model") ?? null, included,
       omitted: meetingKeyterms.slice(included.length).map(word => ({ word, reason: supported ? "Illustrative fixture limit" : "Not supported by this integration" })), limit: "Development fixture: at most 2 terms" };
@@ -3060,13 +3092,14 @@ const devConsole = {
    * own error banner -- can be seen without a real transcription failure.
    */
   dictationFailed(message = "No response from the transcription service.") {
-    void emit("dictation-outcome", { outcome: "failed", message, historyId: null } satisfies Outcome);
+    windowMessage("dictation-outcome", { outcome: "failed", message, historyId: null } satisfies Outcome);
+    windowMessage("overlay-dictation-error", message);
   },
   /** Invented progress for UI checks. `snapshot=false` sends a deliberately stale event only. */
   meetingProgress(update: MeetingStatus["finalisation"], snapshot = true) {
     if (snapshot) meetingStatus = { ...meetingStatus, finalisation: update, state: update.progress ? "finishing" : "idle" };
     void emit("meeting-progress", update);
-    if (snapshot) void emit("meeting-state", meetingStatus.state);
+    if (snapshot) windowMessage("meeting-state", meetingStatus.state);
   },
   meetingState(state: MeetingState) {
     // The failure sentence travels with the state rather than being a second
@@ -3089,11 +3122,11 @@ const devConsole = {
             ? "the recording thread stopped unexpectedly, so nothing further is being recorded or transcribed. What was captured before it stopped is still on disk, and Stop will transcribe it."
             : null,
     };
-    void emit("meeting-state", state);
+    windowMessage("meeting-state", state);
   },
   /** `extra` overrides the rest, e.g. `{ source: "system", speaker: null, timestamp: 641 }`. */
   transcript(text: string, isFinal = true, extra: Partial<TranscriptEvent> = {}) {
-    void emit("meeting-transcript", {
+    windowMessage("meeting-transcript", {
       text,
       isFinal,
       timestamp: meetingStatus.elapsedSeconds,
@@ -3108,8 +3141,8 @@ const devConsole = {
    * after calling this. `title` is the name it was given before Start, as
    * its plan sidecar would carry it (KNEG-365).
    */
-  interrupted(storageKey = "20260901-101500-3f2a9c1e.wav", hasNotes = true, title: string | null = null, unfinished = true) {
-    recoverable = [...recoverable.filter((r) => r.storageKey !== storageKey), { storageKey, hasNotes, title, unfinished }];
+  interrupted(storageKey = "20260901-101500-3f2a9c1e.wav", hasNotes = true, title: string | null = null, unfinished = true, noteId: number | null = null) {
+    recoverable = [...recoverable.filter((r) => r.storageKey !== storageKey), { storageKey, hasNotes, title, unfinished, noteId }];
   },
   offer(name = "Zoom") {
     const next: Offer = {
@@ -3119,7 +3152,7 @@ const devConsole = {
       signal: "call-process",
     };
     meetingStatus = { ...meetingStatus, offer: next };
-    void emit("meeting-offer", next);
+    windowMessage("meeting-offer", next);
   },
   /** The other offer, and the one worth looking at: it appeared on the weaker
    * signal, so the window has to say so rather than claiming a meeting. */
@@ -3131,11 +3164,11 @@ const devConsole = {
       signal: "microphone",
     };
     meetingStatus = { ...meetingStatus, offer: next };
-    void emit("meeting-offer", next);
+    windowMessage("meeting-offer", next);
   },
   clearOffer() {
     meetingStatus = { ...meetingStatus, offer: null };
-    void emit("meeting-offer", null);
+    windowMessage("meeting-offer", null);
   },
   /**
    * The meeting window stops answering when Stop or Discard asks it to save

@@ -124,18 +124,16 @@ try {
     const groups = [
       ["Shortcuts", 'input[aria-label="Keys for Dictation"]', "Control+Shift+F8"],
       ["Vocabulary", '.vocabulary-add input', "Uncommitted fixture term"],
-      ["Transcription", 'input[aria-label="Corti tenant"]', "fixture-tenant"],
+      ["Transcription", '[data-surface="settings.transcription"] input[aria-label="API key for OpenAI"]', "synthetic-secret-not-real", '[data-surface="settings.transcription"] button[aria-label="Change the key for OpenAI"]'],
       ["Cleanup & summaries", '[data-surface="settings.intelligence.enterprise"] input[type="text"]', "fixture-region"],
     ];
-    // Corti's card, and with it the field this group types in, is drawn only
-    // once Corti has a key (KNEG-573). The fixture's own credential command
-    // stores one, as the page's key form would.
-    await cdp.evaluate("window.__TAURI_INTERNALS__.invoke('provider_credential_set', { slot: 'corti', value: 'fixture-key' })");
-    for (const [name, selector, value] of groups) {
+    for (const [name, selector, value, openSelector] of groups) {
       console.log("group", name);
       await pill("Settings"); await section(name);
+      if (openSelector) { await waitFor(cdp, `Boolean(document.querySelector(${JSON.stringify(openSelector)}))`); await click(openSelector, null); }
       await waitFor(cdp, `Boolean(document.querySelector(${JSON.stringify(selector)}))`);
       await input(selector, value); await pill("Notes"); await dialog();
+      if (openSelector) assert.equal(await cdp.evaluate(`document.querySelector('.settings-drafts-dialog').textContent.includes(${JSON.stringify(value)})`), false);
       await click(".settings-drafts-dialog button", "Discard changes"); await noDialog();
       results.push({ scheme, group: name, checks: ["registered persistent draft", "protected navigation", "discard"] });
     }
@@ -168,13 +166,14 @@ try {
     results.push({ scheme, group: "meeting language", checks: ["navigation waits for blur save", "no duplicate write", "failed blur save retains draft", "explicit retry"] });
 
     await pill("Settings"); await section("Calendar"); await waitFor(cdp, "Boolean(document.querySelector('input[aria-label=\"Google Calendar client ID\"]'))");
-    await cdp.evaluate(`(() => { const original=window.__TAURI_INTERNALS__.invoke; window.__failCalendar=true; window.__TAURI_INTERNALS__.invoke=async(command,args)=>{ if(command==='calendar_set_client_id'&&window.__failCalendar)throw Error('Synthetic calendar failure'); return original(command,args); }; })()`);
-    await input('input[aria-label="Google Calendar client ID"]', "fixture-client"); await key("Tab");
-    await waitFor(cdp, "document.querySelector('.settings-draft-status.error')?.textContent.includes('Synthetic calendar failure')");
+    await cdp.evaluate(`(() => { const advanced=[...document.querySelectorAll('[data-calendar-provider="google"] details')].find(e=>e.querySelector('summary')?.textContent.trim()==='Advanced'); if(!advanced.open)advanced.querySelector('summary').click(); })()`);
+    await cdp.evaluate(`(() => { const original=window.__TAURI_INTERNALS__.invoke; window.__failCalendar=true; window.__TAURI_INTERNALS__.invoke=async(command,args)=>{ if(command==='calendar_set_custom_client'&&window.__failCalendar)throw Error('Synthetic calendar failure'); return original(command,args); }; })()`);
+    await input('input[aria-label="Google Calendar client ID"]', "fixture-client"); await click('[data-calendar-provider="google"] button', "Save changes");
+    await waitFor(cdp, "document.querySelector('[data-calendar-provider=\"google\"] .settings-draft-status.error')?.textContent.includes('Synthetic calendar failure')");
     await pill("Notes"); await dialog(); await click(".settings-drafts-dialog button", "Stay");
     assert.equal(await cdp.evaluate("document.querySelector('input[aria-label=\"Google Calendar client ID\"]').value"), "fixture-client");
     await cdp.evaluate("window.__failCalendar=false"); await pill("Notes"); await dialog(); await click(".settings-drafts-dialog button", "Discard changes"); await noDialog();
-    results.push({ scheme, group: "calendar", checks: ["failed blur save", "Stay preserves client ID", "discard"] });
+    results.push({ scheme, group: "calendar", checks: ["failed save", "Stay preserves client ID", "discard"] });
 
     await pill("Settings"); await section("Meetings"); await waitFor(cdp, "Boolean(document.querySelector('input[aria-label=\"Meeting language\"]'))");
     await cdp.evaluate(`(() => { const original=window.__TAURI_INTERNALS__.invoke; window.__failRetention=true; window.__failPrompt=false; window.__preferenceWrites=[]; window.__TAURI_INTERNALS__.invoke=async(command,args)=>{ if(command==='meeting_set_delete_recordings'||command==='meeting_set_prompt'){window.__preferenceWrites.push(command); if(command==='meeting_set_delete_recordings'&&window.__failRetention)throw Error('Synthetic retention failure'); if(command==='meeting_set_prompt'&&window.__failPrompt)throw Error('Synthetic prompt failure'); } return original(command,args); }; })()`);

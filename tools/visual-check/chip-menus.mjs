@@ -29,8 +29,12 @@ const isMain = isEntryPoint(import.meta.url);
 const NAV_PILL = "button.nav-pill";
 /** What a held chip says, as `routeHeld` in the app words it. */
 const HELD = "Can't change during a dictation";
-/** The fixture's greyed Dictation row: a provider with no key stored. */
-const NO_KEY_ROW = "Corti";
+/**
+ * Since Corti became needs-client (f34f231), the fixtures have no provider with a client and
+ * no key. The app still greys one, so check 2 appends xAI, as the registry lists it, to providers.
+ */
+const NO_KEY_ROW = "xAI";
+const NO_KEY_PROVIDER = { id: "xai", name: "xAI", credentialSlot: "xai", configured: false, modelCount: 1, models: ["grok-stt"], dispatch: { state: "ready" } };
 const KEYS = {
   ArrowDown: 40, ArrowUp: 38, Home: 36, End: 35, Enter: 13, Escape: 27, Tab: 9, " ": 32,
 };
@@ -204,6 +208,8 @@ async function walk(cdp, name, stop, limit = 12) {
 /** 2 and 3 (Dictation half). Keyboard, then what choosing from it does. */
 async function checkKeyboard(cdp, report) {
   await freshPage(cdp, "Dictation");
+  await cdp.evaluate(snippets.stubInvoke({ append: { providers: [NO_KEY_PROVIDER] } }));
+  await enterPage(cdp, "Dictation");
   await cdp.evaluate(snippets.clearStubCalls());
   const measured = {};
   const before = await cdp.evaluate(snippets.chipState("Transcription: "));

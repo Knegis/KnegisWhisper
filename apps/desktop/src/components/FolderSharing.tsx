@@ -84,9 +84,13 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
   const selectedNotes = preview?.notes.filter(note => selected.has(note.id)) ?? [];
   const missing = options.recordings && selectedNotes.some(note => note.recordingMissing);
   return <dialog ref={dialog} className="folder-sharing" aria-labelledby="folder-sharing-title" onClose={() => {
-    opener.current?.focus();
-    // Resizing can hide the list panel while the dialog is open.
-    if (document.activeElement !== opener.current) document.querySelector<HTMLButtonElement>('button[aria-controls="list-panel"]')?.focus();
+    const from = opener.current;
+    // Resizing can hide the list panel while the dialog is open. The hidden panel stays
+    // focusable for the .4s it slides shut (`.list-panel[hidden]` in styles.css delays
+    // `visibility: hidden`), so a button in it would take focus and then drop it to the
+    // page. So ask whether the opener is hidden instead of trying it.
+    if (from && !from.closest("[hidden]")) from.focus();
+    if (document.activeElement !== from) document.querySelector<HTMLButtonElement>('button[aria-controls="list-panel"]')?.focus();
   }} onCancel={event => { event.preventDefault(); if (!pending && status?.stage !== "saving") void run(dismiss); }}>
     <h2 id="folder-sharing-title">{status?.direction === "import" ? "Import shared folder" : folder || status?.direction === "export" ? "Share folder" : "Folder sharing"}</h2>
     <div className="folder-sharing-body">
@@ -109,6 +113,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
       <p>Imports a separate copy. Existing folders and notes won’t change.</p>
       <label className="folder-sharing-name">Folder name<input autoFocus value={name} maxLength={1024} onChange={event => setName(event.target.value)} /></label>
       <p>{status.preview.notes.length} notes · {sharingBytes(status.preview.totalBytes)}</p>
+      <p>Recordings will use {sharingBytes(status.preview.notes.reduce((total, note) => total + note.recordingBytes, 0))} of disk space.</p>
       <p>Includes: {contentChoices.filter(([key]) => status.preview?.options[key]).map(([, label]) => label).join(", ") || "Titles, dates and participants only"}.</p>
       <div className="folder-sharing-notes">{status.preview.notes.map(note => <p key={note.id}>{note.title || "Untitled note"}</p>)}</div>
       <p>If that folder name exists, a number will be added.</p>

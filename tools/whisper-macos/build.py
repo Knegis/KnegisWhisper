@@ -7,9 +7,11 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from private_staging import private_directory
 
 REVISION = "371b5a7561823ab2bb32142d2751e35e7534727b"
 
@@ -23,6 +25,28 @@ def run(*args, **kwargs):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def download_pinned_model(url, model, expected_size, expected_sha256):
+    if type(expected_size) is not int or expected_size <= 0:
+        raise ValueError("model pin requires a positive expected size")
+    hasher = hashlib.sha256()
+    count = 0
+    with private_directory(".kw-model-", model.parent) as directory:
+        staged = directory / "model"
+        with staged.open("xb") as output, urllib.request.urlopen(url, timeout=60) as response:
+            declared = response.headers.get("Content-Length")
+            if declared is not None and int(declared) > expected_size:
+                raise ValueError("download exceeds the pinned model size")
+            while chunk := response.read(min(1024 * 1024, expected_size - count + 1)):
+                if len(chunk) > expected_size - count:
+                    raise ValueError("download exceeds the pinned model size")
+                count += len(chunk)
+                hasher.update(chunk)
+                output.write(chunk)
+        if count != expected_size or hasher.hexdigest() != expected_sha256:
+            raise ValueError("download does not match the model pin")
+        staged.replace(directory.parent / model.name)
+
 
 def main():
     source, output, arch = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
@@ -61,7 +85,7 @@ def main():
     archive = artifacts / f"{package.name}.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(package, arcname=package.name)
-    with tempfile.TemporaryDirectory(prefix="kw-whisper-smoke-") as temp:
+    with private_directory("kw-whisper-smoke-") as temp:
         fresh = Path(temp)
         with tarfile.open(archive) as tar:
             tar.extractall(fresh, filter="data")
@@ -70,9 +94,7 @@ def main():
         registry = json.loads(Path("config/provider-registry.json").read_text())
         tiny = next(m for m in registry["localAsr"]["whisper"] if m["id"] == "tiny")
         model = fresh / "tiny.bin"
-        urllib.request.urlretrieve(tiny["downloadUrl"], model)
-        assert digest(model) == tiny["sha256"]
-        assert model.stat().st_size == tiny["expectedSizeBytes"]
+        download_pinned_model(tiny["downloadUrl"], model, tiny["expectedSizeBytes"], tiny["sha256"])
         with (output / "smoke-server.log").open("w") as log:
             server = subprocess.Popen([str(executable), "--model", str(model), "--host", "127.0.0.1", "--port", "18178"], stdout=log, stderr=log)
             try:

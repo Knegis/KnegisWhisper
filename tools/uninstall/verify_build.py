@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 
 
@@ -47,18 +48,36 @@ def verify(directory):
                for e in root.iter("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")):
         raise ValueError("Helper needs Common Controls v6")
     script = (directory / "nsis/x64/installer.nsi").read_text(encoding="utf-8")
+    for name in [r"$MachineStage\knegiswhisper-uninstall.exe", "knegiswhisper-uninstall.exe"]:
+        sources = re.findall(r'^\s*File\s+(?:/a\s+)?"/oname=' + re.escape(name)
+                             + r'"\s+"([^"]+)"\s*$', script, re.MULTILINE)
+        if len(sources) != 1 or not Path(sources[0]).samefile(helper):
+            raise ValueError("Both installer entry points must package the verified helper image")
     for required in ['"/oname=knegiswhisper-uninstall.exe"', '"NSISUninstallString"',
                      '"QuietUninstallString"', ' --quiet"', 'uninstall_running_abort:',
                      'WriteRegDWORD SHCTX "${UNINSTKEY}" "NoElevateOnModify" 1',
+                     '!insertmacro CheckMachineRoot "$4" "--check-installed-root"',
+                     '!insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"',
+                     'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)',
                      'uninstall_entry_points_rollback:',
                      'Rename "$R8" "$INSTDIR\\uninstall.exe"']:
         if required not in script:
             raise ValueError("Missing built installer contract: " + required)
     uninstall = script.split("Section Uninstall", 1)[1]
+    webview = script.split("Section WebView2", 1)[1].split("SectionEnd", 1)[0]
+    if "$TEMP" in webview or "ReadRegStr $R1 HKCU" in webview:
+        raise ValueError("Elevated WebView2 setup can use a user-writable executable")
+    expected = {
+        r'''ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" --install-webview2 $6 ${WEBVIEW2INSTALLERARGS}' $1''',
+        r'''ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" --update-webview2' $1''',
+    }
+    launches = [line.strip() for line in webview.splitlines() if "ExecWait " in line]
+    if len(launches) != len(expected) or set(launches) != expected:
+        raise ValueError("WebView2 must start through the protected signature-checking helper")
     for forbidden in ["DeleteAppDataCheckbox", "CheckIfAppIsRunning", "DeleteRegValue HKCU", 'RmDir /r "$APPDATA']:
         if forbidden in uninstall:
             raise ValueError("Unsafe generated uninstall operation: " + forbidden)
-    print("Built helper manifest, inclusion, entry points and retention guards verified")
+    print("Built helper manifest, WebView2 launch, inclusion, entry points and retention guards verified")
 
 
 if __name__ == "__main__":

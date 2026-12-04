@@ -20,11 +20,7 @@
  *     build has no client for (`needs-client`), which no choice could make
  *     work. A provider with no key stored is greyed "needs a key": the key is
  *     `configured`, which `providers` (commands.rs) sets from the credential
- *     store, the same field Settings > Transcription reads for "will not work
- *     until a key is stored". Corti is greyed "set up in Settings" unless it
- *     is already in use, because it needs an environment and a tenant that
- *     only Settings takes; its `dispatch` is always `unresolvable`, since
- *     `dispatch_for` asks the router with neither set.
+ *     store, the same field Settings > Transcription reads.
  *
  * # What is current
  *
@@ -136,9 +132,7 @@ export function routeMenu(
         ? "needs a key"
         : model === undefined
           ? "no model listed"
-          : p.id === "corti" && !current
-            ? "set up in Settings"
-            : null;
+          : null;
       return row(
         `cloud:${p.id}`,
         p.name,

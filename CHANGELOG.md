@@ -8,13 +8,27 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
-- A meeting's note is saved before its speakers are analysed, so a failure or a crash during
-  speaker labels no longer leaves a meeting with no note. The note says what happened and
-  offers Retry speaker labels or Continue without speaker labels (KNEG-562).
+- Dictation no longer types or saves `[BLANK_AUDIO]` when the local model hears no words. The
+  Dictation page says "Nothing was heard, so nothing was inserted." and no history row is
+  written (KNEG-576).
+- Search finds what a named speaker said: a speaker's name, alone or with a word, opens the
+  note at their line, and the result says who (KNEG-538).
+- The live transcript of a meeting on the local windowed model no longer repeats the words
+  two windows share. It shows rows that grow, not one row per window (KNEG-542).
+- A meeting's note is saved when the meeting is stopped, before its recording is transcribed
+  whole and before its speakers are analysed, so a crash or a quit during either no longer
+  leaves a meeting with no note. The note first holds what was typed and the transcript from
+  during the meeting. If KnegisWhisper closed before the whole transcript was in, Recover
+  under Meetings puts it into the same note. A failure during speaker labels shows on the
+  note, with Retry speaker labels or Continue without speaker labels (KNEG-562).
 - Quit from the tray asks before ending a meeting that is being recorded or saved, and can
   quit once the meeting is saved. Quitting no longer deletes the recording of a meeting in
   progress (KNEG-563).
 - Starting KnegisWhisper a second time shows the copy that is already running (KNEG-564).
+- Clear history, Disconnect under Calendar and Forget voice ask before they delete anything,
+  and say what is deleted. Each used to run on one press (KNEG-577).
+- Closing Share folder just after a narrower window hid the list puts keyboard focus on Show
+  list. It used to fall to the page a moment later (KNEG-579).
 - Search fields, the note title and other text fields no longer draw a blue ring when clicked.
   They show focus by lifting to white. Buttons and checkboxes keep the ring for keyboard use.
 - Speaker labels can be installed again. The English speaker model's download address had

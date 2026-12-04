@@ -61,6 +61,57 @@ pub(super) struct SavedTranscript {
     pub(super) used_streaming: bool,
 }
 
+/// Whether the live transcript is complete enough to save without a whole pass.
+pub(super) fn live_is_whole(
+    provider_id: &str,
+    transcript: &MeetingTranscript,
+    live_failure: Option<&str>,
+    has_audio: bool,
+) -> bool {
+    let streaming = match kw_meeting_core::client(provider_id) {
+        Some(Client::LocalStreaming) => true,
+        // These clients currently close their readers without waiting for the
+        // last utterance. Keep their whole-file pass until they have a verified
+        // finish handshake; otherwise switching to finals would lose the tail.
+        Some(
+            Client::LocalWindow
+            | Client::OpenAiRealtime
+            | Client::AssemblyAi
+            | Client::DeepgramRealtime,
+        )
+        | None => false,
+    };
+    let has_finals = transcript
+        .events
+        .iter()
+        .any(|event| event.is_final && !event.text.trim().is_empty());
+    // Local streaming revises events in place. An unsettled event means the
+    // finish handshake did not complete; retain recovery in that case too.
+    let unsettled =
+        provider_id == "local-streaming" && transcript.events.iter().any(|event| !event.is_final);
+    streaming
+        && live_failure.is_none()
+        && transcript.gaps == 0
+        && !unsettled
+        && (has_finals || !has_audio)
+}
+
+/// The running text kept at Stop, or when the whole-recording pass fails.
+pub(super) fn running_segments(
+    transcript: &MeetingTranscript,
+) -> Vec<kw_notes_core::transcript::Segment> {
+    transcript
+        .events
+        .iter()
+        .filter(|event| !event.text.trim().is_empty())
+        .map(|event| {
+            let mut saved = segment(&event.text, event.timestamp, Some(event.source));
+            saved.speaker = event.speaker.clone();
+            saved
+        })
+        .collect()
+}
+
 /// Only the windowed provider needs its overlapping previews replaced. A
 /// successful local streaming session already holds the transcript to save. Keep the
 /// offline future lazy so choosing streaming never reads or transcribes the WAV.
@@ -73,37 +124,12 @@ pub(super) async fn select_transcript(
         Output = Result<(Vec<kw_notes_core::transcript::Segment>, Option<String>), String>,
     >,
 ) -> SavedTranscript {
-    let streaming = match kw_meeting_core::client(provider_id) {
-        Some(Client::LocalStreaming) => true,
-        // These clients currently close their readers without waiting for the
-        // last utterance. Keep their whole-file pass until they have a verified
-        // finish handshake; otherwise switching to finals would lose the tail.
-        Some(
-            Client::LocalWindow
-            | Client::OpenAiRealtime
-            | Client::AssemblyAi
-            | Client::DeepgramRealtime
-            | Client::CortiRealtime,
-        )
-        | None => false,
-    };
-    let finals: Vec<_> = transcript
-        .events
-        .iter()
-        .filter(|event| event.is_final && !event.text.trim().is_empty())
-        .collect();
-    // Local streaming revises events in place. An unsettled event means the
-    // finish handshake did not complete; retain recovery in that case too.
-    let unsettled =
-        provider_id == "local-streaming" && transcript.events.iter().any(|event| !event.is_final);
-    if streaming
-        && live_failure.is_none()
-        && transcript.gaps == 0
-        && !unsettled
-        && (!finals.is_empty() || !has_audio)
-    {
+    if live_is_whole(provider_id, transcript, live_failure, has_audio) {
+        let finals = transcript
+            .events
+            .iter()
+            .filter(|event| event.is_final && !event.text.trim().is_empty());
         let mut segments: Vec<_> = finals
-            .into_iter()
             .map(|event| {
                 let mut saved = segment(&event.text, event.timestamp, Some(event.source));
                 // Speaker IDs are local to each socket, so mic speaker 0 and
@@ -136,20 +162,8 @@ pub(super) async fn select_transcript(
         },
         Err(error) => {
             tracing::warn!(%error, "the whole-recording pass failed; keeping the live transcript");
-            let events: Vec<_> = transcript
-                .events
-                .iter()
-                .filter(|event| !event.text.trim().is_empty())
-                .collect();
             SavedTranscript {
-                segments: events
-                    .into_iter()
-                    .map(|event| {
-                        let mut saved = segment(&event.text, event.timestamp, Some(event.source));
-                        saved.speaker = event.speaker.clone();
-                        saved
-                    })
-                    .collect(),
+                segments: running_segments(transcript),
                 speaker_note: None,
                 from_partials: true,
                 used_streaming: false,

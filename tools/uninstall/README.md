@@ -15,6 +15,11 @@ matrix in `docs/RELEASING.md`.
 The helper is a separate Cargo binary, enabled by `windows-uninstall` only in
 `tauri.windows.conf.json`. It has no webview, application state or network
 startup. Its production manifest is `asInvoker` with Common Controls v6.
+During installation the protected staging helper also launches the WebView2
+prerequisite. Windows verifies the image's Authenticode signature, revocation
+status and Microsoft application signing chain. Offline deployments need
+available revocation information. The helper holds the image and its path
+components against edits or replacement until the new process is created.
 The explicit helper tests use `tauri-test` to embed v6 in the test executable:
 
 ```

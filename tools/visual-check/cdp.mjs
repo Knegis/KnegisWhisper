@@ -14,14 +14,10 @@ export class CdpClient {
   async connect() {
     if (this.socket) return this;
     const socket = new this.WebSocketImpl(this.url);
-    this.socket = socket;
+    this.attach(socket);
     // Chromium may close an unavailable target immediately after opening it.
     // Install terminal listeners before waiting so that race rejects the caller
     // instead of leaving an orphaned request or a hanging probe.
-    socket.addEventListener("message", (event) => this.#message(event));
-    socket.addEventListener("close", () => {
-      this.#rejectPending(new Error("CDP connection closed"));
-    });
     await new Promise((resolveConnect, reject) => {
       socket.addEventListener("open", resolveConnect, { once: true });
       socket.addEventListener(
@@ -31,6 +27,12 @@ export class CdpClient {
       );
     });
     return this;
+  }
+
+  attach(socket) {
+    this.socket = socket;
+    socket.addEventListener("message", (event) => this.#message(event));
+    socket.addEventListener("close", () => this.#rejectPending(new Error("CDP connection closed")));
   }
 
   #message(event) {
@@ -71,7 +73,7 @@ export class CdpClient {
     const id = this.nextId++;
     return new Promise((resolveRequest, reject) => {
       this.pending.set(id, { resolve: resolveRequest, reject, method });
-      this.socket.send(JSON.stringify({ id, method, params }));
+      this.socket.send(JSON.stringify({ id, method, params, sessionId: this.sessionId }));
     });
   }
 
@@ -120,5 +122,38 @@ export class CdpClient {
 export async function connectCdp(url, options) {
   const client = new CdpClient(url, options);
   await client.connect();
+  return client;
+}
+
+/** Attach to a page through the browser process's inherited private pipes. */
+export async function openPipePage(child) {
+  const input = child.stdio[3], output = child.stdio[4];
+  const socket = new EventTarget();
+  socket.readyState = 1;
+  socket.send = message => input.write(message + "\0");
+  socket.close = () => input.end();
+  const close = () => {
+    socket.readyState = 3;
+    socket.dispatchEvent(new Event("close"));
+  };
+  input.on("error", close);
+  output.on("error", close);
+  child.once("error", close);
+  child.once("exit", close);
+  let buffer = "";
+  output.setEncoding("utf8");
+  output.on("data", chunk => {
+    buffer += chunk;
+    for (let end = buffer.indexOf("\0"); end !== -1; end = buffer.indexOf("\0")) {
+      const message = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      if (message) socket.dispatchEvent(new MessageEvent("message", { data: message }));
+    }
+  });
+  const client = new CdpClient("private pipe");
+  client.attach(socket);
+  const { targetId } = await client.send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await client.send("Target.attachToTarget", { targetId, flatten: true });
+  client.sessionId = sessionId;
   return client;
 }

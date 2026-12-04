@@ -55,6 +55,32 @@ pub fn restore_delay() -> Duration {
 pub trait Clipboard: Send + Sync + fmt::Debug {
     fn read_text(&self) -> Result<String, PlatformError>;
     fn write_text(&self, text: &str) -> Result<(), PlatformError>;
+    fn clear(&self) -> Result<(), PlatformError> {
+        self.write_text("")
+    }
+
+    /// Snapshot and stage one paste. Native Windows returns the clipboard sequence number.
+    fn stage(&self, text: &str) -> Result<(Option<String>, Option<u32>), PlatformError> {
+        let original = self.read_text().ok().filter(|entry| !entry.is_empty());
+        self.write_text(text)?;
+        Ok((original, None))
+    }
+
+    fn restore_if_owned(
+        &self,
+        original: Option<&str>,
+        pasted: &str,
+        _sequence: Option<u32>,
+    ) -> Result<bool, PlatformError> {
+        if self.read_text()? != pasted {
+            return Ok(false);
+        }
+        match original {
+            Some(previous) => self.write_text(previous)?,
+            None => self.clear()?,
+        }
+        Ok(true)
+    }
 }
 
 /// Deliver the platform's paste keystroke to whatever window has focus.
@@ -77,7 +103,7 @@ pub enum ClipboardRestore {
     /// Left alone, because the clipboard no longer held the text we pasted —
     /// the user copied something during the paste window and their copy wins.
     SkippedUserChangedIt,
-    /// There was nothing on the clipboard to begin with.
+    /// Insertion did not stage any clipboard content.
     NothingToRestore,
     /// The restore was attempted and failed.
     Failed { error: String },
@@ -126,24 +152,21 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
             });
         }
 
-        // Save whatever is there. A failure to read is not fatal -- an empty or
-        // image-only clipboard reads as an error on some platforms -- but it does
-        // mean there is nothing we can put back.
-        let original = match self.clipboard.read_text() {
-            Ok(existing) if !existing.is_empty() => Some(existing),
-            Ok(_) => None,
-            Err(err) => {
-                tracing::debug!(error = %err, "could not read the clipboard; nothing to restore");
-                None
+        let (original, sequence) = self.clipboard.stage(text)?;
+        if let Err(error) = self.keystroke.send() {
+            if let ClipboardRestore::Failed { error: restore } =
+                self.restore(original.as_deref(), text, sequence)
+            {
+                return Err(PlatformError::TextInsertion(format!(
+                    "{error}. Clipboard cleanup failed: {restore}"
+                )));
             }
-        };
-
-        self.clipboard.write_text(text)?;
-        self.keystroke.send()?;
+            return Err(error);
+        }
 
         tokio::time::sleep(self.delay).await;
 
-        let restore = self.restore(original.as_deref(), text);
+        let restore = self.restore(original.as_deref(), text, sequence);
 
         Ok(Insertion {
             keystroke_sent: true,
@@ -154,33 +177,18 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
 
     /// The rule: put the original back only if the clipboard still holds what we
     /// wrote.
-    fn restore(&self, original: Option<&str>, pasted: &str) -> ClipboardRestore {
-        let Some(original) = original else {
-            return ClipboardRestore::NothingToRestore;
-        };
-
-        match self.clipboard.read_text() {
-            Ok(current) if current == pasted => match self.clipboard.write_text(original) {
-                Ok(()) => ClipboardRestore::Restored,
-                Err(err) => ClipboardRestore::Failed {
-                    error: err.to_string(),
-                },
+    fn restore(
+        &self,
+        original: Option<&str>,
+        pasted: &str,
+        sequence: Option<u32>,
+    ) -> ClipboardRestore {
+        match self.clipboard.restore_if_owned(original, pasted, sequence) {
+            Ok(true) => ClipboardRestore::Restored,
+            Ok(false) => ClipboardRestore::SkippedUserChangedIt,
+            Err(err) => ClipboardRestore::Failed {
+                error: err.to_string(),
             },
-            Ok(_) => {
-                // Lengths only. Logging either value would put clipboard
-                // contents in a log file, which the brief forbids.
-                tracing::debug!(
-                    pasted_len = pasted.len(),
-                    "clipboard changed during the paste window; leaving the user's content alone"
-                );
-                ClipboardRestore::SkippedUserChangedIt
-            }
-            Err(err) => {
-                // Cannot tell whether it changed, so do not overwrite it. The
-                // conservative choice loses a restore rather than a user's copy.
-                tracing::debug!(error = %err, "could not verify the clipboard; not restoring");
-                ClipboardRestore::SkippedUserChangedIt
-            }
         }
     }
 }
@@ -194,12 +202,102 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClipboard;
 
+#[cfg(windows)]
+fn clipboard_error(error: clipboard_win::ErrorCode) -> PlatformError {
+    PlatformError::Clipboard(error.to_string())
+}
+
+#[cfg(windows)]
+fn write_private_windows_text(text: &str) -> Result<(), PlatformError> {
+    let exclusion = clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
+        .ok_or_else(|| {
+            PlatformError::Clipboard("Could not apply clipboard privacy settings.".into())
+        })?;
+    clipboard_win::raw::set_string(text).map_err(clipboard_error)?;
+    if let Err(error) = clipboard_win::raw::set_without_clear(exclusion.get(), &0u32.to_ne_bytes())
+    {
+        clipboard_win::empty().map_err(clipboard_error)?;
+        return Err(clipboard_error(error));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn restore_windows_text(original: Option<&str>) -> Result<(), PlatformError> {
+    match original {
+        Some(previous) => write_private_windows_text(previous),
+        None => clipboard_win::empty().map_err(clipboard_error),
+    }
+}
+
 impl Clipboard for SystemClipboard {
+    #[cfg(windows)]
+    fn stage(&self, text: &str) -> Result<(Option<String>, Option<u32>), PlatformError> {
+        use clipboard_win::{formats, Getter};
+        let _lock = clipboard_win::Clipboard::new_attempts(10).map_err(clipboard_error)?;
+        let previous = if clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
+            let mut value = String::new();
+            formats::Unicode
+                .read_clipboard(&mut value)
+                .map_err(clipboard_error)?;
+            Some(value)
+        } else if clipboard_win::count_formats() == Some(0) {
+            None
+        } else {
+            return Err(PlatformError::Clipboard(
+                "The clipboard contains non-text content that cannot be restored.".into(),
+            ));
+        };
+        if let Err(error) = write_private_windows_text(text) {
+            restore_windows_text(previous.as_deref())?;
+            return Err(error);
+        }
+        let sequence = clipboard_win::seq_num().map(std::num::NonZeroU32::get);
+        Ok((previous, sequence))
+    }
+
+    #[cfg(windows)]
+    fn restore_if_owned(
+        &self,
+        original: Option<&str>,
+        pasted: &str,
+        sequence: Option<u32>,
+    ) -> Result<bool, PlatformError> {
+        use clipboard_win::{formats, Getter};
+        let _lock = clipboard_win::Clipboard::new_attempts(10).map_err(clipboard_error)?;
+        if let Some(version) = sequence {
+            if clipboard_win::seq_num().map(std::num::NonZeroU32::get) != Some(version) {
+                return Ok(false);
+            }
+        } else {
+            if !clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
+                return Ok(false);
+            }
+            let mut current = String::new();
+            formats::Unicode
+                .read_clipboard(&mut current)
+                .map_err(clipboard_error)?;
+            if current != pasted {
+                return Ok(false);
+            }
+        }
+        restore_windows_text(original)?;
+        Ok(true)
+    }
+
     fn read_text(&self) -> Result<String, PlatformError> {
         let mut clipboard =
             arboard::Clipboard::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
         clipboard
             .get_text()
+            .map_err(|e| PlatformError::Clipboard(e.to_string()))
+    }
+
+    fn clear(&self) -> Result<(), PlatformError> {
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+        clipboard
+            .clear()
             .map_err(|e| PlatformError::Clipboard(e.to_string()))
     }
 
@@ -351,12 +449,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_clipboard_means_there_is_nothing_to_restore() {
+    async fn an_empty_clipboard_is_cleared_after_paste() {
         let inserter = inserter(FakeClipboard::empty(), FakeKeystroke::default());
         let outcome = inserter.insert("dictated").await.unwrap();
 
-        assert_eq!(outcome.clipboard, ClipboardRestore::NothingToRestore);
-        assert_eq!(inserter.clipboard.writes(), vec!["dictated"]);
+        assert_eq!(outcome.clipboard, ClipboardRestore::Restored);
+        assert_eq!(inserter.clipboard.read_text().unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn a_failed_paste_clears_an_initially_empty_clipboard() {
+        let inserter = inserter(
+            FakeClipboard::empty(),
+            FakeKeystroke {
+                fails: true,
+                ..Default::default()
+            },
+        );
+        assert!(inserter.insert("dictated").await.is_err());
+        assert_eq!(inserter.clipboard.read_text().unwrap(), "");
     }
 
     #[tokio::test]
@@ -384,7 +495,7 @@ mod tests {
 
         let outcome = inserter.insert("dictated").await.unwrap();
         assert!(outcome.keystroke_sent);
-        assert_eq!(outcome.clipboard, ClipboardRestore::NothingToRestore);
+        assert!(matches!(outcome.clipboard, ClipboardRestore::Failed { .. }));
     }
 
     #[tokio::test]
@@ -420,7 +531,7 @@ mod tests {
         );
         let outcome = inserter.insert("dictated").await.unwrap();
 
-        assert_eq!(outcome.clipboard, ClipboardRestore::SkippedUserChangedIt);
+        assert!(matches!(outcome.clipboard, ClipboardRestore::Failed { .. }));
         assert_eq!(
             inserter.clipboard.writes.lock().unwrap().clone(),
             vec!["dictated"]
@@ -438,6 +549,7 @@ mod tests {
         );
         let err = inserter.insert("dictated").await.unwrap_err();
         assert!(matches!(err, PlatformError::TextInsertion(_)));
+        assert_eq!(inserter.clipboard.read_text().unwrap(), "original");
     }
 
     #[tokio::test]

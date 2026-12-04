@@ -57,7 +57,7 @@ pub const DIRECTORY_NAME: &str = ".knegiswhisper";
 pub const FILE_NAME: &str = "local-api.json";
 
 /// Bumped when the shape changes in a way an older client could misread.
-pub const DISCOVERY_VERSION: u32 = 1;
+pub const DISCOVERY_VERSION: u32 = 2;
 
 /// What a client needs to reach the API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +65,8 @@ pub const DISCOVERY_VERSION: u32 = 1;
 pub struct Discovery {
     pub version: u32,
     pub port: u16,
+    #[serde(default)]
+    pub server_certificate_der: Vec<u8>,
     /// The bearer token. This is why the file's permissions are narrowed and
     /// read back at all.
     pub token: String,
@@ -114,14 +116,25 @@ pub fn default_path() -> Result<PathBuf, DiscoveryError> {
 }
 
 /// Write the discovery file, and report what permissions it ended up with.
-pub fn write(path: &Path, port: u16, token: &LocalApiToken) -> Result<Permissions, DiscoveryError> {
-    write_with(path, port, token, repair_path)
+pub fn write_session(
+    path: &Path,
+    port: u16,
+    token: &LocalApiToken,
+    certificate: &[u8],
+) -> Result<Permissions, DiscoveryError> {
+    write_with(path, port, token, certificate, repair_path)
+}
+
+#[cfg(test)]
+fn write(path: &Path, port: u16, token: &LocalApiToken) -> Result<Permissions, DiscoveryError> {
+    write_session(path, port, token, b"fixture")
 }
 
 fn write_with(
     path: &Path,
     port: u16,
     token: &LocalApiToken,
+    certificate: &[u8],
     secure: impl Fn(&Path, PathKind) -> Result<Permissions, DiscoveryError>,
 ) -> Result<Permissions, DiscoveryError> {
     use std::io::Write;
@@ -142,6 +155,7 @@ fn write_with(
             .map_err(|e| io_error("create temporary", e))?;
         secure(&temporary, PathKind::File)?;
         let body = serde_json::to_vec(&Discovery {
+            server_certificate_der: certificate.to_vec(),
             version: DISCOVERY_VERSION,
             port,
             token: token.expose().to_owned(),
@@ -196,7 +210,9 @@ fn repair_with(mut attempt: impl FnMut() -> Permissions) -> Result<Permissions, 
 /// Repair an exposed discovery pair once. The old token must already be revoked.
 pub fn repair(path: &Path) -> Permissions {
     if let Some(parent) = path.parent() {
-        let _ = file_acl::apply(parent, PathKind::Directory);
+        if let Err(reason) = file_acl::apply(parent, PathKind::Directory) {
+            return Permissions::Unknown { reason };
+        }
     }
     let _ = file_acl::apply(path, PathKind::File);
     inspect(path)
@@ -206,21 +222,35 @@ pub fn repair(path: &Path) -> Permissions {
 #[derive(Debug)]
 pub struct AccessGuard {
     path: PathBuf,
-    revoked: std::sync::atomic::AtomicBool,
+    revoked: tokio::sync::watch::Sender<bool>,
     verdict: std::sync::Mutex<Permissions>,
-    pub(crate) changed: tokio::sync::Notify,
 }
 impl AccessGuard {
     pub fn new(path: PathBuf, verdict: Permissions) -> Self {
         Self {
             path,
-            revoked: std::sync::atomic::AtomicBool::new(!verdict.is_confirmed()),
+            revoked: tokio::sync::watch::Sender::new(!verdict.is_confirmed()),
             verdict: std::sync::Mutex::new(verdict),
-            changed: tokio::sync::Notify::new(),
         }
     }
     pub fn is_active(&self) -> bool {
-        !self.revoked.load(std::sync::atomic::Ordering::Acquire)
+        !*self.revoked.borrow()
+    }
+    /// Serialize a synchronous operation with revocation at its commit point.
+    pub fn while_active<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let revoked = self.revoked.borrow();
+        if *revoked {
+            None
+        } else {
+            Some(action())
+        }
+    }
+    pub fn revoke(&self) {
+        self.revoked.send_replace(true);
+    }
+    pub(crate) async fn wait_revoked(&self) {
+        let mut receiver = self.revoked.subscribe();
+        let _ = receiver.wait_for(|revoked| *revoked).await;
     }
     pub fn verdict(&self) -> Permissions {
         self.verdict
@@ -246,9 +276,7 @@ impl AccessGuard {
             let confirmed = verdict.is_confirmed();
             *held = verdict;
             if !confirmed {
-                self.revoked
-                    .store(true, std::sync::atomic::Ordering::Release);
-                self.changed.notify_one();
+                self.revoke();
             }
         }
         self.is_active()
@@ -307,11 +335,29 @@ pub fn inspect(path: &Path) -> Permissions {
 
 /// Read the discovery file, validating the token on the way in.
 pub fn read(path: &Path) -> Result<(u16, LocalApiToken), DiscoveryError> {
-    let body = fs::read_to_string(path).map_err(|source| DiscoveryError::Io {
+    read_session(path).map(|(port, token, _)| (port, token))
+}
+
+pub fn read_session(path: &Path) -> Result<(u16, LocalApiToken, Vec<u8>), DiscoveryError> {
+    use std::io::Read;
+    const MAX_SESSION_BYTES: u64 = 32 * 1024;
+    let mut body = String::new();
+    let read_error = |source| DiscoveryError::Io {
         action: "read",
         path: path.to_path_buf(),
         source,
-    })?;
+    };
+    let file = kw_security::private_directory::open_local_input(path).map_err(read_error)?;
+    (&file)
+        .take(MAX_SESSION_BYTES + 1)
+        .read_to_string(&mut body)
+        .map_err(read_error)?;
+    if body.len() as u64 > MAX_SESSION_BYTES {
+        return Err(DiscoveryError::Malformed {
+            path: path.to_path_buf(),
+            detail: "discovery file exceeds the session size limit".into(),
+        });
+    }
 
     let discovery: Discovery =
         serde_json::from_str(&body).map_err(|source| DiscoveryError::Malformed {
@@ -331,7 +377,22 @@ pub fn read(path: &Path) -> Result<(u16, LocalApiToken), DiscoveryError> {
         source,
     })?;
 
-    Ok((discovery.port, token))
+    if discovery.server_certificate_der.is_empty() {
+        return Err(DiscoveryError::Malformed {
+            path: path.to_owned(),
+            detail: "missing local server identity".into(),
+        });
+    }
+    let absolute = std::path::absolute(path).map_err(read_error)?;
+    let parent = absolute.parent().ok_or(DiscoveryError::NoHomeDirectory)?;
+    let verdict = file_acl::combine(
+        &file_acl::verify(parent, PathKind::Directory),
+        &file_acl::verify_open_file(&file),
+    );
+    if !verdict.is_confirmed() {
+        return Err(DiscoveryError::Permissions { verdict });
+    }
+    Ok((discovery.port, token, discovery.server_certificate_der))
 }
 
 /// Remove the discovery file. Absent is success.
@@ -555,7 +616,7 @@ mod tests {
         // easier to guess.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
-        fs::write(&path, r#"{"version":1,"port":8200,"token":"abc123"}"#).unwrap();
+        fs::write(&path, r#"{"version":2,"port":8200,"token":"abc123"}"#).unwrap();
 
         assert!(matches!(
             read(&path).unwrap_err(),
@@ -649,6 +710,7 @@ mod enforcement_tests {
             &path,
             8200,
             &LocalApiToken::generate().unwrap(),
+            b"fixture",
             |path, kind| {
                 if matches!(kind, PathKind::File) {
                     assert_eq!(fs::metadata(path).unwrap().len(), 0);
@@ -690,6 +752,29 @@ mod enforcement_tests {
     }
 
     #[tokio::test]
+    async fn revocation_wakes_all_waiters_and_denies_late_capture() {
+        let guard = AccessGuard::new(PathBuf::new(), Permissions::OwnerOnly);
+        let mut first = Box::pin(guard.wait_revoked());
+        let mut second = Box::pin(guard.wait_revoked());
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("first request was revoked early"),
+            _ = &mut second => panic!("second request was revoked early"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(guard.while_active(|| 1), Some(1));
+        guard.revoke();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::join!(first, second, guard.wait_revoked());
+        })
+        .await
+        .unwrap();
+        let mut started = false;
+        assert!(guard.while_active(|| started = true).is_none());
+        assert!(!started);
+    }
+
+    #[tokio::test]
     async fn missing_discovery_revokes_permanently_even_after_repair() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local-api.json");
@@ -718,7 +803,27 @@ mod enforcement_tests {
             .unwrap();
         assert!(status.status.success());
         assert!(!inspect(&path).is_confirmed());
+        assert!(matches!(
+            read_session(&path),
+            Err(DiscoveryError::Permissions { .. })
+        ));
         assert!(repair(&path).is_confirmed());
+        assert!(read_session(&path).is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn client_refuses_widened_discovery_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local-api.json");
+        write(&path, 8200, &LocalApiToken::generate().unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            read_session(&path),
+            Err(DiscoveryError::Permissions { .. })
+        ));
+        assert!(repair(&path).is_confirmed());
+        assert!(read_session(&path).is_ok());
     }
     #[test]
     fn failed_publication_removes_its_exclusively_created_temporary() {

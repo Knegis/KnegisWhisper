@@ -229,7 +229,13 @@ pub async fn install(
     // Downloaded beside the destination and renamed on success, so an
     // interrupted download never looks like an installed model.
     let final_path = model_path(dir, model);
-    let partial = final_path.with_extension("partial");
+    let staging =
+        kw_security::private_directory::model_staging(dir).map_err(|source| ModelError::Io {
+            action: "create model staging directory",
+            path: dir.to_owned(),
+            source,
+        })?;
+    let partial = staging.path().join("model");
 
     let integrity = integrity_for(model);
     let mut report = |written, total| progress(ModelProgress::Downloading { written, total });
@@ -271,15 +277,7 @@ pub async fn install(
         })?
         .len();
 
-    let verification = match check(&partial, bytes, &integrity, &model.file_name) {
-        Ok(verification) => verification,
-        Err(err) => {
-            // A file that failed its check must not be left where a later run
-            // could mistake it for an install.
-            let _ = std::fs::remove_file(&partial);
-            return Err(err);
-        }
-    };
+    let verification = check(&partial, bytes, &integrity, &model.file_name)?;
 
     std::fs::rename(&partial, &final_path).map_err(|source| ModelError::Io {
         action: "move into place",

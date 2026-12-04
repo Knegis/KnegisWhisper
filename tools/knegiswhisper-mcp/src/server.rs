@@ -209,7 +209,13 @@ mod tests {
     fn bogus_client() -> Client {
         // A port nothing listens on. These tests never let a request reach
         // the network — that is exactly what they are checking.
-        Client::new(1, kw_security::LocalApiToken::generate().unwrap())
+        let identity = kw_local_api::transport::SessionIdentity::generate().unwrap();
+        Client::new(
+            1,
+            kw_security::LocalApiToken::generate().unwrap(),
+            identity.certificate(),
+        )
+        .unwrap()
     }
 
     #[tokio::test]

@@ -40,8 +40,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::capabilities::MeetingProviderCapabilities;
-use crate::fault::{close_reason, SessionFault};
+use crate::fault::{close_reason, socket_error, SessionFault};
 use crate::openai::{self, Incoming, SessionClock, DEFAULT_MODEL, ENDPOINT, PROVIDER_ID, PURPOSE};
+use crate::transcript_budget::{websocket_config, TranscriptBudget};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     MeetingTranscriptionProvider, TranscriptEvent,
@@ -60,6 +61,7 @@ pub struct OpenAiRealtime {
     system: Option<Connection>,
     /// Everything both sockets have said, in arrival order.
     events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
+    budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`]. Distinct from `Connection::closed` below, which answers
     /// a different question.
@@ -70,7 +72,7 @@ pub struct OpenAiRealtime {
     paused: bool,
 }
 
-/// Why a socket stopped, as the provider said it, shared with the writer.
+/// The socket close code or local transport failure, shared with the writer.
 ///
 /// The reader and the writer are two halves of a split socket in different
 /// tasks, so a provider-initiated close reaches the reader and the writer finds
@@ -138,6 +140,7 @@ impl OpenAiRealtime {
             mic: None,
             system: None,
             events: Arc::new(std::sync::Mutex::new(Vec::new())),
+            budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
             clock: None,
@@ -195,15 +198,13 @@ impl OpenAiRealtime {
             );
         }
 
-        let (socket, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .map_err(|err| MeetingError::Rejected {
-                provider: PROVIDER_ID.to_owned(),
-                // The handshake failure, which for a bad key is a 401 and worth
-                // repeating verbatim -- it is the difference between "your key is
-                // wrong" and "the network is down".
-                detail: err.to_string(),
-            })?;
+        let (socket, _) =
+            tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false)
+                .await
+                .map_err(|err| MeetingError::Rejected {
+                    provider: PROVIDER_ID.to_owned(),
+                    detail: socket_error(&err),
+                })?;
 
         let (mut sink, stream) = socket.split();
 
@@ -213,7 +214,7 @@ impl OpenAiRealtime {
             .await
             .map_err(|err| MeetingError::Disconnected {
                 provider: PROVIDER_ID.to_owned(),
-                detail: err.to_string(),
+                detail: socket_error(&err),
             })?;
 
         let closed: Closed = Arc::new(std::sync::Mutex::new(None));
@@ -221,6 +222,7 @@ impl OpenAiRealtime {
             stream,
             source,
             Arc::clone(&self.events),
+            Arc::clone(&self.budget),
             self.live.clone(),
             self.started.unwrap_or_else(Instant::now),
             Arc::clone(&closed),
@@ -284,10 +286,12 @@ impl OpenAiRealtime {
 }
 
 /// Read one socket until it closes.
+#[allow(clippy::too_many_arguments)]
 async fn read(
     mut stream: futures::stream::SplitStream<Socket>,
     source: AudioSource,
     events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
+    budget: Arc<TranscriptBudget>,
     live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
     started: Instant,
     closed: Closed,
@@ -302,30 +306,25 @@ async fn read(
         let text = match frame {
             Ok(Message::Text(text)) => text,
             Ok(Message::Close(frame)) => {
-                // The code and reason are the useful part and used to be
-                // discarded. `warn`, not `debug`: the provider ending a session
-                // we did not end is worth seeing without turning logging up.
-                let said = close_reason(
-                    frame.as_ref().map(|f| u16::from(f.code)),
-                    frame.as_ref().map_or("", |f| f.reason.as_ref()),
-                );
+                let code = frame.as_ref().map(|f| u16::from(f.code));
+                let said = close_reason(code);
                 tracing::warn!(?source, %said, "the transcription socket was closed");
                 // Both cells, and they are not the same cell -- see `Closed`.
                 if let Ok(mut held) = closed.lock() {
                     *held = Some(said.clone());
                 }
-                fault.closed(source, &said);
+                fault.closed(source, code);
                 return;
             }
             // Ping, pong and binary. tungstenite answers pings itself.
             Ok(_) => continue,
-            Err(err) => {
-                tracing::warn!(error = %err, ?source, "the transcription socket failed");
-                let said = err.to_string();
+            Err(_) => {
+                tracing::warn!(?source, "the transcription socket failed");
+                let said = "the transcription socket failed".to_owned();
                 if let Ok(mut held) = closed.lock() {
                     *held = Some(said.clone());
                 }
-                fault.transport(source, &said);
+                fault.transport(source, "the transcription socket closed");
                 return;
             }
         };
@@ -343,6 +342,9 @@ async fn read(
         match incoming {
             Incoming::Transcript { text, is_final } if !text.trim().is_empty() => {
                 let event = openai::event(text, is_final, started.elapsed().as_secs_f64(), source);
+                if !budget.admit(&event) {
+                    continue;
+                }
                 if let Some(sink) = &live {
                     // A closed receiver is not a reason to stop reading: the
                     // transcript is still being kept.
@@ -354,25 +356,24 @@ async fn read(
             }
             // An empty delta between words, which is most frames.
             Incoming::Transcript { .. } | Incoming::Ready => {}
-            Incoming::Failed { message } => {
+            Incoming::Failed { .. } => {
                 // Recorded, not only logged. Until 2026-08-31 this arm *was*
                 // the defect: the warning went to a log nobody in the room can
                 // see and `send_audio` carried on succeeding, so a provider
                 // that rejected the session and kept the socket open produced a
                 // meeting that "completed successfully" holding nothing.
-                tracing::warn!(?source, %message, "the provider reported an error");
-                fault.reported(source, &message);
+                tracing::warn!(?source, "the provider reported an error");
+                fault.reported(source);
                 // Reading continues even though the session is over. The
                 // provider often follows an error frame with a close frame, and
                 // seeing the whole sequence in the log is what made the five
                 // faults of 2026-08-28 diagnosable one at a time. First-wins
                 // keeps the better sentence whatever follows.
             }
-            Incoming::Unreadable { preview } => {
-                if fault.unreadable(source, &preview, understood) {
+            Incoming::Unreadable { .. } => {
+                if fault.unreadable(source, understood) {
                     tracing::warn!(
                         ?source,
-                        %preview,
                         "the provider's first frame could not be read -- ending the session"
                     );
                     // Unlike the arm above, this one stops: by definition
@@ -383,10 +384,10 @@ async fn read(
                 // A frame this parser does not recognise on a socket that has
                 // been speaking its language. Worth seeing; not worth ending a
                 // working meeting over -- see `fault::ends_the_session`.
-                tracing::warn!(?source, %preview, "a frame from the provider could not be read");
+                tracing::warn!(?source, "a frame from the provider could not be read");
             }
-            Incoming::Other { kind } => {
-                tracing::trace!(?source, %kind, "an event this client does not act on");
+            Incoming::Other { .. } => {
+                tracing::trace!(?source, "an event this client does not act on");
             }
         }
     }
@@ -405,6 +406,8 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
         // `OnceLock` behind an `Arc` has no way to be unset -- so a second
         // meeting on a reused provider gets its own rather than inheriting the
         // first one's verdict.
+        self.events = Arc::default();
+        self.budget = Arc::new(TranscriptBudget::default());
         self.fault = SessionFault::new();
 
         // Both, before returning. A session with only the microphone open would
@@ -468,7 +471,7 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
                 // fails because the socket is already closed reports our own
                 // call (`Sending after closing is not allowed`) and tells
                 // nobody why the session ended; the reader has the reason.
-                detail: recorded.unwrap_or_else(|| err.to_string()),
+                detail: recorded.unwrap_or_else(|| socket_error(&err)),
             })
     }
 
@@ -514,7 +517,9 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
         let reconnects = self.clock.as_ref().map_or(0, SessionClock::reconnects);
 
-        Ok(openai::transcript(events, duration, reconnects))
+        let mut transcript = openai::transcript(events, duration, reconnects);
+        transcript.gaps += self.budget.gaps();
+        Ok(transcript)
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {
@@ -626,10 +631,7 @@ mod tests {
         //
         // The words are the real ones, from the meeting of 2026-08-28.
         let mut provider = OpenAiRealtime::new(store());
-        provider.fault.reported(
-            AudioSource::System,
-            "The Realtime Beta API is no longer supported.",
-        );
+        provider.fault.reported(AudioSource::System);
 
         let err = provider
             .send_audio(AudioChunk {
@@ -641,7 +643,7 @@ mod tests {
         match err {
             MeetingError::ProviderFault { provider, detail } => {
                 assert_eq!(provider, PROVIDER_ID);
-                assert!(detail.contains("Realtime Beta API"), "{detail}");
+                assert!(detail.contains("provider reported an error"), "{detail}");
                 assert!(
                     detail.contains("system audio"),
                     "one cell for both sockets, so the sentence has to say which: {detail}"
@@ -668,10 +670,7 @@ mod tests {
         let mut provider = OpenAiRealtime::new(store());
         let retired = provider.fault.clone();
         provider.fault = SessionFault::new();
-        retired.closed(
-            AudioSource::Mic,
-            "the provider closed the connection (code 1000)",
-        );
+        retired.closed(AudioSource::Mic, Some(1000));
 
         assert!(provider.fault.take().is_none());
         assert!(provider.finish().await.unwrap().events.is_empty());
@@ -685,16 +684,14 @@ mod tests {
         // exactly the sentence a quiet room gets.
         let mut provider = OpenAiRealtime::new(store());
         assert!(
-            provider
-                .fault
-                .unreadable(AudioSource::Mic, "<html>502 Bad Gateway</html>", false),
+            provider.fault.unreadable(AudioSource::Mic, false),
             "garbage where a session-accepted frame belonged ends the session"
         );
 
         let err = provider.finish().await.unwrap_err();
         match err {
             MeetingError::ProviderFault { detail, .. } => {
-                assert!(detail.contains("502 Bad Gateway"), "{detail}");
+                assert!(detail.contains("could not be read"), "{detail}");
             }
             other => panic!("{other:?}"),
         }

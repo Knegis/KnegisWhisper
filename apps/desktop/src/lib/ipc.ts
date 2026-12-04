@@ -1,3 +1,4 @@
+import { readTranscriptPages } from "./transcriptPages.js";
 /**
  * Typed wrappers over the Tauri command boundary.
  *
@@ -174,6 +175,8 @@ import type {
   TranscriptEvent,
   Transcription,
   TranscriptRow,
+  TranscriptPage,
+  WorkspaceNote,
   TrashedNote,
   TrashSummary,
   UnhandledAction,
@@ -323,6 +326,8 @@ export type {
   TranscriptEvent,
   Transcription,
   TranscriptRow,
+  TranscriptPage,
+  WorkspaceNote,
   TrashedNote,
   TrashSummary,
   UnhandledAction,
@@ -432,12 +437,13 @@ export async function recoverMeetingRecording(storageKey: string): Promise<Meeti
 }
 
 /**
- * Delete an interrupted recording, with its typed notes and plan (KNEG-575).
+ * Ask for native confirmation to delete the selected recoverable recordings
+ * with their typed notes and plans (KNEG-575).
  * Refused while a meeting is being recorded, saved or recovered, and for a
  * recording a note owns.
  */
-export async function deleteMeetingRecording(storageKey: string): Promise<void> {
-  return invoke("meeting_delete_recording", { storageKey });
+export async function deleteMeetingRecordings(storageKeys: readonly string[]): Promise<void> {
+  return invoke("meeting_delete_recording", { storageKeys });
 }
 export async function saveMeetingNotificationPlacement(): Promise<void> { return invoke("meeting_notification_placement_save"); }
 export async function resetMeetingNotificationPlacement(): Promise<void> { return invoke("meeting_notification_placement_reset"); }
@@ -524,24 +530,27 @@ export async function cancelMeeting(): Promise<void> {
 export async function onMeetingState(
   handler: (state: MeetingState) => void,
 ): Promise<UnlistenFn> {
-  return listen<MeetingState>("meeting-state", (event) => handler(event.payload));
+  return onWindowMessage("meeting-state", handler);
 }
 
 /** Live transcript, a window at a time. Every one is a partial. */
 export async function onMeetingTranscript(
   handler: (event: TranscriptEvent) => void,
 ): Promise<UnlistenFn> {
-  return listen<TranscriptEvent>("meeting-transcript", (event) =>
-    handler(event.payload),
-  );
+  return onWindowMessage("meeting-transcript", handler);
+}
+
+// Native code schedules these DOM events only inside an authorized webview.
+function onWindowMessage<T>(name: string, handler: (message: T) => void): UnlistenFn {
+  const receive = (event: Event) => handler((event as CustomEvent<T>).detail);
+  window.addEventListener(name, receive);
+  return () => window.removeEventListener(name, receive);
 }
 
 export async function onMeetingOutcome(
   handler: (outcome: MeetingOutcome) => void,
 ): Promise<UnlistenFn> {
-  return listen<MeetingOutcome>("meeting-outcome", (event) =>
-    handler(event.payload),
-  );
+  return onWindowMessage("meeting-outcome", handler);
 }
 
 /** `meeting_detect::Lists` — the user's own process names. */
@@ -624,10 +633,8 @@ export async function setMeetingLanguage(language: string): Promise<void> {
 
 /**
  * The provider chosen on Settings > Meetings, or `null` before anybody has
- * chosen one. Remembered across restarts. Rust does not read it at start --
- * `startMeeting` is given a provider -- so the callers read it: the Meetings
- * page passes it when it can be used, and the offer's Record button passes it
- * as it is, so the ways into a meeting agree once a usable one is saved.
+ * chosen one. The dashboard uses it to seed its provider selection. Accepting
+ * a detection offer reads the same choice inside the native recording command.
  */
 export async function getMeetingProvider(): Promise<string | null> {
   return invoke<string | null>("meeting_provider");
@@ -690,7 +697,7 @@ export async function reviewMeetingConfig(
 export async function onMeetingOffer(
   handler: (offer: Offer | null) => void,
 ): Promise<UnlistenFn> {
-  return listen<Offer | null>("meeting-offer", (event) => handler(event.payload));
+  return onWindowMessage("meeting-offer", handler);
 }
 
 /* ---------------------------------------------------------------- providers */
@@ -717,10 +724,24 @@ export async function getCredentialSlots(): Promise<CredentialSlotStatus[]> {
  * screen cannot display one and a compromised renderer cannot exfiltrate one.
  * See `docs/SECURITY.md`.
  */
+export type CortiSpeechScope = { region: string; tenant: string; clientId: string };
+
 export async function setProviderCredential(
   slot: string,
   value: string,
+  cortiRegion?: string,
+  speech?: CortiSpeechScope,
 ): Promise<void> {
+  if (slot === "corti-models" && value !== "") {
+    if (cortiRegion !== "eu" && cortiRegion !== "us") throw new Error("Select the region where this Models key was issued.");
+    value = JSON.stringify({ region: cortiRegion, key: value });
+  }
+  if (slot === "corti" && value !== "") {
+    if (!speech || !["eu", "us", "fr"].includes(speech.region) || !speech.tenant.trim() || !speech.clientId.trim()) {
+      throw new Error("Enter the Speech region, tenant and OAuth client ID.");
+    }
+    value = JSON.stringify({ region: speech.region, tenant: speech.tenant.trim(), clientId: speech.clientId.trim(), secret: value });
+  }
   return invoke("provider_credential_set", { slot, value });
 }
 
@@ -750,7 +771,7 @@ export function isProviderConnected(
   provider: string,
 ): boolean {
   const mine = report.results.filter((r) => r.provider === provider);
-  const ran = mine.some((r) => r.outcome.outcome !== "skipped");
+  const ran = mine.some((r) => r.kind !== "authentication" && r.outcome.outcome !== "skipped");
   return ran && !mine.some((r) => r.outcome.outcome === "fail");
 }
 
@@ -938,8 +959,8 @@ export async function searchNotes(
   });
 }
 
-export async function getNote(id: number): Promise<Note | null> {
-  return invoke<Note | null>("notes_get", { id });
+export async function getNote(id: number): Promise<WorkspaceNote | null> {
+  return invoke<WorkspaceNote | null>("notes_get", { id });
 }
 
 export async function createNote(request: NewNote): Promise<number> {
@@ -1052,8 +1073,9 @@ export async function attachNoteRecording(id: number): Promise<NoteRecording | n
  */
 export async function getNoteTranscriptRows(
   id: number,
+  active?: () => boolean,
 ): Promise<TranscriptRow[]> {
-  return invoke<TranscriptRow[]>("note_transcript_rows", { id });
+  return readTranscriptPages(continuation => invoke<TranscriptPage>("note_transcript_rows", { id, continuation }), active);
 }
 
 /** Name one diarised speaker of a note. An empty name removes the name; the rows go back to "Speaker N". */
@@ -1258,10 +1280,15 @@ export async function onDictationState(
 export async function onDictationOutcome(
   handler: (outcome: DictationOutcome) => void,
 ): Promise<UnlistenFn> {
-  return listen<DictationOutcome>("dictation-outcome", (event) =>
-    handler(event.payload),
-  );
+  return onWindowMessage("dictation-outcome", handler);
 }
+
+export async function onOverlayDictationError(handler: (message: string) => void): Promise<UnlistenFn> {
+  return onWindowMessage("overlay-dictation-error", handler);
+}
+
+export const toggleOverlayDictation = (): Promise<void> => invoke("overlay_toggle");
+export const acceptMeetingOffer = (): Promise<void> => invoke("meeting_accept_offer");
 
 /* ------------------------------------------------------------ sound levels */
 
@@ -1510,17 +1537,8 @@ export async function useLocalModel(useLocal: boolean): Promise<void> {
 export async function setCloudProvider(
   provider: string,
   model: string,
-  corti?: { environment: string; tenant: string },
 ): Promise<void> {
-  return invoke<void>("dictation_set_cloud_provider", {
-    provider,
-    model,
-    // Corti only. Rust refuses a Corti route with either missing rather than
-    // guessing: the environment is in the hostname and the tenant scopes the
-    // account, so a guess reaches a real endpoint under someone else's tenancy.
-    cortiEnvironment: corti?.environment ?? null,
-    cortiTenant: corti?.tenant ?? null,
-  });
+  return invoke<void>("dictation_set_cloud_provider", { provider, model });
 }
 
 /* -------------------------------------------------------------- updater */

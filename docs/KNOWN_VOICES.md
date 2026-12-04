@@ -31,8 +31,8 @@ rechecks it again, then transactionally rechecks the attachment, source metadata
 note visibility, opt-in, and generation. Disable/re-enable, forgetting, and manual
 name corrections invalidate results already in flight. Explicit enrollment can
 create a profile or replace a selected profile. Automatic matches never update
-profiles. Forget deletes the profile's embedding; there are no retained samples
-in other meetings to restore it. Switching off keeps the visible profile list,
+profiles. Forget asks first (KNEG-577), then deletes the profile's embedding; there
+are no retained samples in other meetings to restore it. Switching off keeps the visible profile list,
 with Forget available while off. Already saved names and retained recordings are
 independent of voice profiles. These operations remove live database records;
 they do not erase external backups or promise forensic disk erasure.

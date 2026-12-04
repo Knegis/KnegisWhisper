@@ -1,8 +1,10 @@
 //! Portable folder snapshots. File bytes and local database identities never mix.
+mod archive;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row, SqlitePool};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -70,7 +72,6 @@ pub struct PortableSummary {
     pub edited: bool,
     pub source_hash: Option<String>,
     pub source_transcript: Option<String>,
-    pub source_participants: Option<String>,
     pub references_json: String,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -95,10 +96,42 @@ pub struct PortableNote {
     pub audio_duration_seconds: Option<f64>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(deserialize_with = "bounded_speaker_mappings")]
     pub speakers: BTreeMap<String, String>,
     pub summary: Option<PortableSummary>,
     pub recording: Option<PortableRecording>,
 }
+fn bounded_speaker_mappings<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Mappings;
+    impl<'de> serde::de::Visitor<'de> for Mappings {
+        type Value = BTreeMap<String, String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("the speaker mappings for one shared note")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut speakers = BTreeMap::new();
+            let mut count = 0;
+            while let Some(key) = map.next_key::<String>()? {
+                if count == MAX_MAPPINGS_PER_NOTE {
+                    return Err(serde::de::Error::custom(
+                        "A shared note contains too many speaker mappings.",
+                    ));
+                }
+                count += 1;
+                speakers.insert(key, map.next_value()?);
+            }
+            Ok(speakers)
+        }
+    }
+    deserializer.deserialize_map(Mappings)
+}
+
 #[derive(Debug)]
 pub struct ExportNote {
     pub entry: String,
@@ -111,7 +144,7 @@ pub struct ExportSnapshot {
     pub options: ShareOptions,
     pub notes: Vec<ExportNote>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct InventoryEntry {
     path: String,
     bytes: u64,
@@ -132,6 +165,7 @@ pub struct StagedFolder {
     pub preview: SharePreview,
     pub notes: Vec<PortableNote>,
     pub directory: PathBuf,
+    pending_audio: Option<(zip::ZipArchive<archive::PackageReader>, Vec<InventoryEntry>)>,
 }
 
 pub async fn preview(
@@ -201,6 +235,7 @@ pub async fn capture(
         .ok_or("This folder no longer exists.")?;
     let mut notes = Vec::new();
     let mut document_bytes = 0;
+    let mut mappings_total = 0;
     // Every column `Note` decodes, so a column added to it is read here too.
     // A note moved to Trash since the preview is not packed (KNEG-401).
     let select_note = format!(
@@ -217,9 +252,10 @@ pub async fn capture(
             .ok_or("A selected note was moved or deleted. Reopen Share folder and try again.")?;
         let speakers = if options.transcripts {
             sqlx::query_as::<_, (String, String)>(
-                "SELECT speaker_id,display_name FROM speaker_mappings WHERE note_id=?",
+                "SELECT speaker_id,display_name FROM speaker_mappings WHERE note_id=? LIMIT ?",
             )
             .bind(id)
+            .bind((MAX_MAPPINGS_PER_NOTE + 1) as i64)
             .fetch_all(&mut *tx)
             .await
             .map_err(err)?
@@ -230,7 +266,7 @@ pub async fn capture(
         };
         let summary = if options.summaries && options.transcripts && note.enhanced_content.is_some()
         {
-            sqlx::query_as("SELECT revision,edited,source_hash,source_transcript,source_participants,references_json,provider,model,language,prompt_version,generated_at FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(err)?
+            sqlx::query_as("SELECT revision,edited,source_hash,source_transcript,references_json,provider,model,language,prompt_version,generated_at FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(err)?
         } else {
             None
         };
@@ -280,7 +316,7 @@ pub async fn capture(
             } else {
                 None
             },
-            participants: note.participants,
+            participants: portable_participants(note.participants.as_deref()),
             audio_duration_seconds: note.audio_duration_seconds,
             created_at: note.created_at,
             updated_at: note.updated_at,
@@ -288,6 +324,10 @@ pub async fn capture(
             summary,
             recording,
         };
+        mappings_total += portable.speakers.len();
+        if mappings_total > MAX_MAPPINGS_PER_PACKAGE {
+            return Err("The shared folder contains too many speaker mappings.".into());
+        }
         let size = serde_json::to_vec(&portable).map_err(err)?.len() as u64;
         validate_note(&portable, options)?;
         document_bytes += size;
@@ -434,7 +474,56 @@ fn valid_entry(path: &str, prefix: &str, suffix: &str) -> bool {
         .and_then(|s| s.strip_suffix(suffix))
         .is_some_and(|s| Uuid::parse_str(s).is_ok() && !s.contains(['/', '\\']))
 }
+const MAX_MAPPINGS_PER_NOTE: usize = 128;
+const MAX_MAPPINGS_PER_PACKAGE: usize = 4096;
+
+fn portable_participants(raw: Option<&str>) -> Option<String> {
+    use serde_json::Value;
+    let entries: Vec<Value> = serde_json::from_str(raw?).ok()?;
+    let names: Vec<Value> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry
+                .as_str()
+                .or_else(|| entry.get("displayName")?.as_str())?
+                .trim();
+            if name.is_empty() || name.contains('@') {
+                return None;
+            }
+            Some(if entry.is_string() {
+                Value::String(name.into())
+            } else {
+                serde_json::json!({ "displayName": name })
+            })
+        })
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&names).ok()
+    }
+}
+
 fn validate_note(note: &PortableNote, options: ShareOptions) -> ShareResult<()> {
+    if note.speakers.len() > MAX_MAPPINGS_PER_NOTE {
+        return Err("A shared note contains too many speaker mappings.".into());
+    }
+    if note
+        .speakers
+        .values()
+        .any(|name| name.len() > crate::transcript::MAX_SPEAKER_NAME_BYTES)
+    {
+        return Err("A mapped speaker name exceeds the supported length.".into());
+    }
+    if !note.speakers.is_empty() {
+        if let Ok(segments) = crate::transcript::parse_stored(note.transcript.as_deref()) {
+            if !crate::transcript::speaker_mappings_fit(&segments, &note.speakers) {
+                return Err(
+                    "Mapped speaker names would expand beyond the transcript size limit.".into(),
+                );
+            }
+        }
+    }
     if (!options.personal_notes && !note.content.is_empty())
         || (!options.summaries && (note.enhanced_content.is_some() || note.summary.is_some()))
         || (!options.transcripts
@@ -482,14 +571,14 @@ fn validate_audio(path: &Path, cancel: &AtomicBool) -> ShareResult<()> {
     Ok(())
 }
 
-/// Extract only enumerated entries into an application-owned operation directory.
+/// Validate the catalog and note documents. Recording bytes stay in the open package until confirmation.
 pub fn stage_package(
     source: &Path,
     directory: &Path,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64),
 ) -> ShareResult<StagedFolder> {
-    let mut zip = zip::ZipArchive::new(File::open(source).map_err(err)?).map_err(err)?;
+    let mut zip = archive::open(File::open(source).map_err(err)?)?;
     if zip.len() > 2 * MAX_NOTES + 1 {
         return Err("A package can contain at most 20,001 entries.".into());
     }
@@ -532,9 +621,12 @@ pub fn stage_package(
     let mut expected = HashSet::from(["manifest.json".to_owned()]);
     let mut total = manifest_bytes;
     let mut documents = 0;
-    fs::create_dir_all(directory).map_err(err)?;
+    kw_storage::paths::ensure_private_directory(directory).map_err(err)?;
+    let mut note_documents = HashMap::new();
+    let mut recordings = Vec::new();
     let mut inventory_notes = HashSet::new();
-    let mut inventory_audio = HashSet::new();
+    let mut mappings_total = 0;
+    let mut inventory_audio = HashMap::new();
     for entry in &manifest.entries {
         let note = valid_entry(&entry.path, "notes/", ".json");
         let audio = valid_entry(&entry.path, "recordings/", ".wav");
@@ -549,35 +641,45 @@ pub fn stage_package(
         if input.size() != entry.bytes {
             return Err("An entry size disagrees with the manifest.".into());
         }
-        let filename = entry.path.split('/').next_back().ok_or("Invalid entry.")?;
-        let path = directory.join(filename);
-        let mut output = File::options()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(err)?;
-        let (size, digest) = copy_checked(
-            &mut input,
-            &mut output,
-            limit.min(MAX_TOTAL.saturating_sub(total)),
-            cancel,
-            &mut progress,
-        )?;
-        output.sync_all().map_err(err)?;
+        total = total
+            .checked_add(entry.bytes)
+            .ok_or("Package size overflow.")?;
+        if total > MAX_TOTAL {
+            return Err("The package exceeds its total size limit.".into());
+        }
+        if audio {
+            if input.compression() != zip::CompressionMethod::Stored {
+                return Err("Shared WAV entries must use the uncompressed package format.".into());
+            }
+            inventory_audio.insert(entry.path.clone(), entry.bytes);
+            recordings.push(entry.clone());
+            continue;
+        }
+        documents += entry.bytes;
+        if documents > MAX_DOCUMENTS {
+            return Err("The package exceeds its total text limit.".into());
+        }
+        let mut bytes = Vec::new();
+        let (size, digest) =
+            copy_checked(&mut input, &mut bytes, entry.bytes, cancel, &mut progress)?;
         if size != entry.bytes || digest != entry.sha256 {
-            return Err("A shared file is damaged (size or digest mismatch).".into());
+            return Err("A shared note is damaged.".into());
         }
-        total += size;
-        if note {
-            documents += size;
-            inventory_notes.insert(entry.path.clone());
-        } else {
-            inventory_audio.insert(entry.path.clone());
-            validate_audio(&path, cancel)?;
+        let mut note: PortableNote = serde_json::from_slice(&bytes).map_err(err)?;
+        validate_note(&note, manifest.options)?;
+        note.participants = portable_participants(note.participants.as_deref());
+        mappings_total += note.speakers.len();
+        if mappings_total > MAX_MAPPINGS_PER_PACKAGE {
+            return Err("The shared folder contains too many speaker mappings.".into());
         }
-        if documents > MAX_DOCUMENTS || total > MAX_TOTAL {
-            return Err("The package exceeds its total text or audio size limit.".into());
+        if !note.speakers.is_empty() {
+            let segments =
+                crate::transcript::parse_stored(note.transcript.as_deref()).map_err(err)?;
+            let used: HashSet<_> = segments.into_iter().filter_map(|row| row.speaker).collect();
+            note.speakers.retain(|speaker, _| used.contains(speaker));
         }
+        note_documents.insert(entry.path.clone(), (note, size));
+        inventory_notes.insert(entry.path.clone());
     }
     if actual != expected
         || manifest.notes.iter().collect::<HashSet<_>>().len() != manifest.notes.len()
@@ -589,20 +691,16 @@ pub fn stage_package(
     let mut previews = Vec::new();
     let mut used_audio = HashSet::new();
     for (index, entry) in manifest.notes.iter().enumerate() {
-        let filename = entry.split('/').next_back().ok_or("Invalid note entry.")?;
-        let note: PortableNote =
-            serde_json::from_reader(File::open(directory.join(filename)).map_err(err)?)
-                .map_err(err)?;
-        validate_note(&note, manifest.options)?;
+        let (note, text_bytes) = note_documents
+            .remove(entry)
+            .ok_or("Missing note document.")?;
         let recording_bytes = if let Some(audio) = &note.recording {
-            if !inventory_audio.contains(&audio.entry) || !used_audio.insert(audio.entry.clone()) {
+            if !used_audio.insert(audio.entry.clone()) {
                 return Err("A recording reference is missing or duplicated.".into());
             }
-            manifest
-                .entries
-                .iter()
-                .find(|e| e.path == audio.entry)
-                .map_or(0, |e| e.bytes)
+            *inventory_audio
+                .get(&audio.entry)
+                .ok_or("A recording reference is missing.")?
         } else {
             0
         };
@@ -611,11 +709,11 @@ pub fn stage_package(
             title: note.title.clone(),
             recording_bytes,
             recording_missing: false,
-            text_bytes: fs::metadata(directory.join(filename)).map_err(err)?.len(),
+            text_bytes,
         });
         notes.push(note);
     }
-    if used_audio != inventory_audio {
+    if used_audio.len() != inventory_audio.len() {
         return Err("The package contains an unreferenced recording.".into());
     }
     Ok(StagedFolder {
@@ -627,7 +725,87 @@ pub fn stage_package(
         },
         notes,
         directory: directory.to_owned(),
+        pending_audio: (!recordings.is_empty()).then_some((zip, recordings)),
     })
+}
+
+/// Extract recordings only after the user has confirmed the expanded size.
+pub fn stage_recordings(
+    folder: &mut StagedFolder,
+    cancel: &AtomicBool,
+    mut available: impl FnMut(&Path) -> std::io::Result<u64>,
+    mut progress: impl FnMut(u64),
+) -> ShareResult<()> {
+    const RESERVE: u64 = 64 * 1024 * 1024;
+    let Some((zip, entries)) = folder.pending_audio.as_mut() else {
+        return Ok(());
+    };
+    let required: u64 = entries.iter().map(|entry| entry.bytes).sum();
+    if required
+        > available(&folder.directory)
+            .map_err(err)?
+            .saturating_sub(RESERVE)
+    {
+        return Err("There is not enough free space for the expanded recordings.".into());
+    }
+    let mut buffer = [0_u8; 64 * 1024];
+    for entry in entries {
+        cancelled(cancel)?;
+        let mut input = zip.by_name(&entry.path).map_err(err)?;
+        let name = entry
+            .path
+            .rsplit('/')
+            .next()
+            .ok_or("Invalid recording entry.")?;
+        let path = folder.directory.join(name);
+        let mut options = File::options();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut output = options
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(err)?;
+        let mut size = 0_u64;
+        let mut digest = Sha256::new();
+        loop {
+            cancelled(cancel)?;
+            let n = input.read(&mut buffer).map_err(err)?;
+            if n == 0 {
+                break;
+            }
+            if n as u64 > entry.bytes - size {
+                return Err("A recording exceeds its declared length.".into());
+            }
+            let bytes = buffer.get(..n).ok_or("Invalid recording bytes.")?;
+            {
+                // Concurrent imports must observe free space after the previous write.
+                static STAGING_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _guard = STAGING_WRITE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if n as u64
+                    > available(&folder.directory)
+                        .map_err(err)?
+                        .saturating_sub(RESERVE)
+                {
+                    return Err("Recording storage is running low.".into());
+                }
+                output.write_all(bytes).map_err(err)?;
+            }
+            digest.update(bytes);
+            size += n as u64;
+            progress(n as u64);
+        }
+        if size != entry.bytes || format!("{:x}", digest.finalize()) != entry.sha256 {
+            return Err("A shared recording is damaged.".into());
+        }
+        output.sync_all().map_err(err)?;
+        drop(output);
+        validate_audio(&path, cancel)?;
+    }
+    folder.pending_audio = None;
+    Ok(())
 }
 
 pub async fn journal(
@@ -645,9 +823,10 @@ pub async fn journal_stage(
     stage: &str,
     error: Option<&str>,
 ) -> ShareResult<()> {
-    sqlx::query("UPDATE folder_share_operations SET stage=?,error=? WHERE id=?")
+    sqlx::query("UPDATE folder_share_operations SET stage=?,error=?,staging_path=CASE WHEN direction='export' AND ?='succeeded' THEN '' ELSE staging_path END WHERE id=?")
         .bind(stage)
         .bind(error)
+        .bind(stage)
         .bind(id)
         .execute(pool)
         .await
@@ -676,6 +855,9 @@ pub async fn restore(
     requested_name: &str,
     cancel: &AtomicBool,
 ) -> ShareResult<i64> {
+    if folder.pending_audio.is_some() {
+        return Err("Confirm the recording import before saving.".into());
+    }
     let requested_name = requested_name.trim();
     if requested_name.is_empty() || requested_name.len() > 1024 {
         return Err("Choose a folder name between 1 and 1,024 bytes.".into());
@@ -694,7 +876,7 @@ pub async fn restore(
         .execute(pool)
         .await
         .map_err(err)?;
-    fs::create_dir_all(recordings).map_err(err)?;
+    kw_storage::paths::ensure_private_directory(recordings).map_err(err)?;
     for (i, note) in folder.notes.iter().enumerate() {
         if let Some(audio) = &note.recording {
             let source = folder.directory.join(
@@ -737,20 +919,18 @@ pub async fn restore(
     for (i, note) in folder.notes.into_iter().enumerate() {
         let note_id:i64=sqlx::query_scalar("INSERT INTO notes(title,content,note_type,enhanced_content,folder_id,transcript,participants,audio_duration_seconds,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id")
             .bind(note.title).bind(note.content).bind(note.note_type).bind(note.enhanced_content).bind(folder_id).bind(note.transcript).bind(note.participants).bind(note.audio_duration_seconds).bind(note.created_at).bind(note.updated_at).fetch_one(&mut *tx).await.map_err(err)?;
-        for (speaker, name) in note.speakers {
-            sqlx::query(
-                "INSERT INTO speaker_mappings(note_id,speaker_id,display_name) VALUES (?,?,?)",
-            )
-            .bind(note_id)
-            .bind(speaker)
-            .bind(name)
-            .execute(&mut *tx)
-            .await
-            .map_err(err)?;
+        if !note.speakers.is_empty() {
+            let mut insert = sqlx::QueryBuilder::new(
+                "INSERT INTO speaker_mappings(note_id,speaker_id,display_name) ",
+            );
+            insert.push_values(note.speakers, |mut row, (speaker, name)| {
+                row.push_bind(note_id).push_bind(speaker).push_bind(name);
+            });
+            insert.build().execute(&mut *tx).await.map_err(err)?;
         }
         if let Some(s) = note.summary {
-            sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,references_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-                .bind(note_id).bind(s.revision).bind(s.edited).bind(s.source_hash).bind(s.source_transcript).bind(s.source_participants).bind(s.references_json).bind(s.provider).bind(s.model).bind(s.language).bind(s.prompt_version).bind(s.generated_at).execute(&mut *tx).await.map_err(err)?;
+            sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,references_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+                .bind(note_id).bind(s.revision).bind(s.edited).bind(s.source_hash).bind(s.source_transcript).bind(s.references_json).bind(s.provider).bind(s.model).bind(s.language).bind(s.prompt_version).bind(s.generated_at).execute(&mut *tx).await.map_err(err)?;
         }
         if let Some(audio) = note.recording {
             sqlx::query("INSERT INTO note_recordings(note_id,storage_key,duration_seconds,original_filename) VALUES (?,?,?,?)").bind(note_id).bind(format!("shared-{id}-{i}.wav")).bind(audio.duration_seconds).bind(audio.original_filename).execute(&mut *tx).await.map_err(err)?;
@@ -795,6 +975,12 @@ pub async fn cleanup(pool: &SqlitePool, recordings: &Path, id: &str) -> ShareRes
             }
         }
     }
+    if row.get::<String, _>("staging_path").is_empty()
+        || (row.get::<String, _>("direction") == "export"
+            && row.get::<String, _>("stage") == "succeeded")
+    {
+        return Ok(());
+    }
     let staging = PathBuf::from(row.get::<String, _>("staging_path"));
     if row.get::<String, _>("direction") == "import" {
         if staging != recordings.join(".sharing").join(id) {
@@ -818,6 +1004,12 @@ pub async fn cleanup(pool: &SqlitePool, recordings: &Path, id: &str) -> ShareRes
         }
         remove_if_present(&staging)?;
     }
+    sqlx::query("UPDATE folder_share_operations SET staging_path='' WHERE id=? AND staging_path=?")
+        .bind(id)
+        .bind(row.get::<String, _>("staging_path"))
+        .execute(pool)
+        .await
+        .map_err(err)?;
     Ok(())
 }
 fn remove_if_present(path: &Path) -> ShareResult<()> {
@@ -848,12 +1040,12 @@ pub async fn publishing(
     Ok(())
 }
 pub async fn recover(pool: &SqlitePool, recordings: &Path) -> ShareResult<()> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT id,stage FROM folder_share_operations")
+    let rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id,stage,direction FROM folder_share_operations WHERE staging_path!='' AND (direction!='export' OR stage NOT IN ('succeeded','dismissed'))")
             .fetch_all(pool)
             .await
             .map_err(err)?;
-    for (id, stage) in rows {
+    for (id, stage, direction) in rows {
         if stage == "publishing" {
             let result: (Option<String>, Option<String>) = sqlx::query_as(
                 "SELECT result_path,result_digest FROM folder_share_operations WHERE id=?",
@@ -866,13 +1058,21 @@ pub async fn recover(pool: &SqlitePool, recordings: &Path) -> ShareResult<()> {
                 if package_digest(Path::new(&path), &AtomicBool::new(false))
                     .is_ok_and(|actual| actual == digest)
                 {
+                    // Reconcile the original staging path once, before relinquishing it.
+                    if cleanup(pool, recordings, &id).await.is_err() {
+                        tracing::warn!(operation_id = %id, "previous export staging could not be removed");
+                    }
                     journal_stage(pool, &id, "succeeded", None).await?;
-                    cleanup(pool, recordings, &id).await?;
                     continue;
                 }
             }
         }
-        cleanup(pool, recordings, &id).await?;
+        if let Err(error) = cleanup(pool, recordings, &id).await {
+            if direction != "export" {
+                return Err(error);
+            }
+            tracing::warn!(operation_id = %id, "previous export staging could not be removed");
+        }
         if !matches!(
             stage.as_str(),
             "succeeded" | "failed" | "cancelled" | "interrupted" | "dismissed"
@@ -892,7 +1092,79 @@ pub async fn recover(pool: &SqlitePool, recordings: &Path) -> ShareResult<()> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_speaker_names_are_checked_before_import() {
+        let mut note: PortableNote = serde_json::from_value(serde_json::json!({
+            "title": "fixture", "content": "", "note_type": "meeting", "speakers": {}
+        }))
+        .unwrap();
+        note.speakers.insert(
+            "speaker_0".into(),
+            "x".repeat(crate::transcript::MAX_SPEAKER_NAME_BYTES),
+        );
+        assert!(validate_note(&note, ShareOptions::default()).is_ok());
+        note.speakers.get_mut("speaker_0").unwrap().push('x');
+        assert!(validate_note(&note, ShareOptions::default()).is_err());
+        note.speakers = (0..=MAX_MAPPINGS_PER_NOTE)
+            .map(|n| (format!("speaker_{n}"), "Name".into()))
+            .collect();
+        assert!(validate_note(&note, ShareOptions::default()).is_err());
+        assert!(
+            serde_json::from_value::<PortableNote>(serde_json::to_value(note).unwrap()).is_err()
+        );
+    }
+
     use crate::{notes, recordings, speakers};
+
+    #[tokio::test]
+    async fn restore_keeps_all_speaker_mappings_at_the_package_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = kw_storage::Db::open(&temp.path().join("profile").join("notes.db"))
+            .await
+            .unwrap();
+        let mappings: BTreeMap<_, _> = (0..MAX_MAPPINGS_PER_NOTE)
+            .map(|i| (format!("speaker_{i}"), format!("Name {i}")))
+            .collect();
+        let segments: Vec<_> = mappings
+            .keys()
+            .map(|speaker| serde_json::json!({"text":"fixture", "speaker":speaker}))
+            .collect();
+        let note: PortableNote = serde_json::from_value(serde_json::json!({
+            "title":"fixture","content":"","note_type":"meeting","speakers":mappings,
+            "transcript":serde_json::to_string(&segments).unwrap()
+        }))
+        .unwrap();
+        let notes = (0..MAX_MAPPINGS_PER_PACKAGE / MAX_MAPPINGS_PER_NOTE)
+            .map(|_| ExportNote {
+                entry: format!("notes/{}.json", Uuid::new_v4()),
+                note: note.clone(),
+                audio_source: None,
+            })
+            .collect();
+        let package = temp.path().join("speakers.knegis");
+        let cancel = AtomicBool::new(false);
+        write_package(
+            &mut File::create(&package).unwrap(),
+            ExportSnapshot {
+                folder_name: "Speakers".into(),
+                options: ShareOptions::default(),
+                notes,
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        let (id, staged) = stage(&db, temp.path(), &package).await;
+        let folder = restore(db.pool(), temp.path(), &id, staged, "Restored", &cancel)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM speaker_mappings m JOIN notes n ON n.id=m.note_id WHERE n.folder_id=?"
+        ).bind(folder).fetch_one(db.pool()).await.unwrap();
+        assert_eq!(count as usize, MAX_MAPPINGS_PER_PACKAGE);
+    }
+
     async fn fixture(root: &Path) -> (kw_storage::Db, i64, i64) {
         fs::create_dir_all(root).unwrap();
         let db = kw_storage::Db::open_in_memory().await.unwrap();
@@ -961,11 +1233,266 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         let directory = root.join(".sharing").join(&id);
         journal(db.pool(), &id, "import", &directory).await.unwrap();
-        (
-            id,
-            stage_package(package, &directory, &AtomicBool::new(false), |_| {}).unwrap(),
+        let mut staged =
+            stage_package(package, &directory, &AtomicBool::new(false), |_| {}).unwrap();
+        stage_recordings(
+            &mut staged,
+            &AtomicBool::new(false),
+            |_| Ok(u64::MAX),
+            |_| {},
         )
+        .unwrap();
+        (id, staged)
     }
+    #[tokio::test]
+    async fn preview_checks_space_and_defers_recordings_until_confirmation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("audio");
+        let (db, folder, note) = fixture(&root).await;
+        let package = temp.path().join("folder.knegis");
+        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        let directory = temp.path().join("preview");
+        let cancel = AtomicBool::new(false);
+        let mut staged = stage_package(&package, &directory, &cancel, |_| {}).unwrap();
+        assert!(staged.preview.notes[0].recording_bytes > 0);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        assert!(stage_recordings(&mut staged, &cancel, |_| Ok(1024), |_| {}).is_err());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        stage_recordings(&mut staged, &cancel, |_| Ok(u64::MAX), |_| {}).unwrap();
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn staging_stops_at_the_next_chunk_if_recording_space_falls() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("audio");
+        let (db, folder, note) = fixture(&root).await;
+        let mut wav = hound::WavWriter::append(root.join("original.wav")).unwrap();
+        for _ in 0..65536 {
+            wav.write_sample(0i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let package = temp.path().join("folder.knegis");
+        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        let id = Uuid::new_v4().to_string();
+        let directory = root.join(".sharing").join(&id);
+        journal(db.pool(), &id, "import", &directory).await.unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut staged = stage_package(&package, &directory, &cancel, |_| {}).unwrap();
+        let mut checks = 0;
+        let mut written = 0;
+        let error = stage_recordings(
+            &mut staged,
+            &cancel,
+            |_| {
+                checks += 1;
+                Ok(if checks <= 2 {
+                    u64::MAX
+                } else {
+                    64 * 1024 * 1024
+                })
+            },
+            |bytes| written += bytes,
+        )
+        .unwrap_err();
+        assert!(error.contains("running low"));
+        assert_eq!(written, 64 * 1024);
+        drop(staged);
+        cleanup(db.pool(), &root, &id).await.unwrap();
+        assert!(!directory.exists());
+        assert!(root.join("original.wav").is_file());
+    }
+
+    #[tokio::test]
+    async fn portable_people_omit_identity_and_historical_summary_participants() {
+        let temp = tempfile::tempdir().unwrap();
+        let (db, folder, note) = fixture(temp.path()).await;
+        let raw = r#"[{"displayName":"Name only","email":"fixture@example.test"},{"email":"hidden@example.test"}]"#;
+        sqlx::query("UPDATE notes SET participants=? WHERE id=?")
+            .bind(raw)
+            .bind(note)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE note_summary_meta SET source_participants=? WHERE note_id=?")
+            .bind(raw)
+            .bind(note)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let snapshot = capture(
+            db.pool(),
+            temp.path(),
+            folder,
+            &[note],
+            ShareOptions::default(),
+        )
+        .await
+        .unwrap();
+        let outgoing = serde_json::to_string(&snapshot.notes[0].note).unwrap();
+        assert!(!outgoing.contains("example.test"));
+        assert!(!outgoing.contains("source_participants"));
+        assert!(outgoing.contains("Name only"));
+        assert_eq!(
+            portable_participants(Some(raw)).as_deref(),
+            Some(r#"[{"displayName":"Name only"}]"#)
+        );
+        assert!(portable_participants(Some(
+            r#"[{"displayName":"fixture@example.test"},{"email":"fixture@example.test"}]"#
+        ))
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_import_cannot_rename_an_existing_person() {
+        use serde_json::Value;
+        let temp = tempfile::tempdir().unwrap();
+        let (db, folder, note) = fixture(temp.path()).await;
+        let local = r#"[{"displayName":"Original","email":"fixture@example.test"}]"#;
+        let incoming = r#"[{"displayName":"Imported","email":"fixture@example.test"}]"#;
+        sqlx::query("UPDATE notes SET participants=? WHERE id=?")
+            .bind(local)
+            .bind(note)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let package = temp.path().join("legacy.knegis");
+        export(
+            &db,
+            temp.path(),
+            folder,
+            note,
+            ShareOptions::default(),
+            &package,
+        )
+        .await;
+        rewrite(&package, |manifest, entries| {
+            let (name, bytes) = entries
+                .iter_mut()
+                .find(|(name, _)| name.starts_with("notes/"))
+                .unwrap();
+            let mut doc: Value = serde_json::from_slice(bytes).unwrap();
+            doc["participants"] = Value::String(incoming.to_owned());
+            doc["summary"]["source_participants"] = Value::String(incoming.to_owned());
+            *bytes = serde_json::to_vec(&doc).unwrap();
+            let item = manifest
+                .entries
+                .iter_mut()
+                .find(|entry| &entry.path == name)
+                .unwrap();
+            item.bytes = bytes.len() as u64;
+            item.sha256 = format!("{:x}", Sha256::digest(bytes));
+        });
+        let (id, staged) = stage(&db, temp.path(), &package).await;
+        let dest = restore(
+            db.pool(),
+            temp.path(),
+            &id,
+            staged,
+            "Imported",
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        let people = crate::people::people(db.pool()).await.unwrap();
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].name.as_deref(), Some("Original"));
+        assert_eq!(people[0].note_count, 1);
+        let prior: Option<String> = sqlx::query_scalar("SELECT source_participants FROM note_summary_meta JOIN notes ON notes.id=note_id WHERE folder_id=?")
+            .bind(dest).fetch_one(db.pool()).await.unwrap();
+        assert!(prior.is_none());
+    }
+
+    #[tokio::test]
+    async fn package_index_checks_the_declared_directory_budget() {
+        use std::io::{Seek, SeekFrom};
+        let temp = tempfile::tempdir().unwrap();
+        let (db, folder, note) = fixture(temp.path()).await;
+        let package = temp.path().join("folder.knegis");
+        export(
+            &db,
+            temp.path(),
+            folder,
+            note,
+            ShareOptions::default(),
+            &package,
+        )
+        .await;
+        let mut file = File::options().write(true).open(&package).unwrap();
+        file.seek(SeekFrom::End(-14)).unwrap();
+        for _ in 0..2 {
+            file.write_all(&20_002u16.to_le_bytes()).unwrap();
+        }
+        drop(file);
+        let error = archive::open(File::open(package).unwrap()).unwrap_err();
+        assert!(error.contains("ZIP directory"));
+    }
+
+    #[tokio::test]
+    async fn ordinary_zip64_directory_opens_without_gigabyte_fixtures() {
+        use std::io::{Seek, SeekFrom};
+        let temp = tempfile::tempdir().unwrap();
+        let (db, folder, note) = fixture(temp.path()).await;
+        let package = temp.path().join("zip64.knegis");
+        export(
+            &db,
+            temp.path(),
+            folder,
+            note,
+            ShareOptions::default(),
+            &package,
+        )
+        .await;
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .open(&package)
+            .unwrap();
+        let offset = file.seek(SeekFrom::End(-22)).unwrap();
+        let mut end = [0u8; 22];
+        file.read_exact(&mut end).unwrap();
+        let count = u16::from_le_bytes(end[10..12].try_into().unwrap()) as u64;
+        let size = u32::from_le_bytes(end[12..16].try_into().unwrap()) as u64;
+        let start = u32::from_le_bytes(end[16..20].try_into().unwrap()) as u64;
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(b"PK\x06\x06").unwrap();
+        file.write_all(&44u64.to_le_bytes()).unwrap();
+        file.write_all(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .unwrap();
+        for field in [count, count, size, start] {
+            file.write_all(&field.to_le_bytes()).unwrap();
+        }
+        file.write_all(b"PK\x06\x07\0\0\0\0").unwrap();
+        file.write_all(&offset.to_le_bytes()).unwrap();
+        file.write_all(&1u32.to_le_bytes()).unwrap();
+        end[8..20].fill(0xff);
+        file.write_all(&end).unwrap();
+        drop(file);
+        let preview = stage_package(
+            &package,
+            &temp.path().join("stage"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(preview.notes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn finished_exports_release_the_external_staging_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let id = Uuid::new_v4().to_string();
+        let old = temp.path().join(format!(".knegis-share-{id}-staging"));
+        journal(db.pool(), &id, "export", &old).await.unwrap();
+        journal_stage(db.pool(), &id, "succeeded", None)
+            .await
+            .unwrap();
+        fs::create_dir(&old).unwrap();
+        recover(db.pool(), temp.path()).await.unwrap();
+        assert!(old.is_dir());
+    }
+
     #[tokio::test]
     async fn round_trip_preserves_sources_audio_search_dates_and_independent_copies() {
         let temp = tempfile::tempdir().unwrap();
@@ -1311,7 +1838,11 @@ mod tests {
         let mut writer = zip::ZipWriter::new(File::create(package).unwrap());
         for (name, bytes) in entries {
             writer
-                .start_file(name, zip::write::SimpleFileOptions::default())
+                .start_file(
+                    name,
+                    zip::write::SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Stored),
+                )
                 .unwrap();
             writer.write_all(&bytes).unwrap();
         }
@@ -1362,6 +1893,12 @@ mod tests {
                 &AtomicBool::new(false),
                 |_| {}
             )
+            .and_then(|mut staged| stage_recordings(
+                &mut staged,
+                &AtomicBool::new(false),
+                |_| Ok(u64::MAX),
+                |_| {}
+            ))
             .is_err());
         }
         assert!(!temp.path().join("outside").exists());

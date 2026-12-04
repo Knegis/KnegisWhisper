@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 use kw_notes_core::{
     notes, people, recordings as note_recordings, speakers, transcript, trash, NoteRecording,
-    TranscriptRow,
 };
 use kw_platform::hotkey::{self, Binding, HotkeyAction, HotkeyMode};
 use kw_provider_probe::{ProbeAudio, ProbeReport};
@@ -86,6 +85,162 @@ mod speaker_ipc_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn picked_database_ipc_imports_committed_wal_rows_and_reports_the_selected_file() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected.db");
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .pragma("wal_autocheckpoint", "0"),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE spaces (title TEXT)")
+            .execute(&writer)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&writer)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO spaces VALUES ('committed fixture')")
+            .execute(&writer)
+            .await
+            .unwrap();
+        let grants = DialogGrants::default();
+        let canonical = grants.grant_selection(&path, true).unwrap();
+        let app = tauri::test::mock_builder()
+            .manage(AppState::in_memory().await.unwrap())
+            .manage(grants)
+            .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
+                import_openwhispr
+            ]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = WebviewWindow::builder(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let result = invoke(&main, "import_openwhispr", json!({"request":{"path":path}})).unwrap();
+        assert_eq!(result["source"], json!(canonical));
+        assert!(result["leftBehindTables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["table"] == "spaces" && entry["rows"] == 1));
+        writer.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn window_ipc_enforces_window_and_native_calendar_ownership() {
+        let state = AppState::in_memory().await.unwrap();
+        let db = state.db().clone();
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
+                settings_set,
+                settings_get
+            ]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let update = tauri::WebviewWindowBuilder::new(&app, "update", Default::default())
+            .build()
+            .unwrap();
+        let pref = json!({"key":"appearance.theme","value":"dark"});
+        assert!(invoke(&update, "settings_set", pref.clone()).is_err());
+        assert_eq!(
+            invoke(&main, "settings_get", json!({"key":"appearance.theme"})).unwrap(),
+            Value::Null
+        );
+        invoke(&main, "settings_set", pref).unwrap();
+        assert_eq!(
+            invoke(&main, "settings_get", json!({"key":"appearance.theme"})).unwrap(),
+            "dark"
+        );
+        for key in [
+            crate::reasoning::CLEANUP_SETTINGS_KEY,
+            crate::dictation::ROUTE_SETTINGS_KEY,
+            crate::summaries::SUMMARY_SETTINGS_KEY,
+        ] {
+            assert!(invoke(&main, "settings_set", json!({"key":key,"value":"fixture"})).is_err());
+            assert!(settings::get::<String>(db.pool(), key)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        for provider in ["google", "microsoft"] {
+            for field in ["account", "lastSync", "cleanupRefs", "clientId"] {
+                let key = format!("calendar.{provider}.{field}");
+                settings::set(db.pool(), &key, &"native state")
+                    .await
+                    .unwrap();
+                assert!(
+                    invoke(&main, "settings_set", json!({"key":key,"value":"fixture"})).is_err()
+                );
+                assert!(invoke(&main, "settings_get", json!({"key":key})).is_err());
+                assert_eq!(
+                    settings::get::<String>(db.pool(), &key)
+                        .await
+                        .unwrap()
+                        .as_deref(),
+                    Some("native state")
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn legacy_note_ids_cannot_redirect_export_or_deletion_over_ipc() {
+        let state = AppState::in_memory().await.unwrap();
+        let db = state.db().clone();
+        let lower = 9_007_199_254_740_992i64;
+        for (id, title) in [(lower, "first"), (lower + 1, "second")] {
+            sqlx::query("INSERT INTO notes (id,title,content) VALUES (?,?,'fixture')")
+                .bind(id)
+                .bind(title)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
+                note_export,
+                notes_delete_forever
+            ]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let rounded = (lower + 1) as f64 as i64;
+        assert_eq!(rounded, lower);
+        for (cmd, payload) in [
+            ("note_export", json!({"id":rounded,"format":"txt"})),
+            ("notes_delete_forever", json!({"id":rounded})),
+        ] {
+            let error = invoke(&main, cmd, payload).unwrap_err();
+            assert!(
+                error.to_string().contains("cannot be represented exactly"),
+                "{error}"
+            );
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes WHERE id >= ?")
+            .bind(lower)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn renaming_a_speaker_updates_rows_exports_and_suggestions_over_ipc() {
         let state = AppState::in_memory().await.unwrap();
         let db = state.db().clone();
@@ -127,8 +282,8 @@ mod speaker_ipc_tests {
             .unwrap();
 
         let rows = invoke(&window, "note_transcript_rows", json!({"id":id})).unwrap();
-        assert_eq!(rows[0]["speaker"], "Speaker 1");
-        assert_eq!(rows[0]["speakerId"], "speaker_0");
+        assert_eq!(rows["speakers"][0]["name"], "Speaker 1");
+        assert_eq!(rows["speakers"][0]["id"], "speaker_0");
         invoke(
             &window,
             "note_speaker_rename",
@@ -136,7 +291,7 @@ mod speaker_ipc_tests {
         )
         .unwrap();
         let rows = invoke(&window, "note_transcript_rows", json!({"id":id})).unwrap();
-        assert_eq!(rows[0]["speaker"], "Axel");
+        assert_eq!(rows["speakers"][0]["name"], "Axel");
         let exported = invoke(&window, "note_export", json!({"id":id,"format":"txt"})).unwrap();
         assert!(exported["content"].as_str().unwrap().contains("Axel"));
         assert!(!exported["content"].as_str().unwrap().contains("Speaker 1"));
@@ -150,7 +305,7 @@ mod speaker_ipc_tests {
         )
         .unwrap();
         let rows = invoke(&window, "note_transcript_rows", json!({"id":id})).unwrap();
-        assert_eq!(rows[0]["speaker"], "Speaker 1");
+        assert_eq!(rows["speakers"][0]["name"], "Speaker 1");
         let missing = invoke(
             &window,
             "note_speaker_rename",
@@ -158,6 +313,26 @@ mod speaker_ipc_tests {
         )
         .unwrap_err();
         assert!(missing.to_string().contains("no note with that id"));
+        let many = serde_json::to_string(&vec![json!({"text":"Word","speaker":"speaker_0"}); 300])
+            .unwrap();
+        let paged_id = notes::create(
+            db.pool(),
+            &notes::NewNote {
+                title: "Paged".into(),
+                transcript: Some(many),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let first = invoke(&window, "note_transcript_rows", json!({"id":paged_id})).unwrap();
+        assert_eq!(first["rows"].as_array().unwrap().len(), 256);
+        assert_eq!(first["speakers"].as_array().unwrap().len(), 1);
+        let next = json!({"id":paged_id, "continuation":first["continuation"]});
+        let last = invoke(&window, "note_transcript_rows", next.clone()).unwrap();
+        assert_eq!(last["rows"][0]["index"], 256);
+        assert!(last["continuation"].is_null());
+        assert!(invoke(&window, "note_transcript_rows", next).is_err());
     }
 }
 
@@ -174,6 +349,9 @@ pub async fn settings_get(
     state: State<'_, AppState>,
     key: String,
 ) -> CmdResult<Option<serde_json::Value>> {
+    if key.starts_with("calendar.") {
+        return Err("Use the calendar controls to read calendar state".into());
+    }
     settings::get::<serde_json::Value>(state.db().pool(), &key)
         .await
         .map_err(|e| fail("could not read the setting", e))
@@ -186,8 +364,20 @@ pub async fn settings_set(
     key: String,
     value: serde_json::Value,
 ) -> CmdResult<()> {
+    if key.starts_with("calendar.") {
+        return Err("Use the calendar controls to change calendar state".into());
+    }
     if key == crate::known_voices::KNOWN_VOICES_ENABLED_KEY {
         return Err("Use the Known voices control to change this setting".into());
+    }
+    if key == crate::summaries::SUMMARY_SETTINGS_KEY {
+        return Err("Use the summary settings control to change this setting".into());
+    }
+    if key == crate::reasoning::CLEANUP_SETTINGS_KEY {
+        return Err("Use the cleanup settings control to change this setting".into());
+    }
+    if key == crate::dictation::ROUTE_SETTINGS_KEY {
+        return Err("Use the transcription settings control to change this setting".into());
     }
     settings::set(state.db().pool(), &key, &value)
         .await
@@ -563,13 +753,7 @@ pub async fn history_clear(state: State<'_, AppState>) -> CmdResult<u64> {
 /// sink is doing.
 #[tauri::command]
 pub async fn history_enabled(state: State<'_, AppState>) -> CmdResult<bool> {
-    Ok(kw_storage::settings::get_or(
-        state.db().pool(),
-        crate::dictation::HISTORY_ENABLED_KEY,
-        true,
-    )
-    .await
-    .unwrap_or(true))
+    crate::dictation::read_history_enabled(state.db()).await
 }
 
 /// Start, or stop, writing dictation history.
@@ -676,6 +860,11 @@ pub struct ProviderSummary {
 
 /// Ask the real router what it would do with this provider.
 fn dispatch_for(registry: &kw_provider_registry::Registry, provider_id: &str) -> Dispatch {
+    if provider_id == "corti" {
+        return Dispatch::NeedsClient {
+            reason: kw_transcription_core::clients::CORTI_BATCH_UNAVAILABLE.into(),
+        };
+    }
     let settings = kw_transcription_core::RouteSettings {
         transcription_mode: Some("providers".to_owned()),
         cloud_transcription_provider: Some(provider_id.to_owned()),
@@ -726,7 +915,7 @@ pub fn providers(state: State<'_, AppState>) -> CmdResult<Vec<ProviderSummary>> 
         .transcription
         .iter()
         .map(|p| {
-            let configured = kw_security::KeyRef::new(&p.credential_slot)
+            let configured = kw_security::corti_speech::provider_key(&p.credential_slot)
                 .is_some_and(|slot| state.credentials().contains(&slot));
             ProviderSummary {
                 id: p.id.clone(),
@@ -779,7 +968,7 @@ pub fn credential_slots(state: State<'_, AppState>) -> CmdResult<Vec<CredentialS
             kind: c.kind,
             used_for: c.used_for.clone(),
             feature: c.feature.clone(),
-            stored: kw_security::KeyRef::new(&c.slot)
+            stored: kw_security::corti_speech::provider_key(&c.slot)
                 .is_some_and(|key| state.credentials().contains(&key)),
         })
         .collect())
@@ -791,28 +980,63 @@ pub fn credential_slots(state: State<'_, AppState>) -> CmdResult<Vec<CredentialS
 /// SQLite, a settings row, or a log line.
 #[tauri::command]
 pub async fn provider_credential_set(
+    app: AppHandle,
     state: State<'_, AppState>,
     slot: String,
     value: String,
 ) -> CmdResult<()> {
-    store_provider_credential(&state, &slot, value).await
+    store_provider_credential(&state, &slot, value, |origins| async move {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+        let (send, receive) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .message(format!(
+                "Allow this key to be sent to these servers?\n\n{}",
+                origins.join("\n")
+            ))
+            .title("Authorize custom provider key")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Allow".into(),
+                "Cancel".into(),
+            ))
+            .show(move |approved| {
+                let _ = send.send(approved);
+            });
+        receive.await.unwrap_or(false)
+    })
+    .await
 }
 
-async fn store_provider_credential(state: &AppState, slot: &str, value: String) -> CmdResult<()> {
+async fn store_provider_credential<F: std::future::Future<Output = bool>>(
+    state: &AppState,
+    slot: &str,
+    value: String,
+    confirm_custom: impl FnOnce(Vec<String>) -> F,
+) -> CmdResult<()> {
     let registry = kw_provider_registry::registry().map_err(|e| fail("provider registry", e))?;
 
     // A frontend may only write to a slot the registry declares. Otherwise the
     // command is an arbitrary write into the user's keychain namespace.
-    if !registry.credential_slots().contains(slot) {
-        return Err(format!(
-            "{slot:?} is not a credential slot this application uses"
-        ));
+    let entry = registry
+        .credential_slot(slot)
+        .map_err(|_| format!("{slot:?} is not a credential slot this application uses"))?;
+    if entry.kind == kw_provider_registry::CredentialKind::Enterprise {
+        return Err("Use the company account settings for this connector".into());
     }
 
-    let key =
-        kw_security::KeyRef::new(slot).ok_or_else(|| format!("{slot:?} is not a valid slot"))?;
+    let key = kw_security::corti_speech::provider_key(slot)
+        .ok_or_else(|| format!("{slot:?} is not a valid slot"))?;
 
     if value.trim().is_empty() {
+        if slot == "corti" {
+            let legacy = kw_security::KeyRef::new("corti").ok_or("Invalid legacy Corti slot")?;
+            if state.credentials().contains(&legacy) {
+                state
+                    .credentials()
+                    .delete(&legacy)
+                    .map_err(|e| fail("could not remove the old Speech credential", e))?;
+            }
+        }
         return state
             .credentials()
             .delete(&key)
@@ -820,44 +1044,78 @@ async fn store_provider_credential(state: &AppState, slot: &str, value: String) 
     }
 
     let supplied = kw_security::Secret::new(value);
-    let stored = if slot == "custom" {
-        let endpoints = configured_custom_endpoints(state.db()).await?;
-        let refs: Vec<_> = endpoints.iter().map(String::as_str).collect();
-        kw_security::endpoint_credential::bind_custom(&supplied, &refs)
-            .map_err(|e| fail("could not authorize the custom key", e))?
-    } else {
-        supplied
-    };
+    if slot == "corti" {
+        kw_security::corti_speech::SpeechClient::decode(&supplied).map_err(str::to_owned)?;
+    }
+    if slot == kw_reasoning_core::corti::MODELS_SLOT {
+        kw_reasoning_core::corti::ModelsKey::decode(&supplied).map_err(str::to_owned)?;
+    }
+    if slot == "custom" {
+        let pool = state.db().pool();
+        let mut read = pool
+            .begin()
+            .await
+            .map_err(|e| fail("could not read custom destinations", e))?;
+        let origins = configured_custom_origins(&mut read).await?;
+        read.commit()
+            .await
+            .map_err(|e| fail("could not read custom destinations", e))?;
+        if !confirm_custom(origins.clone()).await {
+            return Err("Custom key authorization was cancelled.".into());
+        }
+        // Serialize route changes only during the final comparison and vault write.
+        let mut current = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| fail("could not recheck custom destinations", e))?;
+        if configured_custom_origins(&mut current).await? != origins {
+            return Err(
+                "The custom provider destinations changed. Review them and save the key again."
+                    .into(),
+            );
+        }
+        let refs: Vec<_> = origins.iter().map(String::as_str).collect();
+        let stored = kw_security::endpoint_credential::bind_custom(&supplied, &refs)
+            .map_err(|e| fail("could not authorize the custom key", e))?;
+        state
+            .credentials()
+            .set(&key, &stored)
+            .map_err(|e| fail("could not store the credential", e))?;
+        return current
+            .commit()
+            .await
+            .map_err(|e| fail("could not finish custom key authorization", e));
+    }
     state
         .credentials()
-        .set(&key, &stored)
+        .set(&key, &supplied)
         .map_err(|e| fail("could not store the credential", e))
 }
 
 /// Snapshot routing settings only while saving a fresh value supplied by the
 /// user. Neither a settings write nor a request may rebind an existing key.
-async fn configured_custom_endpoints(db: &kw_storage::Db) -> CmdResult<Vec<String>> {
-    let transcription: kw_transcription_core::RouteSettings = kw_storage::settings::get_or(
-        db.pool(),
-        crate::dictation::ROUTE_SETTINGS_KEY,
-        Default::default(),
-    )
-    .await
-    .map_err(|e| fail("could not read transcription settings", e))?;
-    let cleanup: crate::reasoning::CleanupSettings = kw_storage::settings::get_or(
-        db.pool(),
+async fn configured_custom_origins(
+    connection: &mut kw_storage::SqliteConnection,
+) -> CmdResult<Vec<String>> {
+    let transcription: kw_transcription_core::RouteSettings =
+        kw_storage::settings::get_strict_on(&mut *connection, crate::dictation::ROUTE_SETTINGS_KEY)
+            .await
+            .map_err(|e| fail("could not read transcription settings", e))?
+            .unwrap_or_default();
+    let cleanup: crate::reasoning::CleanupSettings = kw_storage::settings::get_strict_on(
+        &mut *connection,
         crate::reasoning::CLEANUP_SETTINGS_KEY,
-        Default::default(),
     )
     .await
-    .map_err(|e| fail("could not read cleanup settings", e))?;
-    let summaries: kw_notes_core::summary::SummarySettings = kw_storage::settings::get_or(
-        db.pool(),
+    .map_err(|e| fail("could not read cleanup settings", e))?
+    .unwrap_or_default();
+    let summaries: kw_notes_core::summary::SummarySettings = kw_storage::settings::get_strict_on(
+        &mut *connection,
         crate::summaries::SUMMARY_SETTINGS_KEY,
-        Default::default(),
     )
     .await
-    .map_err(|e| fail("could not read summary settings", e))?;
+    .map_err(|e| fail("could not read summary settings", e))?
+    .unwrap_or_default();
     let transcription_url = (transcription
         .cloud_transcription_provider
         .as_deref()
@@ -865,7 +1123,7 @@ async fn configured_custom_endpoints(db: &kw_storage::Db) -> CmdResult<Vec<Strin
         == Some("custom"))
     .then_some(transcription.cloud_transcription_base_url)
     .flatten();
-    Ok([
+    let endpoints: Vec<_> = [
         transcription_url,
         cleanup.self_hosted_url,
         summaries.self_hosted_url,
@@ -874,7 +1132,10 @@ async fn configured_custom_endpoints(db: &kw_storage::Db) -> CmdResult<Vec<Strin
     .flatten()
     .map(|url| url.trim().to_owned())
     .filter(|url| !url.is_empty())
-    .collect())
+    .collect();
+    let refs: Vec<_> = endpoints.iter().map(String::as_str).collect();
+    kw_security::endpoint_credential::custom_origins(&refs)
+        .map_err(|e| fail("could not read the custom key's destinations", e))
 }
 
 #[cfg(test)]
@@ -884,11 +1145,55 @@ mod custom_credential_tests {
     use kw_security::{endpoint_credential::get_for_endpoint, KeyRef, Secret};
 
     #[tokio::test]
+    async fn changing_a_destination_during_confirmation_preserves_the_existing_key() {
+        let state = AppState::in_memory().await.unwrap();
+        let pool = state.db().pool();
+        let original = "https://first.example";
+        let changed = "https://second.example";
+        kw_storage::settings::set(
+            pool,
+            crate::reasoning::CLEANUP_SETTINGS_KEY,
+            &serde_json::json!({"selfHostedUrl":original}),
+        )
+        .await
+        .unwrap();
+        store_provider_credential(&state, "custom", "original".into(), |_| async { true })
+            .await
+            .unwrap();
+        let result = store_provider_credential(
+            &state,
+            "custom",
+            "replacement".into(),
+            |origins| async move {
+                assert_eq!(origins, [original]);
+                kw_storage::settings::set(
+                    pool,
+                    crate::reasoning::CLEANUP_SETTINGS_KEY,
+                    &serde_json::json!({"selfHostedUrl":changed}),
+                )
+                .await
+                .unwrap();
+                true
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("destinations changed"));
+        let slot = KeyRef::new("custom").unwrap();
+        assert_eq!(
+            get_for_endpoint(state.credentials(), &slot, original)
+                .unwrap()
+                .expose(),
+            "original"
+        );
+        assert!(get_for_endpoint(state.credentials(), &slot, changed).is_err());
+    }
+
+    #[tokio::test]
     async fn only_a_fresh_key_authorizes_the_configured_servers() {
         let state = AppState::in_memory().await.unwrap();
         let slot = KeyRef::new("custom").unwrap();
         assert!(
-            store_provider_credential(&state, "custom", "fresh-key".into())
+            store_provider_credential(&state, "custom", "fresh-key".into(), |_| async { true })
                 .await
                 .is_err()
         );
@@ -918,9 +1223,19 @@ mod custom_credential_tests {
         assert!(
             get_for_endpoint(state.credentials(), &slot, "https://cleanup.example/v1").is_err()
         );
-        store_provider_credential(&state, "custom", "fresh-key".into())
-            .await
-            .unwrap();
+        store_provider_credential(&state, "custom", "fresh-key".into(), |origins| async move {
+            assert_eq!(
+                origins,
+                [
+                    "https://cleanup.example",
+                    "https://speech.example",
+                    "https://summaries.example"
+                ]
+            );
+            true
+        })
+        .await
+        .unwrap();
         for url in [
             "https://speech.example/v1",
             "https://cleanup.example/v2",
@@ -945,7 +1260,18 @@ mod custom_credential_tests {
         assert!(
             get_for_endpoint(state.credentials(), &slot, "https://changed.example/v1").is_err()
         );
-        store_provider_credential(&state, "custom", "replacement".into())
+        assert!(
+            store_provider_credential(&state, "custom", "replacement".into(), |_| async { false })
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            get_for_endpoint(state.credentials(), &slot, "https://cleanup.example/v1")
+                .unwrap()
+                .expose(),
+            "fresh-key"
+        );
+        store_provider_credential(&state, "custom", "replacement".into(), |_| async { true })
             .await
             .unwrap();
         assert_eq!(
@@ -957,18 +1283,72 @@ mod custom_credential_tests {
         assert!(
             get_for_endpoint(state.credentials(), &slot, "https://cleanup.example/v1").is_err()
         );
-        store_provider_credential(&state, "custom", "".into())
+        store_provider_credential(&state, "custom", "".into(), |_| async { false })
             .await
             .unwrap();
         assert!(!state.credentials().contains(&slot));
+    }
+
+    #[tokio::test]
+    async fn fresh_speech_credential_requires_the_complete_scope_and_clear_removes_the_old_slot() {
+        let state = AppState::in_memory().await.unwrap();
+        let legacy = KeyRef::new("corti").unwrap();
+        let fresh = kw_security::corti_speech::provider_key("corti").unwrap();
+        state
+            .credentials()
+            .set(&legacy, &Secret::new("legacy".into()))
+            .unwrap();
+        assert!(!state.credentials().contains(&fresh));
+        for invalid in [
+            "raw",
+            r#"{"region":"us","tenant":"base","secret":"fixture"}"#,
+            r#"{"region":"eu","tenant":"../another","clientId":"x","secret":"fixture"}"#,
+        ] {
+            assert!(
+                store_provider_credential(&state, "corti", invalid.into(), |_| async { true })
+                    .await
+                    .is_err()
+            );
+        }
+        let valid =
+            r#"{"region":"fr","tenant":"base","clientId":"customer-client","secret":"test &+"}"#;
+        store_provider_credential(&state, "corti", valid.into(), |_| async { true })
+            .await
+            .unwrap();
+        assert_eq!(state.credentials().get(&fresh).unwrap().expose(), valid);
+        assert_eq!(state.credentials().get(&legacy).unwrap().expose(), "legacy");
+        store_provider_credential(&state, "corti", String::new(), |_| async { true })
+            .await
+            .unwrap();
+        assert!(!state.credentials().contains(&fresh) && !state.credentials().contains(&legacy));
+    }
+
+    #[tokio::test]
+    async fn generic_credential_changes_preserve_enterprise_slots() {
+        let state = AppState::in_memory().await.unwrap();
+        for slot in ["bedrock", "azure", "vertex"] {
+            let key = KeyRef::new(slot).unwrap();
+            state
+                .credentials()
+                .set(&key, &Secret::new("existing".into()))
+                .unwrap();
+            for value in ["replacement", ""] {
+                assert!(
+                    store_provider_credential(&state, slot, value.into(), |_| async { true })
+                        .await
+                        .is_err()
+                );
+                assert_eq!(state.credentials().get(&key).unwrap().expose(), "existing");
+            }
+        }
     }
 }
 
 /// Whether a credential exists for a slot. Never returns the value.
 #[tauri::command]
 pub fn provider_credential_present(state: State<'_, AppState>, slot: String) -> CmdResult<bool> {
-    let key =
-        kw_security::KeyRef::new(&slot).ok_or_else(|| format!("{slot:?} is not a valid slot"))?;
+    let key = kw_security::corti_speech::provider_key(&slot)
+        .ok_or_else(|| format!("{slot:?} is not a valid slot"))?;
     Ok(state.credentials().contains(&key))
 }
 
@@ -1034,7 +1414,7 @@ pub(crate) const PATH_TAKING_COMMANDS: [(&str, &str); 3] = [
 
 /// What an import command says when it was handed a path no dialog produced.
 ///
-/// One sentence for two cases on purpose — see [`DialogGrants::authorise`].
+/// Unknown paths and changed selections get the same refusal.
 const UNGRANTED_PATH: &str = "this file was not chosen through the import dialog, or is no \
                               longer where it was. Choose it again.";
 
@@ -1068,8 +1448,8 @@ const UNGRANTED_PATH: &str = "this file was not chosen through the import dialog
 /// is set, and identity gets both right.
 ///
 /// **An exact picker string is checked before any filesystem access.** Each
-/// selection also holds its canonical target; only a known string may be
-/// resolved again, and it must still resolve to that target. This prevents an
+/// selection also holds its opened file. Only a known string may be
+/// resolved again, and it must still name the same object. This prevents an
 /// ungranted UNC path from causing network access during canonicalization.
 /// Non-UTF-8 selections are refused rather than returning a lossy alias.
 #[derive(Debug, Default)]
@@ -1078,21 +1458,17 @@ pub struct DialogGrants(std::sync::Mutex<VecDeque<DialogGrant>>);
 #[derive(Debug)]
 struct DialogGrant {
     selected: String,
-    canonical: PathBuf,
+    input: std::sync::Arc<crate::picked_input::PickedInput>,
 }
 
 impl DialogGrants {
-    /// The one canonical form both the grant and the check go through.
-    ///
-    /// `std::fs::canonicalize` on Windows returns a verbatim `\\?\C:\...`
-    /// path. Both sides must come through here, or a canonical path would be
-    /// compared against a raw one and never match.
-    fn key(path: &Path) -> std::io::Result<PathBuf> {
-        std::fs::canonicalize(path)
+    /// Remember `path` as dialog-returned, and answer with its canonical form.
+    #[cfg(test)]
+    pub(crate) fn grant(&self, path: &Path) -> std::io::Result<PathBuf> {
+        self.grant_selection(path, false)
     }
 
-    /// Remember `path` as dialog-returned, and answer with its canonical form.
-    pub(crate) fn grant(&self, path: &Path) -> std::io::Result<PathBuf> {
+    fn grant_selection(&self, path: &Path, database: bool) -> std::io::Result<PathBuf> {
         let selected = path
             .to_str()
             .ok_or_else(|| {
@@ -1102,7 +1478,8 @@ impl DialogGrants {
                 )
             })?
             .to_owned();
-        let key = Self::key(path)?;
+        let input = std::sync::Arc::new(crate::picked_input::PickedInput::new(path, database)?);
+        let key = input.path.clone();
 
         let mut held = self
             .0
@@ -1113,10 +1490,7 @@ impl DialogGrants {
         // where it was. The file just chosen is the one about to be imported,
         // so it must not be the one the bound evicts.
         held.retain(|existing| existing.selected != selected);
-        held.push_back(DialogGrant {
-            selected,
-            canonical: key.clone(),
-        });
+        held.push_back(DialogGrant { selected, input });
         while held.len() > MAX_DIALOG_GRANTS {
             held.pop_front();
         }
@@ -1129,29 +1503,45 @@ impl DialogGrants {
     /// Unknown strings are refused in memory, without filesystem resolution.
     /// A selected path that disappeared or now resolves elsewhere gets the same
     /// refusal. Repeat imports remain authorized for the lifetime of the grant.
-    pub fn authorise(&self, path: &str) -> CmdResult<PathBuf> {
-        self.authorise_with(path, Self::key)
+    pub(crate) fn authorise(
+        &self,
+        path: &str,
+    ) -> CmdResult<std::sync::Arc<crate::picked_input::PickedInput>> {
+        self.resolve_source(path, |input, path| input.matches(path))
     }
 
+    #[cfg(test)]
+    pub fn authorised_path(&self, path: &str) -> CmdResult<PathBuf> {
+        self.authorise(path).map(|input| input.path.clone())
+    }
+
+    #[cfg(test)]
     fn authorise_with(
         &self,
         path: &str,
         resolve: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
     ) -> CmdResult<PathBuf> {
+        self.resolve_source(path, |input, path| {
+            resolve(path).is_ok_and(|resolved| input.matches(&resolved))
+        })
+        .map(|input| input.path.clone())
+    }
+
+    fn resolve_source(
+        &self,
+        path: &str,
+        verify: impl FnOnce(&crate::picked_input::PickedInput, &Path) -> bool,
+    ) -> CmdResult<std::sync::Arc<crate::picked_input::PickedInput>> {
         let expected = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|grant| grant.selected == path)
-            .map(|grant| grant.canonical.clone())
+            .map(|grant| std::sync::Arc::clone(&grant.input))
             .ok_or_else(|| UNGRANTED_PATH.to_owned())?;
-        let Ok(key) = resolve(Path::new(path)) else {
-            return Err(UNGRANTED_PATH.to_owned());
-        };
-
-        if key == expected {
-            Ok(key)
+        if verify(&expected, Path::new(path)) {
+            Ok(expected)
         } else {
             Err(UNGRANTED_PATH.to_owned())
         }
@@ -1173,7 +1563,10 @@ mod dialog_grant_tests {
         let canonical = grants.grant(&selected).unwrap();
         grants.grant(&alias).unwrap();
         for path in [&selected, &alias] {
-            assert_eq!(grants.authorise(path.to_str().unwrap()).unwrap(), canonical);
+            assert_eq!(
+                grants.authorised_path(path.to_str().unwrap()).unwrap(),
+                canonical
+            );
         }
         let mut calls = 0;
         let changed = grants.authorise_with(selected.to_str().unwrap(), |_| {
@@ -1184,7 +1577,9 @@ mod dialog_grant_tests {
         assert_eq!(changed.unwrap_err(), UNGRANTED_PATH);
         std::fs::remove_file(&selected).unwrap();
         assert_eq!(
-            grants.authorise(selected.to_str().unwrap()).unwrap_err(),
+            grants
+                .authorised_path(selected.to_str().unwrap())
+                .unwrap_err(),
             UNGRANTED_PATH
         );
     }
@@ -1203,10 +1598,10 @@ mod dialog_grant_tests {
         let newest = dir.path().join("newest");
         std::fs::write(&newest, b"fixture").unwrap();
         grants.grant(&newest).unwrap();
-        assert!(grants.authorise(first.to_str().unwrap()).is_ok());
-        assert!(grants.authorise(first.to_str().unwrap()).is_ok());
+        assert!(grants.authorised_path(first.to_str().unwrap()).is_ok());
+        assert!(grants.authorised_path(first.to_str().unwrap()).is_ok());
         assert!(grants
-            .authorise(dir.path().join("1").to_str().unwrap())
+            .authorised_path(dir.path().join("1").to_str().unwrap())
             .is_err());
     }
 
@@ -1260,10 +1655,27 @@ pub async fn import_openwhispr(
     grants: State<'_, DialogGrants>,
     request: ImportRequest,
 ) -> CmdResult<kw_storage::import::ImportReport> {
-    let path = grants.authorise(&request.path)?;
-    kw_storage::import::from_openwhispr(state.db(), &path, state.credentials())
+    let input = grants.authorise(&request.path)?;
+    kw_storage::import::ensure_target_is_empty(state.db().pool())
         .await
-        .map_err(|e| fail("import", e))
+        .map_err(|e| fail("import", e))?;
+    let original = input.path.clone();
+    let scratch = state
+        .import_scratch_directory()
+        .map_err(|e| fail("could not open the import scratch directory", e))?;
+    let snapshot = input
+        .stage_database(scratch)
+        .await
+        .map_err(|e| fail("could not snapshot the selected database", e))?;
+    let mut report = kw_storage::import::from_openwhispr(
+        state.db(),
+        &snapshot.path().join("source.sqlite"),
+        state.credentials(),
+    )
+    .await
+    .map_err(|e| fail("import", e))?;
+    report.source = original;
+    Ok(report)
 }
 
 /// Which file `pick_import_file` is being asked to find.
@@ -1325,7 +1737,7 @@ fn import_pick_dialog(
 /// which holds it in state and passes it as a plain string to a separate
 /// command (`media_import_audio`, `media_import_video`, `import_openwhispr`)
 /// on a later click. What makes that safe is [`DialogGrants`]: the exact
-/// returned string and its canonical target are recorded, and those three
+/// returned string and its opened object are recorded, and those three
 /// commands authorise against that set before reading anything. A path no
 /// dialog produced is refused.
 ///
@@ -1368,7 +1780,7 @@ pub async fn pick_import_file(
     // Granted before the path is handed over, so the renderer never holds a
     // string no import command will accept.
     grants
-        .grant(&path)
+        .grant_selection(&path, matches!(kind, ImportPickKind::OpenWhisprDatabase))
         .map_err(|e| fail("could not resolve the chosen path", e))?;
 
     // The display string is recorded alongside its canonical target: the
@@ -1661,8 +2073,11 @@ pub async fn notes_search(
 /// One note, or `None` if there is no such id. A note in Trash is returned
 /// too, with `trashedAt`, so the screen can show it as in Trash (KNEG-401).
 #[tauri::command]
-pub async fn notes_get(state: State<'_, AppState>, id: i64) -> CmdResult<Option<notes::Note>> {
-    notes::get(state.db().pool(), id)
+pub async fn notes_get(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CmdResult<Option<notes::WorkspaceNote>> {
+    notes::workspace_note(state.db().pool(), id)
         .await
         .map_err(|e| fail("could not read the note", e))
 }
@@ -1947,24 +2362,6 @@ fn export_filename(title: &str, format: transcript::Format) -> String {
     kw_notes_core::document::filename(title, format.extension())
 }
 
-/// Parse the single stored transcript representation shared by export and
-/// playback rows.
-fn transcript_segments(note: &notes::Note) -> CmdResult<Vec<transcript::Segment>> {
-    // A note with no transcript is legitimate: typed notes export and render as
-    // an empty transcript rather than failing. Search reads it the same way, so
-    // a hit's row is this row (`transcript::parse_stored`, KNEG-406).
-    transcript::parse_stored(note.transcript.as_deref())
-        .map_err(|e| fail("the note's transcript is not a list of segments", e))
-}
-
-fn transcript_meta(note: &notes::Note) -> transcript::NoteMeta {
-    transcript::NoteMeta {
-        title: note.title.clone(),
-        created_at: note.created_at.clone(),
-        participants: note.participants.clone(),
-    }
-}
-
 /// The Transcript tab's rename writes these names (KNEG-318). An unnamed
 /// speaker still falls through to the segment's placeholder or capture source.
 async fn transcript_mappings(
@@ -1981,20 +2378,14 @@ async fn transcript_mappings(
 pub async fn note_transcript_rows(
     state: State<'_, AppState>,
     id: i64,
-) -> CmdResult<Vec<TranscriptRow>> {
-    let note = notes::get(state.db().pool(), id)
+    continuation: Option<String>,
+) -> CmdResult<kw_notes_core::transcript_page::TranscriptPage> {
+    state
+        .transcript_pages
+        .lock()
         .await
-        .map_err(|e| fail("could not read the note", e))?
-        .ok_or_else(|| "there is no note with that id".to_owned())?;
-    let segments = transcript_segments(&note)?;
-    let mappings = transcript_mappings(state.db(), id).await?;
-
-    Ok(transcript::rows(
-        &segments,
-        &transcript_meta(&note),
-        &mappings,
-        &transcript::SpeakerLabels::default(),
-    ))
+        .read(state.db().pool(), id, continuation)
+        .await
 }
 
 /// Load a note and render its transcript.
@@ -2046,40 +2437,102 @@ pub async fn note_export_to_file(
     id: i64,
     format: transcript::Format,
 ) -> CmdResult<Option<String>> {
-    use tauri_plugin_dialog::DialogExt as _;
-
     // Rendered before the dialog opens, so a note that cannot be exported says
     // so instead of asking the user where to put nothing.
     let exported = render_export(&state, id, format).await?;
+    save_text_export(
+        &app,
+        "Export transcript",
+        &exported.filename,
+        &format.extension().to_uppercase(),
+        format.extension(),
+        exported.content,
+    )
+    .await
+}
 
+pub(crate) async fn save_text_export(
+    app: &AppHandle,
+    title: &str,
+    filename: &str,
+    filter_label: &str,
+    extension: &str,
+    content: String,
+) -> CmdResult<Option<String>> {
+    use kw_security::private_export::SelectedDestination;
+    use tauri::Manager as _;
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("Export transcript")
-        .set_file_name(&exported.filename)
-        .add_filter(format.extension().to_uppercase(), &[format.extension()])
+        .set_title(title)
+        .set_file_name(filename)
+        .add_filter(filter_label, &[extension])
         .save_file(move |chosen| {
-            // The receiver is dropped only if this command was cancelled, in
-            // which case there is nobody left to tell.
-            let _ = tx.send(chosen);
+            let observed = chosen
+                .map(|file| {
+                    let path = file
+                        .into_path()
+                        .map_err(|error| fail("could not resolve the chosen path", error))?;
+                    SelectedDestination::capture(path).map_err(|error| {
+                        fail("could not inspect the chosen export destination", error)
+                    })
+                })
+                .transpose();
+            let _ = tx.send(observed);
         });
-
     let Some(chosen) = rx
         .await
-        .map_err(|e| fail("the save dialog closed unexpectedly", e))?
+        .map_err(|e| fail("the save dialog closed unexpectedly", e))??
     else {
         return Ok(None);
     };
+    publish_selected_export(chosen, content, |path, bytes| async move {
+        let (send, received) = tokio::sync::oneshot::channel();
+        let mut prompt = app
+            .dialog()
+            .message(format!(
+                "Replace this existing {bytes}-byte file with the export?\n\n{}",
+                path.escape_debug()
+            ))
+            .title("Replace exported file")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Replace".into(),
+                "Cancel".into(),
+            ));
+        if let Some(main) = app.get_webview_window("main") {
+            prompt = prompt.parent(&main);
+        }
+        prompt.show(move |answer| {
+            let _ = send.send(answer);
+        });
+        received.await.unwrap_or(false)
+    })
+    .await
+}
 
-    let path = chosen
-        .into_path()
-        .map_err(|e| fail("could not resolve the chosen path", e))?;
-
-    tokio::fs::write(&path, exported.content.as_bytes())
-        .await
-        .map_err(|e| fail("could not write the export", e))?;
-
-    Ok(Some(path.display().to_string()))
+async fn publish_selected_export<F: std::future::Future<Output = bool>>(
+    chosen: kw_security::private_export::SelectedDestination,
+    content: String,
+    confirm: impl FnOnce(String, u64) -> F,
+) -> CmdResult<Option<String>> {
+    let path = chosen.path().display().to_string();
+    let mut approved = false;
+    if let Some(bytes) = chosen.existing_bytes() {
+        approved = confirm(path.clone(), bytes).await;
+        if !approved {
+            return Ok(None);
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        chosen
+            .publish(content.as_bytes(), approved)
+            .map_err(|e| fail("could not write the export", e))?;
+        Ok(Some(path))
+    })
+    .await
+    .map_err(|e| fail("export task failed", e))?
 }
 
 /* ---------------------------------------------------------------------- tests */
@@ -2093,6 +2546,43 @@ pub async fn note_export_to_file(
 )]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_export_asks_for_the_observed_file_and_respects_cancel_or_replacement() {
+        use kw_security::private_export::SelectedDestination;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("summary.md");
+        std::fs::write(&path, b"original").unwrap();
+        let select = || SelectedDestination::capture(path.clone()).unwrap();
+        assert_eq!(
+            publish_selected_export(select(), "cancelled".into(), |shown, bytes| async move {
+                assert!(shown.ends_with("summary.md"));
+                assert_eq!(bytes, 8);
+                false
+            })
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert!(
+            publish_selected_export(select(), "refused".into(), |_, _| async {
+                std::fs::rename(&path, directory.path().join("before")).unwrap();
+                std::fs::write(&path, b"replacement").unwrap();
+                true
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(
+            publish_selected_export(select(), "approved".into(), |_, _| async { true })
+                .await
+                .unwrap(),
+            Some(path.display().to_string())
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"approved");
+    }
 
     /// Every entry in [`PATH_TAKING_COMMANDS`] is registered by the application.
     ///
@@ -2322,7 +2812,7 @@ mod tests {
             .transcription
             .iter()
             .map(|p| {
-                kw_security::KeyRef::new(&p.credential_slot)
+                kw_security::corti_speech::provider_key(&p.credential_slot)
                     .is_some_and(|k| s.credentials().contains(&k))
             })
             .collect();
@@ -2401,16 +2891,10 @@ mod tests {
             );
         }
 
-        // Corti has a client, and an unconfigured Corti does not resolve at all:
-        // the route refuses to guess an environment or a tenant. `Unresolvable`
-        // rather than `NeedsClient`, because the gap is configuration.
-        match dispatch_for(registry, "corti") {
-            Dispatch::Unresolvable { reason } => {
-                assert!(reason.contains("environment"), "{reason}");
-                assert!(reason.contains("Nothing was sent"), "{reason}");
-            }
-            other => panic!("unconfigured corti should not be ready, got {other:?}"),
-        }
+        assert!(
+            matches!(dispatch_for(registry, "corti"), Dispatch::NeedsClient { reason }
+            if reason.contains("stored interaction"))
+        );
 
         // Tinfoil is refused on purpose, and the reason says so rather than
         // reading as an unfinished feature.

@@ -30,9 +30,14 @@
 
 use std::fmt;
 
+pub mod corti_speech;
 pub mod endpoint_credential;
 pub mod file_acl;
+#[cfg(target_os = "macos")]
+mod macos_acl;
+pub mod private_content;
 pub mod private_directory;
+pub mod private_export;
 mod split;
 pub mod token;
 

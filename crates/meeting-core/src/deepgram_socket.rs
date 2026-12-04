@@ -34,7 +34,6 @@
 //! third field for a rotation deadline, and the test at the bottom of this file
 //! checks that this struct's own description of itself does not mention one.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -42,12 +41,12 @@ use futures::{SinkExt as _, StreamExt as _};
 use kw_security::CredentialStore;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::capabilities::MeetingProviderCapabilities;
 use crate::deepgram::{self, Incoming, AUTH_HEADER, AUTH_SCHEME, PROVIDER_ID, PURPOSE};
-use crate::fault::{close_reason, SessionFault};
+use crate::fault::{close_reason, socket_error, SessionFault};
+use crate::transcript_budget::{websocket_config, TranscriptBudget};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     MeetingTranscriptionProvider, TranscriptEvent,
@@ -56,124 +55,6 @@ use crate::{
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 type Sink = futures::stream::SplitSink<Socket, Message>;
-
-// Provider responses are outside the application's trust boundary. Keep both
-// individual allocations and session-long retention predictably bounded.
-const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TRANSCRIPT_EVENTS: usize = 10_000;
-
-/// What a [`TranscriptBudget::reserve`] call decided.
-///
-/// A two-variant answer rather than a `bool`, because the caller has to do
-/// something different for the *first* refusal of a run than for the rest of
-/// it: one log line per stretch of dropped transcript, not one per frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reserved {
-    /// There was room. Keep the text.
-    Room,
-    /// There was not. Drop the text and carry on reading.
-    NoRoom {
-        /// Whether this refusal began a new stretch for this capture.
-        opens_a_gap: bool,
-    },
-}
-
-/// How much transcript one session may retain, and what it cost to stop.
-///
-/// The ceilings are deliberate: provider responses are outside the trust
-/// boundary, so session-long retention has to be bounded by something other
-/// than the provider's good behaviour. Shared by both captures through an
-/// `Arc`, because the bound is on the session and not on a socket.
-///
-/// **What the counters below are for.** Refusing is not free — the audio in
-/// that stretch is never transcribed — and until KNEG-109 the cost was paid
-/// invisibly: the reader task returned, the meeting kept recording, and
-/// `deepgram::transcript` reported `gaps: 0`. `MeetingTranscript::gaps` exists
-/// precisely so that "a transcript with a hole in it must not look complete",
-/// and this is the thing that fills it in.
-#[derive(Default)]
-struct TranscriptBudget {
-    bytes: AtomicUsize,
-    events: AtomicUsize,
-    /// Whether the last thing each capture offered was refused.
-    ///
-    /// One flag per capture rather than one for the session. A gap is a
-    /// *stretch* of untranscribed audio and it belongs to the capture it
-    /// happened in: the microphone can be dropping while the system audio is
-    /// still being admitted, and a single shared flag would end the
-    /// microphone's stretch on the strength of somebody else's frame.
-    mic_dropping: AtomicBool,
-    system_dropping: AtomicBool,
-    /// How many stretches have begun, across both captures.
-    gaps: AtomicU32,
-}
-
-impl TranscriptBudget {
-    /// Which capture's dropping flag this is.
-    const fn dropping(&self, source: AudioSource) -> &AtomicBool {
-        match source {
-            AudioSource::Mic => &self.mic_dropping,
-            AudioSource::System => &self.system_dropping,
-        }
-    }
-
-    /// Take `bytes` for one transcript event from `source`.
-    ///
-    /// Note that a refusal is not final. The byte ceiling is a total, so a
-    /// short event can still fit after a long one was turned away -- which is
-    /// why gaps are counted as runs rather than as a single flag flipped once.
-    /// (The event ceiling *is* final once reached, since every event costs
-    /// one.)
-    ///
-    /// `fetch_update` is deprecated from Rust 1.99 in favour of `try_update`,
-    /// which is unstable on 1.90, the workspace's `rust-version`. The allow
-    /// goes once that floor reaches the release that stabilized it (KNEG-393).
-    #[allow(deprecated)]
-    fn reserve(&self, source: AudioSource, bytes: usize) -> Reserved {
-        if self
-            .bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes)
-                    .filter(|total| *total <= MAX_TRANSCRIPT_BYTES)
-            })
-            .is_err()
-        {
-            return self.refuse(source);
-        }
-
-        if self
-            .events
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(1)
-                    .filter(|total| *total <= MAX_TRANSCRIPT_EVENTS)
-            })
-            .is_err()
-        {
-            self.bytes.fetch_sub(bytes, Ordering::Relaxed);
-            return self.refuse(source);
-        }
-
-        // Admitting closes this capture's stretch, so the next refusal counts
-        // as a new one.
-        self.dropping(source).store(false, Ordering::Relaxed);
-        Reserved::Room
-    }
-
-    /// Mark `source` as dropping, counting a gap if it was not already.
-    fn refuse(&self, source: AudioSource) -> Reserved {
-        let opens_a_gap = !self.dropping(source).swap(true, Ordering::Relaxed);
-        if opens_a_gap {
-            self.gaps.fetch_add(1, Ordering::Relaxed);
-        }
-        Reserved::NoRoom { opens_a_gap }
-    }
-
-    /// How many stretches of audio this session never transcribed.
-    fn gaps(&self) -> u32 {
-        self.gaps.load(Ordering::Relaxed)
-    }
-}
 
 /// One provider session: two sockets, and everything read from them.
 pub struct DeepgramRealtime {
@@ -323,20 +204,12 @@ impl DeepgramRealtime {
             );
         }
 
-        let websocket_config = WebSocketConfig {
-            max_frame_size: Some(MAX_MESSAGE_BYTES),
-            max_message_size: Some(MAX_MESSAGE_BYTES),
-            ..Default::default()
-        };
         let (socket, _) =
-            tokio_tungstenite::connect_async_with_config(request, Some(websocket_config), false)
+            tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false)
                 .await
                 .map_err(|err| MeetingError::Rejected {
                     provider: PROVIDER_ID.to_owned(),
-                    // The handshake failure, which for a bad key is worth
-                    // repeating verbatim -- it is the difference between "your
-                    // key is wrong" and "the network is down".
-                    detail: err.to_string(),
+                    detail: socket_error(&err),
                 })?;
 
         let (sink, stream) = socket.split();
@@ -384,24 +257,17 @@ async fn read(
         let text = match frame {
             Ok(Message::Text(text)) => text,
             Ok(Message::Close(frame)) => {
-                // The code and the reason are the useful part and used to be
-                // discarded here -- this arm was a `debug!` with neither in it.
-                // `openai_socket` learned that lesson on 2026-08-28 against a
-                // live server; this client has never met one, which is the
-                // reason to have the words ready rather than a reason not to.
-                let said = close_reason(
-                    frame.as_ref().map(|f| u16::from(f.code)),
-                    frame.as_ref().map_or("", |f| f.reason.as_ref()),
-                );
+                let code = frame.as_ref().map(|f| u16::from(f.code));
+                let said = close_reason(code);
                 tracing::warn!(?source, %said, "the transcription socket was closed");
-                fault.closed(source, &said);
+                fault.closed(source, code);
                 return;
             }
             // Ping, pong and binary. tungstenite answers pings itself.
             Ok(_) => continue,
-            Err(err) => {
-                tracing::warn!(error = %err, ?source, "the transcription socket failed");
-                fault.transport(source, &err.to_string());
+            Err(_) => {
+                tracing::warn!(?source, "the transcription socket failed");
+                fault.transport(source, "the transcription socket failed");
                 return;
             }
         };
@@ -422,34 +288,6 @@ async fn read(
                 is_final,
                 speaker,
             } if !text.trim().is_empty() => {
-                // Dropped, and counted, but the reader keeps going. It used
-                // to `return` here, which was three problems in one line.
-                //
-                // The session's *other* frames still matter: an error frame
-                // arriving after the ceiling has to reach `SessionFault`, and a
-                // dead reader cannot record one -- so the budget silently
-                // switched off KNEG-79's fix for the rest of the meeting. The
-                // socket also has to keep draining, or the provider is left
-                // pushing into a buffer nobody reads. And because the budget is
-                // shared, whichever capture happened to hit the ceiling first
-                // was the one that died, leaving the other transcribing: a
-                // meeting with the microphone kept and the system audio not,
-                // decided by arrival order.
-                //
-                // What the ceiling is for is bounding retention, and dropping
-                // the text does that on its own.
-                if let Reserved::NoRoom { opens_a_gap } = budget.reserve(source, text.len()) {
-                    if opens_a_gap {
-                        // Once per stretch. Per frame, this would be the
-                        // loudest line in the log for the rest of the meeting.
-                        tracing::warn!(
-                            ?source,
-                            "the transcript session budget is full; this capture is no longer \
-                             being transcribed, and the saved note will say so"
-                        );
-                    }
-                    continue;
-                }
                 let event = deepgram::event(
                     text,
                     is_final,
@@ -457,6 +295,9 @@ async fn read(
                     started.elapsed().as_secs_f64(),
                     source,
                 );
+                if !budget.admit(&event) {
+                    continue;
+                }
                 if let Some(sink) = &live {
                     // A closed receiver is not a reason to stop reading: the
                     // transcript is still being kept.
@@ -469,7 +310,7 @@ async fn read(
             // An empty transcript, which is most frames while nobody is
             // speaking.
             Incoming::Transcript { .. } | Incoming::Ready => {}
-            Incoming::Failed { message } => {
+            Incoming::Failed { .. } => {
                 // Recorded, not only logged. Until 2026-08-31 this arm *was*
                 // the defect: the warning went to a log nobody in the room can
                 // see and `send_audio` carried on succeeding, so a provider
@@ -481,19 +322,18 @@ async fn read(
                 // the wiring below is verified by the tests at the bottom of
                 // this file and the behaviour against a real provider error is
                 // not verified at all.
-                tracing::warn!(?source, %message, "the provider reported an error");
-                fault.reported(source, &message);
+                tracing::warn!(?source, "the provider reported an error");
+                fault.reported(source);
                 // Reading continues even though the session is over: a provider
                 // often follows an error frame with a close frame, and seeing
                 // the whole sequence in the log is what made the five OpenAI
                 // faults of 2026-08-28 diagnosable one at a time. First-wins
                 // keeps the better sentence whatever follows.
             }
-            Incoming::Unreadable { preview } => {
-                if fault.unreadable(source, &preview, understood) {
+            Incoming::Unreadable { .. } => {
+                if fault.unreadable(source, understood) {
                     tracing::warn!(
                         ?source,
-                        %preview,
                         "the provider's first frame could not be read -- ending the session"
                     );
                     // Unlike the arm above, this one stops: by definition
@@ -504,10 +344,10 @@ async fn read(
                 // A frame this parser does not recognise on a socket that has
                 // been speaking its language. Worth seeing; not worth ending a
                 // working meeting over -- see `fault::ends_the_session`.
-                tracing::warn!(?source, %preview, "a frame from the provider could not be read");
+                tracing::warn!(?source, "a frame from the provider could not be read");
             }
-            Incoming::Other { kind } => {
-                tracing::trace!(?source, %kind, "an event this client does not act on");
+            Incoming::Other { .. } => {
+                tracing::trace!(?source, "an event this client does not act on");
             }
         }
     }
@@ -526,6 +366,7 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
         // meeting on a reused provider gets its own rather than inheriting the
         // first one's verdict.
         self.fault = SessionFault::new();
+        self.events = Arc::default();
         self.budget = Arc::new(TranscriptBudget::default());
 
         // Both, before returning. A session with only the microphone open
@@ -570,7 +411,7 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
             .await
             .map_err(|err| MeetingError::Disconnected {
                 provider: PROVIDER_ID.to_owned(),
-                detail: err.to_string(),
+                detail: socket_error(&err),
             })
     }
 
@@ -733,10 +574,7 @@ mod tests {
         // provider exists on any machine this project has touched, so how it
         // behaves against a real provider error is still unverified.
         let mut provider = DeepgramRealtime::new(store());
-        provider.fault.reported(
-            AudioSource::System,
-            "the session configuration was rejected",
-        );
+        provider.fault.reported(AudioSource::System);
 
         let err = provider
             .send_audio(AudioChunk {
@@ -748,10 +586,7 @@ mod tests {
         match err {
             MeetingError::ProviderFault { provider, detail } => {
                 assert_eq!(provider, PROVIDER_ID);
-                assert!(
-                    detail.contains("session configuration was rejected"),
-                    "{detail}"
-                );
+                assert!(detail.contains("provider reported an error"), "{detail}");
                 assert!(
                     detail.contains("system audio"),
                     "one cell for both sockets, so the sentence has to say which: {detail}"
@@ -769,16 +604,14 @@ mod tests {
         // exactly the sentence a quiet room gets.
         let mut provider = DeepgramRealtime::new(store());
         assert!(
-            provider
-                .fault
-                .unreadable(AudioSource::Mic, "<html>502 Bad Gateway</html>", false),
+            provider.fault.unreadable(AudioSource::Mic, false),
             "garbage where a session-accepted frame belonged ends the session"
         );
 
         let err = provider.finish().await.unwrap_err();
         match err {
             MeetingError::ProviderFault { detail, .. } => {
-                assert!(detail.contains("502 Bad Gateway"), "{detail}");
+                assert!(detail.contains("could not be read"), "{detail}");
             }
             other => panic!("{other:?}"),
         }
@@ -875,122 +708,5 @@ mod tests {
             "session-start bookkeeping, not a rotation deadline -- see the comment above"
         );
         assert!(!paused);
-    }
-
-    /// `Reserved::Room`, ignoring whether a refusal opened a gap.
-    fn admitted(reserved: Reserved) -> bool {
-        reserved == Reserved::Room
-    }
-
-    #[test]
-    fn transcript_budget_limits_bytes_across_both_sockets() {
-        let budget = TranscriptBudget::default();
-        assert!(admitted(
-            budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES)
-        ));
-        assert!(!admitted(budget.reserve(AudioSource::System, 1)));
-        assert_eq!(budget.bytes.load(Ordering::Relaxed), MAX_TRANSCRIPT_BYTES);
-        assert_eq!(budget.events.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn transcript_budget_limits_event_overhead() {
-        let budget = TranscriptBudget::default();
-        for _ in 0..MAX_TRANSCRIPT_EVENTS {
-            assert!(admitted(budget.reserve(AudioSource::Mic, 1)));
-        }
-        assert!(!admitted(budget.reserve(AudioSource::Mic, 1)));
-        assert_eq!(budget.bytes.load(Ordering::Relaxed), MAX_TRANSCRIPT_EVENTS);
-        assert_eq!(budget.events.load(Ordering::Relaxed), MAX_TRANSCRIPT_EVENTS);
-    }
-
-    /* --------------------------------------------- what the ceiling costs */
-
-    #[test]
-    fn a_run_of_refusals_is_one_gap_and_not_one_per_frame() {
-        // The count reaches `MeetingTranscript::gaps`, which `keep` renders as
-        // "N stretch(es) of audio were never transcribed". Counting per frame
-        // would report a number nobody could act on -- a long meeting past the
-        // ceiling would claim thousands of holes where there is one.
-        let budget = TranscriptBudget::default();
-        assert!(admitted(
-            budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES)
-        ));
-        assert_eq!(budget.gaps(), 0, "nothing has been refused yet");
-
-        assert_eq!(
-            budget.reserve(AudioSource::Mic, 10),
-            Reserved::NoRoom { opens_a_gap: true }
-        );
-        for _ in 0..50 {
-            assert_eq!(
-                budget.reserve(AudioSource::Mic, 10),
-                Reserved::NoRoom { opens_a_gap: false },
-                "still the same stretch"
-            );
-        }
-        assert_eq!(budget.gaps(), 1);
-    }
-
-    #[test]
-    fn admitting_again_ends_the_stretch_so_the_next_refusal_is_a_new_one() {
-        // A refusal is not final: the byte ceiling is a total, so a short event
-        // can fit after a long one was turned away. Two holes with transcript
-        // between them are two holes.
-        let budget = TranscriptBudget::default();
-        assert!(admitted(
-            budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES - 4)
-        ));
-
-        assert_eq!(
-            budget.reserve(AudioSource::Mic, 100),
-            Reserved::NoRoom { opens_a_gap: true }
-        );
-        assert!(
-            admitted(budget.reserve(AudioSource::Mic, 4)),
-            "a short event still fits"
-        );
-        assert_eq!(
-            budget.reserve(AudioSource::Mic, 100),
-            Reserved::NoRoom { opens_a_gap: true },
-            "the stretch closed when something got through, so this opens a new one"
-        );
-        assert_eq!(budget.gaps(), 2);
-    }
-
-    #[test]
-    fn each_capture_has_its_own_stretch() {
-        // One shared flag would end the microphone's stretch on the strength of
-        // a system-audio frame, and the two captures are not the same hole.
-        let budget = TranscriptBudget::default();
-        for _ in 0..MAX_TRANSCRIPT_EVENTS {
-            assert!(admitted(budget.reserve(AudioSource::Mic, 1)));
-        }
-
-        assert_eq!(
-            budget.reserve(AudioSource::Mic, 1),
-            Reserved::NoRoom { opens_a_gap: true }
-        );
-        assert_eq!(
-            budget.reserve(AudioSource::System, 1),
-            Reserved::NoRoom { opens_a_gap: true },
-            "the system capture has its own stretch to open"
-        );
-        assert_eq!(budget.gaps(), 2);
-
-        assert_eq!(
-            budget.reserve(AudioSource::Mic, 1),
-            Reserved::NoRoom { opens_a_gap: false },
-            "and the microphone is still in the one it opened"
-        );
-        assert_eq!(budget.gaps(), 2);
-    }
-
-    #[test]
-    fn a_session_that_never_filled_the_budget_reports_no_gaps() {
-        let budget = TranscriptBudget::default();
-        assert!(admitted(budget.reserve(AudioSource::Mic, 1_000)));
-        assert!(admitted(budget.reserve(AudioSource::System, 1_000)));
-        assert_eq!(budget.gaps(), 0);
     }
 }

@@ -228,7 +228,7 @@ pub(crate) async fn persist_voices(
     Ok(())
 }
 
-async fn create_on<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+pub(crate) async fn create_on<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
     pool: E,
     note: &NewNote,
 ) -> Result<i64, StorageError> {
@@ -331,6 +331,35 @@ pub(crate) const COLUMNS: &str =
 pub async fn get(pool: &SqlitePool, id: i64) -> Result<Option<Note>, StorageError> {
     let sql = format!("SELECT {COLUMNS} FROM notes WHERE id = ?");
     Ok(sqlx::query_as::<_, Note>(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// The editor loads transcript rows through the paged reader. This projection
+/// keeps even very old oversized transcripts out of its first IPC response.
+#[derive(Debug, Serialize, FromRow, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceNote {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub note: Note,
+    pub has_transcript: bool,
+}
+
+pub async fn workspace_note(
+    pool: &SqlitePool,
+    id: i64,
+) -> Result<Option<WorkspaceNote>, StorageError> {
+    let columns = COLUMNS.replace(", transcript,", ", NULL AS transcript,");
+    let sql = format!(
+        "SELECT {columns},
+        CASE WHEN octet_length(transcript) > ? THEN 1
+             WHEN json_valid(transcript) THEN json_array_length(transcript) > 0
+             ELSE 0 END AS has_transcript FROM notes WHERE id = ?"
+    );
+    Ok(sqlx::query_as::<_, WorkspaceNote>(&sql)
+        .bind(crate::transcript_page::MAX_RAW_BYTES as i64)
         .bind(id)
         .fetch_optional(pool)
         .await?)
@@ -470,19 +499,35 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
 /// narrows the search, which is what people expect from a search box.
 #[must_use]
 pub fn escape_query(input: &str) -> Option<String> {
-    let tokens: Vec<String> = input
-        .split_whitespace()
-        // Keep only characters FTS5's default tokenizer would index anyway.
-        .map(|token| token.replace('"', "\"\""))
-        .filter(|token| token.chars().any(char::is_alphanumeric))
-        .map(|token| format!("\"{token}\""))
-        .collect();
-
+    let tokens = query_tokens(input);
     if tokens.is_empty() {
         return None;
     }
 
     Some(tokens.join(" AND "))
+}
+
+/// Each searchable word of `input` as a quoted FTS5 phrase term.
+fn query_tokens(input: &str) -> Vec<String> {
+    input
+        .split_whitespace()
+        // Keep only characters FTS5's default tokenizer would index anyway.
+        .map(|token| token.replace('"', "\"\""))
+        .filter(|token| token.chars().any(char::is_alphanumeric))
+        .map(|token| format!("\"{token}\""))
+        .collect()
+}
+
+/// The row query for what a named speaker said (KNEG-538): a transcript row
+/// that holds every word between its text and its speaker's name, and at
+/// least one of them in the name. "anna budget" is then the rows Anna said
+/// "budget" in, and "anna" alone every row she said.
+fn speaker_query(tokens: &[String]) -> String {
+    format!(
+        "({}) AND speaker : ({})",
+        tokens.join(" AND "),
+        tokens.join(" OR ")
+    )
 }
 
 /// A search hit.
@@ -512,6 +557,9 @@ pub struct SearchHitRow {
     /// Seconds from the start of the recording, as the Transcript tab shows
     /// it. `None` when the row has no time; it is still the row.
     pub start_seconds: Option<f64>,
+    /// The name a person gave whoever said the row (KNEG-538). `None` for a
+    /// row nobody named: "You" and "Speaker 2" are not names.
+    pub speaker: Option<String>,
 }
 
 /// A note-level hit before its row is looked for. `matched` is which column
@@ -546,22 +594,62 @@ const SEGMENT_SPAN: i64 = 1 << 20;
 /// than every note — an empty search box should not look like a full-table
 /// scan. A note in Trash keeps its index rows, so Restore needs no
 /// re-indexing, and is never a hit (KNEG-401).
+///
+/// A word that is a speaker's name finds what that speaker said (KNEG-538).
+/// Those notes come first, the most recently changed first, each opening at
+/// the speaker's best matching row; the notes that hold the words anywhere
+/// follow, as before. A name is one a person gave, in that note: the same
+/// person named differently in two notes is two names, and a speaker nobody
+/// named is not found by name.
 pub async fn search(
     pool: &SqlitePool,
     query: &str,
     limit: i64,
 ) -> Result<Vec<SearchHit>, StorageError> {
-    let Some(escaped) = escape_query(query) else {
+    let tokens = query_tokens(query);
+    if tokens.is_empty() {
         return Ok(Vec::new());
-    };
+    }
+    let escaped = tokens.join(" AND ");
+    let by_speaker = speaker_query(&tokens);
 
     let limit = limit.clamp(1, 200);
 
     // One read transaction, so the note index and the row index are read as
     // of the same moment.
     let mut tx = pool.begin().await?;
-    let notes = sqlx::query_as::<_, NoteHit>(
-        "SELECT notes.id AS id,
+    let spoken: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT notes.id, notes.title
+         FROM notes
+         WHERE notes.trashed_at IS NULL
+           AND notes.id IN (SELECT rowid / ?3 FROM note_segments_fts WHERE note_segments_fts MATCH ?1)
+         ORDER BY notes.updated_at DESC, notes.id DESC
+         LIMIT ?2",
+    )
+    .bind(&by_speaker)
+    .bind(limit)
+    .bind(SEGMENT_SPAN)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut hits = Vec::with_capacity(spoken.len());
+    for (id, title) in spoken {
+        // A row that can't be shown as a row is left to the note-level hit,
+        // if the note is one.
+        if let Some((row, snippet)) = transcript_row(&mut tx, &by_speaker, id).await? {
+            hits.push(SearchHit {
+                id,
+                title,
+                snippet,
+                transcript_row: Some(row),
+            });
+        }
+    }
+    // Fetch note-level hits only when speaker hits leave room. Keep the full
+    // limit: some notes may already be listed among the speaker hits.
+    if hits.len() < usize::try_from(limit).unwrap_or(usize::MAX) {
+        let notes = sqlx::query_as::<_, NoteHit>(
+            "SELECT notes.id AS id,
                 notes.title AS title,
                 snippet(notes_fts, CASE WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE content MATCH ?1) THEN 1 WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE transcript_text MATCH ?1) THEN 3 ELSE -1 END, '[', ']', '…', 24) AS snippet,
                 CASE WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE content MATCH ?1) THEN 1 WHEN notes.id IN (SELECT rowid FROM notes_fts WHERE transcript_text MATCH ?1) THEN 3 ELSE -1 END AS matched
@@ -570,31 +658,37 @@ pub async fn search(
          WHERE notes_fts MATCH ?1 AND notes.trashed_at IS NULL
          ORDER BY rank
          LIMIT ?2",
-    )
-    .bind(&escaped)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
+        )
+        .bind(&escaped)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
 
-    let mut hits = Vec::with_capacity(notes.len());
-    for note in notes {
-        // Only a hit whose words are all in the transcript: a hit in what the
-        // person typed opens their notes, not a row.
-        let row = if note.matched == 3 {
-            transcript_row(&mut tx, &escaped, note.id).await?
-        } else {
-            None
-        };
-        let (transcript_row, snippet) = match row {
-            Some((row, snippet)) => (Some(row), snippet),
-            None => (None, note.snippet),
-        };
-        hits.push(SearchHit {
-            id: note.id,
-            title: note.title,
-            snippet,
-            transcript_row,
-        });
+        for note in notes {
+            if hits.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+                break;
+            }
+            if hits.iter().any(|hit| hit.id == note.id) {
+                continue;
+            }
+            // Only a hit whose words are all in the transcript: a hit in what the
+            // person typed opens their notes, not a row.
+            let row = if note.matched == 3 {
+                transcript_row(&mut tx, &escaped, note.id).await?
+            } else {
+                None
+            };
+            let (transcript_row, snippet) = match row {
+                Some((row, snippet)) => (Some(row), snippet),
+                None => (None, note.snippet),
+            };
+            hits.push(SearchHit {
+                id: note.id,
+                title: note.title,
+                snippet,
+                transcript_row,
+            });
+        }
     }
     tx.commit().await?;
 
@@ -632,8 +726,8 @@ async fn transcript_row(
     let Some(first) = id.checked_mul(SEGMENT_SPAN) else {
         return Ok(None);
     };
-    let found: Option<(i64, String)> = sqlx::query_as(
-        "SELECT rowid - ?2, snippet(note_segments_fts, 0, '[', ']', '…', 24)
+    let found: Option<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT rowid - ?2, snippet(note_segments_fts, 0, '[', ']', '…', 24), speaker
          FROM note_segments_fts
          WHERE note_segments_fts MATCH ?1 AND rowid BETWEEN ?2 AND ?3
          ORDER BY rank, rowid
@@ -644,7 +738,7 @@ async fn transcript_row(
     .bind(first + (SEGMENT_SPAN - 1))
     .fetch_optional(&mut *connection)
     .await?;
-    let Some((position, snippet)) = found else {
+    let Some((position, snippet, speaker)) = found else {
         return Ok(None);
     };
     let Ok(index) = usize::try_from(position) else {
@@ -684,6 +778,7 @@ async fn transcript_row(
         SearchHitRow {
             index,
             start_seconds,
+            speaker: speaker.filter(|name| !name.trim().is_empty()),
         },
         snippet,
     )))
@@ -1481,7 +1576,8 @@ mod tests {
             hits[0].transcript_row,
             Some(SearchHitRow {
                 index: 1,
-                start_seconds: Some(760.0)
+                start_seconds: Some(760.0),
+                speaker: None,
             })
         );
         assert_eq!(hits[0].snippet, "Then the [budget] was agreed");
@@ -1598,7 +1694,8 @@ mod tests {
             hits[0].transcript_row,
             Some(SearchHitRow {
                 index: 0,
-                start_seconds: Some(1.0)
+                start_seconds: Some(1.0),
+                speaker: None,
             })
         );
     }
@@ -1621,9 +1718,160 @@ mod tests {
             hits[0].transcript_row,
             Some(SearchHitRow {
                 index: 1,
-                start_seconds: None
+                start_seconds: None,
+                speaker: None,
             })
         );
+    }
+
+    /* --------------------------------------------- what a named speaker said */
+
+    const TWO_SPEAKERS: &str = r#"[
+        {"text":"Let us start with the budget.","timestamp":1.0,"speaker":"speaker_0"},
+        {"text":"The roadmap comes first.","timestamp":5.0,"speaker":"speaker_1"},
+        {"text":"Then the budget again.","timestamp":9.0,"speaker":"speaker_1"}]"#;
+
+    #[tokio::test]
+    async fn a_speakers_name_finds_what_they_said() {
+        // KNEG-538. Nobody says "Anna"; she is the name given to speaker_1.
+        let db = db().await;
+        let p = db.pool();
+        let id = meeting(p, "Planning", TWO_SPEAKERS).await;
+        assert!(search(p, "anna", 10).await.unwrap().is_empty());
+
+        crate::speakers::rename(p, id, "speaker_1", "Anna Berg")
+            .await
+            .unwrap();
+
+        let hits = search(p, "anna", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+        assert_eq!(
+            hits[0].transcript_row,
+            Some(SearchHitRow {
+                index: 1,
+                start_seconds: Some(5.0),
+                speaker: Some("Anna Berg".to_owned()),
+            })
+        );
+
+        // Her name and a word: the row she said it in, not the first row
+        // anyone said it in.
+        let hits = search(p, "anna budget", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "Then the [budget] again.");
+        assert_eq!(
+            hits[0].transcript_row.as_ref().map(|row| row.index),
+            Some(2)
+        );
+
+        // A word she never said is not hers.
+        assert!(search(p, "anna start", 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rename_and_a_removed_name_change_what_is_found() {
+        let db = db().await;
+        let p = db.pool();
+        let id = meeting(p, "Planning", TWO_SPEAKERS).await;
+        crate::speakers::rename(p, id, "speaker_1", "Anna")
+            .await
+            .unwrap();
+        crate::speakers::rename(p, id, "speaker_1", "Bodil")
+            .await
+            .unwrap();
+        assert!(search(p, "anna", 10).await.unwrap().is_empty());
+        assert_eq!(search(p, "bodil", 10).await.unwrap().len(), 1);
+
+        crate::speakers::rename(p, id, "speaker_1", "")
+            .await
+            .unwrap();
+        assert!(search(p, "bodil", 10).await.unwrap().is_empty());
+        // The words are still found, with no name on the row.
+        let hits = search(p, "roadmap", 10).await.unwrap();
+        assert_eq!(
+            hits[0]
+                .transcript_row
+                .as_ref()
+                .map(|row| row.speaker.clone()),
+            Some(None)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_given_before_the_transcript_is_rewritten_still_finds_the_rows() {
+        let db = db().await;
+        let p = db.pool();
+        let id = meeting(p, "Planning", TWO_SPEAKERS).await;
+        crate::speakers::rename(p, id, "speaker_0", "Carl")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE notes SET transcript = ? WHERE id = ?")
+            .bind(r#"[{"text":"A new first line.","timestamp":2.0,"speaker":"speaker_0"}]"#)
+            .bind(id)
+            .execute(p)
+            .await
+            .unwrap();
+
+        let hits = search(p, "carl", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "A new first line.");
+    }
+
+    #[tokio::test]
+    async fn a_name_typed_on_the_segment_is_found_and_a_placeholder_is_not() {
+        let db = db().await;
+        let p = db.pool();
+        meeting(
+            p,
+            "Imported",
+            r#"[{"text":"Typed name.","timestamp":1.0,"speakerName":"Dagny"},
+                {"text":"Generated name.","timestamp":2.0,"speakerName":"Edvard","speakerIsPlaceholder":true}]"#,
+        )
+        .await;
+
+        assert_eq!(search(p, "dagny", 10).await.unwrap().len(), 1);
+        assert!(search(p, "edvard", 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn notes_a_speaker_spoke_in_come_before_notes_that_mention_the_name() {
+        let db = db().await;
+        let p = db.pool();
+        let spoke = meeting(p, "Spoke", TWO_SPEAKERS).await;
+        crate::speakers::rename(p, spoke, "speaker_0", "Frida")
+            .await
+            .unwrap();
+        let mentioned = meeting(
+            p,
+            "Mentioned",
+            r#"[{"text":"Frida could not come.","timestamp":1.0}]"#,
+        )
+        .await;
+
+        let hits = search(p, "frida", 10).await.unwrap();
+        assert_eq!(
+            hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            [spoke, mentioned]
+        );
+        // One hit a note, even when it is found both ways.
+        assert_eq!(search(p, "frida", 1).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_trashed_notes_speaker_is_not_found() {
+        let db = db().await;
+        let p = db.pool();
+        let id = meeting(p, "Planning", TWO_SPEAKERS).await;
+        crate::speakers::rename(p, id, "speaker_0", "Gustav")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE notes SET trashed_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(id)
+            .execute(p)
+            .await
+            .unwrap();
+        assert!(search(p, "gustav", 10).await.unwrap().is_empty());
     }
 }
 

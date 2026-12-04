@@ -11,6 +11,7 @@ import { sameProps, sameSelectionOver, type LineKey, type TranscriptSection, typ
 import { message } from "../lib/useRefresh";
 import { wordsMatchText } from "../lib/wordTiming";
 import { Icon } from "./Icon";
+import { LongTranscriptLine } from "./LongTranscriptLine";
 import { formatClock } from "./RecordingPlayer";
 
 /**
@@ -48,6 +49,7 @@ export type TranscriptActions = {
   /** Keeps the panel's map from row index to its line, which its scrolls go through. */
   register: (index: number, element: HTMLLIElement | null) => void;
   /** The playing line's `.transcript-text`, whose words the panel lights frame by frame (KNEG-408). */
+  time: () => number | null;
   wordsRef: RefObject<HTMLSpanElement | null>;
   /**
    * A click, Enter or Space on a line. With `extend` (Shift held), the lines from the anchor to it
@@ -249,7 +251,9 @@ export const Line = memo(function Line({ row, readOnly, selected, active, stop, 
         }
       }}
     >
-      {found !== undefined && found.length > 0 ? (
+      {row.text.length > 32768 || row.words.length > 768 ? (
+        <LongTranscriptLine row={row} found={found} currentMatch={currentMatch} active={active} stop={stop} canPlay={canPlay} actions={actions} />
+      ) : found !== undefined && found.length > 0 ? (
         // Find's matches, marked in the line's text (KNEG-448): the current one filled, the rest
         // washed and underlined. Its words are not drawn while it has matches, so the panel lights
         // none of them (`activeWords`), and draws them again once Find closes or stops matching here.
@@ -438,6 +442,7 @@ export const Section = memo(function Section({ section, open, onToggle, activeIn
 
 type SectionsProps = Shared & {
   sections: readonly TranscriptSection[];
+  showSectionHeadings: boolean;
   collapsed: ReadonlySet<string>;
   onToggle: (key: string) => void;
   activeIndex: number | null;
@@ -459,10 +464,10 @@ type SectionsProps = Shared & {
  * header over them.
  */
 export const TranscriptSections = memo(function TranscriptSections({
-  sections, collapsed, onToggle, activeIndex, activeSection, activeTurn, stopIndex, stopSection, stopTurn, renaming, renamingSection,
+  sections, showSectionHeadings, collapsed, onToggle, activeIndex, activeSection, activeTurn, stopIndex, stopSection, stopTurn, renaming, renamingSection,
   findCurrent, findSection, findTurn, ...shared
 }: SectionsProps) {
-  const only = sections.length === 1 ? sections[0] : undefined;
+  const only = !showSectionHeadings && sections.length === 1 ? sections[0] : undefined;
   if (only !== undefined) return <>{turnsOf(only.turns, { activeIndex, activeTurn, stopIndex, stopTurn, renaming, findCurrent, findTurn }, shared)}</>;
   return <>
     {sections.map((section) => (

@@ -513,9 +513,13 @@ pub struct CalendarRuntime {
     policy: NetworkPolicy,
     google: ProviderControl,
     microsoft: ProviderControl,
-    browser_opener: fn(&str) -> std::io::Result<()>,
+    browser_opener: Option<fn(&str) -> std::io::Result<()>>,
+    confirm_account: Option<Arc<ConfirmAccount>>,
     on_changed: Arc<dyn Fn() + Send + Sync>,
 }
+
+type ConfirmAccount =
+    dyn Fn(Option<&str>, &str) -> tokio::sync::oneshot::Receiver<bool> + Send + Sync;
 
 impl std::fmt::Debug for CalendarRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -532,7 +536,8 @@ impl CalendarRuntime {
             policy,
             google: ProviderControl::default(),
             microsoft: ProviderControl::default(),
-            browser_opener: open_in_browser,
+            browser_opener: None,
+            confirm_account: None,
             on_changed: Arc::new(|| {}),
         }
     }
@@ -542,6 +547,60 @@ impl CalendarRuntime {
     pub fn with_notifier(mut self, on_changed: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.on_changed = on_changed;
         self
+    }
+
+    pub fn with_account_confirmation(mut self, app: tauri::AppHandle) -> Self {
+        use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons};
+        self.confirm_account = Some(Arc::new(move |previous, new| {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let message = match previous {
+                Some(old) => format!("Replace the connected calendar account {old} with {new}?"),
+                None => format!("Connect the calendar account {new} to KnegisWhisper?"),
+            };
+            app.dialog()
+                .message(message)
+                .title("Confirm calendar account")
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Connect".into(),
+                    "Cancel".into(),
+                ))
+                .show(move |answer| {
+                    let _ = send.send(answer);
+                });
+            receive
+        }));
+        self
+    }
+
+    async fn confirm_account_identity(
+        &self,
+        provider: CalendarProvider,
+        email: &str,
+    ) -> Result<(), CalendarProblem> {
+        if kw_notes_core::people::normalise_email(email).is_none()
+            || email.chars().any(char::is_control)
+        {
+            return Err(CalendarProblem::InvalidResponse);
+        }
+        let previous = self
+            .read_previous_account(provider)
+            .await
+            .map_err(|_| CalendarProblem::Storage)?;
+        if previous
+            .as_deref()
+            .is_some_and(|old| old.eq_ignore_ascii_case(email))
+        {
+            return Ok(());
+        }
+        let confirm = self
+            .confirm_account
+            .as_ref()
+            .ok_or(CalendarProblem::Cancelled)?;
+        if confirm(previous.as_deref(), email).await.unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(CalendarProblem::Cancelled)
+        }
     }
 
     fn notify_on_completion(&self) -> NotifyOnCompletion<'_> {
@@ -621,7 +680,13 @@ impl CalendarRuntime {
                 browser_opened: true,
             });
         }
-        let browser_opened = (self.browser_opener)(&pending.authorize_url).is_ok();
+        let browser_opened = match self.browser_opener {
+            Some(open) => open(&pending.authorize_url).is_ok(),
+            None => tokio::select! {
+                _ = &mut cancel => return Err(CalendarProblem::Cancelled),
+                result = open_in_browser(&pending.authorize_url) => result.is_ok(),
+            },
+        };
         if let Some(pending) = &mut self.control(provider).state().pending_sign_in {
             pending.browser_opened = browser_opened;
         }
@@ -633,7 +698,7 @@ impl CalendarRuntime {
         let callback = tokio::select! {
             biased;
             _ = &mut cancel => return Err(CalendarProblem::Cancelled),
-            callback = receiver.receive(REDIRECT_WAIT) => callback.map_err(|e| classify_redirect(&e))?,
+            callback = receiver.receive_matching(REDIRECT_WAIT, CALLBACK_PATH, |cb| pending.accepts_callback(cb)) => callback.map_err(|e| classify_redirect(&e))?,
         };
         self.control(provider).state().pending_sign_in = None;
         let sender = NetworkPolicySender::new(&self.policy);
@@ -669,6 +734,11 @@ impl CalendarRuntime {
             biased;
             _ = &mut cancel => return Err(CalendarProblem::Cancelled),
             result = discovery => result?,
+        };
+        tokio::select! {
+            biased;
+            _ = &mut cancel => return Err(CalendarProblem::Cancelled),
+            result = self.confirm_account_identity(provider, &email) => result?,
         };
         {
             // Close cancellation atomically with checking for an already accepted
@@ -715,8 +785,8 @@ impl CalendarRuntime {
                 if rows.iter().any(|(_, row)| row.token_ref == *name) {
                     return false;
                 }
-                let Some(key) = KeyRef::new(name) else {
-                    return true;
+                let Some(key) = credentials::account_grant_ref(provider.kind(), name) else {
+                    return false;
                 };
                 !matches!(
                     self.credentials.delete(&key),
@@ -847,6 +917,9 @@ impl CalendarRuntime {
                 .await
                 .map_err(|_| CalendarProblem::Storage)?;
             settings::set_on(&mut *tx, account_key(provider), &email)
+                .await
+                .map_err(|_| CalendarProblem::Storage)?;
+            calendars_repo::bind_cache_on(&mut *tx, provider.wire_str(), email)
                 .await
                 .map_err(|_| CalendarProblem::Storage)?;
             settings::remove_on(&mut *tx, last_sync_key(provider))
@@ -986,6 +1059,9 @@ impl CalendarRuntime {
             .await
             .map_err(|_| CalendarProblem::Storage)?;
         if connected {
+            calendars_repo::clear_cache_binding_on(&mut *tx, provider.wire_str())
+                .await
+                .map_err(|_| CalendarProblem::Storage)?;
             settings::remove_on(&mut *tx, account_key(provider))
                 .await
                 .map_err(|_| CalendarProblem::Storage)?;
@@ -1054,10 +1130,10 @@ impl CalendarRuntime {
     async fn sync_if_stale(&self) -> CmdResult<Vec<ProviderSync>> {
         let mut results = Vec::new();
         for provider in PROVIDERS {
-            let (freshness, _) = provider_freshness(&self.db, provider).await?;
+            let (freshness, _, has_selected) = provider_freshness(&self.db, provider).await?;
             let skipped = if !freshness.connected {
                 Some(SyncSkip::NotConnected)
-            } else if freshness.selected_calendars == 0 {
+            } else if !has_selected {
                 Some(SyncSkip::NoSelectedCalendars)
             } else if let Some(guard) = self
                 .control(provider)
@@ -1282,6 +1358,7 @@ impl CalendarRuntime {
         if previous
             .as_ref()
             .is_some_and(|r| r.snapshot_version == 1 && r.account.as_deref() == Some(email))
+            && cache_is_bound(&self.db, provider, email).await?
         {
             return Ok(());
         }
@@ -1308,6 +1385,9 @@ impl CalendarRuntime {
         events_repo::purge_account_on(&mut *tx, provider.kind(), email)
             .await
             .map_err(|e| fail("could not purge the old calendar cache", e))?;
+        calendars_repo::bind_cache_on(&mut *tx, provider.wire_str(), email)
+            .await
+            .map_err(|e| fail("could not bind the calendar cache", e))?;
         settings::set_on(&mut *tx, last_sync_key(provider), &record)
             .await
             .map_err(|e| fail("could not record the snapshot version", e))?;
@@ -1729,9 +1809,14 @@ async fn provider_status(
         None => None,
         Some(email) => {
             let token = token_status(db, credentials, provider.kind(), &email).await?;
-            let rows = calendars_repo::list_calendars(db.pool(), provider.kind(), &email)
-                .await
-                .map_err(|e| fail("could not read the calendar list", e))?;
+            let bound = cache_is_bound(db, provider, &email).await?;
+            let rows = if bound {
+                calendars_repo::list_calendars(db.pool(), provider.kind(), &email)
+                    .await
+                    .map_err(|e| fail("could not read the calendar list", e))?
+            } else {
+                Vec::new()
+            };
 
             let mut calendars = Vec::with_capacity(rows.len());
             for row in rows {
@@ -1750,7 +1835,8 @@ async fn provider_status(
 
             let last_sync = settings::get::<SyncRecord>(db.pool(), last_sync_key(provider))
                 .await
-                .map_err(|e| fail("could not read the last sync record", e))?;
+                .map_err(|e| fail("could not read the last sync record", e))?
+                .filter(|r| bound && r.account.as_deref() == Some(email.as_str()));
             // Never let a bare `NeedsRefresh` read as "will refresh
             // automatically" once a sync has already tried that and
             // recorded that it failed -- see `combine_token_status`.
@@ -1795,6 +1881,7 @@ async fn provider_status(
 /// own query parameters. `rundll32` calls the DLL export directly with the
 /// URL as a literal argument, so there is no shell in the loop to
 /// reinterpret it.
+#[cfg(not(target_os = "linux"))]
 fn browser_command(url: &str) -> (&'static str, Vec<String>) {
     #[cfg(target_os = "windows")]
     {
@@ -1813,10 +1900,17 @@ fn browser_command(url: &str) -> (&'static str, Vec<String>) {
     }
 }
 
-pub(crate) fn open_in_browser(url: &str) -> std::io::Result<()> {
-    let (program, args) = browser_command(url);
-    std::process::Command::new(program).args(args).spawn()?;
-    Ok(())
+pub(crate) async fn open_in_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        kw_platform::open_browser_uri(url).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (program, args) = browser_command(url);
+        std::process::Command::new(program).args(args).spawn()?;
+        Ok(())
+    }
 }
 
 /// A small, local projection for the Meetings page. Times are copied exactly
@@ -1913,20 +2007,29 @@ fn is_fresh(
         })
 }
 
-/// The sole snapshot gate for every reader. Freshness still describes an
-/// ungated account, but legacy/unbound or another account's rows never escape.
-/// No credential lookup, runtime guard or network policy is needed here.
+async fn cache_is_bound(db: &Db, provider: CalendarProvider, email: &str) -> CmdResult<bool> {
+    calendars_repo::cache_is_bound(db.pool(), provider.wire_str(), email)
+        .await
+        .map_err(|e| fail("could not read calendar cache ownership", e))
+}
+
+/// Every public reader checks the native cache owner. The final boolean lets
+/// the scheduler refresh a selected calendar from an older profile privately.
 async fn provider_freshness(
     db: &Db,
     provider: CalendarProvider,
-) -> CmdResult<(ProviderFreshness, Option<String>)> {
+) -> CmdResult<(ProviderFreshness, Option<String>, bool)> {
     let account = settings::get::<String>(db.pool(), account_key(provider))
         .await
         .map_err(|e| fail("could not read the calendar account", e))?;
+    let bound = match account.as_deref() {
+        Some(email) => cache_is_bound(db, provider, email).await?,
+        None => false,
+    };
     let record = settings::get::<SyncRecord>(db.pool(), last_sync_key(provider))
         .await
         .map_err(|e| fail("could not read calendar freshness", e))?
-        .filter(|r| account.is_some() && r.account == account);
+        .filter(|r| bound && r.account == account);
     let selected = if let Some(email) = account.as_deref() {
         calendars_repo::list_calendars(db.pool(), provider.kind(), email)
             .await
@@ -1944,12 +2047,17 @@ async fn provider_freshness(
         ProviderFreshness {
             provider,
             connected: account.is_some(),
-            selected_calendars: u32::try_from(selected).unwrap_or(u32::MAX),
+            selected_calendars: if bound {
+                u32::try_from(selected).unwrap_or(u32::MAX)
+            } else {
+                0
+            },
             last_attempt_at: record.as_ref().map(|r| r.at.clone()),
             last_success_at: record.as_ref().and_then(|r| r.last_success_at.clone()),
             last_outcome: record.map(|r| r.outcome),
         },
         gated_account,
+        selected > 0,
     ))
 }
 
@@ -1963,7 +2071,7 @@ async fn calendar_window(
     let mut rows = Vec::new();
     let mut providers = Vec::new();
     for provider in PROVIDERS {
-        let (freshness, gated_account) = provider_freshness(db, provider).await?;
+        let (freshness, gated_account, _) = provider_freshness(db, provider).await?;
         if let Some(email) = gated_account {
             let (events, _) =
                 events_repo::list_overlapping(db.pool(), provider.kind(), &email, from, to)
@@ -2036,7 +2144,9 @@ pub(crate) async fn calendar_events_at(
 
 async fn candidates_at(db: &Db, at: DateTime<Utc>) -> CmdResult<CalendarCandidates> {
     let matches = calendar_events_at(db, at).await?;
-    let mut meeting_like = matches.iter().filter(|event| event.meeting_like);
+    let mut meeting_like = matches
+        .iter()
+        .filter(|event| meetings::eligible_for_automatic_link(&event.row));
     let auto = meeting_like
         .next()
         .filter(|_| meeting_like.next().is_none())
@@ -2274,6 +2384,7 @@ mod tests {
                     .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 is_all_day: false,
                 status: "confirmed".into(),
+                owner_response: Some("accepted".into()),
                 hangout_link: (!solo).then(|| "https://example.test/meeting".into()),
                 conference_data: None,
                 organizer_email: None,
@@ -2380,6 +2491,19 @@ mod tests {
             false,
         )
         .await;
+        sqlx::query("UPDATE calendar_events SET owner_response = 'needsAction' WHERE id = ?")
+            .bind(&meeting)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let pending = candidates_at(&db, at()).await.unwrap();
+        assert!(pending.auto.is_none());
+        assert!(pending.events.iter().any(|event| event.id == meeting));
+        sqlx::query("UPDATE calendar_events SET owner_response = 'accepted' WHERE id = ?")
+            .bind(&meeting)
+            .execute(db.pool())
+            .await
+            .unwrap();
         assert_eq!(candidates_at(&db, at()).await.unwrap().auto, Some(meeting));
         reader_event(
             &db,
@@ -2441,14 +2565,22 @@ mod tests {
             reader_event(&db, provider, "selected", "legacy", at(), false).await;
             let legacy = SyncRecord {
                 at: at().to_rfc3339(),
-                account: None,
-                snapshot_version: 0,
+                // Pre-upgrade settings could also contain a complete-looking
+                // marker. It cannot authenticate an imported cache.
+                account: Some("reader@example.com".into()),
+                snapshot_version: 1,
                 last_success_at: None,
                 outcome: sync_failure(CalendarProblem::Network),
             };
             settings::set(db.pool(), last_sync_key(provider), &legacy)
                 .await
                 .unwrap();
+            let status = provider_status(&db, runtime.credentials.as_ref(), provider)
+                .await
+                .unwrap();
+            let account = status.account.unwrap();
+            assert!(account.calendars.is_empty());
+            assert!(account.last_sync.is_none());
         }
         assert!(upcoming_at(&db, at(), 5).await.unwrap().events.is_empty());
         assert!(candidates_at(&db, at()).await.unwrap().events.is_empty());
@@ -2781,11 +2913,11 @@ mod tests {
                 .unwrap();
             let slot = credentials::token_ref_for(provider.kind(), "old@example.com").unwrap();
             let before = creds.get(&slot).unwrap();
-            runtime.browser_opener = if browser_ok {
+            runtime.browser_opener = Some(if browser_ok {
                 |_| Ok(())
             } else {
                 |_| Err(std::io::Error::other("browser unavailable"))
-            };
+            });
             let task = async {
                 let (outcome, ()) = tokio::join!(runtime.connect(provider), async {
                     loop {
@@ -2851,6 +2983,49 @@ mod tests {
                 CalendarOperation::Idle
             ));
             runtime.cancel_connect(provider); // idempotent without an active flow
+        }
+    }
+
+    #[tokio::test]
+    async fn calendar_connection_requires_approval_of_the_returned_identity() {
+        let (mut runtime, _) = lifecycle_runtime().await;
+        let provider = CalendarProvider::Google;
+        assert!(matches!(
+            runtime
+                .confirm_account_identity(provider, "first@example.com")
+                .await,
+            Err(CalendarProblem::Cancelled)
+        ));
+        install(&runtime, provider, "current@example.com", "current-token")
+            .await
+            .unwrap();
+        assert!(runtime
+            .confirm_account_identity(provider, "CURRENT@example.com")
+            .await
+            .is_ok());
+        for consent in [false, true] {
+            runtime.confirm_account = Some(Arc::new(move |previous, new| {
+                assert_eq!(previous, Some("current@example.com"));
+                assert_eq!(new, "other@example.com");
+                let (send, receive) = tokio::sync::oneshot::channel();
+                let _ = send.send(consent);
+                receive
+            }));
+            assert_eq!(
+                runtime
+                    .confirm_account_identity(provider, "other@example.com")
+                    .await
+                    .is_ok(),
+                consent
+            );
+            assert_eq!(
+                runtime
+                    .read_previous_account(provider)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("current@example.com")
+            );
         }
     }
 
@@ -4108,6 +4283,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn the_browser_command_carries_the_url_verbatim_as_one_argument() {
         // Whichever platform this was built for, the url must appear intact
         // as its own argument -- never folded into a single string that a

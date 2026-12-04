@@ -1284,6 +1284,9 @@ button.transcript-speaker:focus-visible {
  */
 .transcript-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; height: 52px; margin: 0; padding: 0 20px; background: var(--bg); font: 15px/18px var(--font-mono); letter-spacing: .5px; color: var(--muted); }
 .note-side .transcript-head { background: var(--panel); }
+.transcript-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 16px; color: var(--muted); font-size: 12px; }
+.transcript-pages button { padding: 4px; }
+
 .transcript-label { flex: 1; min-width: 0; margin: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; }
 /* 6px into the head's padding, so the glyph rather than the button's box ends where the lines' text does. */
 button.transcript-find { flex: none; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin: 0 -6px 0 0; padding: 0; color: var(--muted); }

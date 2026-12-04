@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
+import { openPipePage } from "./cdp.mjs";
 
 const execFileAsync = promisify(execFile);
 const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
@@ -63,6 +64,7 @@ export async function launchEdge({
     executable,
     [
       "--headless=new",
+      ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${join(out, "edge-profile")}`,
       "--no-first-run",
@@ -112,4 +114,24 @@ export async function killBrowser(child) {
       // The child may already have exited after the normal close.
     }
   }
+}
+
+/** Boards use inherited pipes, with no TCP debugger exposing page URLs. */
+export async function launchPrivateEdge(profile) {
+  const child = spawn(findEdge(), [
+    "--headless=new", "--remote-debugging-pipe",
+    // The Windows compatibility relaunch drops the inherited pipe descriptors.
+    ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
+    `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+    "--hide-scrollbars", "about:blank",
+  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], windowsHide: true });
+  let timeout;
+  try {
+    const client = await Promise.race([openPipePage(child),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("Private Edge startup timed out")), 15000); })]);
+    return { child, client };
+  } catch (error) {
+    await killBrowser(child);
+    throw error;
+  } finally { clearTimeout(timeout); }
 }

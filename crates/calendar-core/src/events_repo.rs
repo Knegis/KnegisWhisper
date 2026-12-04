@@ -28,6 +28,8 @@ pub struct EventRow {
     pub end_time: String,
     pub is_all_day: bool,
     pub status: String,
+    /// The provider's response for this calendar owner, distinct from the event status.
+    pub owner_response: Option<String>,
     pub hangout_link: Option<String>,
     pub conference_data: Option<String>,
     pub organizer_email: Option<String>,
@@ -60,8 +62,8 @@ async fn upsert_on<'e>(
     sqlx::query(
         "INSERT INTO calendar_events \
             (id, calendar_id, provider, summary, start_time, end_time, is_all_day, status, \
-             hangout_link, conference_data, organizer_email, attendees_count, attendees) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             hangout_link, conference_data, organizer_email, attendees_count, attendees, owner_response) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
             calendar_id = excluded.calendar_id, provider = excluded.provider, \
             summary = excluded.summary, start_time = excluded.start_time, \
@@ -70,6 +72,7 @@ async fn upsert_on<'e>(
             conference_data = excluded.conference_data, \
             organizer_email = excluded.organizer_email, \
             attendees_count = excluded.attendees_count, attendees = excluded.attendees, \
+            owner_response = excluded.owner_response, \
             synced_at = CURRENT_TIMESTAMP",
     )
     .bind(&row.id)
@@ -85,6 +88,7 @@ async fn upsert_on<'e>(
     .bind(&row.organizer_email)
     .bind(i64::try_from(row.attendees.len()).unwrap_or(i64::MAX))
     .bind(attendees_json)
+    .bind(&row.owner_response)
     .execute(executor)
     .await?;
     Ok(())
@@ -367,6 +371,7 @@ mod tests {
             end_time: "2026-01-05T09:15:00Z".to_owned(),
             is_all_day: false,
             status: "confirmed".to_owned(),
+            owner_response: Some("accepted".into()),
             hangout_link: None,
             conference_data: None,
             organizer_email: None,
@@ -544,6 +549,7 @@ pub async fn list_overlapping(
             end_time,
             is_all_day: row.try_get("is_all_day")?,
             status: row.try_get("status")?,
+            owner_response: row.try_get("owner_response")?,
             hangout_link: row.try_get("hangout_link")?,
             conference_data: row.try_get("conference_data")?,
             organizer_email: row.try_get("organizer_email")?,
@@ -575,6 +581,7 @@ mod overlap_tests {
             end_time: end.to_owned(),
             is_all_day: false,
             status: "confirmed".to_owned(),
+            owner_response: Some("accepted".into()),
             hangout_link: Some("https://meet.example/test".to_owned()),
             conference_data: Some("{}".to_owned()),
             organizer_email: Some("owner@example.com".to_owned()),

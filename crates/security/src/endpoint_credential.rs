@@ -13,7 +13,7 @@ struct BoundKey {
     key: String,
 }
 
-fn origin(endpoint: &str) -> Result<String, CredentialError> {
+pub fn origin(endpoint: &str) -> Result<String, CredentialError> {
     let url = url::Url::parse(endpoint).map_err(|_| CredentialError::InvalidEndpoint)?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
@@ -25,10 +25,48 @@ fn origin(endpoint: &str) -> Result<String, CredentialError> {
     Ok(url.origin().ascii_serialization())
 }
 
-/// Bind a newly supplied key. Never call this on a value read from the vault:
-/// doing so would let mutable settings re-authorize an existing secret.
-pub fn bind_custom(secret: &Secret, endpoints: &[&str]) -> Result<Secret, CredentialError> {
-    if endpoints.is_empty() || secret.is_empty() {
+/// Native approval for text sent to a credential-free self-hosted endpoint.
+/// The two operations disclose different content and keep separate vault slots.
+#[derive(Clone, Copy, Debug)]
+pub enum TranscriptUse {
+    Cleanup,
+    Summary,
+}
+
+impl TranscriptUse {
+    fn grant(self) -> Result<KeyRef, CredentialError> {
+        KeyRef::new(match self {
+            Self::Cleanup => "cleanup-content-origin",
+            Self::Summary => "summary-content-origin",
+        })
+        .ok_or(CredentialError::InvalidEndpoint)
+    }
+
+    pub fn approved(
+        self,
+        store: &dyn CredentialStore,
+        endpoint: &str,
+    ) -> Result<bool, CredentialError> {
+        let requested = origin(endpoint)?;
+        match store.get(&self.grant()?) {
+            Ok(grant) => Ok(grant.expose() == requested),
+            Err(CredentialError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn approve(
+        self,
+        store: &dyn CredentialStore,
+        endpoint: &str,
+    ) -> Result<(), CredentialError> {
+        store.set(&self.grant()?, &Secret::new(origin(endpoint)?))
+    }
+}
+
+/// Canonical destinations for a custom-key grant, in stable display order.
+pub fn custom_origins(endpoints: &[&str]) -> Result<Vec<String>, CredentialError> {
+    if endpoints.is_empty() {
         return Err(CredentialError::InvalidEndpoint);
     }
     let mut origins = endpoints
@@ -37,9 +75,17 @@ pub fn bind_custom(secret: &Secret, endpoints: &[&str]) -> Result<Secret, Creden
         .collect::<Result<Vec<_>, _>>()?;
     origins.sort();
     origins.dedup();
+    Ok(origins)
+}
+
+/// Bind a newly supplied key to the destinations the user approved.
+pub fn bind_custom(secret: &Secret, endpoints: &[&str]) -> Result<Secret, CredentialError> {
+    if secret.is_empty() {
+        return Err(CredentialError::InvalidEndpoint);
+    }
     let bound = BoundKey {
         version: 1,
-        origins,
+        origins: custom_origins(endpoints)?,
         key: secret.expose().to_owned(),
     };
     serde_json::to_string(&bound)

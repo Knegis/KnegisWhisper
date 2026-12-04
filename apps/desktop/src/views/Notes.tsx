@@ -91,6 +91,7 @@ import {
   type Folder,
   type Note,
   type NoteListItem,
+  type WorkspaceNote,
   type SearchHit,
 } from "../lib/ipc";
 import { parseStoredTime } from "../lib/dayGroups";
@@ -257,7 +258,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const [exportedTo, setExportedTo] = useState<string | null>(null);
   const [openNoteId, setOpenNoteId] = useState<number | null>(initialNoteId);
   const workspaceRef = useRef<NoteWorkspaceHandle>(null);
-  const [requestedNote, setRequestedNote] = useState<Note | null>(null);
+  const [requestedNote, setRequestedNote] = useState<WorkspaceNote | null>(null);
   const initialSelectionDone = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -266,7 +267,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     initialSelectionDone.current = true;
     if (initialNoteId !== null || openRequest) return;
     const token = ++selectionGeneration.current;
-    const open = (note: Note) => { if (!alive.current || token !== selectionGeneration.current) return; setRequestedNote(note); reveal(note.folderId); setOpenNoteId(note.id); onOpenNote?.(note.id); };
+    const open = (note: WorkspaceNote) => { if (!alive.current || token !== selectionGeneration.current) return; setRequestedNote(note); reveal(note.folderId); setOpenNoteId(note.id); onOpenNote?.(note.id); };
     const fetch = (id: number) => { void getNote(id).then(note => { if (note && note.trashedAt === null) open(note); }).catch(fail); };
     const newest = () => { const first = data.notes.at(0); if (first) fetch(first.id); };
     const last = lastOpenNoteId;

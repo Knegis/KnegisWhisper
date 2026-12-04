@@ -322,16 +322,11 @@ async fn dismiss_on(connection: &mut SqliteConnection, id: i64) -> Result<bool, 
 }
 
 /// Moving a note to Trash stops its job in the same transaction. Its
-/// recording goes with the note when Trash is emptied, not before, so the
-/// deletion the meeting asked for is dropped.
+/// deletion intent stays on the job while cleanup is suspended in Trash.
 pub(crate) async fn trash_on(
     connection: &mut SqliteConnection,
     id: i64,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE note_speaker_jobs SET delete_recording=0 WHERE note_id=?")
-        .bind(id)
-        .execute(&mut *connection)
-        .await?;
     sqlx::query(
         "UPDATE note_speaker_jobs SET status='dismissed',generation=generation+1,error=NULL
          WHERE note_id=? AND status IN ('queued','processing')",
@@ -347,18 +342,20 @@ pub(crate) async fn trash_on(
 /// nothing works on a note in Trash. Nothing here starts the labels again;
 /// the note offers that. A note with no speaker job, or one still waiting,
 /// is left as it is, and so is one that already has a summary job.
-pub async fn restored(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+pub(crate) async fn restored(
+    connection: &mut SqliteConnection,
+    id: i64,
+) -> Result<(), sqlx::Error> {
     let settled: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM note_speaker_jobs WHERE note_id=? AND status NOT IN ('queued','processing')",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *connection)
     .await?;
     if settled.is_some() {
-        crate::summary::enqueue_automatic(&mut tx, id).await?;
+        crate::summary::enqueue_automatic(connection, id).await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 pub async fn state(pool: &SqlitePool, id: i64) -> Result<Option<SpeakerLabelState>, String> {
@@ -383,7 +380,7 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<Option<SpeakerLabelStat
 /// that could not be handed over is tried again at the next sweep.
 pub async fn removals_due(pool: &SqlitePool) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT note_id FROM note_speaker_jobs WHERE delete_recording=1 AND status IN ('succeeded','dismissed') ORDER BY note_id",
+        "SELECT j.note_id FROM note_speaker_jobs j JOIN notes n ON n.id=j.note_id WHERE n.trashed_at IS NULL AND j.delete_recording=1 AND j.status IN ('succeeded','dismissed') ORDER BY j.note_id",
     )
     .fetch_all(pool)
     .await
@@ -657,6 +654,8 @@ mod tests {
         assert!(removals_due(db.pool()).await.unwrap().is_empty());
         assert!(retry(db.pool(), id).await.is_err());
         assert_eq!(summary_jobs(&db).await, 0);
+        assert!(crate::trash::restore(db.pool(), id).await.unwrap());
+        assert_eq!(removals_due(db.pool()).await.unwrap(), vec![id]);
     }
 
     #[tokio::test]

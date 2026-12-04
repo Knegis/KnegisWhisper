@@ -763,11 +763,10 @@ mod tests {
 
     #[test]
     fn locate_names_which_model_is_missing() {
-        let dir = std::env::temp_dir().join("kw-diarization-locate-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
 
-        match Models::locate(&dir, &dir.join("campplus.onnx")) {
+        match Models::locate(dir, &dir.join("campplus.onnx")) {
             Err(LayoutError::MissingSegmentation { file, .. }) => {
                 assert_eq!(file, SEGMENTATION_MODEL_FILE);
             }
@@ -775,7 +774,7 @@ mod tests {
         }
 
         std::fs::write(dir.join(SEGMENTATION_MODEL_FILE), b"not really a model").unwrap();
-        match Models::locate(&dir, &dir.join("campplus.onnx")) {
+        match Models::locate(dir, &dir.join("campplus.onnx")) {
             Err(LayoutError::MissingEmbedding { path }) => {
                 assert!(path.ends_with("campplus.onnx"), "{path:?}");
             }
@@ -783,10 +782,8 @@ mod tests {
         }
 
         std::fs::write(dir.join("campplus.onnx"), b"nor this").unwrap();
-        let models = Models::locate(&dir, &dir.join("campplus.onnx")).unwrap();
+        let models = Models::locate(dir, &dir.join("campplus.onnx")).unwrap();
         assert!(models.segmentation.ends_with(SEGMENTATION_MODEL_FILE));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

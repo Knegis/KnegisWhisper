@@ -49,9 +49,10 @@ to credentials at all; only `crates/security` can resolve a reference, and only
 `crates/network-policy` can transmit the result. A test never needs a real credential.
 
 The shared `custom` key is a versioned vault record containing the secret and its
-authorized HTTP(S) origins (scheme, host and effective port). Saving a freshly
-entered key binds the currently configured Custom transcription, cleanup and
-summary server addresses. Settings writes never extend that authority. Both chat
+authorized HTTP(S) origins (scheme, host and effective port). When a user saves a
+freshly entered key, a native dialog displays the configured Custom transcription,
+cleanup and summary origins. Approval binds the key to that exact snapshot.
+Cancellation preserves the existing vault record. Settings writes never extend that authority. Both chat
 and batch transcription check the final request URL before sending anything.
 Existing unbound keys require re-entry; they are never migrated using mutable
 settings. A self-hosted chat server can still operate without a stored key, but a
@@ -62,6 +63,16 @@ Calendar OAuth tokens go to the OS credential store. The importer relocates upst
 plaintext refresh tokens from SQLite and leaves only a slot reference. Google Calendar and
 Outlook use PKCE clients: Advanced custom configuration takes precedence over app-owned build
 values, then Missing. Microsoft's public client never carries a client secret.
+
+Calendar sign-in keeps the loopback receiver available until it receives the pending
+grant's callback path and state or its deadline expires. Linux sends the authorization
+URL to the desktop portal over the session bus. A native dialog shows the account
+returned by the provider before a first connection or an account replacement.
+
+Automatic meeting links require an accepted invitation or an event the account organized.
+An unanswered invitation remains available for explicit selection. A refresh supplies
+the owner's response for older cached events. Summary requests carry attendee spellings
+in the user message, and transcript evidence supplies the claims.
 
 Google's desktop client secret is a **public build value**. Anyone with the binary can extract
 it, so it cannot authenticate an installation or protect user data. Rust sends it only on token
@@ -189,7 +200,11 @@ Loopback only — never `0.0.0.0`, and not on the LAN by default. A 32-byte rand
 per start, compared with a constant-time comparison after a length check. Non-loopback peer
 addresses are rejected even if the token matches. Request bodies are capped.
 
-The discovery file carries the port and token and is deleted on shutdown. Its permissions differ
+The version 2 discovery file carries the port, token and current desktop's public
+TLS certificate. CLI and MCP check permissions on the open discovery file and
+its containing directory, then verify the certificate before sending the bearer
+or request body. Restarting the listener generates a new key and certificate. The
+discovery file is deleted on shutdown. Its permissions differ
 by platform, and this document used to claim `0600` everywhere, which was false. The mechanism is
 `kw_security::file_acl`, shared with `kw_sidecar::pid`, and it is **applied and then read back** on
 both platforms — some filesystems ignore mode bits, a DACL on a network redirector does not behave
@@ -287,8 +302,19 @@ before use. The capability files themselves are enabled by name in `tauri.conf.j
 `security.capabilities`; a file that list does not name is parsed and ignored, which is what
 KNEG-171 was, and `tools/capability-audit/scan.mjs` fails when the list and the directory disagree.
 
+The application command dispatcher identifies callers by their native webview label.
+The dashboard owns general commands. Each auxiliary window has an explicit list of commands
+for its controls. The native speech pipeline sends private payloads directly to the webviews
+that render them. An outstanding meeting offer also requires local confirmation before capture.
+
+With a network-served development frontend, the desktop uses an isolated database and an
+in-memory credential store. It creates a fresh temporary profile by default. An explicit
+`KW_AUTOMATION_PROFILE` can reuse a development profile outside the ordinary data directory.
+The Windows native visual-check launcher also isolates WebView2 browser data.
+Release builds require bundled assets and a closed debugger before opening the ordinary profile.
+
 The `recording` URI scheme serves the application-owned WAV attached to a note, addressed only by
-note id. `recordings::serve` looks up that id and `recordings::resolve` accepts only a plain file
+note id. `recordings::serve` requires the dashboard webview and an active note. `recordings::resolve` accepts only a plain file
 name and resolves it inside the app-owned recordings directory, so no path crosses the IPC boundary
 in either direction. `recordings::response_for` answers byte-range requests for media seeking; the
 handler refuses keys that are not plain file names, notes with no recording row, and every method
@@ -298,15 +324,25 @@ except `GET` and `HEAD`.
 rather than folding into the paragraph above.** `pick_import_file` opens a real OS dialog and
 returns the chosen path *to the renderer*, which holds it in React state and passes it as a plain
 string to a separate command — `media_import_audio`, `media_import_video`, or `import_openwhispr` —
-on a later click. That is not the shape `note_export_to_file` uses, which fuses picking and writing
-into one atomic command so the frontend never sees or supplies a path at all; fusing pick and
-import the same way would fight this screen's pick-then-review-then-confirm flow, which a
-single-click save does not need. So the path does cross the boundary, and what makes that safe is a
-capability rather than the shape: **`commands::DialogGrants` records every exact picker-returned
-string and its canonical target, and those three commands — the only three in the application that
+on a later click. **`commands::DialogGrants` records every exact picker-returned
+string and retains the opened regular file, and those three commands — the only three in the application that
 accept a path at all — refuse anything that set does not hold.** A compromised renderer calling
 `media_import_audio` directly with an arbitrary local path is refused before the file is opened,
 which is what stops that file's contents from reaching a configured cloud transcription provider.
+
+Transcript and summary exports get the destination from the native save dialog. The app
+holds the selected parent directory and asks for native confirmation before replacing an
+existing file. Publication checks the identity of the entry moved aside and requires an
+empty destination name for the new file. If a concurrent writer claims the name during
+replacement, its file stays in place and the error identifies the preserved previous file
+inside the private `kw-export-…` directory. An interrupted replacement can also leave
+the previous file there under the name `previous`.
+
+After authorization, ffmpeg reads a private copy made from the retained handle. For a SQLite
+selection, a source read transaction holds the snapshot while the application copies the
+main file and its WAL prefix into private staging. It checks file identity and contents
+before opening that copy. This preserves committed WAL rows from an open source. On startup
+the profile lock holder removes private database snapshots left by an interrupted import.
 
 Four properties of that set, each a deliberate choice. Unknown strings are refused by exact
 in-memory lookup before any canonicalization or metadata access, including remote filesystem

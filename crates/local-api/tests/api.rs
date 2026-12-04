@@ -28,6 +28,30 @@ struct Harness {
     _db: Db,
 }
 
+#[tokio::test]
+async fn a_client_pinned_to_another_session_cannot_use_a_valid_bearer() {
+    let server = Harness::start().await;
+    let other = kw_local_api::transport::SessionIdentity::generate().unwrap();
+    let stale = kw_local_api::transport::client(other.certificate()).unwrap();
+    let url = server.url("/v1/health");
+    assert!(stale
+        .get(&url)
+        .header("Authorization", server.token.header_value())
+        .send()
+        .await
+        .is_err());
+    assert!(server
+        .client
+        .get(url)
+        .header("Authorization", server.token.header_value())
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    server.served.shutdown().await;
+}
+
 impl Harness {
     async fn start() -> Self {
         let db = Db::open_in_memory().await.unwrap();
@@ -39,16 +63,17 @@ impl Harness {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let served = serve(listener, ApiState::new(db.pool().clone(), token.clone())).unwrap();
 
+        let client = kw_local_api::transport::client(served.certificate()).unwrap();
         Self {
             served,
             token,
-            client: reqwest::Client::new(),
+            client,
             _db: db,
         }
     }
 
     fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.served.port())
+        format!("https://127.0.0.1:{}{path}", self.served.port())
     }
 
     async fn get(&self, path: &str) -> reqwest::Response {
@@ -96,17 +121,14 @@ impl Harness {
               (KNEG-489); the address rule is unit-tested in server.rs"
 )]
 async fn a_non_loopback_listener_is_refused() {
-    // The guarantee this crate owns. Binding 0.0.0.0 would put an
-    // unauthenticated-by-transport API with a token in a home-directory file on
-    // the network. This proves `serve` applies the rule to a real listener;
-    // `server.rs`'s `bind_tests` cover the rule itself on every platform.
+    // Session TLS still requires a loopback listener. Exercise the same
+    // restriction as the platform-independent bind tests on a real socket.
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
     let db = Db::open_in_memory().await.unwrap();
     let state = ApiState::new(db.pool().clone(), LocalApiToken::generate().unwrap());
 
     let err = serve(listener, state).unwrap_err();
-    assert!(matches!(err, ServeError::NotLoopback { .. }));
-    assert!(err.to_string().contains("not safe to expose"));
+    assert!(matches!(err, ServeError::NotLoopback { address } if address.ip().is_unspecified()));
 }
 
 #[tokio::test]

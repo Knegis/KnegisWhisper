@@ -26,7 +26,7 @@
 //! nor the local set is [`ChatRouteError::UnknownProvider`] rather than a
 //! misdirected request to loopback.
 
-use kw_provider_registry::Registry;
+use kw_provider_registry::{AuthScheme, Registry};
 use kw_security::KeyRef;
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,9 @@ pub enum ChatRoute {
     /// A llama.cpp server this application manages.
     Local,
 
+    /// Region and credential come together from the dedicated Models slot.
+    CortiModels,
+
     /// A cloud provider from the registry.
     Provider {
         id: String,
@@ -83,6 +86,12 @@ pub enum ChatRouteError {
 
     #[error("the self-hosted URL {url:?} is invalid or unsupported: {reason}")]
     SelfHostedInvalid { url: String, reason: String },
+
+    #[error("{id} requires {requirement}, which this build cannot provide for reasoning")]
+    UnsupportedAuth {
+        id: String,
+        requirement: &'static str,
+    },
 
     #[error("the registry gives {id} no base URL, so it cannot be reached directly")]
     NoBaseUrl { id: String },
@@ -128,6 +137,13 @@ pub fn resolve_chat(
             });
         }
 
+        if let Some(host) = kw_transcription_core::route::is_tinfoil_host(registry, &base) {
+            return Err(ChatRouteError::UnsupportedAuth {
+                id: host,
+                requirement: "enclave attestation",
+            });
+        }
+
         return Ok(ChatRoute::SelfHosted {
             base_url: base,
             key_ref: KeyRef::new("custom"),
@@ -164,6 +180,20 @@ pub fn resolve_chat(
             id: provider.to_owned(),
         });
     };
+
+    if entry.auth_scheme != AuthScheme::Bearer {
+        return Err(ChatRouteError::UnsupportedAuth {
+            id: provider.to_owned(),
+            requirement: if entry.auth_scheme == AuthScheme::Attested {
+                "enclave attestation"
+            } else {
+                "a dedicated authentication client"
+            },
+        });
+    }
+    if provider == "corti" {
+        return Ok(ChatRoute::CortiModels);
+    }
 
     // A reasoning provider's base URL comes from its transcription twin where it
     // has one, since the registry stores base URLs once.
@@ -215,6 +245,7 @@ pub fn cloud_chat_providers(registry: &Registry) -> Vec<&str> {
     registry
         .reasoning
         .iter()
+        .filter(|p| p.auth_scheme == AuthScheme::Bearer)
         .map(|p| p.id.as_str())
         .filter(|id| !LOCAL_PROVIDERS.contains(id))
         .collect()
@@ -391,6 +422,31 @@ mod tests {
                 }
                 other => panic!("{id}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn special_providers_require_their_own_authentication() {
+        assert_eq!(
+            resolve_chat(registry(), &with_provider("corti")).unwrap(),
+            ChatRoute::CortiModels
+        );
+        assert!(matches!(
+            resolve_chat(registry(), &with_provider("tinfoil")),
+            Err(ChatRouteError::UnsupportedAuth { .. })
+        ));
+        for endpoint in [
+            "https://inference.tinfoil.sh/v1",
+            "https://INFERENCE.tinfoil.sh./v1",
+        ] {
+            let settings = ChatSettings {
+                self_hosted_url: Some(endpoint.into()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                resolve_chat(registry(), &settings),
+                Err(ChatRouteError::UnsupportedAuth { .. })
+            ));
         }
     }
 

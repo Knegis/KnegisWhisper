@@ -38,6 +38,29 @@ def deny_delete_sharing(path):
 
 @unittest.skipUnless(sys.platform == "win32", "Native NSIS file-sharing regression")
 class WindowsEntryPointRecovery(unittest.TestCase):
+    def test_security_staging_and_root_checks_compile_with_the_packaged_nsis(self):
+        # Compile the checked-in fragments. Never run the administrative installer.
+        import re
+        compiler = Path(os.environ.get("NSIS_MAKENSIS", str(
+            Path(os.environ["LOCALAPPDATA"]) / "tauri/NSIS/makensis.exe")))
+        text = generate.generate()
+        macro = text[text.index("Var MachineStage"):text.index("!macroend", text.index("Var MachineStage")) + len("!macroend")]
+        start = text.index("Function CreateMachineStage")
+        stage = text[start:text.index("Function .onInit", start)]
+        stage = re.sub(r"  \{\{#each binaries\}\}.*?  \{\{/each\}\}", "", stage, flags=re.S)
+        webview = text.split("Section WebView2", 1)[1].split("SectionEnd", 1)[0]
+        launches = [line for line in webview.splitlines() if "ExecWait " in line]
+        self.assertEqual(len(launches), 2)
+        script = ('Unicode true\nName "Compile-only machine staging"\nOutFile "stage.exe"\n'
+                  'RequestExecutionLevel user\n!include "LogicLib.nsh"\n' + macro + '\n' + stage
+                  + '\n!define WEBVIEW2INSTALLERARGS "/silent"\nSection\n  Call CreateMachineStage\n'
+                  + '  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"\n'
+                  + '\n'.join(launches) + '\nSectionEnd\n')
+        with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+            fixture = Path(scratch) / "stage.nsi"
+            fixture.write_text(script, encoding="utf-8")
+            subprocess.run([str(compiler), "/V2", str(fixture)], cwd=scratch, check=True)
+
     @classmethod
     def setUpClass(cls):
         compiler = Path(os.environ.get("NSIS_MAKENSIS", str(

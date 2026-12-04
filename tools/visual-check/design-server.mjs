@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
@@ -19,6 +20,7 @@ async function contentFile(root, name) {
 
 /** Serve files inside the chosen roots, plus the explicitly chosen runtime. */
 export async function serve({ boards, runtime, out }) {
+  const prefix = "/" + randomBytes(32).toString("base64url");
   const boardRoot = await realpath(boards);
   const shotRoot = await realpath(out);
   const runtimeFile = await realpath(runtime);
@@ -26,7 +28,14 @@ export async function serve({ boards, runtime, out }) {
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url, "http://x");
-      const path = decodeURIComponent(url.pathname);
+      if (request.method !== "GET" || !url.pathname.startsWith(prefix + "/")) {
+        response.writeHead(404);
+        response.end("not found");
+        return;
+      }
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("Referrer-Policy", "no-referrer");
+      const path = decodeURIComponent(url.pathname.slice(prefix.length));
       if (path === "/pair") {
         // Encode each complete file name so query text cannot become HTML.
         const a = encodeURIComponent(url.searchParams.get("a") ?? "");
@@ -37,8 +46,8 @@ export async function serve({ boards, runtime, out }) {
           '.p{display:flex;gap:16px;padding:12px;align-items:flex-start}' +
           'figure{margin:0}figcaption{padding:0 0 8px}img{display:block}' +
           '</style><div class="p">' +
-          '<figure><figcaption>Approved design</figcaption><img src="/shots/' + a + '"></figure>' +
-          '<figure><figcaption>App</figcaption><img src="/shots/' + b + '"></figure></div>');
+          '<figure><figcaption>Approved design</figcaption><img src="./shots/' + a + '"></figure>' +
+          '<figure><figcaption>App</figcaption><img src="./shots/' + b + '"></figure></div>');
         return;
       }
       let file;
@@ -56,6 +65,6 @@ export async function serve({ boards, runtime, out }) {
   });
   return new Promise((done, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => done({ server, port: server.address().port }));
+    server.listen(0, "127.0.0.1", () => done({ server, port: server.address().port, prefix }));
   });
 }

@@ -90,10 +90,10 @@ impl std::fmt::Debug for ApiState {
 /// Why the server would not start.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
+    #[error("could not initialize the local TLS identity: {0}")]
+    Identity(std::io::Error),
     #[error(
-        "refusing to serve the local API on {address}: it is not a loopback address. This API \
-         has no transport security and authenticates with a token from a file in your home \
-         directory; it is not safe to expose beyond this machine."
+        "refusing to serve the local API on {address}: the automation interface requires a loopback address."
     )]
     NotLoopback { address: SocketAddr },
 
@@ -108,11 +108,16 @@ pub enum ServeError {
 #[derive(Debug)]
 pub struct Served {
     port: u16,
+    certificate: Vec<u8>,
     shutdown: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Served {
+    pub fn certificate(&self) -> &[u8] {
+        &self.certificate
+    }
+
     #[must_use]
     pub const fn port(&self) -> u16 {
         self.port
@@ -141,6 +146,15 @@ fn require_loopback(address: SocketAddr) -> Result<(), ServeError> {
 
 /// Start serving on an already-bound loopback listener.
 pub fn serve(listener: TcpListener, state: ApiState) -> Result<Served, ServeError> {
+    let identity = crate::transport::SessionIdentity::generate().map_err(ServeError::Identity)?;
+    serve_with_identity(listener, state, identity)
+}
+
+pub fn serve_with_identity(
+    listener: TcpListener,
+    state: ApiState,
+    identity: crate::transport::SessionIdentity,
+) -> Result<Served, ServeError> {
     let address = listener
         .local_addr()
         .map_err(|source| ServeError::Address { source })?;
@@ -152,26 +166,64 @@ pub fn serve(listener: TcpListener, state: ApiState) -> Result<Served, ServeErro
 
     let guard = state.guard.clone();
     let app = router(state);
+    let certificate = identity.certificate().to_vec();
+    let mut listener = identity.listen(listener);
 
     let task = tokio::spawn(async move {
-        let served = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let stop = async move {
             if let Some(guard) = guard {
                 tokio::pin!(shutdown_rx);
                 loop {
                     tokio::select! {
                         _ = &mut shutdown_rx => break,
-                        _ = guard.changed.notified() => {},
+                        _ = guard.wait_revoked() => {},
                         _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => { guard.check().await; }
                     }
                     if !guard.is_active() {
-                        guard.repair_and_remove().await;
+                        if !guard.verdict().is_confirmed() {
+                            guard.repair_and_remove().await;
+                        }
                         break;
                     }
                 }
-            } else { let _ = shutdown_rx.await; }
-        });
-        if let Err(err) = served.await {
-            tracing::error!(error = %err, "the local API stopped unexpectedly");
+            } else {
+                let _ = shutdown_rx.await;
+            }
+        };
+        tokio::pin!(stop);
+        let mut connections = tokio::task::JoinSet::new();
+        let (drain, drain_rx) = tokio::sync::watch::channel(false);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut stop => break,
+                _ = connections.join_next(), if !connections.is_empty() => {},
+                (stream, _) = axum::serve::Listener::accept(&mut listener), if connections.len() < 128 => {
+                    let service = hyper_util::service::TowerToHyperService::new(app.clone());
+                    let mut drain_rx = drain_rx.clone();
+                    connections.spawn(async move {
+                        let connection = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+                        tokio::pin!(connection);
+                        tokio::select! {
+                            _ = &mut connection => {},
+                            _ = drain_rx.changed() => {
+                                connection.as_mut().graceful_shutdown();
+                                let _ = connection.await;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        drop(listener);
+        drain.send_replace(true);
+        let drained = async { while connections.join_next().await.is_some() {} };
+        if tokio::time::timeout(std::time::Duration::from_secs(2), drained)
+            .await
+            .is_err()
+        {
+            connections.shutdown().await;
         }
     });
 
@@ -179,6 +231,7 @@ pub fn serve(listener: TcpListener, state: ApiState) -> Result<Served, ServeErro
 
     Ok(Served {
         port,
+        certificate,
         shutdown,
         task,
     })
@@ -246,13 +299,21 @@ async fn authenticate(
     }
 
     if let Some(guard) = &state.guard {
-        if !guard.check().await {
-            return ApiError::new(
+        let unauthorized = || {
+            ApiError::new(
                 ErrorCode::Unauthorized,
                 "local API access was revoked; retry from Settings",
             )
-            .into_response();
+            .into_response()
+        };
+        if !guard.check().await {
+            return unauthorized();
         }
+        return tokio::select! {
+            biased;
+            _ = guard.wait_revoked() => unauthorized(),
+            response = next.run(request) => response,
+        };
     }
     next.run(request).await
 }
@@ -265,7 +326,67 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Turn a storage failure into a response, keeping the detail out of it.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod session_request_tests {
+    use super::*;
+    use axum::{
+        body::{Body, Bytes},
+        http::Request,
+    };
+    use std::{convert::Infallible, sync::Arc, time::Duration};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn recording_request_waiting_for_its_body_observes_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = LocalApiToken::generate().unwrap();
+        let path = dir.path().join("local-api.json");
+        let verdict = crate::discovery::write_session(&path, 8200, &token, b"fixture").unwrap();
+        let guard = Arc::new(crate::discovery::AccessGuard::new(path, verdict));
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let app = router(
+            ApiState::new(db.pool().clone(), token.clone()).with_access_guard(guard.clone()),
+        );
+        let request = |body| {
+            Request::post("/v1/recording/start")
+                .header("Authorization", token.header_value())
+                .header("Content-Type", "application/json")
+                .body(body)
+                .unwrap()
+        };
+        let json = Bytes::from_static(br#"{"provider":"local"}"#);
+        // A complete request reaches the handler, which has no capture runtime in this fixture.
+        let control = app
+            .clone()
+            .oneshot(request(Body::from(json.clone())))
+            .await
+            .unwrap();
+        assert_eq!(control.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let (reading, admitted) = oneshot::channel();
+        let (finish, release) = oneshot::channel::<()>();
+        let stream = futures::stream::once(async move {
+            let _ = reading.send(());
+            let _ = release.await;
+            Ok::<_, Infallible>(json)
+        });
+        let pending = tokio::spawn(app.oneshot(request(Body::from_stream(stream))));
+        tokio::time::timeout(Duration::from_secs(3), admitted)
+            .await
+            .unwrap()
+            .unwrap();
+        guard.revoke();
+        let response = tokio::time::timeout(Duration::from_secs(3), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(finish.send(()).is_err());
+    }
+}
+
+/// Map a database error to a stable API response.
 fn storage_failed(context: &str, err: &kw_storage::StorageError) -> ApiError {
     // The detail goes to the log, not to the caller: a database error can carry
     // a file path or a column name.
@@ -419,7 +540,7 @@ async fn recording_start(
         .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "desktop runtime is unavailable"))?;
     let data = tokio::spawn(async move {
         runtime
-            .recording_start(&input.provider, input.system_audio)
+            .recording_start(&input.provider, input.system_audio, state.guard)
             .await
     })
     .await
@@ -464,8 +585,7 @@ async fn upload_transcription(
     use std::io::Write as _;
     use std::time::Duration;
     state.runtime()?;
-    tokio::fs::create_dir_all(&state.upload_directory)
-        .await
+    kw_storage::paths::ensure_private_directory(&state.upload_directory)
         .map_err(|_| ApiError::internal())?;
     let mut field = tokio::time::timeout(Duration::from_secs(60), multipart.next_field())
         .await
@@ -500,9 +620,11 @@ async fn upload_transcription(
             .join(format!("{}.{}", uuid::Uuid::new_v4(), extension)),
     };
     // Drop closes the file before Upload removes it on all error paths.
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
         .open(upload.path())
         .map_err(|_| ApiError::internal())?;
     let mut bytes = 0usize;
@@ -537,9 +659,14 @@ async fn upload_transcription(
     }
     // Once submitted, the operation belongs to the app, not the connection.
     let runtime = state.runtime.clone().ok_or_else(ApiError::internal)?;
-    let data = tokio::spawn(async move { runtime.transcribe(upload).await })
-        .await
-        .map_err(|_| ApiError::internal())??;
+    let submit = || tokio::spawn(async move { runtime.transcribe(upload).await });
+    let task = match state.guard {
+        Some(guard) => guard.while_active(submit).ok_or_else(|| {
+            ApiError::new(ErrorCode::Unauthorized, "local API access was revoked")
+        })?,
+        None => submit(),
+    };
+    let data = task.await.map_err(|_| ApiError::internal())??;
     Ok((StatusCode::ACCEPTED, Json(Item { data })))
 }
 
@@ -822,9 +949,9 @@ mod recording_deletion_tests {
         let token = LocalApiToken::generate().unwrap();
         let state = ApiState::new(db.pool().clone(), token.clone());
         let server = serve(TcpListener::bind("127.0.0.1:0").await.unwrap(), state).unwrap();
-        let base = format!("http://127.0.0.1:{}/v1", server.port());
+        let base = format!("https://127.0.0.1:{}/v1", server.port());
         let url = format!("{base}/notes/{id}");
-        let client = reqwest::Client::new();
+        let client = crate::transport::client(server.certificate()).unwrap();
         let authorised = |request: reqwest::RequestBuilder| {
             request.header("Authorization", token.header_value())
         };
@@ -927,7 +1054,7 @@ mod bind_tests {
                 "{address}: {err}"
             );
             assert!(
-                err.to_string().contains("not safe to expose"),
+                err.to_string().contains("requires a loopback address"),
                 "{address}: {err}"
             );
         }

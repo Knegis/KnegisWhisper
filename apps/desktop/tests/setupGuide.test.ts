@@ -88,7 +88,7 @@ function provider(id: string, name: string): ProviderSummary {
   return {
     id, name, credentialSlot: id, configured: true, modelCount: models.length, models,
     dispatch: id === "corti"
-      ? { state: "unresolvable", reason: "Corti needs an environment and a tenant" }
+      ? { state: "needs-client", reason: "Corti file transcription requires a stored interaction" }
       : { state: "ready" },
   };
 }
@@ -121,7 +121,7 @@ function sherpa(): SherpaStatus {
   };
 }
 
-test("the real route menu offers Mistral but sends Corti to Transcription settings", () => {
+test("the setup guide offers Mistral and keeps unavailable Corti transcription out of route choices", () => {
   const corti = provider("corti", "Corti");
   const mistral = provider("mistral", "Mistral");
   const route: RouteReport = {
@@ -130,8 +130,5 @@ test("the real route menu offers Mistral but sends Corti to Transcription settin
   const menu = routeMenu([corti, mistral], local(), sherpa(), route);
   assert.deepEqual(serviceOffer(mistral, route.destination, menu.choices), { kind: "use" });
   const offer = serviceOffer(corti, route.destination, menu.choices);
-  assert.equal(offer?.kind, "settings");
-  assert.ok(offer?.kind === "settings");
-  assert.match(offer.line, /Corti/);
-  assert.match(offer.line, /Settings › Transcription/);
+  assert.equal(offer, null);
 });

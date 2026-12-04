@@ -41,7 +41,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::capabilities::MeetingProviderCapabilities;
-use crate::fault::{close_reason, SessionFault};
+use crate::fault::{close_reason, socket_error, SessionFault};
 use crate::nemotron::{
     self, Incoming, Pending, Segments, Step, CLIENT_DONE, FINISH_TIMEOUT, PROVIDER_ID,
 };
@@ -64,6 +64,7 @@ type Events = Arc<std::sync::Mutex<Vec<TranscriptEvent>>>;
 
 /// One provider session against a local sherpa server.
 pub struct LocalStreaming {
+    peer: Option<kw_network_policy::managed_peer::ManagedPeer>,
     policy: NetworkPolicy,
     /// Where the server this application started is listening.
     port: u16,
@@ -133,6 +134,7 @@ impl LocalStreaming {
     #[must_use]
     pub fn new(policy: NetworkPolicy, port: u16) -> Self {
         Self {
+            peer: kw_network_policy::managed_peer::ManagedPeer::for_port(port).ok(),
             policy,
             port,
             config: None,
@@ -167,15 +169,27 @@ impl LocalStreaming {
                     detail: err.to_string(),
                 })?;
 
-        let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
-            .await
-            .map_err(|err| MeetingError::Rejected {
-                provider: PROVIDER_ID.to_owned(),
-                // Repeated verbatim. For a local server the likely causes are
-                // "it is not running" and "it is still loading the model", and
-                // the connect error is what distinguishes them.
-                detail: err.to_string(),
-            })?;
+        let reject = |detail: String| MeetingError::Rejected {
+            provider: PROVIDER_ID.to_owned(),
+            detail,
+        };
+        let peer = self
+            .peer
+            .as_ref()
+            .ok_or_else(|| reject("the local speech engine is not running".into()))?;
+        let stream = peer.connect().await.map_err(|e| reject(e.to_string()))?;
+        let (socket, _) = tokio_tungstenite::client_async(
+            url.as_str(),
+            tokio_tungstenite::MaybeTlsStream::Plain(stream),
+        )
+        .await
+        .map_err(|err| MeetingError::Rejected {
+            provider: PROVIDER_ID.to_owned(),
+            // Repeated verbatim. For a local server the likely causes are
+            // "it is not running" and "it is still loading the model", and
+            // the connect error is what distinguishes them.
+            detail: socket_error(&err),
+        })?;
 
         let (sink, stream) = socket.split();
         let finished = Arc::new(Notify::new());
@@ -213,7 +227,7 @@ impl LocalStreaming {
     async fn drain_and_wait(connection: &mut Connection, source: AudioSource) -> bool {
         if let Some(tail) = connection.pending.drain() {
             if let Err(err) = connection.sink.send(Message::Binary(tail)).await {
-                tracing::warn!(error = %err, ?source, "the last audio frame could not be sent");
+                tracing::warn!(error = %socket_error(&err), ?source, "the last audio frame could not be sent");
                 return false;
             }
         }
@@ -223,7 +237,7 @@ impl LocalStreaming {
             .send(Message::Text(CLIENT_DONE.to_owned()))
             .await
         {
-            tracing::warn!(error = %err, ?source, "could not tell the server the audio was over");
+            tracing::warn!(error = %socket_error(&err), ?source, "could not tell the server the audio was over");
             return false;
         }
 
@@ -274,20 +288,18 @@ async fn read(
                 // frame from this server carries no reason it chose, so
                 // calling it "what the provider said" would be inventing a
                 // sentence.
-                let said = close_reason(
-                    frame.as_ref().map(|f| u16::from(f.code)),
-                    frame.as_ref().map_or("", |f| f.reason.as_ref()),
-                );
+                let code = frame.as_ref().map(|f| u16::from(f.code));
+                let said = close_reason(code);
                 tracing::warn!(?source, %said, "the local model server closed the socket");
-                fault.transport(source, &said);
+                fault.transport(source, "the transcription socket closed");
                 return;
             }
             // Ping, pong, binary. tungstenite answers pings itself, and this
             // server was never seen to send a binary frame.
             Ok(_) => continue,
-            Err(err) => {
-                tracing::warn!(error = %err, ?source, "the local model socket failed");
-                fault.transport(source, &err.to_string());
+            Err(_) => {
+                tracing::warn!(?source, "the local model socket failed");
+                fault.transport(source, "the transcription socket failed");
                 return;
             }
         };
@@ -365,17 +377,19 @@ async fn read(
                     let _ = sink.send(event);
                 }
             }
-            Incoming::Unreadable { preview } => {
-                if fault.unreadable(source, &preview, understood) {
+            Incoming::Unreadable { .. } => {
+                if fault.unreadable(source, understood) {
                     tracing::warn!(
                         ?source,
-                        %preview,
                         "the local model server's first frame could not be read -- ending the \
                          session"
                     );
                     return;
                 }
-                tracing::warn!(?source, %preview, "a frame from the local model server could not be read");
+                tracing::warn!(
+                    ?source,
+                    "a frame from the local model server could not be read"
+                );
             }
         }
     }
@@ -438,7 +452,7 @@ impl MeetingTranscriptionProvider for LocalStreaming {
                 .await
                 .map_err(|err| MeetingError::Disconnected {
                     provider: PROVIDER_ID.to_owned(),
-                    detail: err.to_string(),
+                    detail: socket_error(&err),
                 })?;
         }
 
@@ -570,6 +584,9 @@ mod tests {
     async fn finish_flushes_both_tails_and_keeps_one_final_event_per_utterance() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let _peer =
+            kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+                .unwrap();
         let server = tokio::spawn(async move {
             let mut peers = Vec::new();
             for _ in 0..2 {

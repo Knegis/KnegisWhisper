@@ -19,6 +19,14 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+futures.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Threading"] }
+
+[build-dependencies]
+cc = "1"

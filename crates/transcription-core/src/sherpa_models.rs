@@ -129,7 +129,14 @@ pub async fn install(
 
     // Downloaded beside the destination, so an interrupted download never
     // looks like a partial model directory.
-    let archive = dir.join(format!("{}.tar.bz2.partial", model.id));
+    let staging = kw_security::private_directory::model_staging(dir).map_err(|source| {
+        SherpaModelError::Io {
+            action: "create model staging directory",
+            path: dir.to_owned(),
+            source,
+        }
+    })?;
+    let archive = staging.path().join("model.tar.bz2");
 
     let expected_size = model
         .expected_size_bytes
@@ -368,6 +375,16 @@ impl FileDownload for PolicyDownload<'_> {
 // the next install removes the same path if process termination skipped Drop.
 struct StagingDirectory(PathBuf);
 
+// A concurrently spawned process can briefly retain the open file description
+// between fork and exec. Release the advisory lock explicitly on every return.
+struct InstallLock(std::fs::File);
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -452,6 +469,7 @@ async fn install_files_with(
             e.into(),
         )
     })?;
+    let _lock = InstallLock(lock);
     let staging = dir.join(format!(".{id}.model-install"));
     let backup = dir.join(format!("{id}.incomplete-backup"));
     recover_install(&target, &backup, &staging, required)?;
@@ -613,8 +631,11 @@ mod tests {
             .await
             .is_err());
         assert!(staging.join("active").exists(), "lock precedes cleanup");
+        lock.unlock().unwrap();
         drop(lock);
-        assert!(install(&policy, &m, root.path(), &mut |_| {}).await.is_ok());
+        install(&policy, &m, root.path(), &mut |_| {})
+            .await
+            .unwrap();
         assert!(
             !staging.exists(),
             "clean stale data even for complete models"

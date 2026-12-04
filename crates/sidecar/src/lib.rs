@@ -16,10 +16,8 @@
 //!   digest fails to load.
 //! - **Nothing binds beyond loopback.** [`port`] probes and allocates on
 //!   `127.0.0.1` only, and takes no address parameter.
-//! - **No process is signalled on the strength of a PID file.** [`reap`] reads
-//!   the live process's command first and refuses to signal anything it cannot
-//!   prove is ours, because process ids get reused and killing an editor is
-//!   worse than leaking a server.
+//! - **No process is signalled on the strength of a PID file.** [`reap`] only
+//!   clears old records. The launcher owns the running child.
 //! - **"Not published" is a first-class answer.** macOS is a real example today:
 //!   upstream `whisper.cpp` releases carry an xcframework for embedding in an
 //!   Xcode project, not a `whisper-server` executable. That is reported as
@@ -38,7 +36,7 @@
 //! | [`record`] | What was installed, and whether it is what this build pins |
 //! | [`port`] | Choosing a free loopback port from a declared range |
 //! | [`pid`] | Remembering what we started, so a crash can be cleaned up |
-//! | [`reap`] | Stopping what a previous run left behind, safely |
+//! | [`reap`] | Discarding a previous run's diagnostic PID records |
 //!
 //! Process lifecycle builds on these and lands in the commit that follows.
 
@@ -53,6 +51,8 @@ pub mod process;
 pub mod reap;
 pub mod record;
 pub mod resolve;
+#[cfg(any(target_os = "macos", test))]
+pub mod supervisor;
 
 pub use catalog::{Catalog, SCHEMA_VERSION};
 pub use install::{extract, extract_with_limit, install, InstallError, Installed, Progress};
@@ -64,7 +64,6 @@ pub use manifest::{
 pub use pid::{Inventory, PidError, PidRecord, PidStore};
 pub use port::{allocate, BindProbe, PortError, PortProbe, LOOPBACK};
 pub use process::{start, Health, HttpHealth, Launch, ProcessError, Running, StartTimings};
-pub use reap::{reap_one, Liveness, Outcome, ProcessTable, SystemProcessTable, Verdict};
 pub use record::{freshness, Freshness, InstallRecord, Record, Unrecorded};
 pub use resolve::{locate, Installation, RealFs, SearchPath};
 

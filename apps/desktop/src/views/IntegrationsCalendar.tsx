@@ -26,6 +26,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FailureLine } from "../components/FailureLine";
+import { askConfirm } from "../components/ConfirmDialog";
+import { disconnectCalendarQuestion } from "../lib/destructiveQuestions";
 import { LearnMore } from "../components/LearnMore";
 import { Row } from "../components/Row";
 import { useSettingsDraft } from "../components/SettingsDrafts";
@@ -256,7 +258,8 @@ function ProviderSection({ provider, label, status, reload }: {
                 await reload();
               });
             }}>{status.operation === "syncing" ? "Syncing…" : "Sync now"}</button>
-            <button type="button" disabled={disabled} onClick={() => {
+            <button type="button" disabled={disabled} onClick={async () => {
+              if (!await askConfirm(disconnectCalendarQuestion(label, account.email), { confirm: "Disconnect", destructive: true })) return;
               void run(async () => {
                 await disconnectCalendar(provider);
                 setNote(null);

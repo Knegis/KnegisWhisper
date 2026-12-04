@@ -28,13 +28,39 @@
 
 import { useRef, useState } from "react";
 
-import { setProviderCredential } from "../lib/ipc";
+import { setProviderCredential, type CortiSpeechScope } from "../lib/ipc";
 import { message } from "../lib/useRefresh";
 import { FailureLine } from "./FailureLine";
 import { useSettingsDraft } from "./SettingsDrafts";
 
 export function ProviderKeyForm(props: ProviderKeyFormProps) {
   return <ProviderKeyFormInner key={props.slot} {...props} />;
+}
+
+export function CortiRegionSelect({ value, onChange }: { value: string; onChange: (region: string) => void }) {
+  return <label>Models key region
+    <select value={value} onChange={e => onChange(e.target.value)}>
+      <option value="">Choose a region</option>
+      <option value="eu">Europe</option>
+      <option value="us">United States</option>
+    </select>
+  </label>;
+}
+
+export const emptySpeechScope: CortiSpeechScope = { region: "", tenant: "", clientId: "" };
+
+export function CortiSpeechFields({ value, onChange }: { value: CortiSpeechScope; onChange: (value: CortiSpeechScope) => void }) {
+  return <>
+    <label>Speech region
+      <select value={value.region} onChange={e => onChange({ ...value, region: e.target.value })}>
+        <option value="">Choose the issuing region</option>
+        <option value="eu">Europe</option><option value="us">United States</option><option value="fr">France</option>
+      </select>
+    </label>
+    <label>Speech tenant<input placeholder="Usually base" value={value.tenant} onChange={e => onChange({ ...value, tenant: e.target.value })} /></label>
+    <label>OAuth client ID<input value={value.clientId} onChange={e => onChange({ ...value, clientId: e.target.value })} /></label>
+    <small>Re-enter older Speech credentials with the region, tenant and client ID Corti issued. Test connections checks sign-in. Audio transcription is unavailable.</small>
+  </>;
 }
 
 type ProviderKeyFormProps = {
@@ -55,6 +81,8 @@ function ProviderKeyFormInner({
   onSaved,
 }: ProviderKeyFormProps) {
   const [draft, setDraft] = useState("");
+  const [region, setRegion] = useState("");
+  const [speech, setSpeech] = useState(emptySpeechScope);
   /** A stored key's field stays shut until Change is pressed; an empty slot's is open. */
   const [changing, setChanging] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
@@ -66,7 +94,7 @@ function ProviderKeyFormInner({
     const submitted = draftNow.current;
     const typed = submitted.trim();
     if (!typed) throw new Error("Type a key first. Use Clear to remove the stored one.");
-    await setProviderCredential(slot, typed);
+    await setProviderCredential(slot, slot === "corti" ? submitted : typed, region, speech);
     // Only if nothing was typed while the write ran: that would be a second key.
     if (draftNow.current === submitted) setDraft("");
     setChanging(false);
@@ -112,10 +140,12 @@ function ProviderKeyFormInner({
         ) : null}
         {open ? (
           <>
+            {slot === "corti" && <CortiSpeechFields value={speech} onChange={setSpeech} />}
+            {slot === "corti-models" && <CortiRegionSelect value={region} onChange={setRegion} />}
             <input
               type="password"
               autoComplete="off"
-              aria-label={`API key for ${name}`}
+              aria-label={slot === "corti" ? "Speech OAuth client secret" : `API key for ${name}`}
               placeholder={stored ? "Replace the stored key" : `Paste a key for ${name}`}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -127,17 +157,17 @@ function ProviderKeyFormInner({
                 }
               }}
             />
-            <button type="button" className="action-iris" disabled={draft.trim() === ""} onClick={save}>
+            <button type="button" className="action-iris" disabled={draft.trim() === "" || (slot === "corti-models" && !region) || (slot === "corti" && !(speech.region && speech.tenant.trim() && speech.clientId.trim()))} onClick={save}>
               Save key
             </button>
-            {stored ? (
+            {stored || slot === "corti" ? (
               <button type="button" className="secondary" onClick={clear}>
                 Clear
               </button>
             ) : null}
           </>
         ) : (
-          <button type="button" className="secondary" aria-label={`Change the key for ${name}`} onClick={() => setChanging(true)}>
+          <button type="button" className="secondary" aria-label={`Change the key for ${name}`} onClick={() => { setRegion(""); setChanging(true); }}>
             Change
           </button>
         )}

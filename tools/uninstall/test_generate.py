@@ -17,16 +17,38 @@ class TemplateContracts(unittest.TestCase):
         uninstall = text.split("Section Uninstall", 1)[1]
         self.assertNotIn("CheckIfAppIsRunning", uninstall)
         self.assertNotIn("DeleteRegValue HKCU", uninstall)
-        self.assertIn('nsis_tauri_utils::FindProcess', uninstall)
+        self.assertNotIn('nsis_tauri_utils::FindProcess', uninstall)
+        self.assertIn('CreateFileW(w "$INSTDIR\\${MAINBINARYNAME}.exe"', uninstall)
 
     def test_registration_and_upgrades_have_separate_entry_points(self):
         text = generate.generate()
         self.assertIn('"UninstallString" "$\\"$INSTDIR\\knegiswhisper-uninstall.exe$\\""', text)
         self.assertIn('"QuietUninstallString" "$\\"$INSTDIR\\knegiswhisper-uninstall.exe$\\" --quiet"', text)
-        self.assertEqual(text.count('ReadRegStr $R1 SHCTX "${UNINSTKEY}" "NSISUninstallString"'), 2)
+        self.assertEqual(text.count('ReadRegStr $R1 SHCTX "${UNINSTKEY}" "NSISUninstallString"'), 1)
+        self.assertIn('!insertmacro CheckMachineRoot "$4" "--check-installed-root"', text)
+        self.assertIn('!insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"', text)
+        self.assertLess(text.index("!macro CheckMachineRoot"), text.index("!insertmacro CheckMachineRoot"))
         self.assertIn('StrCpy $R1 "$R1 /UPDATE"', text)
         self.assertIn('${AndIf} $0 <> 3010', text)
         self.assertIn('WriteRegDWORD SHCTX "${UNINSTKEY}" "NoElevateOnModify" 1', text)
+
+    def test_prerequisite_runs_from_fresh_protected_staging(self):
+        text = generate.generate()
+        section = text.split("Section WebView2", 1)[1].split("SectionEnd", 1)[0]
+        self.assertNotIn("$TEMP", section)
+        self.assertIn('GetTempFileName $0 "$PROGRAMFILES64"', text)
+        self.assertIn('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', text)
+        self.assertIn('CreateDirectoryW(w "$MachineStage", p r3)', text)
+        self.assertIn('File "/oname=$MachineStage\\MicrosoftEdgeWebview2Setup.exe"', section)
+        self.assertIn('File "/oname=$MachineStage\\MicrosoftEdgeWebView2RuntimeInstaller.exe"', section)
+        self.assertIn(r'--install-webview2 $6 ${WEBVIEW2INSTALLERARGS}', section)
+        self.assertIn('--update-webview2', section)
+        self.assertIn('StrCpy $6 "bootstrapper"', section)
+        self.assertIn('StrCpy $6 "offline"', section)
+        launches = [line for line in section.splitlines() if "ExecWait " in line]
+        self.assertEqual(len(launches), 2)
+        self.assertTrue(all(r'"$MachineStage\knegiswhisper-uninstall.exe"' in line for line in launches))
+        self.assertNotIn('ReadRegStr $R1 HKCU', section)
 
     def test_entry_points_remain_recoverable_until_both_moves_succeed(self):
         text = generate.generate()

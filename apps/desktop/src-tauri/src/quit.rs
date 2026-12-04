@@ -298,9 +298,9 @@ pub fn request(app: &AppHandle) {
                 &app,
                 before,
                 "A meeting is still being saved, which can take several minutes for a long \
-                 one.\n\nIf you quit now it has no note yet. The recording and what you typed \
-                 stay on this computer, and Meetings offers to recover them the next time \
-                 KnegisWhisper opens.",
+                 one.\n\nIf you quit now, the whole recording has not been transcribed yet. \
+                 The recording and what you typed stay on this computer, and Meetings offers \
+                 to recover the meeting the next time KnegisWhisper opens.",
                 MessageDialogButtons::YesNoCancelCustom(
                     WHEN_SAVED.to_owned(),
                     QUIT_NOW.to_owned(),

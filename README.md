@@ -64,8 +64,11 @@ Name a speaker once and the name stays with that note. Add the people who were t
 the **People** list in Notes shows every note each of them is on. Search covers every
 transcript, so it brings you back to what was said in any earlier conversation.
 
-In this version, search finds words, not who said them. Recognising the same voice across
-meetings (Known voices) is built but can't be switched on yet.
+Search also finds what a named speaker said. Type the name you gave a speaker, alone or with
+a word, and the note opens at their line. A name belongs to the note it was given in: the same
+person named differently in two notes is two names, and a speaker you never named can't be
+found by name. Recognising the same voice across meetings (Known voices) is built but can't be
+switched on yet.
 
 <img src="docs/assets/meetings.png" width="100%" alt="The Meetings screen in the native Windows app" />
 

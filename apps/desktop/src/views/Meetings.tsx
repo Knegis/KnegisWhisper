@@ -143,7 +143,7 @@ import {
   onMeetingOutcome,
   onMeetingState,
   onMeetingTranscript,
-  deleteMeetingRecording,
+  deleteMeetingRecordings,
   recoverMeetingRecording,
   setInputDevice,
   setSummarySettings,
@@ -191,7 +191,7 @@ import {
   sameMeetingStart,
   summaryPrivacyLine,
 } from "../lib/meetingView";
-import { deleteUnfinishedQuestion, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_SHOWN_OPEN } from "../lib/interruptedNotice";
+import { earlierRecordingsNotice, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_SHOWN_OPEN } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
 import { localProviderProblem, meetingReadiness } from "../lib/readiness";
 import { summaryConfigured } from "../lib/summaryConfigured";
@@ -825,13 +825,11 @@ export function Meetings({
    */
   const deleteRecordings = (candidates: readonly RecoverableRecording[]) => {
     void (async () => {
-      const question = deleteUnfinishedQuestion(candidates.length, candidates.some((c) => c.hasNotes));
-      if (!(await askConfirm(question, { confirm: candidates.length === 1 ? "Delete recording" : `Delete ${candidates.length} recordings`, destructive: true }))) return;
       setDeletingKey(candidates.length === 1 ? candidates[0]!.storageKey : "*");
       setRecoveryError(null);
       setRecoveryOutcome(null);
       try {
-        for (const candidate of candidates) await deleteMeetingRecording(candidate.storageKey);
+        await deleteMeetingRecordings(candidates.map((candidate) => candidate.storageKey));
       } catch (cause: unknown) {
         setRecoveryError(String(cause));
       } finally {
@@ -1561,7 +1559,7 @@ export function Meetings({
               {recoverable.length > 0 ? (
                 <>
                   <p className="caveat">
-                    {interruptedNotice(recoverable) ?? (recoverable.length === 1 ? "A recording from an earlier session has no note." : `${recoverable.length} recordings from earlier sessions have no note.`)}{" "}
+                    {interruptedNotice(recoverable) ?? earlierRecordingsNotice(recoverable)}{" "}
                     {recoverable.length === 1 ? "Recover or delete it" : "Recover or delete them"} under Recent, below; recovered audio may end abruptly.
                   </p>
                   <LearnMore>
@@ -1570,6 +1568,10 @@ export function Meetings({
                       uses the local whole-recording transcriber and saves any
                       notes typed during the meeting. Delete removes the
                       recording and those notes for good.
+                    </p>
+                    <p>
+                      A meeting that was already saved as a note when it stopped keeps that note either
+                      way: Recover puts the whole transcript into it, and Delete removes only the recording.
                     </p>
                   </LearnMore>
                 </>

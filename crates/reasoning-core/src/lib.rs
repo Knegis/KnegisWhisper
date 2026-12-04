@@ -17,6 +17,7 @@
 //! tidying dictated text is an improvement, not a requirement.
 
 pub mod chat;
+pub mod corti;
 pub mod enterprise;
 pub mod params;
 pub mod route;

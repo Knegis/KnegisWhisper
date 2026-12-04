@@ -70,7 +70,8 @@ const FIRST_PORT: u16 = 18400;
 /// slack for a cold cache and a larger model, not a guess at the real time.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-fn main() {
+fn main() -> std::io::Result<()> {
+    kw_storage::paths::prepare_model_cache()?;
     let sidecars = kw_storage::paths::sidecar_dir().path;
     let models = kw_storage::paths::model_cache_dir().path;
 
@@ -78,18 +79,23 @@ fn main() {
     println!("models:   {}", models.display());
     println!();
 
-    let scratch = std::env::temp_dir().join("kw-native-path-probe");
-    let _ = std::fs::remove_dir_all(&scratch);
-    if let Err(err) = std::fs::create_dir_all(&scratch) {
-        println!("cannot write to {}: {err}", scratch.display());
-        return;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("kw-native-path-probe-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
+    // A random name alone does not establish who can replace the staging
+    // directory. Keep the executable copies inside the verified, pinned
+    // per-profile scratch root for the lifetime of every child process.
+    let scratch = builder.tempdir_in(kw_storage::paths::audio_temp_dir()?)?;
 
-    whisper(&sidecars, &models, &scratch);
+    whisper(&sidecars, &models, scratch.path());
     println!();
     sherpa(&sidecars, &models);
 
-    let _ = std::fs::remove_dir_all(&scratch);
+    scratch.close()
 }
 
 /// `whisper-server`, which reads the model by path and takes audio over HTTP.
@@ -227,7 +233,7 @@ fn wait_for_port(child: &mut Child, port: u16) -> bool {
 /// Copy one file into `scratch/<name>/` and return where it landed.
 fn place_file(scratch: &Path, name: &str, file: &Path) -> Option<PathBuf> {
     let dir = scratch.join(name);
-    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::create_dir(&dir).ok()?;
     let leaf = dir.join(file.file_name()?);
     std::fs::copy(file, &leaf).ok()?;
     Some(leaf)
@@ -239,10 +245,11 @@ fn place_file(scratch: &Path, name: &str, file: &Path) -> Option<PathBuf> {
 /// sibling DLLs are the point of this case.
 fn place_dir(scratch: &Path, name: &str, from: &Path) -> Option<PathBuf> {
     let dir = scratch.join(format!("{name}-bin"));
-    std::fs::create_dir_all(&dir).ok()?;
-    for entry in std::fs::read_dir(from).ok()?.flatten() {
-        if entry.path().is_file() {
-            let _ = std::fs::copy(entry.path(), dir.join(entry.file_name()));
+    std::fs::create_dir(&dir).ok()?;
+    for entry in std::fs::read_dir(from).ok()? {
+        let entry = entry.ok()?;
+        if entry.metadata().ok()?.is_file() {
+            std::fs::copy(entry.path(), dir.join(entry.file_name())).ok()?;
         }
     }
     Some(dir)

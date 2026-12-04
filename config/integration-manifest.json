@@ -102,7 +102,7 @@
       "note": "Reachable: crates/transcription-core/src/clients.rs shapes its request and reads its response, tested against recorded fixtures. No live call -- that needs a key this project does not have; see docs/PLATFORM_SUPPORT.md."
     },
     "transcription:corti": {
-      "status": "rewired-to-direct-byok",
+      "status": "temporarily-deferred",
       "name": "Corti",
       "phase": 3,
       "models": [
@@ -112,10 +112,24 @@
         "src/models/modelRegistryData.json#transcriptionProviders",
         "src/helpers/transcriptionRoute.ts"
       ],
-      "backend": "crates/transcription-core",
+      "backend": "crates/transcription-core/src/route.rs",
       "ui": "Settings > Transcription",
-      "reachable": true,
-      "note": "Reachable: crates/transcription-core/src/clients.rs shapes its request and reads its response, tested against recorded fixtures. No live call -- that needs a key this project does not have; see docs/PLATFORM_SUPPORT.md. Corti also takes an environment and a tenant on Settings > Transcription, because neither has a safe default: the environment is in the hostname and the tenant scopes the account."
+      "reachable": false,
+      "note": "Speech OAuth sign-in can be tested independently in Settings. Audio is refused before authentication or transmission.",
+      "deferral": {
+        "why": "Corti file transcription creates a provider-side interaction and recording. It is disabled until users can explicitly opt into provider storage.",
+        "dependencies": [
+          "Explicit provider-storage consent and a verified interaction lifecycle."
+        ],
+        "interface": "crates/transcription-core/src/route.rs",
+        "interfaceEvidence": [
+          {
+            "path": "crates/transcription-core/src/route.rs",
+            "contains": "\"corti\" => Err(RouteError::CortiBatchUnavailable)"
+          }
+        ],
+        "expectedPhase": null
+      }
     },
     "transcription:tinfoil": {
       "status": "temporarily-deferred",
@@ -623,17 +637,31 @@
       "note": "Reachable: a key is stored on Settings > Providers and the provider is chosen on Settings > Meetings. Keyterms travel as a capped JSON array in the query string (`keyterms_prompt`, KeytermWire::JsonQueryParam). Request shaping and the event grammar are covered by fixtures; no live call has been made -- no AssemblyAI key exists on this machine. See docs/PLATFORM_SUPPORT.md for the full list of wire-shape items believed from public documentation but not confirmed."
     },
     "meeting-stream:corti-realtime": {
-      "status": "ported",
+      "status": "temporarily-deferred",
       "phase": 4,
       "upstream": [
         "src/helpers/meetingStreamingProviders.js",
         "src/helpers/realtimeTokenProviders.js"
       ],
-      "backend": "crates/meeting-core/src/{corti,corti_socket}.rs",
+      "backend": "crates/meeting-core/src/capabilities.rs",
       "ui": "Settings > Meetings",
-      "reachable": true,
+      "reachable": false,
       "frontend": "apps/desktop/src/views/SettingsMeetings.tsx",
-      "note": "Reachable: a key is stored on Settings > Providers and the provider itself is chosen on Settings > Meetings. Corrected 2026-08-27: this previously also claimed the environment and tenant were chosen on Settings > Meetings -- false. Neither field appears on that screen at all; both are entered only on Settings > Transcription (`corti_environment`/`corti_tenant`, SettingsTranscription.tsx), and the only command that writes them is `dictation_set_cloud_provider`, behind the \"Use for dictation\" button -- which also sets `cloud_transcription_provider = \"corti\"`, `use_local_whisper = false` and `transcription_mode = \"providers\"`. So configuring Corti's meeting tenancy today means repointing dictation at Corti first; there is no independent path. Keyterms travel inside the session-config message (`configuration.keyterms`, KeytermWire::SessionConfig). Two different confidence levels here, not one: the OAuth2 token exchange reuses kw_transcription_core::clients::corti_token_endpoint/corti_token_request, already implemented and tested for batch Corti transcription -- reused, not believed. The socket wire is a different matter: the endpoint path, the message envelope, and most of the session-config block beyond `configuration.keyterms` have no vendor source anywhere in this repository -- they were invented, not read from documentation, and the implementer said so directly. No live call has been made -- no Corti credential exists on this machine. See docs/PLATFORM_SUPPORT.md for the full breakdown."
+      "note": "Speech OAuth sign-in can be tested independently in Settings. Audio is refused before authentication or transmission.",
+      "deferral": {
+        "why": "Corti conversational streams require a stored interaction. The stateless dictation service does not preserve the meeting speaker contract.",
+        "dependencies": [
+          "Explicit provider-storage consent and a verified interaction lifecycle."
+        ],
+        "interface": "crates/meeting-core/src/capabilities.rs",
+        "interfaceEvidence": [
+          {
+            "path": "crates/meeting-core/src/capabilities.rs",
+            "contains": "Corti meeting streams require an interaction."
+          }
+        ],
+        "expectedPhase": null
+      }
     },
     "meeting-stream:deepgram-realtime": {
       "status": "rewired-to-direct-byok",

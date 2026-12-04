@@ -25,14 +25,14 @@ use windows::{
         UI::{Controls::*, Shell::*, WindowsAndMessaging::*},
     },
 };
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const APP: &str = "KnegisWhisper";
 const BUNDLE: &str = "com.knegis.knegiswhisper";
 const HELPER: &str = "knegiswhisper-uninstall.exe";
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+pub(super) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
-fn fail<T>(s: impl Into<String>) -> Result<T> {
+pub(super) fn fail<T>(s: impl Into<String>) -> Result<T> {
     Err(std::io::Error::other(s.into()).into())
 }
 struct Handle(HANDLE);
@@ -43,7 +43,7 @@ impl Drop for Handle {
         }
     }
 }
-fn folder(id: &windows::core::GUID) -> Result<PathBuf> {
+pub(super) fn folder(id: &windows::core::GUID) -> Result<PathBuf> {
     unsafe {
         let value = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let result = value.to_string();
@@ -165,25 +165,31 @@ fn authenticate_process(pid: u32) -> Result<Handle> {
             false,
             pid,
         )?);
-        let mut buffer = vec![0u16; 32768];
-        let mut size = buffer.len() as u32;
-        QueryFullProcessImageNameW(
-            process.0,
-            PROCESS_NAME_WIN32,
-            PWSTR(buffer.as_mut_ptr()),
-            &mut size,
-        )?;
-        buffer.truncate(size as usize);
-        let path = PathBuf::from(String::from_utf16(&buffer)?).canonicalize()?;
+        let path = process_image(process.0)?;
         if path != std::env::current_exe()?.canonicalize()? {
             return fail("Unexpected uninstall peer executable");
         }
         Ok(process)
     }
 }
+
+fn process_image(process: HANDLE) -> Result<PathBuf> {
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )?;
+    }
+    buffer.truncate(size as usize);
+    Ok(PathBuf::from(String::from_utf16(&buffer)?).canonicalize()?)
+}
 /// Pin ancestors against rename/write and reject every reparse point. Deletion
 /// uses the opened object, never a second path lookup after validation.
-fn open_pinned(path: &Path, deleting: bool) -> Result<File> {
+pub(super) fn open_pinned(path: &Path, deleting: bool) -> Result<File> {
     let file = OpenOptions::new()
         // Attribute-only opens do not enforce the sharing exclusion on NTFS.
         // FILE_GENERIC_READ makes the no-write/no-delete share mode effective.
@@ -304,6 +310,7 @@ fn erase_personal() -> Result<()> {
     let roaming = folder(&FOLDERID_RoamingAppData)?;
     let local = folder(&FOLDERID_LocalAppData)?;
     let home = folder(&FOLDERID_Profile)?;
+    erase_profile_fallbacks(&folder(&FOLDERID_ProgramData)?, &roaming.join(APP))?;
     erase_beneath(&roaming, APP)?;
     erase_beneath(&roaming, BUNDLE)?;
     erase_beneath(&local, BUNDLE)?;
@@ -326,10 +333,44 @@ fn erase_personal() -> Result<()> {
     }
     Ok(())
 }
+fn erase_profile_fallbacks(program_data: &Path, profile: &Path) -> Result<()> {
+    // The writer uses the account SID and full profile path for each direct
+    // child. Never enumerate other users' ProgramData entries.
+    for name in [
+        kw_security::private_directory::scratch_name(profile),
+        kw_security::private_directory::model_cache_name(profile),
+    ] {
+        erase_beneath(program_data, &name.map_err(std::io::Error::other)?)?;
+    }
+    Ok(())
+}
 fn erase_shared() -> Result<()> {
     erase_beneath(&folder(&FOLDERID_ProgramData)?.join(APP), "cache")
 }
-fn require_idle() -> Result<()> {
+fn managed_process(
+    path: &Path,
+    installation: &Path,
+    personal: Option<&Path>,
+    shared: Option<&Path>,
+) -> bool {
+    path.starts_with(installation)
+        || personal.is_some_and(|root| path.starts_with(root))
+        || shared.is_some_and(|root| path.starts_with(root))
+}
+
+fn require_idle(dir: &Path) -> Result<()> {
+    let installation = dir.canonicalize()?;
+    let personal_sidecars = folder(&FOLDERID_RoamingAppData)?
+        .join(APP)
+        .join("sidecars")
+        .canonicalize()
+        .ok();
+    let shared_sidecars = folder(&FOLDERID_ProgramData)?
+        .join(APP)
+        .join("cache")
+        .join("sidecars")
+        .canonicalize()
+        .ok();
     unsafe {
         let snapshot = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
         let mut item = PROCESSENTRY32W {
@@ -352,10 +393,24 @@ fn require_idle() -> Result<()> {
                 || name.starts_with("sherpa-onnx")
                 || name == "ffmpeg.exe"
             {
-                return fail(format!(
-                    "Close {name} (process {}) before uninstalling. No process was terminated.",
-                    item.th32ProcessID
-                ));
+                if let Ok(handle) =
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, item.th32ProcessID)
+                {
+                    let handle = Handle(handle);
+                    if let Ok(path) = process_image(handle.0) {
+                        if managed_process(
+                            &path,
+                            &installation,
+                            personal_sidecars.as_deref(),
+                            shared_sidecars.as_deref(),
+                        ) {
+                            return fail(format!(
+                                "Close {name} (process {}) before uninstalling. No process was terminated.",
+                                item.th32ProcessID
+                            ));
+                        }
+                    }
+                }
             }
             if let Err(e) = Process32NextW(snapshot.0, &mut item) {
                 if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
@@ -404,6 +459,7 @@ fn installation() -> Result<PathBuf> {
     if !registered.is_absolute() || registered.canonicalize()? != dir {
         return fail("Helper does not match the registered installation");
     }
+    super::machine_path::verify(&registered, false)?;
     if !dir.join("uninstall.exe").is_file() {
         return fail("Run the helper from an installed KnegisWhisper directory");
     }
@@ -510,11 +566,16 @@ fn accept(pipe: &File, child: &Handle) -> Result<()> {
     Ok(())
 }
 fn run_nsis(dir: &Path, quiet: bool) -> Result<bool> {
-    require_idle()?;
-    let status = Command::new(dir.join("uninstall.exe"))
+    require_idle(dir)?;
+    super::machine_path::verify(dir, false)?;
+    let image = open_pinned(&dir.join("uninstall.exe"), false)?;
+    let mut child = Command::new(dir.join("uninstall.exe"))
+        .current_dir(dir)
         .arg(if quiet { "/S" } else { "/P" })
         .raw_arg(format!("_?={}", dir.display()))
-        .status()?;
+        .spawn()?;
+    drop(image); // The running NSIS uninstaller later renames itself for cleanup.
+    let status = child.wait()?;
     if status.code() != Some(0) && status.code() != Some(3010) {
         return fail(format!("Application removal failed with {status}"));
     }
@@ -553,7 +614,7 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
         }
     }
     let result = (|| -> Result<bool> {
-        retry(!quiet, require_idle)?;
+        retry(!quiet, || require_idle(&dir))?;
         pipe.write_all(b"R")?;
         let mut choice = [0];
         pipe.read_exact(&mut choice)?;
@@ -576,6 +637,21 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
 }
 pub fn run() -> Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "--install-webview2" | "--update-webview2"))
+    {
+        return super::webview::run(&args);
+    }
+    if let [flag, path] = args.as_slice() {
+        if matches!(
+            flag.as_str(),
+            "--check-install-root" | "--check-installed-root"
+        ) {
+            super::machine_path::verify(Path::new(path), flag == "--check-install-root")?;
+            return Ok(0);
+        }
+    }
     if args.first().map(String::as_str) == Some("--broker") {
         let [_, name, parent, mode] = args.as_slice() else {
             return fail("Invalid broker arguments");
@@ -589,13 +665,13 @@ pub fn run() -> Result<i32> {
         return fail("Unsupported uninstall option; unattended data deletion is not supported");
     }
     let quiet = !args.is_empty();
-    installation()?;
+    let installation = installation()?;
     // Never guess which profile an already-elevated launch intended. In
     // particular, an alternate administrator's profile must not be selected.
     if !quiet && unsafe { elevated(GetCurrentProcess())? } {
         return fail("Open the uninstall helper without Run as administrator, from the Windows account whose data you want to remove. An already-elevated launch cannot safely identify the initiating account.");
     }
-    retry(!quiet, require_idle)?;
+    retry(!quiet, || require_idle(&installation))?;
     let (personal, shared) = if quiet {
         (false, false)
     } else {
@@ -648,7 +724,54 @@ pub fn run() -> Result<i32> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn removing_a_profiles_fallbacks_preserves_other_profiles_and_shared_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("Håkan").join(super::APP);
+        let other = root.path().join("Märta").join(super::APP);
+        let selected_audio = kw_security::private_directory::scratch_name(&selected).unwrap();
+        let selected_models = kw_security::private_directory::model_cache_name(&selected).unwrap();
+        let other_audio = kw_security::private_directory::scratch_name(&other).unwrap();
+        for name in [
+            &selected_audio,
+            &selected_models,
+            &other_audio,
+            "shared-cache",
+        ] {
+            let directory = root.path().join(name);
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::write(directory.join("fixture"), b"synthetic").unwrap();
+        }
+        super::erase_profile_fallbacks(root.path(), &selected).unwrap();
+        assert!(!root.path().join(selected_audio).exists());
+        assert!(!root.path().join(selected_models).exists());
+        assert!(root.path().join(other_audio).join("fixture").exists());
+        assert!(root.path().join("shared-cache").join("fixture").exists());
+    }
     use super::*;
+    #[test]
+    fn same_name_only_counts_inside_a_managed_directory() {
+        let installed = Path::new(r"C:\Program Files\KnegisWhisper");
+        let sidecars = Path::new(r"C:\Users\Example\AppData\Roaming\KnegisWhisper\sidecars");
+        assert!(managed_process(
+            &installed.join("knegiswhisper-desktop.exe"),
+            installed,
+            None,
+            None
+        ));
+        assert!(managed_process(
+            &sidecars.join(r"media\ffmpeg.exe"),
+            installed,
+            Some(sidecars),
+            None
+        ));
+        assert!(!managed_process(
+            Path::new(r"C:\Other\ffmpeg.exe"),
+            installed,
+            Some(sidecars),
+            None
+        ));
+    }
     #[test]
     fn credential_scope_is_exact() {
         assert!(belongs_to_app("openai.com.knegis.knegiswhisper", "openai"));

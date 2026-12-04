@@ -2731,8 +2731,10 @@ dependencies = [
  "kw-sidecar",
  "kw-storage",
  "kw-transcription-core",
+ "libc",
  "libloading 0.8.9",
  "reqwest 0.12.28",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
@@ -2777,6 +2779,7 @@ name = "kw-audio-core"
 version = "0.2.0"
 dependencies = [
  "cpal",
+ "kw-security",
  "serde",
  "serde_json",
  "tempfile",
@@ -2824,6 +2827,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2833,9 +2837,13 @@ dependencies = [
  "async-trait",
  "axum",
  "dirs 5.0.1",
+ "futures",
+ "hyper",
+ "hyper-util",
  "kw-notes-core",
  "kw-security",
  "kw-storage",
+ "rcgen",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2843,6 +2851,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-rustls",
+ "tower",
  "tracing",
  "uuid",
 ]
@@ -2893,6 +2903,11 @@ dependencies = [
 name = "kw-network-policy"
 version = "0.2.0"
 dependencies = [
+ "cc",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2901,6 +2916,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -2941,6 +2957,7 @@ name = "kw-platform"
 version = "0.2.0"
 dependencies = [
  "arboard",
+ "clipboard-win",
  "kw-audio-core",
  "kw-overlay",
  "objc2-core-foundation",
@@ -3014,6 +3031,8 @@ dependencies = [
  "getrandom 0.2.17",
  "keyring",
  "libc",
+ "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
@@ -3034,6 +3053,7 @@ dependencies = [
  "flate2",
  "kw-network-policy",
  "kw-security",
+ "libc",
  "lzma-rs",
  "reqwest 0.12.28",
  "serde",
@@ -3055,7 +3075,9 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
+ "futures",
  "kw-security",
+ "libsqlite3-sys",
  "serde",
  "serde_json",
  "sqlx",
@@ -3064,6 +3086,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ts-rs",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -4345,6 +4368,18 @@ name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+
+[[package]]
+name = "rcgen"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
+dependencies = [
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "yasna",
+]
 
 [[package]]
 name = "redox_syscall"
@@ -7603,6 +7638,15 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
+]
 
 [[package]]
 name = "yoke"

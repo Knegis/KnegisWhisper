@@ -106,7 +106,7 @@ export type ModelCacheStatus = { path: string,
  * True when the per-user path contained a non-ASCII character, which stops
  * the native whisper and sherpa binaries opening the model at all -- and
  * does so without saying why, which is what makes it worth relocating for.
- * Worth surfacing here too: it means models are shared machine-wide.
+ * Models use a private fallback directory when the profile path requires it.
  *
  * A space no longer counts. It never did; see
  * `kw_storage::paths`'s module documentation for the measurement.
@@ -357,7 +357,7 @@ stored: boolean, };
 /**
  * Which probe ran.
  */
-export type ProbeKind = "catalog" | "chat" | "voice";
+export type ProbeKind = "catalog" | "chat" | "voice" | "authentication";
 
 /**
  * Why a probe did not run.
@@ -375,7 +375,12 @@ export type ProbeOutcome = { "outcome": "pass", detail: string, } | { "outcome":
 /**
  * One probe's result.
  */
-export type ProbeResult = { provider: string, kind: ProbeKind, outcome: ProbeOutcome, };
+export type ProbeResult = {
+/**
+ * Identifies the service tested. Corti speech and Corti Models have
+ * separate credentials and independent connection status.
+ */
+provider: string, kind: ProbeKind, outcome: ProbeOutcome, };
 
 /**
  * Whether the audio used for the voice probe can prove recognition.
@@ -966,6 +971,11 @@ reconnects: number, } | { "outcome": "cancelled", noteId: number | null, } | { "
 
 export type RecoverableRecording = { storageKey: string, hasNotes: boolean,
 /**
+ * The note that holds this meeting's typed notes and running transcript,
+ * saved when it was stopped (KNEG-562). `None` for a recording with no note.
+ */
+noteId: number | null,
+/**
  * The name the meeting was given before Start, from the plan beside it
  * (KNEG-365), tidied as the recovered note's title will be. `None` when
  * it was given none, or has no plan.
@@ -1178,7 +1188,12 @@ index: number,
  * Seconds from the start of the recording, as the Transcript tab shows
  * it. `None` when the row has no time; it is still the row.
  */
-startSeconds: number | null, };
+startSeconds: number | null,
+/**
+ * The name a person gave whoever said the row (KNEG-538). `None` for a
+ * row nobody named: "You" and "Speaker 2" are not names.
+ */
+speaker: string | null, };
 
 /**
  * A new note, as the renderer sends it.
@@ -1339,6 +1354,41 @@ speakerId: string | null, text: string,
 words: Array<Word>, };
 
 /**
+ * The editor loads transcript rows through the paged reader. This projection
+ * keeps even very old oversized transcripts out of its first IPC response.
+ */
+export type WorkspaceNote = { hasTranscript: boolean, id: number, title: string, content: string, recordingDetails: string | null, noteType: string, enhancedContent: string | null, folderId: number | null, transcript: string | null, participants: string | null, audioDurationSeconds: number | null,
+/**
+ * Where the transcript was made: a [`TranscribedBy`] as JSON, kept raw
+ * and read leniently, as `participants` is (KNEG-368). `None` when it was
+ * never recorded -- notes from before then, typed notes, and OpenWhispr
+ * and shared-folder imports.
+ */
+transcribedBy: string | null, createdAt: string | null, updatedAt: string | null,
+/**
+ * When the note was moved to Trash (KNEG-401), `None` while it is not in
+ * it. A note in Trash is the same row with this set: it keeps its
+ * recording, its search index rows and its people, and every list,
+ * search and count leaves it out until it is restored. Only [`get`]
+ * returns it, so the screen can say it is in Trash.
+ */
+trashedAt: string | null, };
+
+export type PageSpeaker = { name: string | null, id: string | null, };
+
+export type PagedTranscriptRow = { index: number, startSeconds: number | null, endSeconds: number | null,
+/**
+ * Position in this page's speaker dictionary.
+ */
+speaker: number | null, text: string, words: Array<Word>, };
+
+export type TranscriptPage = { rows: Array<PagedTranscriptRow>, speakers: Array<PageSpeaker>,
+/**
+ * A single-use continuation for the same note snapshot.
+ */
+continuation: string | null, };
+
+/**
  * A recording attached to a note, as stored.
  */
 export type NoteRecording = { noteId: number,
@@ -1462,7 +1512,7 @@ export type Outcome = { "outcome": "inserted", text: string,
 /**
  * Whether the user's clipboard came back as it was.
  */
-clipboardRestored: boolean, historyId: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
+clipboardRestored: boolean, historyId: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
 
 /**
  * An audio input device the user can choose.
@@ -2199,7 +2249,9 @@ export type MediaImportProgress = { "stage": "downloading", sidecar: string, wri
 
 export type ImportStage = "preparing" | "converting" | "transcribing" | "saving" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
-export type ImportSnapshot = { operationId: string, stage: ImportStage, elapsedSeconds: number, provider: string | null, model: string | null, result: MediaImportResult | null, error: string | null, };
+export type ImportCompletion = { noteId: number, retainedBytes: number, provider: string, model: string | null, durationMs: number, source: MediaImportSource, };
+
+export type ImportSnapshot = { operationId: string, stage: ImportStage, elapsedSeconds: number, provider: string | null, model: string | null, result: ImportCompletion | null, error: string | null, };
 
 /* ---------------------------------------------------------------- updater */
 /**

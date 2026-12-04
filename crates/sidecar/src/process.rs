@@ -87,6 +87,14 @@ pub enum ProcessError {
 #[async_trait::async_trait]
 pub trait Health: Send + Sync {
     async fn is_ready(&self, port: u16) -> bool;
+
+    async fn is_ready_for(
+        &self,
+        port: u16,
+        _peer: &kw_network_policy::managed_peer::ManagedPeer,
+    ) -> bool {
+        self.is_ready(port).await
+    }
 }
 
 /// Timings, so tests do not wait a minute.
@@ -119,6 +127,7 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// A sidecar that started and answered.
 #[derive(Debug)]
 pub struct Running {
+    peer: kw_network_policy::managed_peer::ManagedPeer,
     name: String,
     port: u16,
     pid: u32,
@@ -135,6 +144,9 @@ pub struct Running {
 }
 
 impl Running {
+    pub fn peer(&self) -> kw_network_policy::managed_peer::ManagedPeer {
+        self.peer.clone()
+    }
     #[must_use]
     pub const fn port(&self) -> u16 {
         self.port
@@ -190,11 +202,9 @@ impl Running {
     /// On Windows the process-wide job also ends it when the application exits,
     /// even when this method is never called.
     ///
-    /// Uses the child handle rather than the reaper: this is our own child, so
-    /// there is no possibility of a reused id and nothing to verify. The reaper
-    /// is for processes that outlived the run that started them.
+    /// Shutdown acts on the owned child handle or the worker's private pipe.
     ///
-    /// This stops the process we started, not a process tree. None of the
+    /// This stops the process we started. None of the
     /// sidecars in `config/sidecars.json` spawn children of their own, so today
     /// that is the same thing — but a future sidecar that does would leave
     /// orphans here, and the symptom is indirect: the orphan keeps the stderr
@@ -213,8 +223,7 @@ impl Running {
         // nothing a graceful shutdown would protect.
         {
             let mut child = self.child.lock().await;
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            stop_launched_child(&mut child).await;
         }
         store.clear_if_pid(&self.name, self.pid)?;
         Ok(())
@@ -279,15 +288,70 @@ pub async fn start_with_env<H: Health>(
     timings: StartTimings,
 ) -> Result<Running, ProcessError> {
     let mut command = command_for(launch, env);
-    let mut child = command.spawn().map_err(|source| ProcessError::Spawn {
+    command.kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    {
+        let launcher = std::process::id();
+        // SAFETY: both Linux syscalls are async-signal-safe in the post-fork
+        // child. The kernel can deliver this signal only to this child itself.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != launcher {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    let failure = |source| ProcessError::Spawn {
         executable: launch.executable.clone(),
         source,
-    })?;
+    };
+    #[cfg(target_os = "macos")]
+    let (mut child, pid) = if let Some(worker) = crate::supervisor::executable() {
+        crate::supervisor::launch(worker, launch, env)
+            .await
+            .map_err(failure)?
+    } else {
+        let child = command.spawn().map_err(failure)?;
+        let pid = child.id().unwrap_or_default();
+        (child, pid)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (mut child, pid) = {
+        let child = command.spawn().map_err(failure)?;
+        let pid = child.id().unwrap_or_default();
+        (child, pid)
+    };
     if let Err(error) = crate::job::assign(&child) {
-        tracing::warn!(sidecar = %spec.name, %error, "could not tie the sidecar to the application lifetime");
+        stop_launched_child(&mut child).await;
+        return Err(ProcessError::Spawn {
+            executable: launch.executable.clone(),
+            source: std::io::Error::other(error),
+        });
     }
 
-    let pid = child.id().unwrap_or_default();
+    let peer = match kw_network_policy::managed_peer::ManagedPeer::register(launch.port, pid) {
+        Ok(peer) => peer,
+        Err(source) => {
+            stop_launched_child(&mut child).await;
+            return Err(ProcessError::Spawn {
+                executable: launch.executable.clone(),
+                source,
+            });
+        }
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(control) = child.stdin.as_mut() {
+        use tokio::io::AsyncWriteExt as _;
+        if let Err(error) = control.write_all(&[1]).await {
+            stop_launched_child(&mut child).await;
+            return Err(failure(error));
+        }
+    }
     let stderr = Arc::new(Mutex::new(StderrTail::new()));
 
     let (capture_tx, capture) = tokio::sync::watch::channel(None);
@@ -307,12 +371,12 @@ pub async fn start_with_env<H: Health>(
         port: launch.port,
         executable: launch.executable.display().to_string(),
     }) {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        stop_launched_child(&mut child).await;
         return Err(ProcessError::Pid(error));
     }
 
     let running = Running {
+        peer,
         name: spec.name.clone(),
         port: launch.port,
         pid,
@@ -326,7 +390,7 @@ pub async fn start_with_env<H: Health>(
 
     let deadline = tokio::time::Instant::now() + timings.timeout;
     loop {
-        if health.is_ready(launch.port).await {
+        if health.is_ready_for(launch.port, &running.peer).await {
             tracing::info!(sidecar = %spec.name, port = launch.port, pid, "sidecar ready");
             // Spawned only on the success path, so a child that died during
             // startup is reported once, by the branch below, rather than twice.
@@ -367,6 +431,15 @@ pub async fn start_with_env<H: Health>(
 
         tokio::time::sleep(timings.poll_interval).await;
     }
+}
+
+async fn stop_launched_child(child: &mut tokio::process::Child) {
+    // Only the supervisor has piped stdin. EOF lets it stop its own child
+    // through its retained handle before the supervisor exits.
+    if child.stdin.take().is_none() {
+        let _ = child.kill().await;
+    }
+    let _ = child.wait().await;
 }
 
 /// Say so when the child ends without being asked to.
@@ -583,12 +656,21 @@ impl HttpHealth {
 #[async_trait::async_trait]
 impl Health for HttpHealth {
     async fn is_ready(&self, port: u16) -> bool {
+        let Ok(peer) = kw_network_policy::managed_peer::ManagedPeer::for_port(port) else {
+            return false;
+        };
+        self.is_ready_for(port, &peer).await
+    }
+
+    async fn is_ready_for(
+        &self,
+        port: u16,
+        peer: &kw_network_policy::managed_peer::ManagedPeer,
+    ) -> bool {
         let Ok(request) = self.policy.loopback(reqwest::Method::GET, port, &self.path) else {
             return false;
         };
-        request
-            .timeout(self.timeout)
-            .send()
+        peer.send(request.timeout(self.timeout))
             .await
             .is_ok_and(|response| !self.require_success || response.status().is_success())
     }
@@ -612,6 +694,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let _peer =
+            kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+                .unwrap();
         let server = tokio::spawn(async move {
             for status in [503, 503, 200] {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -753,7 +838,7 @@ mod tests {
 
     // A separate test process owns the job: exiting this one must kill its
     // server without a stop, a runtime shutdown, or any destructor running.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn job_exit_helper() {
         use std::io::Write as _;
@@ -783,12 +868,12 @@ mod tests {
         });
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_server_ends_when_its_starting_process_exits_without_stopping_it() {
         use std::io::{BufRead as _, BufReader};
 
-        use crate::reap::{Liveness, ProcessTable as _, SystemProcessTable};
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
         let directory = tempfile::tempdir().unwrap();
         let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
@@ -830,14 +915,22 @@ mod tests {
         );
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut processes = System::new();
         while std::time::Instant::now() < deadline {
-            if SystemProcessTable.liveness(pid) == Liveness::Gone {
+            let id = Pid::from_u32(pid);
+            processes.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[id]),
+                true,
+                ProcessRefreshKind::new(),
+            );
+            if processes
+                .process(id)
+                .is_none_or(|process| process.status() == ProcessStatus::Zombie)
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Clean up the test's own child if the containment regresses.
-        SystemProcessTable.kill(pid);
         panic!("server {pid} survived the process that started it");
     }
 

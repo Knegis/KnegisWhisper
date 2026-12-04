@@ -74,10 +74,13 @@ enum Command {
 enum Notes {
     /// Create an editable note.
     Create {
-        #[arg(long)]
-        title: String,
-        #[arg(long)]
-        content: String,
+        #[arg(long, required_unless_present = "input")]
+        title: Option<String>,
+        #[arg(long, required_unless_present = "input")]
+        content: Option<String>,
+        /// Read private title and content from a JSON file, or from stdin with --input -.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["title", "content"])]
+        input: Option<std::path::PathBuf>,
         #[arg(long)]
         folder: Option<i64>,
     },
@@ -113,6 +116,9 @@ enum Notes {
     /// Change a note's title, content, or folder.
     Set {
         id: i64,
+        /// Read private title or content from a JSON file, or from stdin with --input -.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["title", "content"])]
+        input: Option<std::path::PathBuf>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -227,6 +233,38 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteText {
+    title: Option<String>,
+    content: Option<String>,
+}
+
+fn read_note_text(path: &std::path::Path) -> Result<NoteText, CliError> {
+    use std::io::Read;
+    let reader: Box<dyn Read> = if path == std::path::Path::new("-") {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(
+            std::fs::File::open(path)
+                .map_err(|e| CliError::Refused(format!("could not open note input: {e}")))?,
+        )
+    };
+    let limit = kw_local_api::MAX_BODY_BYTES;
+    let mut input = Vec::new();
+    reader
+        .take(limit as u64 + 1)
+        .read_to_end(&mut input)
+        .map_err(|e| CliError::Refused(format!("could not read note input: {e}")))?;
+    if input.len() > limit {
+        return Err(CliError::Usage(
+            "note input exceeds the local API size limit".into(),
+        ));
+    }
+    serde_json::from_slice(&input)
+        .map_err(|_| CliError::Usage("expected a JSON object with title or content text".into()))
+}
+
 async fn run(cli: &Cli) -> Result<String, CliError> {
     let path = match &cli.discovery {
         Some(path) => path.clone(),
@@ -286,8 +324,20 @@ async fn dispatch(client: &Client, command: &Command) -> Result<(Value, String),
         Command::Notes(Notes::Create {
             title,
             content,
+            input,
             folder,
         }) => {
+            let text = input.as_deref().map(read_note_text).transpose()?;
+            let title = text
+                .as_ref()
+                .and_then(|t| t.title.as_ref())
+                .or(title.as_ref())
+                .ok_or_else(|| CliError::Usage("note creation requires a title".into()))?;
+            let content = text
+                .as_ref()
+                .and_then(|t| t.content.as_ref())
+                .or(content.as_ref())
+                .ok_or_else(|| CliError::Usage("note creation requires content".into()))?;
             let value = client
                 .request(
                     Method::POST,
@@ -319,17 +369,12 @@ async fn dispatch(client: &Client, command: &Command) -> Result<(Value, String),
                 })?
                 .to_owned();
             if let Some(path) = output {
-                use std::io::Write as _;
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(*force)
-                    .create_new(!*force)
-                    .open(path)
-                    .map_err(|e| CliError::Refused(format!("could not create export: {e}")))?;
-                file.write_all(content.as_bytes())
+                kw_security::private_export::write(path, content.as_bytes(), *force)
                     .map_err(|e| CliError::Refused(format!("could not write export: {e}")))?;
-                Ok((value, format!("exported to {}", path.display())))
+                Ok((
+                    json!({"data": {"path": path, "format": format, "bytes": content.len()}}),
+                    format!("exported to {}", path.display()),
+                ))
             } else {
                 Ok((value, content))
             }
@@ -400,8 +445,18 @@ async fn dispatch(client: &Client, command: &Command) -> Result<(Value, String),
             id,
             title,
             content,
+            input,
             folder,
         }) => {
+            let text = input.as_deref().map(read_note_text).transpose()?;
+            let title = text
+                .as_ref()
+                .and_then(|t| t.title.as_ref())
+                .or(title.as_ref());
+            let content = text
+                .as_ref()
+                .and_then(|t| t.content.as_ref())
+                .or(content.as_ref());
             let mut body = serde_json::Map::new();
             if let Some(title) = title {
                 body.insert("title".to_owned(), json!(title));

@@ -29,15 +29,39 @@ pub fn log_path() -> PathBuf {
         .join("knegiswhisper.log")
 }
 
+fn open_log_file(path: &Path, append: bool) -> std::io::Result<File> {
+    #[cfg(target_os = "macos")]
+    kw_security::private_content::verify_file_parent(path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).append(append);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    kw_security::private_content::secure_open_file(&file)?;
+    Ok(file)
+}
+
 /// Open `path` to append to, setting a file past `max_bytes` aside first.
 fn open(path: &Path, max_bytes: u64) -> std::io::Result<File> {
     if let Some(directory) = path.parent() {
+        #[cfg(unix)]
+        kw_security::private_directory::prepare_profile(directory, true)?;
+        #[cfg(not(unix))]
         std::fs::create_dir_all(directory)?;
     }
-    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > max_bytes) {
+    let file = open_log_file(path, true)?;
+    if file.metadata()?.len() > max_bytes {
+        drop(file);
         set_aside(path);
+        return open_log_file(path, true);
     }
-    OpenOptions::new().create(true).append(true).open(path)
+    Ok(file)
 }
 
 /// Rename `path` to `path.1`, replacing the one before it.
@@ -79,25 +103,14 @@ impl Bounded {
         // Closed first: Windows will not rename a file that is open.
         self.file = None;
         let fresh = if set_aside(&self.path) {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
+            open_log_file(&self.path, true)
         } else {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&self.path)
-        };
-        self.file = fresh
-            .or_else(|_| {
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)
+            open_log_file(&self.path, false).and_then(|file| {
+                file.set_len(0)?;
+                Ok(file)
             })
-            .ok();
+        };
+        self.file = fresh.or_else(|_| open_log_file(&self.path, true)).ok();
         // Counted from here whichever of those happened, so a file that could
         // not be replaced is tried again after another `max_bytes`, not on
         // every line.
@@ -172,7 +185,7 @@ fn record_panics(path: PathBuf) {
 }
 
 fn write_panic(path: &Path, panic: &str) {
-    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+    let Ok(mut file) = open_log_file(path, true) else {
         return;
     };
     let backtrace = std::backtrace::Backtrace::force_capture();
@@ -247,6 +260,51 @@ mod tests {
         log.flush().unwrap();
 
         assert!(std::fs::metadata(&path).unwrap().len() <= 10 + 7);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn existing_logs_are_private_after_rotation_and_hard_links_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("knegiswhisper.log");
+        std::fs::write(&path, b"old output").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let set = std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone allow read"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                set.status.success(),
+                "{}",
+                String::from_utf8_lossy(&set.stderr)
+            );
+        }
+        drop(open(&path, 1).unwrap());
+        for name in ["knegiswhisper.log", "knegiswhisper.log.1"] {
+            #[cfg(target_os = "macos")]
+            assert!(kw_security::file_acl::verify(
+                &dir.path().join(name),
+                kw_security::PathKind::File
+            )
+            .is_confirmed());
+            assert_eq!(
+                dir.path()
+                    .join(name)
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        let alias = dir.path().join("another");
+        std::fs::hard_link(&path, &alias).unwrap();
+        assert!(open(&path, 10).is_err());
     }
 
     #[test]

@@ -77,7 +77,7 @@ fn lenient_words<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Ve
 }
 
 /// Whether `words` spell `text`, whitespace aside.
-fn spells(words: &[Word], text: &str) -> bool {
+pub(super) fn spells(words: &[Word], text: &str) -> bool {
     kw_transcript_text::words_match_text(words.iter().map(|word| word.text.as_str()), text)
 }
 
@@ -190,6 +190,43 @@ impl Format {
     }
 }
 
+/// Each row owns its display name and an imported mapping can be reused by every row.
+pub(crate) const MAX_SPEAKER_NAME_BYTES: usize = 256;
+pub(super) fn bounded_name(value: &str) -> &str {
+    let mut end = MAX_SPEAKER_NAME_BYTES.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+const MAX_PROJECTED_MAPPING_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn speaker_mappings_fit<'a>(
+    segments: impl IntoIterator<Item = &'a Segment>,
+    mappings: &BTreeMap<String, String>,
+) -> bool {
+    let mut remaining = MAX_PROJECTED_MAPPING_BYTES;
+    for segment in segments {
+        if !segment.speaker_is_placeholder
+            && segment
+                .speaker_name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            continue;
+        }
+        if let Some(mapped) = segment.speaker.as_ref().and_then(|id| mappings.get(id)) {
+            let bytes = mapped.len().min(MAX_SPEAKER_NAME_BYTES);
+            if bytes > remaining {
+                return false;
+            }
+            remaining -= bytes;
+        }
+    }
+    true
+}
+
 /// Resolve a segment's display name.
 ///
 /// Order matters: a name the user typed beats a diarisation label, which beats
@@ -208,7 +245,8 @@ pub fn speaker_name(
 
     if let Some(speaker) = segment.speaker.as_deref() {
         if let Some(mapped) = mappings.get(speaker) {
-            return mapped.clone();
+            // Apply the same bound to notes saved before import validation.
+            return bounded_name(mapped).to_owned();
         }
         if speaker == "you" {
             return labels.you.clone();
@@ -218,7 +256,9 @@ pub fn speaker_name(
             .strip_prefix("speaker_")
             .and_then(|n| n.parse::<u32>().ok())
         {
-            return labels.numbered.replace("{n}", &(index + 1).to_string());
+            return labels
+                .numbered
+                .replace("{n}", &(u64::from(index) + 1).to_string());
         }
         return speaker.to_owned();
     }
@@ -262,7 +302,7 @@ const MERGE_GAP_SECONDS: f64 = 2.0;
 /// A timestamp above this is epoch milliseconds, not seconds into a recording.
 ///
 /// 10^9 seconds is over thirty years, so no recording reaches it.
-const EPOCH_THRESHOLD: f64 = 1e9;
+pub(super) const EPOCH_THRESHOLD: f64 = 1e9;
 
 /// Convert epoch-millisecond timestamps to seconds from the recording's start.
 ///
@@ -460,7 +500,7 @@ pub fn format_date(note: &NoteMeta) -> String {
 /// word is localised, and a user is allowed to type the same words as a name.
 /// The stored fields already say whether identity exists. A generated
 /// placeholder is not one, and only the two documented capture sources are.
-fn identified_speaker(
+pub(super) fn identified_speaker(
     segment: &Segment,
     mappings: &BTreeMap<String, String>,
     labels: &SpeakerLabels,
@@ -503,17 +543,27 @@ pub fn rows(
     mappings: &BTreeMap<String, String>,
     labels: &SpeakerLabels,
 ) -> Vec<TranscriptRow> {
+    let unmapped = BTreeMap::new();
+    let mappings = if speaker_mappings_fit(segments, mappings) {
+        mappings
+    } else {
+        &unmapped
+    };
     let normalised = normalise_timestamps(segments, note);
-    let starts: Vec<Option<f64>> = normalised
-        .iter()
-        .map(|segment| segment.timestamp.filter(|timestamp| timestamp.is_finite()))
-        .collect();
-
+    // The next finite start for each row, found in one reverse pass.
+    let finite_start = |segment: &Segment| segment.timestamp.filter(|start| start.is_finite());
+    let mut next = None;
+    let mut next_starts = vec![None; normalised.len()];
+    for (segment, following) in normalised.iter().zip(next_starts.iter_mut()).rev() {
+        *following = next;
+        next = finite_start(segment).or(next);
+    }
     normalised
         .iter()
-        .zip(starts.iter().copied())
+        .zip(next_starts)
         .enumerate()
-        .map(|(index, (segment, start_seconds))| {
+        .map(|(index, (segment, next_start))| {
+            let start_seconds = finite_start(segment);
             let typed = segment
                 .speaker_name
                 .as_deref()
@@ -521,8 +571,7 @@ pub fn rows(
             let own_end = segment
                 .end_timestamp
                 .filter(|end| end.is_finite() && start_seconds.is_some_and(|start| *end >= start));
-            let end_seconds =
-                own_end.or_else(|| starts.iter().skip(index + 1).flatten().next().copied());
+            let end_seconds = own_end.or(next_start);
 
             TranscriptRow {
                 index,
@@ -560,6 +609,12 @@ pub fn export(
 ) -> String {
     let normalised = normalise_timestamps(segments, note);
     let merged = merge(&normalised);
+    let unmapped = BTreeMap::new();
+    let mappings = if speaker_mappings_fit(&merged, mappings) {
+        mappings
+    } else {
+        &unmapped
+    };
 
     match format {
         Format::Txt => export_txt(note, &merged, mappings, labels),
@@ -758,6 +813,23 @@ mod tests {
     }
 
     /* ------------------------------------------------------- playable rows */
+
+    #[test]
+    fn missing_row_ends_use_the_next_finite_start_across_untimed_rows() {
+        let untimed = Segment {
+            text: "untimed".to_owned(),
+            ..Default::default()
+        };
+        let mut segments = vec![untimed.clone(); 32];
+        segments.push(segment("ending", 4.0, None));
+        segments.push(untimed);
+        let result = rows(&segments, &note(), &no_mappings(), &labels());
+        assert!(result
+            .iter()
+            .take(32)
+            .all(|row| row.end_seconds == Some(4.0)));
+        assert_eq!(result.last().and_then(|row| row.end_seconds), None);
+    }
 
     #[test]
     fn row_seconds_and_stored_text_pass_through_unchanged() {
@@ -1292,6 +1364,30 @@ mod tests {
     }
 
     /* ------------------------------------------------------ speaker naming */
+
+    #[test]
+    fn repeated_names_share_one_expansion_allowance() {
+        let segment = segment("words", 1.0, Some("speaker_0"));
+        let full_name = "a".repeat(MAX_SPEAKER_NAME_BYTES);
+        let mappings = BTreeMap::from([("speaker_0".to_owned(), full_name)]);
+        let limit = MAX_PROJECTED_MAPPING_BYTES / MAX_SPEAKER_NAME_BYTES;
+        assert!(speaker_mappings_fit(
+            std::iter::repeat_n(&segment, limit),
+            &mappings
+        ));
+        assert!(!speaker_mappings_fit(
+            std::iter::repeat_n(&segment, limit + 1),
+            &mappings
+        ));
+    }
+
+    #[test]
+    fn legacy_mappings_stop_at_a_unicode_boundary_in_every_row() {
+        let segment = segment("words", 1.0, Some("speaker_0"));
+        let prefix = "a".repeat(MAX_SPEAKER_NAME_BYTES - 1);
+        let mappings = BTreeMap::from([("speaker_0".to_owned(), format!("{prefix}éé"))]);
+        assert_eq!(speaker_name(&segment, &mappings, &labels()), prefix);
+    }
 
     #[test]
     fn speaker_zero_is_displayed_as_speaker_one() {

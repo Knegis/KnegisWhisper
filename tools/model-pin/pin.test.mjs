@@ -25,11 +25,13 @@
  */
 
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { createStage } from "./staging.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, existsSync, mkdtempSync, readdirSync, statSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   args,
@@ -175,7 +177,7 @@ test("download retries a connection closed before the headers, the 2026-10-05 fa
       assert.equal(measured.sizeBytes, BYTES.length);
       assert.equal(server.requests("/m.bin"), 2);
     } finally {
-      rmSync(measured.path, { force: true });
+      await measured.cleanup();
     }
   });
 });
@@ -189,7 +191,7 @@ test("download retries a body cut off halfway, and hashes only the whole one", a
       assert.equal(measured.sha256, DIGEST);
       assert.equal(measured.sizeBytes, BYTES.length);
     } finally {
-      rmSync(measured.path, { force: true });
+      await measured.cleanup();
     }
   });
 });
@@ -226,7 +228,7 @@ test("download retries a 503", async () => {
       assert.equal(measured.sha256, DIGEST);
       assert.equal(server.requests("/m.bin"), 2);
     } finally {
-      rmSync(measured.path, { force: true });
+      await measured.cleanup();
     }
   });
 });
@@ -244,7 +246,7 @@ test("download starts a retry from the URL it was given, not from where a redire
         assert.equal(server.requests("/cdn/m.bin"), 2);
         assert.equal(measured.resolvedFrom, server.url("/cdn/m.bin"));
       } finally {
-        rmSync(measured.path, { force: true });
+        await measured.cleanup();
       }
     }
   );
@@ -751,4 +753,97 @@ test("githubAssetTargets refuses a pinned single file on an unknown host", (t) =
     sha256: "a".repeat(64), expectedSizeBytes: 123,
   }]}}), /exit 1/);
   assert.match(stderr.mock.calls[0].arguments[0], /neither a GitHub release asset nor a fixed-commit Hugging Face URL/);
+});
+
+test("failed pin checks preserve the retained bytes and remove staging files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-pin-retained-"));
+  const retained = join(dir, "model.bin");
+  const previous = Buffer.from("previous pin");
+  writeFileSync(retained, previous);
+  const streaming = (_req, res) => {
+    res.writeHead(200, { "transfer-encoding": "chunked" });
+    res.write(BYTES.subarray(0, 2));
+    res.end(BYTES.subarray(2));
+  };
+  try {
+    await withServer({ "/model": [body(BYTES)], "/stream": [streaming] }, async (server) => {
+      for (const [path, pins] of [
+        ["/model", { expectedSize: BYTES.length - 1 }],
+        ["/stream", { expectedSize: 2 }],
+        ["/model", { expectedSize: BYTES.length + 1 }],
+        ["/model", { expectedSha256: "0".repeat(64) }],
+      ]) {
+        await assert.rejects(download(server.url(path), "pinned", retained, { ...quick, ...pins }));
+        assert.deepEqual(readFileSync(retained), previous);
+        assert.deepEqual(readdirSync(dir), ["model.bin"]);
+      }
+      await download(server.url("/model"), "pinned", retained, {
+        ...quick, expectedSize: BYTES.length, expectedSha256: DIGEST,
+      });
+      assert.deepEqual(readFileSync(retained), BYTES);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pin staging belongs to the current user and does not reuse a path", async () => {
+  const first = await createStage(tmpdir());
+  const second = await createStage(tmpdir());
+  try {
+    assert.notEqual(first.path, second.path);
+    const directory = dirname(first.path);
+    if (process.platform === "win32") {
+      const inspect = [
+        "$ErrorActionPreference = 'Stop'",
+        "$acl = [IO.Directory]::GetAccessControl($env:KW_PIN_STAGE_PATH)",
+        "$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+        "$rules = @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))",
+        "if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid) { exit 1 }",
+      ].join("\n");
+      execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        ["-NoProfile", "-NonInteractive", "-Command", inspect],
+        { env: { ...process.env, KW_PIN_STAGE_PATH: directory }, windowsHide: true });
+    } else {
+      assert.equal(statSync(directory).mode & 0o777, 0o700);
+    }
+  } finally {
+    await first.cleanup();
+    await second.cleanup();
+  }
+  assert.equal(existsSync(dirname(first.path)), false);
+  assert.equal(existsSync(dirname(second.path)), false);
+});
+
+test("a pin stays bound to its parent for the whole operation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pin-parent-"));
+  const parent = join(root, "destination");
+  mkdirSync(parent);
+  try {
+    if (process.platform === "win32") {
+      const stage = await createStage(parent);
+      try {
+        const locked = error => ["EPERM", "EACCES", "EBUSY"].includes(error.code);
+        assert.throws(() => renameSync(dirname(stage.path), join(parent, "moved-stage")), locked);
+        assert.throws(() => renameSync(parent, join(root, "moved-parent")), locked);
+        writeFileSync(stage.path, "fixture", { flag: "wx" });
+        assert.equal(readFileSync(stage.path, "utf8"), "fixture");
+        rmSync(stage.path);
+      } finally {
+        await stage.cleanup();
+      }
+      renameSync(parent, join(root, "released-parent"));
+    } else {
+      const child = join(parent, "owned-child");
+      mkdirSync(child, { mode: 0o700 });
+      chmodSync(parent, 0o777);
+      await assert.rejects(createStage(child), /another account can replace/);
+      assert.deepEqual(readdirSync(child), []);
+      chmodSync(parent, 0o1777);
+      const stage = await createStage(child);
+      await stage.cleanup();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

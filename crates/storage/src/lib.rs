@@ -33,11 +33,15 @@ pub mod transcriptions;
 use std::path::Path;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+pub use sqlx::SqliteConnection;
 use sqlx::{Row as _, SqlitePool};
 
 /// Failure modes of the storage layer.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
+    #[error("stored setting {key} has an invalid value")]
+    InvalidSetting { key: String },
+
     #[error("database error: {0}")]
     Sqlx(#[from] sqlx::Error),
 
@@ -113,6 +117,14 @@ impl Db {
     /// Open (creating if absent) the database at `path` and bring it to the
     /// latest schema version.
     pub async fn open(path: &Path) -> Result<Self, StorageError> {
+        #[cfg(unix)]
+        kw_security::private_content::prepare_sqlite(path).map_err(|source| {
+            StorageError::DataDir {
+                path: path.display().to_string(),
+                source,
+            }
+        })?;
+        #[cfg(not(unix))]
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| StorageError::DataDir {
                 path: parent.display().to_string(),
@@ -122,7 +134,7 @@ impl Db {
 
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
+            .create_if_missing(!cfg!(unix))
             // WAL so a long read (a full-text search over every note) does not
             // block the write that records a finished dictation.
             .journal_mode(SqliteJournalMode::Wal)
@@ -238,6 +250,139 @@ pub async fn assert_no_credential_columns(pool: &SqlitePool) -> Result<(), Stora
     clippy::indexing_slicing
 )]
 mod tests {
+    #[cfg(target_os = "macos")]
+    fn named_sqlite_acl(path: &std::path::Path, install: bool) {
+        // Both external tools operate in another process, so inspecting
+        // ACLs in the test itself cannot release the writer's POSIX locks.
+        if install {
+            let set = std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone allow read"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                set.status.success(),
+                "{}",
+                String::from_utf8_lossy(&set.stderr)
+            );
+        }
+        let list = std::process::Command::new("/bin/ls")
+            .arg("-le")
+            .arg(path)
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        assert!(list.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&list.stdout).contains("allow read"),
+            install
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sqlite_modes_cover_fresh_and_live_legacy_files_without_dropping_writer_locks() {
+        use sqlx::{Connection, Executor};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        const CHILD: &str = "KW_TEST_PRIVATE_SQLITE_LOCK";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(path)
+                .busy_timeout(std::time::Duration::from_millis(100));
+            let mut db = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            let error = db.execute("BEGIN IMMEDIATE").await.unwrap_err();
+            assert_eq!(
+                error.as_database_error().and_then(|e| e.code()).as_deref(),
+                Some("5")
+            );
+            return;
+        }
+        let temp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o755))
+            .tempdir()
+            .unwrap();
+        let path = temp.path().join("legacy.sqlite");
+        let db = super::Db::open(&path).await.unwrap();
+        let mut held = db.pool().acquire().await.unwrap();
+        held.execute("BEGIN IMMEDIATE").await.unwrap();
+        held.execute("CREATE TABLE private_fixture(value TEXT)")
+            .await
+            .unwrap();
+        held.execute("INSERT INTO private_fixture VALUES ('preserved')")
+            .await
+            .unwrap();
+        let files = [
+            path.clone(),
+            temp.path().join("legacy.sqlite-wal"),
+            temp.path().join("legacy.sqlite-shm"),
+        ];
+        for file in &files {
+            assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+            #[cfg(target_os = "macos")]
+            named_sqlite_acl(file, true);
+            #[cfg(not(target_os = "macos"))]
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        kw_security::private_content::prepare_sqlite(&path).unwrap();
+        for file in &files {
+            assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+            #[cfg(target_os = "macos")]
+            named_sqlite_acl(file, false);
+        }
+        let test_name =
+            "tests::sqlite_modes_cover_fresh_and_live_legacy_files_without_dropping_writer_locks";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name])
+            .env(CHILD, &path)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        held.execute("COMMIT").await.unwrap();
+        drop(held);
+        db.close().await;
+        let db = super::Db::open(&path).await.unwrap();
+        let value: String = sqlx::query_scalar("SELECT value FROM private_fixture")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(value, "preserved");
+        db.close().await;
+
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete);
+        let mut legacy = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        legacy.execute("BEGIN IMMEDIATE").await.unwrap();
+        legacy
+            .execute("UPDATE private_fixture SET value = 'uncommitted'")
+            .await
+            .unwrap();
+        let journal = temp.path().join("legacy.sqlite-journal");
+        assert_eq!(journal.metadata().unwrap().mode() & 0o777, 0o600);
+        #[cfg(target_os = "macos")]
+        named_sqlite_acl(&journal, true);
+        #[cfg(not(target_os = "macos"))]
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o644)).unwrap();
+        kw_security::private_content::prepare_sqlite(&path).unwrap();
+        assert_eq!(journal.metadata().unwrap().mode() & 0o777, 0o600);
+        #[cfg(target_os = "macos")]
+        named_sqlite_acl(&journal, false);
+        legacy.execute("ROLLBACK").await.unwrap();
+        let value: String = sqlx::query_scalar("SELECT value FROM private_fixture")
+            .fetch_one(&mut legacy)
+            .await
+            .unwrap();
+        assert_eq!(value, "preserved");
+    }
     use super::*;
     use sqlx::Executor as _;
 
@@ -295,8 +440,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            applied, 15,
-            "initial, note recordings, automation, desktop origin, summary, note workspace, search tokenizer, transcript row, folder sharing, transcribed-by, note trash, recording disposition, known voices, voice retention, and speaker label job migrations recorded exactly once"
+            applied, 20,
+            "each storage migration must be recorded exactly once"
         );
         second.close().await;
     }
@@ -325,6 +470,7 @@ mod tests {
             "microsoft_calendars",
             "apple_calendars",
             "calendar_events",
+            "calendar_cache_bindings",
             "contacts",
             "speaker_profiles",
             "speaker_mappings",

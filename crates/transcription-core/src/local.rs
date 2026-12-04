@@ -265,9 +265,6 @@ struct SegmentBody {
     words: serde_json::Value,
 }
 
-/// How much of an error body is worth repeating.
-const BODY_LIMIT: usize = 400;
-
 /// Interpret a response from `/inference`.
 ///
 /// Pure, so every shape is covered without a server. A 2xx carrying no `text`
@@ -279,13 +276,13 @@ pub fn interpret(status: u16, body: &str) -> Inference {
     if !(200..300).contains(&status) {
         return Inference::Rejected {
             status,
-            body: truncate(body),
+            body: "request rejected".to_owned(),
         };
     }
 
     let rejected = || Inference::Rejected {
         status,
-        body: truncate(body),
+        body: "no transcript in the response".to_owned(),
     };
 
     let Ok(parsed) = serde_json::from_str::<InferenceBody>(body) else {
@@ -300,7 +297,7 @@ pub fn interpret(status: u16, body: &str) -> Inference {
     // new: they mark the utterance boundaries that came back with the timings,
     // and collapsing them is what keeps this byte-identical to what
     // `--no-timestamps` used to return.
-    let text = collapse(&text);
+    let text = spoken(&text);
     if text.is_empty() {
         return Inference::Empty;
     }
@@ -312,9 +309,28 @@ pub fn interpret(status: u16, body: &str) -> Inference {
     Inference::Timed { text, segments }
 }
 
+/// What whisper.cpp writes in place of words for audio it hears nothing in.
+///
+/// It is the model's own output, not a special token, so the server returns
+/// it as text. One was found saved as a whole dictation on 2026-11-24, which
+/// means it had also been typed into whatever application had focus
+/// (KNEG-576). This one marker is the only one seen; `[MUSIC]` and the like
+/// are left alone until one is.
+const BLANK_AUDIO: &str = "[BLANK_AUDIO]";
+
 /// Whitespace runs to single spaces, then trimmed.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// [`collapse`]d, without [`BLANK_AUDIO`]: the words somebody said. Empty
+/// when the marker was all there was, which is the model hearing nothing.
+fn spoken(text: &str) -> String {
+    if text.contains(BLANK_AUDIO) {
+        collapse(&text.replace(BLANK_AUDIO, " "))
+    } else {
+        collapse(text)
+    }
 }
 
 /// The segments that carry a real timing, in order.
@@ -330,13 +346,15 @@ fn timed_segments(bodies: &[SegmentBody]) -> Vec<TimedSegment> {
         let (Some(start), Some(end)) = (body.start, body.end) else {
             return Vec::new();
         };
-        let Some(text) = body.text.as_deref().map(collapse) else {
+        let Some(text) = body.text.as_deref().map(spoken) else {
             return Vec::new();
         };
         if text.is_empty() {
             continue;
         }
         let mut words = merge_tokens(body.words.as_array().map_or(&[], Vec::as_slice));
+        // The marker is not in the row's text, so it is not among its words.
+        words.retain(|word| word.text != BLANK_AUDIO);
         // Words are shown in place of the row's text, so words that no
         // longer spell it -- a token can be half a character, which the
         // server writes as U+FFFD -- are not kept.
@@ -442,19 +460,6 @@ fn spells(words: &[TimedWord], text: &str) -> bool {
         || kw_transcript_text::words_match_text(words.iter().map(|word| word.text.as_str()), text)
 }
 
-fn truncate(body: &str) -> String {
-    if body.chars().count() <= BODY_LIMIT {
-        return body.to_owned();
-    }
-    let cut = body
-        .char_indices()
-        .nth(BODY_LIMIT)
-        .map_or(body.len(), |(index, _)| index);
-    let mut out = body.get(..cut).unwrap_or(body).to_owned();
-    out.push('…');
-    out
-}
-
 /// Something that can transcribe locally.
 ///
 /// A trait so the executor can be tested, and so a future local runtime
@@ -499,6 +504,7 @@ pub trait LocalTranscriber: Send + Sync + std::fmt::Debug {
 /// A running `whisper-server` on loopback.
 #[derive(Debug, Clone)]
 pub struct WhisperServer {
+    peer: Option<kw_network_policy::managed_peer::ManagedPeer>,
     policy: NetworkPolicy,
     port: u16,
     model: Option<String>,
@@ -510,8 +516,9 @@ pub struct WhisperServer {
 
 impl WhisperServer {
     #[must_use]
-    pub const fn new(policy: NetworkPolicy, port: u16, model: Option<String>) -> Self {
+    pub fn new(policy: NetworkPolicy, port: u16, model: Option<String>) -> Self {
         Self {
+            peer: kw_network_policy::managed_peer::ManagedPeer::for_port(port).ok(),
             policy,
             port,
             model,
@@ -612,19 +619,15 @@ impl WhisperServer {
             form = form.text("prompt", prompt.to_owned());
         }
 
-        let response = self
-            .policy
-            // Not one of the seven egress purposes: this is a process we
-            // started, on 127.0.0.1, and nothing leaves the machine.
-            .loopback(reqwest::Method::POST, self.port, INFERENCE_PATH)
-            .map_err(|err| err.to_string())?
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|err| describe_send_failure(self.port, &err))?;
+        let response = self.send_form(form).await?;
 
         let status = response.status().as_u16();
-        let body = response.text().await.map_err(|err| err.to_string())?;
+        let body = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
         Ok(interpret(status, &body))
     }
 
@@ -727,16 +730,30 @@ impl WhisperServer {
             .text("detect_language", "true")
             .text("response_format", "verbose_json")
             .text("no_language_probabilities", "false");
-        let response = self
+        let response = self.send_form(form).await?;
+        let response = response.error_for_status().map_err(|e| e.to_string())?;
+        let body = kw_network_policy::read_success_text(
+            response,
+            kw_network_policy::MAX_PROVIDER_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        serde_json::from_str(&body).map_err(|e| e.to_string())
+    }
+
+    async fn send_form(&self, form: reqwest::multipart::Form) -> Result<reqwest::Response, String> {
+        let peer = self
+            .peer
+            .as_ref()
+            .ok_or("the local model server is not running")?;
+        let request = self
             .policy
             .loopback(reqwest::Method::POST, self.port, INFERENCE_PATH)
             .map_err(|e| e.to_string())?
-            .multipart(form)
-            .send()
+            .multipart(form);
+        peer.send(request)
             .await
-            .map_err(|e| describe_send_failure(self.port, &e))?;
-        let response = response.error_for_status().map_err(|e| e.to_string())?;
-        response.json().await.map_err(|e| e.to_string())
+            .map_err(|e| describe_send_failure(self.port, &e))
     }
 }
 
@@ -826,14 +843,14 @@ fn selected_language(body: &serde_json::Value, languages: &[String]) -> Result<S
 /// 2026-08-28 looking for a server that was refusing when there was no server
 /// at all: nothing on the port, no process, and the application still holding
 /// the port from one that had gone.
-fn describe_send_failure(port: u16, err: &reqwest::Error) -> String {
-    if err.is_connect() {
+fn describe_send_failure(port: u16, err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::ConnectionRefused {
         return format!(
             "nothing is listening on 127.0.0.1:{port}. The local model server is not \
              running -- start it again under Settings > Transcription > Local."
         );
     }
-    if err.is_timeout() {
+    if err.kind() == std::io::ErrorKind::TimedOut {
         return format!("the local model server on 127.0.0.1:{port} did not answer in time");
     }
     err.to_string()
@@ -864,6 +881,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let _peer =
+            kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+                .unwrap();
         let server = tokio::spawn(async move {
             for phase in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -1307,13 +1327,73 @@ mod tests {
     }
 
     #[test]
+    fn the_blank_audio_marker_is_the_model_hearing_nothing() {
+        // KNEG-576: this was pasted into the focused application and saved as
+        // a dictation.
+        assert_eq!(
+            interpret(200, r#"{"text":" [BLANK_AUDIO]\n"}"#),
+            Inference::Empty
+        );
+        assert_eq!(
+            interpret(200, r#"{"text":" [BLANK_AUDIO]\n [BLANK_AUDIO]\n"}"#),
+            Inference::Empty
+        );
+    }
+
+    #[test]
+    fn the_blank_audio_marker_is_taken_out_of_what_was_said() {
+        assert_eq!(
+            interpret(200, r#"{"text":" Hello.\n [BLANK_AUDIO]\n Goodbye.\n"}"#),
+            Inference::Text("Hello. Goodbye.".to_owned())
+        );
+        // Brackets somebody dictated are theirs.
+        assert_eq!(
+            interpret(200, r#"{"text":" See [the appendix].\n"}"#),
+            Inference::Text("See [the appendix].".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_timed_row_that_is_only_the_marker_is_not_a_row() {
+        let body = r#"{"text":" Hello.\n [BLANK_AUDIO]\n","segments":[
+            {"text":" Hello.","start":0.0,"end":1.0,"words":[
+                {"word":" Hello","start":0.0,"end":0.8},{"word":".","start":0.8,"end":1.0}]},
+            {"text":" [BLANK_AUDIO]","start":1.0,"end":4.0,"words":[
+                {"word":" [","start":1.0,"end":1.5},{"word":"BLANK","start":1.5,"end":2.0},
+                {"word":"_","start":2.0,"end":2.5},{"word":"AUDIO","start":2.5,"end":3.0},
+                {"word":"]","start":3.0,"end":4.0}]}]}"#;
+        let Inference::Timed { text, segments } = interpret(200, body) else {
+            panic!("expected timed segments");
+        };
+        assert_eq!(text, "Hello.");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].words.len(), 1);
+    }
+
+    #[test]
+    fn the_marker_inside_a_timed_row_leaves_the_rows_words() {
+        let body = r#"{"text":" Hello [BLANK_AUDIO]\n","segments":[
+            {"text":" Hello [BLANK_AUDIO]","start":0.0,"end":4.0,"words":[
+                {"word":" Hello","start":0.0,"end":0.8},
+                {"word":" [","start":1.0,"end":1.5},{"word":"BLANK","start":1.5,"end":2.0},
+                {"word":"_","start":2.0,"end":2.5},{"word":"AUDIO","start":2.5,"end":3.0},
+                {"word":"]","start":3.0,"end":4.0}]}]}"#;
+        let Inference::Timed { segments, .. } = interpret(200, body) else {
+            panic!("expected timed segments");
+        };
+        assert_eq!(segments[0].text, "Hello");
+        assert_eq!(segments[0].words.len(), 1);
+        assert_eq!(segments[0].words[0].text, "Hello");
+    }
+
+    #[test]
     fn a_success_with_no_text_field_is_a_failure_not_an_empty_transcript() {
         // "The model heard nothing" and "the response was not what we expected"
         // lead to different investigations.
         match interpret(200, r#"{"segments":[]}"#) {
             Inference::Rejected { status, body } => {
                 assert_eq!(status, 200);
-                assert!(body.contains("segments"));
+                assert_eq!(body, "no transcript in the response");
             }
             other => panic!("{other:?}"),
         }
@@ -1330,23 +1410,11 @@ mod tests {
     }
 
     #[test]
-    fn a_server_error_is_reported_with_its_status_and_body() {
+    fn a_server_error_reports_status_without_the_response_body() {
         match interpret(500, "model not loaded") {
             Inference::Rejected { status, body } => {
                 assert_eq!(status, 500);
-                assert_eq!(body, "model not loaded");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_long_error_body_is_truncated_on_a_character_boundary() {
-        let body = "å".repeat(BODY_LIMIT + 50);
-        match interpret(500, &body) {
-            Inference::Rejected { body, .. } => {
-                assert!(body.ends_with('…'));
-                assert_eq!(body.chars().count(), BODY_LIMIT + 1);
+                assert_eq!(body, "request rejected");
             }
             other => panic!("{other:?}"),
         }
@@ -1411,7 +1479,10 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let peer = kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+            .unwrap();
         let task = tokio::spawn(async move {
+            let _peer = peer;
             let mut seen = Vec::new();
             for (status, reply) in replies {
                 let (mut socket, _) = listener.accept().await.unwrap();

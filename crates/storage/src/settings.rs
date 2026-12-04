@@ -68,23 +68,44 @@ pub async fn get<T: DeserializeOwned>(
     pool: &SqlitePool,
     key: &str,
 ) -> Result<Option<T>, StorageError> {
-    let row = sqlx::query("SELECT value FROM settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
-
-    let Some(row) = row else { return Ok(None) };
-    let raw: String = row.try_get("value")?;
-
-    match serde_json::from_str::<T>(&raw) {
-        Ok(value) => Ok(Some(value)),
-        Err(err) => {
-            // The value is not logged: a setting can legitimately contain
-            // user text, and this crate does not decide what is safe to print.
-            tracing::warn!(key, error = %err, "stored setting does not fit its type; using the default");
+    match get_strict(pool, key).await {
+        Err(StorageError::InvalidSetting { .. }) => {
+            tracing::warn!(
+                key,
+                "stored setting does not fit its type; using the default"
+            );
             Ok(None)
         }
+        result => result,
     }
+}
+
+/// Privacy and routing decisions must distinguish an absent preference from an unreadable one.
+pub async fn get_strict<T: DeserializeOwned>(
+    pool: &SqlitePool,
+    key: &str,
+) -> Result<Option<T>, StorageError> {
+    get_strict_on(pool, key).await
+}
+
+/// Read within a caller's transaction when several settings form one decision.
+pub async fn get_strict_on<
+    'e,
+    T: DeserializeOwned,
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+>(
+    executor: E,
+    key: &str,
+) -> Result<Option<T>, StorageError> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(executor)
+        .await?;
+    raw.map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map_err(|_| StorageError::InvalidSetting {
+            key: key.to_owned(),
+        })
 }
 
 /// Read a setting, or `default` if absent or unparseable.
@@ -225,6 +246,11 @@ mod tests {
         let db = db().await;
         let p = db.pool();
         set(p, "was.a.string", &"hello").await.unwrap();
+        assert!(matches!(
+            get_strict::<i64>(p, "was.a.string").await,
+            Err(StorageError::InvalidSetting { .. })
+        ));
+        assert_eq!(get_strict::<i64>(p, "absent").await.unwrap(), None);
         // Read it as a number: the shape changed between releases.
         assert_eq!(get::<i64>(p, "was.a.string").await.unwrap(), None);
         assert_eq!(get_or(p, "was.a.string", 42_i64).await.unwrap(), 42);

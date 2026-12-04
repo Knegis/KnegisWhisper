@@ -63,11 +63,12 @@ export function useReveal(
   rowsAt: ReadonlyMap<number, { section: string }>,
   collapsed: ReadonlySet<string>,
   setCollapsed: Dispatch<SetStateAction<ReadonlySet<string>>>,
+  showRow: (index: number) => void,
 ) {
   const rowRefs = useRef(new Map<number, HTMLLIElement>());
   const [ownership] = useState(() => new ScrollOwnership());
   const [queue] = useState(() => new RevealQueue());
-  const latest = useLatest({ rowsAt, collapsed });
+  const latest = useLatest({ rowsAt, collapsed, showRow });
 
   // Whether line `index` is drawn wholly inside the band Follow keeps the playing line in
   // (`followBand`): the scroller, less the sticky head and the card with its clearance.
@@ -114,9 +115,9 @@ export function useReveal(
   const flushReveal = useCallback(() => {
     const pending = queue.take((index) => {
       const line = rowRefs.current.get(index);
-      // A line not drawn at all is gone, and its reveal is dropped; one drawn hidden -- its
-      // section still closed, or the panel off screen -- waits for a later commit.
-      return line === undefined || line.getClientRects().length > 0;
+      // Wait while the stored row is on another page or its section is closed.
+      // A row removed by an edit can retire its pending reveal.
+      return line === undefined ? !latest.current.rowsAt.has(index) : line.getClientRects().length > 0;
     });
     if (pending === null) return;
     const line = rowRefs.current.get(pending.index);
@@ -128,10 +129,11 @@ export function useReveal(
       else glide.current = null;
     }
     pending.then?.();
-  }, [ownership, queue, watchGlide]);
+  }, [latest, ownership, queue, watchGlide]);
 
   const reveal = useCallback<RevealLine>((index, block, then, behavior) => {
     queue.push({ index, block, then, behavior });
+    latest.current.showRow(index);
     const section = latest.current.rowsAt.get(index)?.section;
     if (section !== undefined && latest.current.collapsed.has(section)) {
       setCollapsed((previous) => {

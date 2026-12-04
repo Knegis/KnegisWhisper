@@ -16,6 +16,15 @@ const loaded = () => waitFor(c, 'Boolean(document.querySelector(".task-arrival")
 const notes = async () => { await pill('Notes'); await delay(100); };
 const release = () => c.evaluate('window.__gate.command = ""; window.__gate.waiting.splice(0).forEach(resolve => resolve())');
 const gate = (task, fail = false) => c.evaluate(`window.__gate.command = ${JSON.stringify(task === 'Dictation' ? 'input_devices' : 'meeting_status')}; window.__gate.fail = ${fail}`);
+// Placeholders show 150 ms after the layout mounts, so read the first state in the page as it mounts, not over a later round trip.
+const watchFirstPlaceholder = () => c.evaluate(`window.__firstPlaceholder = null; window.__placeholderWatch?.disconnect();
+  window.__placeholderWatch = new MutationObserver(() => {
+    const loading = document.querySelector('.task-loading'), placeholder = loading?.querySelector('.task-placeholder');
+    if (!placeholder) return;
+    window.__firstPlaceholder = { details: loading.dataset.details, visibility: getComputedStyle(placeholder).visibility };
+    window.__placeholderWatch.disconnect();
+  });
+  window.__placeholderWatch.observe(document.body, { subtree: true, childList: true }); true`);
 try {
   await loaded(); await c.evaluate(removeFixtureBanner());
   await c.evaluate(`(() => {
@@ -33,9 +42,9 @@ try {
   for (const scheme of ['light', 'dark']) for (const width of [720,1280]) for (const task of ['Dictation','Meetings']) {
     await c.send('Emulation.setDeviceMetricsOverride', {width, height: width === 720 ? 520 : 800, deviceScaleFactor:1, mobile:false});
     await c.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:scheme}]});
-    await notes(); await gate(task); await pill(task);
-    await waitFor(c, 'Boolean(document.querySelector(".task-loading"))');
-    assert.equal(await c.evaluate('getComputedStyle(document.querySelector(".task-placeholder")).visibility'), 'hidden');
+    await notes(); await gate(task); await watchFirstPlaceholder(); await pill(task);
+    await waitFor(c, 'window.__firstPlaceholder !== null');
+    assert.deepEqual(await c.evaluate('window.__firstPlaceholder'), { details: 'false', visibility: 'hidden' });
     await waitFor(c, 'document.querySelector(".task-loading")?.dataset.details === "true"');
     assert.equal(await c.evaluate('getComputedStyle(document.querySelector(".task-placeholder")).visibility'), 'visible');
     assert.equal(await c.evaluate('document.querySelectorAll(".task-loading button, .task-loading input, .task-loading select").length'), 0);
@@ -62,7 +71,8 @@ try {
     assert.equal(await c.evaluate('window.__flashes'), 0); await c.evaluate('window.__watch.disconnect()');
     results.push(`${task}: error, unmount with outstanding read, fast revisit`);
   }
-  await pill('Dictation'); await loaded(); await gate('Dictation');
+  // Meetings has a .task-arrival too and a pill press navigates asynchronously, so wait for a chip only Dictation has.
+  await pill('Dictation'); await waitFor(c, 'Boolean(document.querySelector(".task-arrival") && document.querySelector("button[aria-label^=\\"Transcription: \\"]"))'); await gate('Dictation');
   await c.evaluate(`document.querySelector('button[aria-label^="Microphone:"]').click()`);
   await waitFor(c, 'Boolean(document.querySelector(".chip-menu-option"))');
   await c.evaluate(`document.querySelector('.chip-menu-option:not([aria-disabled="true"])').click()`);

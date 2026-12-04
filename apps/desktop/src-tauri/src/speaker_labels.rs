@@ -244,6 +244,7 @@ async fn settle_removals(db: &kw_storage::Db, directory: &std::path::Path) {
                             kw_notes_core::recording_state::retry(db.pool(), id, directory).await
                         {
                             tracing::warn!(note_id = id, %error, "could not delete the recording");
+                            continue;
                         }
                     }
                     Err(error) => {

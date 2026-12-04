@@ -13,6 +13,340 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-03 — Every browser check run once: six scripts failed, one of them rightly, and one command now runs them all
+
+KNEG-579 said nothing runs the scripts in `tools/visual-check` and that how many pass was not known.
+This entry is the count, the causes, and the runner.
+
+**What the folder holds.** The issue said "about fifty scripts". There are 50 `.mjs` files that are not
+tests. 35 are fixture checks. The other 15 are ten modules the checks import, four that drive or start
+the real application (`app-windows`, `notes-smoke`, `summary-smoke`, `start-app`), and
+`design-compare`, which needs design boards that are not in the repository.
+
+**The census.** All 35 were run once at `99ba51e`, in headless Edge against the dev fixtures. 29
+passed. Six scripts failed, with seven causes between them:
+
+| Script | Cause | Kind |
+| --- | --- | --- |
+| `chip-menus` | Walked to a greyed "Corti" row. `f34f231` made the fixture's Corti a provider with no client, which the route menu does not list. | stale |
+| `speaker-rename-form` | Expected the label in Tiny5. Compact labels are Ndot 57 since `d8dfe15`. | stale |
+| `transcript-column`, check 15 | Waited for 1,500 lines. Since `f34f231` a long transcript is drawn 128 lines a page. | stale |
+| `transcript-column`, check 3 | Read the Follow chip before the setup scroll had released Follow. False 5 runs of 8, in the second colour scheme only. | race in the check |
+| `task-loading` | Read the placeholders' first state over two round trips that can outlast the 150 ms before they show. Failed 3 runs of 4. | race in the check |
+| `follow-ups` | Waited for `.control-start` after pressing the Meetings pill; Dictation has one too, and the pill navigates asynchronously. Failed 1 run of 4, and not in 40 isolated tries, so the mechanism is read from the code, not caught in the act. | race in the check |
+| `folder-sharing` | Focus fell to the page after the Share folder dialog closed. | the application |
+
+**What the later passes found.** The first pass through the runner on the merged tree was 35 of 35.
+The second failed `task-loading` at a step the repair had not touched. The third failed
+`level-meters`, which had passed the four runs before. Both were races in the check:
+
+- `task-loading`: after pressing the Dictation pill it waited for `.task-arrival`, which the Meetings
+  page it was leaving also has. Caught in 1 try of 80, and it failed 1 run of 11 in the script. It now
+  waits for a chip only Dictation has.
+- `level-meters`: it sent one level reading, waited for the meter to show it and 150 ms more, and then
+  read the meter. A reading goes stale after 400 ms by design, and the wait takes about 165 ms on an
+  idle machine. With a 300 ms stall added, four of its six checks go false. It now sends the reading
+  again just before it reads.
+
+So five of the nine causes were races, and two passes of four turned up a new one. The fourth pass,
+on the final tree, was 35 of 35. One clean pass does not say the races are all found.
+
+**The one the application got wrong.** `FolderSharing`'s `onClose` gave focus back to the button that
+opened the dialog and, if that did not take, to the list toggle. Since the list panel slides shut
+(`67a0716`), `.list-panel[hidden]` keeps `visibility: visible` for 0.4 s. Measured: closed inside that
+time, the opener took focus and lost it to the page 316 ms later. `onClose` now asks whether the opener
+is inside a hidden element instead of trying it. The check is unchanged. A person would need to narrow
+the window and press Escape within 0.4 s to meet it, so this is small. The same mechanism can apply to
+anything else that returns focus into the panel as it hides; that is not measured and is KNEG-581.
+
+**Repairing a check without loosening it.** Each stale check now measures what the screen does. Each
+racing check waits on the thing it raced, not for longer:
+
+- `chip-menus`: the app still greys a provider with no key; only the fixtures lost one. The invoke stub
+  can now append rows to a list a command returns, and check 2 appends xAI as the registry lists it.
+  The alternative was to give the fixtures a keyless provider again. That is the better end state,
+  because the fixtures now show neither that row nor Transcription's "Add another cloud service" fold.
+  It was not done here because it changes what every screen and a dozen checks see. It is KNEG-580.
+- `transcript-column` 15 expects the first page: 128 lines in two sections, "Lines 1–128 of 1500",
+  Previous off and Next on. Its first-paint timing was also wrong, and silently: it timed from every
+  page request and from the first line of whatever note Notes opened first. It read negative. It now
+  times from the last page of the rows and read 77 to 101 ms over four loads.
+- `task-loading` records the first state in the page as the loading layout mounts.
+
+**The runner.** `node tools/visual-check/run-all.mjs` starts the fixture server on a free port, loads
+the page once, runs the 35 in sequence with the arguments each takes, and exits 1 if any failed.
+
+- Sequential, because several checks measure timing and three choose their own Edge port.
+- The first load is the guard. Nothing runs unless the title bar and `window.kw` appear, and only the
+  dev fixtures define `kw`. The checks press every button, so they must not meet another page.
+- `run-all.test.mjs` needs no browser. It fails when a `.mjs` file in the folder is in neither the list
+  of checks nor the list of files not run. CI's Contracts job runs it. That is the part of this that is
+  automatic: a new check cannot be left out of the runner unnoticed.
+- Not a CI job. A full run is about 18 minutes, CI minutes are limited, and whether headless Edge is on
+  the runner image is still not checked. So a screen can still change and its check go stale until
+  somebody runs the command. That is what remains of KNEG-579.
+
+**Two things review changed.** The brief told the runner to stop a timed-out check with `killBrowser`.
+That kills the root process first and then asks `taskkill` for its tree, which is the wrong order when
+the root is a check's Node process and the thing to reach is the Edge it launched. One timed-out run
+left nothing behind, but an Edge left on the shared debugging port would be driven by the next check.
+The runner now kills the tree from its live root. And my replacement snippet for check 3 left out a
+comment, so the worker removed it; the second round put it back.
+
+**Verified, in headless Edge against dev fixtures, not in the Tauri window:**
+
+- Through the runner, four full passes: 35 of 35, 34 (`task-loading`), 34 (`level-meters`), and 35 of
+  35 on the final tree at `94413a0`. `task-loading` then passed 30 runs of 30 on its own, and
+  `level-meters` held with the 300 ms stall that broke it before.
+- Before merging, each repaired script on the worker's tree, `folder-sharing` 3 runs of 3 with the fix.
+  The racing ones more often: `task-loading` 9 runs of 9 (6 in a scratch copy with the same edit, 3 on
+  the worker's tree), and `transcript-column` check 3 8 runs of 8 in the scratch copy.
+- The runner: a check held to 25 s was reported as timed out, the next check passed on the same port,
+  and no Edge or Vite process was left. A URL that serves no fixtures stopped it with exit 2.
+- Frontend: typecheck, 648 tests, the production build. Eight contract audits and generator checks exit
+  0, and 33 tool self-tests pass. Rust, with no Rust file changed: fmt, Clippy with warnings denied on
+  1.99.0, and 2488 workspace tests. These ran at `1a5bce7`. The two commits after it change one check
+  script each, which no test reads; the tool self-tests were run again after each.
+
+**Not verified:**
+
+- The share dialog's focus in the application itself.
+- The runner's Ctrl+C path, read from the code and not pressed. The runner on a cold Vite cache, which
+  is what the 120 s warm-up is for. The new CI step on CI: nothing is pushed.
+- Whether other checks race. A race shows only when it loses. Five were found because they lost on the
+  day, two of them only on a second and third pass.
+
+Built through `/codex-orchestrator`: two Codex workers (`gpt-6.1-sol`) in parallel, one for the runner
+and one for the repairs, one repair round each, then two one-file tasks for the later races. None could
+start a browser in its sandbox, so I traced the causes, tried each repair in a scratch copy first, and
+ran every browser check.
+
+## 2026-12-02 — Three deletions ask first, and two browser checks that had gone stale run again
+
+Two items from KNEG-577, the list of what the 2026-11-24 design review left for later.
+
+**The three deletions.** Clear history, Calendar's Disconnect and Forget voice ran on one press with no
+undo. Each now asks in the application's confirmation dialog (`askConfirm`), with the action named on a
+destructive button. The sentences say what the Rust removes, read from the code:
+
+- `history_clear` deletes every row in `transcriptions`, while the page lists twenty. So the question
+  says "not only the ones listed here".
+- `calendar_disconnect` deletes the stored sign-in, the account's events and calendars and its sync
+  record. It does not touch notes, so the question says so.
+- `known_voice_delete` deletes the `speaker_profiles` row. Names already saved in notes stay.
+
+**Where the question is asked.** Before the screen's busy wrapper, not inside it. Calendar's and Known
+voices' wrappers disable their buttons while they run. Asked inside, the pressed button would be
+disabled while the dialog is open and the browser could not give focus back to it on a no.
+
+**Left as it is.** The calendar's Remove for a leftover connection, and a provider key's Clear, still run
+on one press. Neither was on the review's list. After a yes, the button that was pressed can be gone
+(the list is empty, the account is disconnected), and focus then falls to the page. That was so before
+this change and is not fixed by it.
+
+**Why `three-issues.mjs` failed.** Two steps drove controls the screens no longer have:
+
+- Transcription: it waited for a "Corti tenant" field. `f34f231` (2026-11-26) removed Corti's fields
+  from that screen. The step now uses the screen's one remaining draft, the key form on a cloud card.
+- Calendar: it typed a client ID, pressed Tab and expected a save on blur through
+  `calendar_set_client_id`. Since `174fa89` that screen saves only on Save changes, through
+  `calendar_set_custom_client`. The step now presses Save changes.
+
+On 2026-11-24 only the Calendar step failed, because the Transcription field still existed then.
+`known-voices.mjs` was stale as well: it waited for "awaiting validation", which Settings stopped
+drawing in `d64d449`. Found because Forget voice is pressed there.
+
+**The cause behind all three** is the one the KNEG-577 comment named: the browser checks are not in CI,
+so a screen can change and its check is not run. That is not fixed here; it is KNEG-579. The other
+scripts in the folder were not run, so how many of them pass today is not known.
+
+**Verified, in headless Edge against dev fixtures, not in the Tauri window:**
+
+- `destructive-confirms.mjs` (new): six checks, a no and a yes for each action, all true. Run against
+  the commit before the change, all six are false, so the check does see a missing question.
+- `three-issues.mjs`: 28 groups pass, light and dark. `known-voices.mjs` and `calendar-settings.mjs`
+  pass.
+- Frontend: typecheck, 648 tests, the production build. The six contract audits exit 0. Rust, with no
+  Rust file changed: fmt, Clippy with warnings denied on 1.99.0, and 2488 workspace tests.
+
+**Not verified:** nothing was pressed in the application itself. The dialog there is the one Discard
+recording and Delete forever already use.
+
+Built through `/codex-orchestrator`: one Codex worker (`gpt-6.1-sol`), one round, no repair. The worker
+could not start a browser in its sandbox, so I ran the browser checks.
+
+## 2026-12-01 — The note is saved before the whole-recording pass; two of the three issues had no code left
+
+Asked to implement KNEG-562, KNEG-563 and KNEG-564 together. I had offered them from their titles, as three
+ways a meeting ends with no note. Read in full, two were already built on 2026-11-20 and open only for
+checks at the tray: Quit asks during a meeting (KNEG-563) and a second copy is refused (KNEG-564). The one
+with code left was the second half of KNEG-562. Nothing was written for the other two.
+
+**What was left (KNEG-562).** Nothing about a meeting reached the database until its whole-recording pass
+had finished. A process that ended during the pass left a recording, a marker and a notice at the next
+launch, and no note. The speaker-label change of 2026-11-17 had moved the step after it, not this one.
+
+**What was built.** Stop saves the note before the pass, with what was typed and the running transcript,
+and a claim (`meeting_provisional_notes`, migration 0020) naming the note the recording belongs to. The
+recording stays unattached until the pass is in, so every existing rule about a recording with no owner
+still holds: it is listed, raised when cut short, recoverable and deletable. When the pass finishes the
+note is completed in place, body untouched. If the application closed first, Recover completes the same
+note. The rules are in `docs/KNEG_316_MEETING_RECOVERY.md` § The note saved at Stop.
+
+**The alternative, and why not.** A job on the note with its own worker, as speaker labels have
+(`note_speaker_jobs`). It would have let Stop return at once. It would also have let a new meeting start
+while the last one's pass was running on the one local model server, which today cannot happen because the
+meeting is still finishing; and the note would have needed new states with their own Retry and Continue.
+Keeping the pass inside Stop changes nothing a person sees on the way through, and the Recover that
+already exists is the retry.
+
+**Three sentences the change made untrue.** The Quit question said a meeting being saved "has no note
+yet"; the help under the interrupted recordings said Delete removes the notes for good; one error did not
+say what was left. Found by reading the first patch against every sentence that describes the state it
+changed, not by a test, and fixed in the same commit. The first brief had told the worker not to touch
+`quit.rs`, which was my mistake.
+
+**Not kept from the old behaviour.** A recording recovered into the note saved at Stop loses the two
+"Recording sources" lines that note had: recovery writes its own details. Small, and not fixed.
+
+**Measured (KNEG-564), once.** A second copy of the debug build, given the data folder of a copy already
+running, logged that another copy was using the folder and ended within a second; the first kept running.
+That is the lock in `single_instance.rs`, in the application. The plugin's half, a second launch of an
+installed build bringing the first window forward, was not run: a development build with no profile opens
+the real data folder.
+
+*Not verified:* anything about the new note in the application. No meeting was stopped on this build, no
+process was ended during a pass, and Recover was not pressed on the result. `keep` joins the tested pieces
+and has no test of its own, because nothing outside a running meeting can call it. A meeting opens the
+microphone, and I did not record the room without being asked to.
+
+## 2026-12-01 — A review of the three: the live join lost words two ways, and a finished row could vanish
+
+A second reviewer (one Codex session, `gpt-6.1-sol`) read `cd6cb38` and reported four findings. All four were
+checked against the code and are fixed here, by two Codex workers under review; a fifth defect was found by
+measuring the first fix. Nothing was found in the `[BLANK_AUDIO]` change or the migration, which the reviewer
+ran on an in-memory database after the eighteen before it.
+
+**The join dropped words a window had heard (KNEG-542).** An overlay was accepted at 60% agreement, and the
+previous window's held words inside it were then dropped on the assumption that the next window had heard the
+same audio better. Two similar utterances in consecutive windows broke that: "we should agree on the budget
+now", then "we should agree on the schedule next", showed only the second. Text cannot tell the same audio
+heard twice from two similar sentences. The provider could: it already ran the speech finder on every window
+(KNEG-410) and kept only "some or none". The spans now reach the seam.
+
+- With both windows' speech known, a join is tried only when there is speech in the two seconds they share,
+  and is no longer than that much speech allows. Words are held only when speech runs to the window's edge.
+- With either unknown (no finder, or a failed search), a held word is replaced only when the next window
+  confirms it. Otherwise both are shown. That path shows more words and loses none.
+
+**The first fix lost a different word, found only by running it.** Against the real server, with the finder:
+"... the road map." then "topic is the roadmap. The first release ..." showed "... the road map. first
+release". Whisper split one word two ways, the overlay's last positions disagreed, and the new window's word
+opposite them was skipped as a repeat. The rule added: the new window's words after an overlay's last agreeing
+position are always new. This was not in the review and no unit test of the first fix would have shown it.
+
+**A finished row could be overwritten in the interface (KNEG-542).** A row the provider stopped adding to kept
+`is_final: false`, so the interface held it open and replaced it when the next row began with the same text
+("Yes." then "Yes. we should continue"). I had listed this as a limitation; the reviewer reproduced it with the
+real fold. Every row is now delivered as final when it ends, and the frontend needed no change.
+
+**Measured after both** (`tests/live_stitch.rs`, `ggml-base`, the pinned server; one pass hears 125 words of
+the passage and 64 of the fixture four times over):
+
+| live view | passage | fixture |
+| --- | --- | --- |
+| the windows as they came | 210 | 98 |
+| joined, speech finder attached | 126 | 66 |
+| joined, no speech finder | 128 | 71 |
+
+With the finder nothing the one pass heard is missing; the windows heard three words of the passage
+differently ("3 weeks", "the size", "road map"). The entry below says 125 and 64 for the first join; those
+counts were right and hid the losses, which is why the test now prints the rows as well as counting them. Its
+assertion is still a count.
+
+**The fixture search could not do the feature's main case (KNEG-538).** "anna budget" found nothing in the
+browser fixture, which matched the whole query as one substring. The matching is now a pure function with
+tests. Only the fixture was wrong; the application was not.
+
+**Search ran a query it then discarded (KNEG-538).** The note-level query ran before the speaker query even
+when speaker hits filled the limit. It now runs only when there is room. No time was measured.
+
+*Not verified:* a recorded meeting in the application. The case the spans were added for, two similar
+utterances in consecutive windows, rests on unit tests; the measured passage does not contain one.
+
+## 2026-12-01 — Three from the backlog: the blank marker, a speaker's lines, and the live seams
+
+Three unrelated issues, done in one sitting. None has been seen in the running application; what each rests on
+is said under it.
+
+**`[BLANK_AUDIO]` was typed and saved as a dictation (KNEG-576).** It is whisper's own output for audio it hears
+nothing in, so the server returns it as text, and `interpret` only squeezed whitespace. It is now taken out
+where the local server's answer is read (`spoken`, `crates/transcription-core/src/local.rs`), so dictation,
+import and meetings all lose it, and a row or a word that is only the marker is not a row or a word. Only this
+one marker: `[MUSIC]` and the like have not been seen and are left alone.
+
+Removing it exposed a second thing. A local model that hears nothing answers `Inference::Empty`, the executor
+turns that into `TranscriptionError::LocalEmpty`, and dictation recorded that as a *failed* dictation with a
+history row, while a cloud provider's empty answer was "nothing to transcribe". Both are now one outcome,
+`Outcome::NothingHeard`, which the Dictation page shows as "Nothing was heard, so nothing was inserted." It is
+not `NothingToTranscribe`: that one says nothing was sent, and here the recording was. The owner chose saying
+so over dropping it silently.
+
+*Not done:* the floating microphone shows nothing for it, as it shows nothing when the gate skips a silent
+recording. *Rests on:* unit tests on the response shapes, written by hand from the marker as it was found in
+history. No recording that makes whisper return the marker was made, so the token shape inside a timed row
+(` [`, `BLANK`, `_`, `AUDIO`, `]`) is believed, not seen; if it is otherwise the row's words are dropped by the
+existing spelling check and the text is still right.
+
+**Search finds what a named speaker said (KNEG-538, its first part).** `note_segments_fts` gets a second
+column, the row's speaker name, in migration `0019_speaker_search.sql`. The name is one a person gave: typed on
+the segment, or given to its label in `speaker_mappings`. "You" and "Speaker 2" are not indexed. Names live
+outside the transcript, so three triggers on `speaker_mappings` re-index the note's rows on a rename.
+
+`notes::search` asks the row index for rows that hold every word between text and name, with at least one in
+the name. Decisions the issue left open, made here:
+
+- *Where it lives:* the search that exists. No filter and no page per person.
+- *Order:* notes a named speaker spoke in come first, most recently changed first, then the notes that hold
+  the words anywhere. A name is a narrower thing to type than a word.
+- *What a hit opens:* the speaker's best matching row, the earlier on a tie, as a word hit does. One hit a
+  note. "Everything Anna said" as a list is not built.
+- *People and speakers stay separate.*
+
+The hit carries the row's speaker name, and the title bar and Notes show it before the snippet.
+
+*Not done:* the second part of the issue, the same person across notes without naming them in each, which
+waits on Known voices (KNEG-319). *Rests on:* tests against an in-memory migrated database, the rename,
+removal, transcript-rewrite, placeholder and Trash cases among them. The migration has not been run on a
+profile with real meetings.
+
+**The live local view no longer repeats the words two windows share (KNEG-542).** `kw_meeting_core::stitch`
+lays the end of one window's words over the start of the next and keeps one copy, holding each window's last
+two words until the next has heard them. The provider now sends rows that grow, one event per row, which the
+live view already renders by replacement, so nothing changed in the frontend.
+
+The issue proposed joining on word times. Measured first, as it asked (`tests/live_stitch.rs`, `ggml-base`,
+the pinned server, 2026-12-01):
+
+| 56 s of synthesised English, 125 words in one pass | words shown |
+| --- | --- |
+| the windows as they came | 210 |
+| joined on text, bounded by word times | 134 |
+| joined on text alone | 125 |
+
+Word times inside five seconds were off by up to about a second, and bounding the join by them cut three
+correct joins short. They also cost `verbose_json`: 1.5 to 1.8 s a window against 0.8 to 0.9 s. The bounded
+join was not kept, and the windows are still asked for text. On the test fixture four times over: 98 words as
+they came, 64 joined, 64 in one pass.
+
+*What it cannot do:* the same word on both sides of a short pause is shown once; a seam whisper heard two ways
+is shown both ways; a row's time is an estimate. The saved note still comes from the whole-recording pass.
+*Rests on:* the two measurements above, one synthesised voice and one model. No meeting was recorded, so the
+live view has not been watched doing it, and no second speaker, other language or larger model was tried.
+
+**Not run:** the application. Everything here is tests and one measurement against the real server.
+
+
 ## 2026-11-25 — A review of the fourteen commits: four defects, all in the UI work
 
 A second reviewer (one Codex session, `gpt-6.1-sol`) read the fourteen commits of 2026-11-24 as one diff,

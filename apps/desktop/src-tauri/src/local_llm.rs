@@ -32,7 +32,7 @@ use std::time::Duration;
 use kw_network_policy::NetworkPolicy;
 use kw_reasoning_core::LocalServer;
 use kw_security::{LocalApiToken, Secret};
-use kw_sidecar::process::{self, HttpHealth, Launch, Running, StartTimings};
+use kw_sidecar::process::{self, Health as _, HttpHealth, Launch, Running, StartTimings};
 use kw_sidecar::{catalog::Catalog, pid::PidStore, port};
 use kw_storage::paths;
 use serde::Serialize;
@@ -85,19 +85,7 @@ pub struct LocalEndpoint {
 }
 
 impl LocalEndpoint {
-    /// The port a local request should go to, recording the request.
-    ///
-    /// `None` when nothing is running, which callers must treat as "not
-    /// available" rather than falling back to a default port. A request to a
-    /// port nothing is listening on fails with a connection error that blames
-    /// the network.
-    #[must_use]
-    pub fn port(&self) -> Option<u16> {
-        self.server().map(|server| server.port)
-    }
-
-    /// The running server's port and key, recording the request as
-    /// [`Self::port`] does.
+    /// The running server's port, key and verified identity. Reading records a use.
     #[must_use]
     pub fn server(&self) -> Option<LocalServer> {
         let server = self.server.read().ok().and_then(|held| held.clone());
@@ -173,7 +161,7 @@ impl LocalLlm {
 
     /// The port, without recording a use.
     ///
-    /// For status screens. Going through [`LocalEndpoint::port`] would reset the
+    /// For status screens. Going through [`LocalEndpoint::server`] would reset the
     /// idle clock every time anyone looked, so a settings window left open would
     /// hold six gigabytes indefinitely.
     #[must_use]
@@ -187,35 +175,18 @@ impl LocalLlm {
         self.model.read().ok().and_then(|m| m.clone())
     }
 
-    /// Clean up a server a previous run left behind.
-    ///
-    /// The reaper reads the live process's command line first and refuses to
-    /// signal anything it cannot prove is ours, so a reused process id is safe.
+    /// Clear bookkeeping left before startup. Only the launcher owns process lifetime.
     pub async fn reap_stale(&self) {
-        let Some(spec) = self.catalog.get(SIDECAR) else {
-            return;
-        };
-
-        let outcome = kw_sidecar::reap_one(
-            spec,
-            &self.pids,
-            &kw_sidecar::SystemProcessTable,
-            kw_sidecar::reap::Timings::default(),
-        )
-        .await;
-
-        match outcome {
-            kw_sidecar::Outcome::NoRecord => {}
-            kw_sidecar::Outcome::AlreadyExited => tracing::debug!(
-                "the text-generation server had already ended; its PID record was cleared"
-            ),
-            other => tracing::info!(?other, "reaped a stale text-generation server"),
-        }
+        kw_sidecar::reap::discard_stale_record(&self.pids, SIDECAR);
     }
 
     /// Stop the server, if one is running.
     pub async fn stop(&self) {
         let mut held = self.running.lock().await;
+        self.stop_running(&mut held).await;
+    }
+
+    async fn stop_running(&self, held: &mut Option<Running>) {
         if let Some(running) = held.take() {
             running.stop(&self.pids).await.unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "could not stop the text-generation server cleanly");
@@ -259,8 +230,13 @@ impl LocalLlm {
 
     /// Start the server for one model, or return the port if it is already up.
     pub async fn start_model(&self, model_id: &str) -> Result<u16, String> {
-        if let Some(port) = self.endpoint.port() {
-            return Ok(port);
+        let mut held = self.running.lock().await;
+        let health = HttpHealth::new(self.policy.clone(), "/health").require_success();
+        if let Some(cached) = self.endpoint.server() {
+            if health.is_ready_for(cached.port, &cached.peer).await {
+                return Ok(cached.port);
+            }
+            self.stop_running(&mut held).await;
         }
         self.check_startable(model_id)?;
 
@@ -337,7 +313,6 @@ impl LocalLlm {
 
         // `/health` answers without the key, measured on b9763 on 2026-11-02, so
         // the readiness poll needs no change.
-        let health = HttpHealth::new(self.policy.clone(), "/health").require_success();
         let running = process::start_with_env(
             spec,
             &launch,
@@ -352,13 +327,14 @@ impl LocalLlm {
         // Published only once it has answered, so a request never reaches a
         // server still loading six gigabytes of weights.
         self.endpoint.set(Some(LocalServer {
+            peer: running.peer(),
             port: chosen,
             key: Secret::new(key.expose().to_owned()),
         }));
         if let Ok(mut held) = self.model.write() {
             *held = Some(model_id.to_owned());
         }
-        *self.running.lock().await = Some(running);
+        *held = Some(running);
 
         Ok(chosen)
     }
@@ -814,7 +790,7 @@ pub async fn local_llm_status(llm: State<'_, Arc<LocalLlm>>) -> Result<LocalLlmS
         server_installed,
         server_freshness,
         models,
-        // Read directly rather than through `LocalEndpoint::port`, which would
+        // Read directly rather than through `LocalEndpoint::server`, which would
         // record a use and keep the idle timer from ever firing while a settings
         // screen is open.
         port: llm.running_port().map(f64::from),
@@ -1190,7 +1166,12 @@ async fn download_gguf(
 
     // Downloaded beside the destination and renamed on success, so an
     // interrupted six-gigabyte download never looks like an installed model.
-    let partial = destination.with_extension("partial");
+    let parent = destination
+        .parent()
+        .ok_or("Model destination needs a directory")?;
+    let staging =
+        kw_security::private_directory::model_staging(parent).map_err(|e| e.to_string())?;
+    let partial = staging.path().join("model.gguf");
 
     let purpose = kw_network_policy::RequestPurpose::UserTriggeredModelDownload;
     match size {
@@ -1516,7 +1497,7 @@ pub async fn local_llm_start(
 /// this runtime's two extra facts.
 ///
 /// **The running model is read through [`LocalLlm::running_model`], never
-/// through [`LocalEndpoint::port`].** Reading the port records a use and resets
+/// through [`LocalEndpoint::server`].** Reading the endpoint records a use and resets
 /// the idle clock, which is why `local_llm_status` avoids it, and a refresh that
 /// reset it would leave the restarted server holding several gigabytes for a
 /// further five minutes for no reason anybody asked for.
@@ -1660,25 +1641,36 @@ mod tests {
         );
 
         // Asked before the assertions, so a failure cannot leave the server up.
-        let client = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{port}");
-        let without_key = client
-            .post(format!("{base}/v1/chat/completions"))
-            .header("content-type", "application/json")
-            .body(r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":1}"#)
-            .send()
+        let engine = endpoint.server().expect("the server is running");
+        let policy = NetworkPolicy::new().unwrap();
+        let without_key = engine
+            .peer
+            .send(
+                policy
+                    .loopback(reqwest::Method::POST, port, "/v1/chat/completions")
+                    .unwrap()
+                    .header("content-type", "application/json")
+                    .body(r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":1}"#),
+            )
             .await
             .map(|response| response.status().as_u16());
-        let key = endpoint.server().expect("the server is running").key;
-        let slots = client
-            .get(format!("{base}/slots"))
-            .bearer_auth(key.expose())
-            .send()
+        let slots = engine
+            .peer
+            .send(
+                policy
+                    .loopback(reqwest::Method::GET, port, "/slots")
+                    .unwrap()
+                    .bearer_auth(engine.key.expose()),
+            )
             .await
             .map(|response| response.status().as_u16());
-        let health = client
-            .get(format!("{base}/health"))
-            .send()
+        let health = engine
+            .peer
+            .send(
+                policy
+                    .loopback(reqwest::Method::GET, port, "/health")
+                    .unwrap(),
+            )
             .await
             .map(|response| response.status().as_u16());
         llm.stop().await;
@@ -1814,24 +1806,49 @@ mod tests {
 
     fn a_server(port: u16) -> LocalServer {
         LocalServer {
+            peer: kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
+                .unwrap(),
             port,
             key: Secret::new("a-test-key".to_owned()),
         }
+    }
+
+    #[tokio::test]
+    async fn a_cached_llama_endpoint_must_still_answer_the_owned_health_check() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let llm = LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap();
+        llm.endpoint.set(Some(a_server(port)));
+        let service = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            let size = connection.read(&mut request).await.unwrap();
+            assert!(request[..size].starts_with(b"GET /health "));
+            connection
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        assert_eq!(llm.start_model("fixture").await.unwrap(), port);
+        service.await.unwrap();
+        assert!(llm.start_model("fixture").await.is_err());
+        assert_eq!(llm.running_port(), None);
     }
 
     /// An endpoint with nothing running answers `None`, not a default port.
     #[test]
     fn an_endpoint_with_no_server_offers_no_port() {
         let endpoint = LocalEndpoint::default();
-        assert_eq!(endpoint.port(), None);
         assert_eq!(endpoint.server(), None);
 
-        endpoint.set(Some(a_server(8225)));
-        assert_eq!(endpoint.port(), Some(8225));
-        assert_eq!(endpoint.server(), Some(a_server(8225)));
+        let launched = a_server(8225);
+        endpoint.set(Some(launched.clone()));
+        assert_eq!(endpoint.server(), Some(launched));
 
         endpoint.set(None);
-        assert_eq!(endpoint.port(), None);
         assert_eq!(endpoint.server(), None);
     }
 
@@ -1954,7 +1971,7 @@ mod tests {
             .store(chrono::Utc::now().timestamp() - 3_600, Ordering::Relaxed);
         assert!(endpoint.idle_for() >= Duration::from_secs(3_500));
 
-        let _ = endpoint.port();
+        let _ = endpoint.server();
         assert!(endpoint.idle_for() < Duration::from_secs(5));
     }
 

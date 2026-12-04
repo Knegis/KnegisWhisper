@@ -29,11 +29,11 @@ export type ServiceOffer =
 
 /** Offer a switch only when the route menu can make it; a key alone may not suffice. */
 export function serviceOffer(
-  service: Pick<ProviderSummary, "id" | "name" | "configured">,
+  service: Pick<ProviderSummary, "id" | "name" | "configured"> & Partial<Pick<ProviderSummary, "dispatch">>,
   inUse: string | null,
   choices: ReadonlyMap<string, RouteChoice>,
 ): ServiceOffer {
-  if (!service.configured) return null;
+  if (!service.configured || service.dispatch?.state === "needs-client") return null;
   for (const choice of choices.values()) {
     if (choice.kind === "cloud" && choice.provider === service.id) return { kind: "use" };
   }

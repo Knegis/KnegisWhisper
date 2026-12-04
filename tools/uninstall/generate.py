@@ -18,6 +18,94 @@ def generate():
     if lock["packages"]["node_modules/@tauri-apps/cli"]["version"] != "2.11.4":
         raise ValueError("Tauri CLI changed; rebase and test the uninstall template")
     text = raw.decode()
+    # Create a new staging directory in the machine's Program Files tree. The
+    # elevated installer must never launch a prerequisite from the user's TEMP.
+    text = text.replace("Var WixMode", r'''Var WixMode
+Var MachineStage
+!macro CheckMachineRoot PATH MODE
+  ClearErrors
+  ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" ${MODE} "${PATH}\."' $R9
+  ${If} ${Errors}
+  ${OrIf} $R9 <> 0
+    SetErrorLevel 2
+    Abort "Choose an administrator-protected local installation directory. Check the folder, its parent directories and installed executables."
+  ${EndIf}
+!macroend''', 1)
+    text = text.replace("Function .onInit", r'''Function CreateMachineStage
+  ClearErrors
+  GetTempFileName $0 "$PROGRAMFILES64"
+  IfErrors machine_stage_failed
+  StrCpy $MachineStage "$0.dir"
+  ; NSIS is a 32-bit process, including the pinned x64 Tauri bundler's
+  ; x86-unicode plugin host. SECURITY_ATTRIBUTES is 12 bytes in this process.
+  System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", i 1, *p .r2, p 0)i.r1'
+  StrCmp $1 0 machine_stage_release_marker
+  System::Call '*(i 12, p r2, i 0)p.r3'
+  StrCpy $1 0
+  StrCmp $3 0 machine_stage_release_descriptor
+  System::Call 'kernel32::CreateDirectoryW(w "$MachineStage", p r3)i.r1'
+  System::Free $3
+  machine_stage_release_descriptor:
+  System::Call 'kernel32::LocalFree(p r2)'
+  machine_stage_release_marker:
+  Delete "$0"
+  StrCmp $1 1 machine_stage_ready
+  machine_stage_failed:
+    StrCpy $MachineStage ""
+    SetErrorLevel 2
+    Abort "Could not create a protected installer staging directory under Program Files."
+  machine_stage_ready:
+  SetOutPath "$MachineStage"
+  {{#each binaries}}
+    !if "{{this}}" == "knegiswhisper-uninstall.exe"
+      File "/oname=$MachineStage\knegiswhisper-uninstall.exe" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+FunctionEnd
+
+Function CleanupMachineStage
+  StrCmp $MachineStage "" machine_stage_done
+  Delete "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
+  Delete "$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+  Delete "$MachineStage\knegiswhisper-uninstall.exe"
+  ${If} $OUTDIR == $MachineStage
+    SetOutPath "$PROGRAMFILES64"
+  ${EndIf}
+  RMDir "$MachineStage"
+  StrCpy $MachineStage ""
+  machine_stage_done:
+FunctionEnd
+
+Function .onGUIEnd
+  Call CleanupMachineStage
+FunctionEnd
+Function .onInstFailed
+  Call CleanupMachineStage
+FunctionEnd
+
+Function .onInit
+  Call CreateMachineStage''', 1)
+    text = text.replace("Function .onInstSuccess\n", "Function .onInstSuccess\n  Call CleanupMachineStage\n")
+    text = text.replace("Section EarlyChecks\n", 'Section EarlyChecks\n  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"\n')
+    for exe in ("MicrosoftEdgeWebview2Setup.exe", "MicrosoftEdgeWebView2RuntimeInstaller.exe"):
+        text = text.replace("$TEMP\\" + exe, "$MachineStage\\" + exe)
+    text = text.replace(r'StrCpy $6 "$MachineStage\MicrosoftEdgeWebview2Setup.exe"', 'StrCpy $6 "bootstrapper"')
+    text = text.replace(r'StrCpy $6 "$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe"', 'StrCpy $6 "offline"')
+    text = text.replace('; $6 holds the path to the webview2 installer', '; The helper selects the fixed staged image and validates its signer before launch.')
+    text = text.replace('ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1',
+                        r'''ClearErrors
+        ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" --install-webview2 $6 ${WEBVIEW2INSTALLERARGS}' $1
+        IfErrors 0 +2
+          Abort "$(webview2AbortError)"''')
+    # Per-machine setup may launch only the machine-registered Edge updater.
+    text = text.replace('''          ${If} $R1 == ""
+            ReadRegStr $R1 HKCU "SOFTWARE\\Microsoft\\EdgeUpdate" "path"
+          ${EndIf}''', "")
+    text = text.replace('ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1',
+                        r'''ClearErrors
+            ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" --update-webview2' $1
+            IfErrors 0 +2
+              Abort "$(webview2AbortError)"''')
     start = text.index("; 1. Confirm uninstall page")
     end = text.index("; 2. Uninstalling Page", start)
     text = text[:start] + '''; 1. Direct NSIS uninstall always retains user data.
@@ -33,14 +121,18 @@ def generate():
     # helper preflight and direct/silent invocations of the NSIS executable.
     start = text.index("Section Uninstall")
     head, uninstall = text[:start], text[start:]
-    uninstall = uninstall.replace('  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"', '''  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
-  Pop $R0
-  ${If} $R0 <> 1
+    uninstall = uninstall.replace('  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"', r'''  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${MAINBINARYNAME}.exe", i 0x80010000, i 0, p 0, i 3, i 0, p 0)p.r0'
+    ${If} $0 <> -1
+      System::Call 'kernel32::CloseHandle(p r0)'
+      Goto uninstall_image_idle
+    ${EndIf}
     IfSilent uninstall_running_abort
     ${IfThen} $PassiveMode <> 1 ${|} MessageBox MB_OK "Close KnegisWhisper before uninstalling, then retry." ${|}
     uninstall_running_abort:
     SetErrorLevel 2
     Quit
+    uninstall_image_idle:
   ${EndIf}''')
     # Check each known packaged file immediately after removal. Leave the
     # registration in place when a file remains, so the user can retry.
@@ -66,7 +158,15 @@ def generate():
   WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\knegiswhisper-uninstall.exe$\" --quiet"
   WriteRegStr SHCTX "${UNINSTKEY}" "NSISUninstallString" "$\"$INSTDIR\uninstall.exe$\""''')
     old = 'ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"'
-    assert text.count(old) == 2
+    # Upgrades invoke only the checked uninstaller under the registered root.
+    # A historical command string need not point to that file.
+    prior = 'ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""\n      ' + old
+    assert text.count(prior) == 1
+    text = text.replace(prior, r'''ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+      !insertmacro CheckMachineRoot "$4" "--check-installed-root"
+      StrCpy $R1 '"$4\uninstall.exe"'
+'''.rstrip())
+    assert text.count(old) == 1
     text = text.replace(old, '''ReadRegStr $R1 SHCTX "${UNINSTKEY}" "NSISUninstallString"
   ${If} $R1 == ""
     ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"

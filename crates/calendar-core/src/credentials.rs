@@ -45,6 +45,24 @@ fn hex_lower(bytes: &[u8]) -> String {
         })
 }
 
+/// Recognize account grants written by this app or by its positional legacy importer.
+pub fn account_grant_ref(kind: CalendarProviderKind, name: &str) -> Option<KeyRef> {
+    let suffix = name.strip_prefix(kind.slot_prefix())?.strip_prefix('-')?;
+    let account_hash = suffix.len() == 64
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let legacy_index = suffix == "0"
+        || (!suffix.starts_with('0')
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && suffix.parse::<u64>().is_ok());
+    if account_hash || legacy_index {
+        KeyRef::new(name)
+    } else {
+        None
+    }
+}
+
 /// Why a stored bundle could not be produced or read back.
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
@@ -120,6 +138,23 @@ pub fn grant_secret(
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_recognizes_only_grants_owned_by_its_provider() {
+        let google = CalendarProviderKind::Google;
+        let owned = token_ref_for(google, "example@example.test").unwrap();
+        assert!(account_grant_ref(google, owned.slot()).is_some());
+        assert!(account_grant_ref(google, "calendar-google-12").is_some());
+        assert!(account_grant_ref(google, "calendar-google-0").is_some());
+        for other in [
+            "custom",
+            "calendar-google-custom-client",
+            "calendar-google-012",
+            "calendar-microsoft-12",
+        ] {
+            assert!(account_grant_ref(google, other).is_none());
+        }
+    }
 
     #[test]
     fn the_same_account_always_derives_the_same_slot() {

@@ -2,8 +2,8 @@
  * What the window says, on any screen, about a meeting that was cut short.
  *
  * A meeting the application never saw end -- it crashed, or was closed, while
- * the meeting ran or was being saved -- has no note. Its recording and typed
- * notes are still on this computer, offered under Recent on the Meetings page,
+ * the meeting ran or was being saved -- may already have a note saved at Stop.
+ * Its recording is still on this computer, offered under Recent on the Meetings page,
  * and until this existed that was the only place that said so: somebody who
  * opened Notes found no meeting and took it for deleted.
  *
@@ -19,6 +19,17 @@ import type { RecoverableRecording } from "./ipc.js";
 export function interruptedNotice(recordings: readonly RecoverableRecording[]): string | null {
   const cut = recordings.filter((recording) => recording.unfinished);
   if (cut.length === 0) return null;
+  const saved = cut.filter((recording) => recording.noteId !== null);
+  const unsaved = cut.filter((recording) => recording.noteId === null);
+  if (unsaved.length === 0) {
+    return cut.length === 1
+      ? "A meeting was cut short before its whole recording was transcribed. Its note holds what was saved when it stopped, and its recording is kept on this computer."
+      : `${cut.length} meetings were cut short before their whole recordings were transcribed. Their notes hold what was saved when they stopped, and their recordings are kept on this computer.`;
+  }
+  if (saved.length > 0) {
+    const notes = unsaved.some((recording) => recording.hasNotes);
+    return `${cut.length} meetings were cut short before they finished saving: ${unsaved.length} with no note yet, ${saved.length} with a note that lacks the whole transcript. Their recordings${notes ? " and typed notes" : ""} are kept on this computer.`;
+  }
   const notes = cut.some((recording) => recording.hasNotes);
   if (cut.length === 1) {
     return `A meeting was cut short before it was saved. Its recording${notes ? " and typed notes are" : " is"} kept on this computer.`;
@@ -43,13 +54,20 @@ export function unfinishedSummary(count: number): string {
  */
 export const UNFINISHED_SHOWN_OPEN = 3;
 
-/** What deleting asks first, for one recording or for all of them. */
-export function deleteUnfinishedQuestion(count: number, anyNotes: boolean): string {
-  const what = count === 1 ? "this recording" : `these ${count} recordings`;
-  const notes = anyNotes ? (count === 1 ? " and the notes typed during it" : " and any notes typed during them") : "";
-  return `Delete ${what}${notes}? ${count === 1 ? "It was" : "They were"} never made into a note, and this can't be undone.`;
+export function interruptedMeta(recording: RecoverableRecording): string {
+  if (recording.noteId !== null) return "Saved as a note · whole recording not transcribed";
+  return `Not a note yet · recording kept${recording.hasNotes ? " · typed notes kept" : ""}`;
 }
 
-export function interruptedMeta(recording: RecoverableRecording): string {
-  return `Not a note yet · recording kept${recording.hasNotes ? " · typed notes kept" : ""}`;
+/** The Meetings sentence for recordings left from earlier sessions. */
+export function earlierRecordingsNotice(recordings: readonly RecoverableRecording[]): string {
+  const n = recordings.length;
+  const w = recordings.filter((recording) => recording.noteId === null).length;
+  if (w === n) {
+    return n === 1 ? "A recording from an earlier session has no note." : `${n} recordings from earlier sessions have no note.`;
+  }
+  if (w === 0) {
+    return n === 1 ? "A recording from an earlier session was not transcribed whole." : `${n} recordings from earlier sessions were not transcribed whole.`;
+  }
+  return `${n} recordings from earlier sessions are waiting: ${w} with no note, ${n - w} not transcribed whole.`;
 }

@@ -97,12 +97,11 @@
     },
     {
       "slot": "corti",
-      "name": "Corti",
+      "name": "Corti speech",
       "kind": "provider",
       "env": "CORTI_API_KEY",
       "usedFor": [
-        "transcription",
-        "reasoning"
+        "transcription"
       ]
     },
     {
@@ -144,6 +143,15 @@
       "env": "CHAT_AGENT_CUSTOM_API_KEY",
       "usedFor": [],
       "feature": "chat-agent"
+    },
+    {
+      "slot": "corti-models",
+      "name": "Corti Models",
+      "kind": "provider",
+      "env": "CORTI_MODELS_CONFIG",
+      "usedFor": [
+        "reasoning"
+      ]
     },
     {
       "slot": "bedrock",
@@ -679,8 +687,8 @@
     {
       "id": "corti",
       "name": "Corti",
-      "authScheme": "oauth2-client-credentials",
-      "credentialSlot": "corti",
+      "authScheme": "bearer",
+      "credentialSlot": "corti-models",
       "allowCustomModelId": false,
       "models": [
         {

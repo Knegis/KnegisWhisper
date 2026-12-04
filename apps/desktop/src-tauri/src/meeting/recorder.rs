@@ -49,7 +49,9 @@ pub(super) enum RecorderCommand {
         reply: sync_mpsc::Sender<Result<Finished, String>>,
     },
     /// Stop and delete the recording.
-    Cancel,
+    Cancel {
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// What a capture actually delivered over a meeting, as opposed to whether it
@@ -425,13 +427,10 @@ fn record(
                 let _ = reply.send(result);
                 return;
             }
-            Ok(RecorderCommand::Cancel) => {
-                // The header still says zero samples, so even a file left behind
-                // by a failed delete reads as empty.
+            Ok(RecorderCommand::Cancel { reply }) => {
                 drop(writer);
-                if let Err(err) = std::fs::remove_file(&path) {
-                    tracing::warn!(error = %err, "could not delete the cancelled recording");
-                }
+                let result = super::draft::remove_discarded_audio(&path).map_err(|e| e.to_string());
+                let _ = reply.send(result);
                 return;
             }
             Err(sync_mpsc::RecvTimeoutError::Timeout) => {
@@ -514,7 +513,12 @@ mod tests {
             "the microphone's capture is open"
         );
 
-        recorder.commands.send(RecorderCommand::Cancel).unwrap();
+        let (reply, deleted) = tokio::sync::oneshot::channel();
+        recorder
+            .commands
+            .send(RecorderCommand::Cancel { reply })
+            .unwrap();
+        deleted.blocking_recv().unwrap().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while recorder.levels.microphone.take().is_some() {
             assert!(

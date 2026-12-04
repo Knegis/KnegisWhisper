@@ -71,13 +71,13 @@ pub(super) async fn plan_at_start(
     plan: MeetingPlan,
     provider_id: &str,
     choice: CalendarLinkChoice,
-) -> calendar_link::StartPlan {
+) -> Result<calendar_link::StartPlan, String> {
     let plan = MeetingPlan {
         title: plan.title.as_deref().and_then(clean_title),
         folder_id: plan.folder_id,
-        delete_recording: delete_recordings(db).await,
+        delete_recording: delete_recordings(db).await?,
         live_provider_id: Some(provider_id.to_owned()),
         calendar: None,
     };
-    calendar_link::resolve(db, plan, choice, chrono::Utc::now()).await
+    Ok(calendar_link::resolve(db, plan, choice, chrono::Utc::now()).await)
 }

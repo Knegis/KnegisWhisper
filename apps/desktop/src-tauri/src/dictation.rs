@@ -51,7 +51,9 @@ enum MicCommand {
     Finish {
         reply: tokio::sync::oneshot::Sender<Result<kw_audio_core::Recording, String>>,
     },
-    Cancel,
+    Cancel {
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// Hands a started recording's level to whatever shows it.
@@ -164,7 +166,10 @@ impl MicRecorder {
                         }
                         Err(err) => Err(err.to_string()),
                     };
-                    let _ = reply.send(answer);
+                    if reply.send(answer).is_err() {
+                        active = None;
+                        _microphone_use = None;
+                    }
                 }
 
                 MicCommand::Finish { reply } => {
@@ -176,11 +181,12 @@ impl MicRecorder {
                     let _ = reply.send(answer);
                 }
 
-                MicCommand::Cancel => {
+                MicCommand::Cancel { reply } => {
                     // Drop stops the stream, which is what closes the operating
                     // system's own recording indicator.
                     active = None;
                     _microphone_use = None;
+                    let _ = reply.send(Ok(()));
                 }
             }
         }
@@ -231,7 +237,7 @@ impl Recorder for MicRecorder {
     }
 
     async fn cancel(&self) {
-        let _ = self.commands.send(MicCommand::Cancel);
+        let _ = self.ask(|reply| MicCommand::Cancel { reply }).await;
     }
 }
 
@@ -412,11 +418,24 @@ impl Transcriber for RouteTranscriber {
         } else {
             None
         };
-        let transcript = executor
+        let transcript = match executor
             .with_local_prompt(prompt.as_deref())
             .transcribe(transport, wav)
             .await
-            .map_err(|err| DictationError::Transcription(err.to_string()))?;
+        {
+            Ok(transcript) => transcript,
+            // The local model answered and heard no words. That is an empty
+            // transcript, which the session reports as "nothing was heard",
+            // not a failed dictation with a history row (KNEG-576).
+            Err(kw_transcription_core::executor::TranscriptionError::LocalEmpty) => {
+                return Ok(Transcribed {
+                    text: String::new(),
+                    provider: "local".to_owned(),
+                    model: None,
+                });
+            }
+            Err(err) => return Err(DictationError::Transcription(err.to_string())),
+        };
 
         Ok(Transcribed {
             text: transcript.text,
@@ -609,15 +628,17 @@ impl DbHistory {
     }
 }
 
+pub(crate) async fn read_history_enabled(db: &Db) -> Result<bool, String> {
+    kw_storage::settings::get_strict(db.pool(), HISTORY_ENABLED_KEY)
+        .await
+        .map(|saved| saved.unwrap_or(true))
+        .map_err(|error| format!("Could not read the dictation history setting: {error}"))
+}
+
 #[async_trait::async_trait]
 impl History for DbHistory {
     async fn enabled(&self) -> bool {
-        // Defaults to on, matching upstream. Switching it off is a deliberate
-        // act, and a user who has never opened settings expects to be able to
-        // find what they just dictated.
-        kw_storage::settings::get_or(self.db.pool(), HISTORY_ENABLED_KEY, true)
-            .await
-            .unwrap_or(true)
+        read_history_enabled(&self.db).await.unwrap_or(false)
     }
 
     async fn keep_raw_text(&self) -> bool {
@@ -715,6 +736,20 @@ impl StateSink for EventSink {
 /// struct to drift apart.
 pub const ROUTE_SETTINGS_KEY: &str = "transcription.route";
 
+async fn read_route_settings(db: &Db) -> Result<kw_transcription_core::RouteSettings, String> {
+    kw_storage::settings::get_strict(db.pool(), ROUTE_SETTINGS_KEY)
+        .await
+        .map(|stored| stored.unwrap_or_default())
+        .map_err(|e| format!("Could not read the transcription destination: {e}"))
+}
+
+pub(crate) async fn resolve_saved_route(db: &Db) -> Result<Transport, String> {
+    let settings = read_route_settings(db).await?;
+    let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
+    kw_transcription_core::route::resolve(registry, &settings, &Default::default())
+        .map_err(|e| e.to_string())
+}
+
 /// The three places local work can go, gathered.
 ///
 /// They travel together and always have: a dictation either goes to the whisper
@@ -755,7 +790,7 @@ pub enum Pressed {
     /// Exit cleanup has begun, so a new recording was silently refused.
     Ignored,
     /// It opened the microphone.
-    Started,
+    Started(u64),
     /// It finished the recording that was running.
     Finished(kw_app_core::dictation::Outcome),
 }
@@ -776,8 +811,11 @@ fn start_refusal(switching: bool) -> Option<String> {
 /// recording that press started. Anything else -- a refusal, a microphone that
 /// would not open, a press that finished a recording -- left the session idle,
 /// and a release that toggled would have started a recording nothing ends.
-fn release_finishes(press: &Result<Pressed, String>) -> bool {
-    matches!(press, Ok(Pressed::Started))
+fn release_generation(press: &Result<Pressed, String>) -> Option<u64> {
+    match press {
+        Ok(Pressed::Started(generation)) => Some(*generation),
+        _ => None,
+    }
 }
 
 /// Only transcription (including cleanup) and insertion can settle by
@@ -935,15 +973,8 @@ impl DictationRuntime {
     }
 
     /// Read the stored route configuration.
-    async fn route_settings(&self) -> kw_transcription_core::RouteSettings {
-        // A missing or unreadable setting means "never configured", which the
-        // resolver already handles by defaulting to OpenAI — and which fails
-        // closed later if no credential is stored.
-        kw_storage::settings::get(self.db.pool(), ROUTE_SETTINGS_KEY)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+    async fn route_settings(&self) -> Result<kw_transcription_core::RouteSettings, String> {
+        read_route_settings(&self.db).await
     }
 
     /// Start if idle, finish if recording.
@@ -955,7 +986,7 @@ impl DictationRuntime {
     /// switching the local model is refused; see [`start_refusal`]. Exit silently
     /// refuses new recordings, but still lets a press finish an open one.
     pub async fn press(&self) -> Result<Pressed, String> {
-        let state = self.state();
+        let (state, generation) = self.session.snapshot();
         // Use the same state that decides whether this press starts or finishes.
         // A hotkey task queued before exit may only run after cleanup begins.
         if !press_allowed(crate::automation::exiting(), state) {
@@ -967,11 +998,15 @@ impl DictationRuntime {
                 if let Some(refusal) = start_refusal(self.switching.in_progress()) {
                     return Err(refusal);
                 }
-                self.session.start().await.map_err(|err| err.to_string())?;
-                Ok(Pressed::Started)
+                let route = resolve_saved_route(&self.db).await?;
+                self.session
+                    .start_recording_on(route)
+                    .await
+                    .map(Pressed::Started)
+                    .map_err(|err| err.to_string())
             }
 
-            SessionState::Recording => self.finish().await.map(Pressed::Finished),
+            SessionState::Recording => self.finish(generation).await.map(Pressed::Finished),
 
             busy => Err(format!(
                 "a dictation is already {}",
@@ -989,7 +1024,7 @@ impl DictationRuntime {
     /// command's answer and its TypeScript type are unchanged.
     pub async fn toggle(&self) -> Result<kw_app_core::dictation::Outcome, String> {
         Ok(match self.press().await? {
-            Pressed::Ignored | Pressed::Started => kw_app_core::dictation::Outcome::Cancelled,
+            Pressed::Ignored | Pressed::Started(_) => kw_app_core::dictation::Outcome::Cancelled,
             Pressed::Finished(outcome) => outcome,
         })
     }
@@ -998,34 +1033,22 @@ impl DictationRuntime {
     /// release half of push-to-talk, which must never start one (KNEG-388).
     pub async fn finish_if_recording(
         &self,
+        generation: u64,
     ) -> Option<Result<kw_app_core::dictation::Outcome, String>> {
-        match self.state() {
-            SessionState::Recording => Some(self.finish().await),
+        match self.session.snapshot() {
+            (SessionState::Recording, id) if id == generation => {
+                Some(self.finish(generation).await)
+            }
             _ => None,
         }
     }
 
-    /// Transcribe and insert the running recording, by the route stored now.
-    async fn finish(&self) -> Result<kw_app_core::dictation::Outcome, String> {
-        let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-        let settings = self.route_settings().await;
-
-        let route = match kw_transcription_core::route::resolve(
-            registry,
-            &settings,
-            &kw_transcription_core::RouteRequest::default(),
-        ) {
-            Ok(route) => route,
-            Err(err) => {
-                // The recording has to be dealt with either way: leaving
-                // the microphone open because the route was
-                // misconfigured would be the worst of both.
-                self.session.cancel().await;
-                return Err(err.to_string());
-            }
-        };
-
-        Ok(self.session.finish(&route).await)
+    /// Finish using the destination captured before opening the microphone.
+    async fn finish(&self, generation: u64) -> Result<kw_app_core::dictation::Outcome, String> {
+        Ok(self
+            .session
+            .finish_at_recorded_destination(generation)
+            .await)
     }
 
     /// Throw away the recording.
@@ -1119,13 +1142,27 @@ fn route_report(resolved: Result<Transport, kw_transcription_core::RouteError>) 
     }
 }
 
+/// Save a validated destination from the main settings window.
+#[tauri::command]
+pub async fn dictation_set_route(
+    state: tauri::State<'_, crate::state::AppState>,
+    settings: kw_transcription_core::RouteSettings,
+) -> Result<(), String> {
+    let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
+    kw_transcription_core::route::resolve(registry, &settings, &Default::default())
+        .map_err(|e| e.to_string())?;
+    kw_storage::settings::set(state.db().pool(), ROUTE_SETTINGS_KEY, &settings)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Describe the resolved transcription route.
 #[tauri::command]
 pub async fn dictation_route(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
 ) -> Result<RouteReport, String> {
     let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-    let settings = runtime.route_settings().await;
+    let settings = runtime.route_settings().await?;
 
     Ok(route_report(kw_transcription_core::route::resolve(
         registry,
@@ -1144,7 +1181,7 @@ pub async fn dictation_use_local(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
     use_local: bool,
 ) -> Result<(), String> {
-    let mut settings = runtime.route_settings().await;
+    let mut settings = runtime.route_settings().await?;
     settings.use_local_whisper = use_local;
     settings.transcription_mode = Some(if use_local { "local" } else { "providers" }.to_owned());
 
@@ -1161,7 +1198,7 @@ pub async fn dictation_use_local(
 pub async fn dictation_local_language(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
 ) -> Result<Vec<String>, String> {
-    Ok(runtime.route_settings().await.dictation_languages())
+    Ok(runtime.route_settings().await?.dictation_languages())
 }
 fn validated_local_languages(languages: Vec<String>) -> Result<Vec<String>, String> {
     if languages.len() > 2 {
@@ -1186,7 +1223,7 @@ pub async fn dictation_set_local_language(
     languages: Vec<String>,
 ) -> Result<(), String> {
     let languages = validated_local_languages(languages)?;
-    let mut settings = runtime.route_settings().await;
+    let mut settings = runtime.route_settings().await?;
     settings.local_language = None;
     settings.local_languages.clone_from(&languages);
     kw_storage::settings::set(runtime.db.pool(), ROUTE_SETTINGS_KEY, &settings)
@@ -1212,10 +1249,10 @@ pub async fn dictation_set_cloud_provider(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
     provider: String,
     model: String,
-    // Corti only, and ignored for every other provider.
-    corti_environment: Option<String>,
-    corti_tenant: Option<String>,
 ) -> Result<(), String> {
+    if provider == "corti" {
+        return Err(kw_transcription_core::clients::CORTI_BATCH_UNAVAILABLE.into());
+    }
     let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
 
     // Fail closed on an unknown id rather than storing it and discovering the
@@ -1224,31 +1261,11 @@ pub async fn dictation_set_cloud_provider(
         .resolve_transcription_model(&provider, &model)
         .map_err(|err| err.to_string())?;
 
-    let mut settings = runtime.route_settings().await;
+    let mut settings = runtime.route_settings().await?;
     settings.cloud_transcription_provider = Some(provider.clone());
     settings.cloud_transcription_model = Some(resolved);
     settings.use_local_whisper = false;
     settings.transcription_mode = Some("providers".to_owned());
-
-    // Corti alone needs two more values, and neither has a safe default: the
-    // environment is in the hostname and the tenant scopes the account, so a
-    // guess reaches a real endpoint under somebody else's tenancy. Refused here
-    // rather than stored and discovered at the end of a dictation.
-    if provider == "corti" {
-        let environment = corti_environment
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| kw_transcription_core::clients::is_valid_corti_environment(v))
-            .ok_or("Corti needs an environment that is one DNS label, for example \"eu\".")?;
-        let tenant = corti_tenant
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or("Corti needs a tenant name; it scopes the request to your account.")?;
-
-        settings.corti_environment = Some(environment.to_owned());
-        settings.corti_tenant = Some(tenant.to_owned());
-    }
 
     kw_storage::settings::set(runtime.db.pool(), ROUTE_SETTINGS_KEY, &settings)
         .await
@@ -1269,6 +1286,17 @@ pub async fn dictation_toggle(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
 ) -> Result<kw_app_core::dictation::Outcome, String> {
     runtime.toggle().await
+}
+
+/// The overlay displays failures; successful dictated text stays in the dashboard.
+#[tauri::command]
+pub async fn overlay_toggle(
+    runtime: tauri::State<'_, Arc<DictationRuntime>>,
+) -> Result<(), String> {
+    match runtime.toggle().await? {
+        kw_app_core::dictation::Outcome::Failed { message, .. } => Err(message),
+        _ => Ok(()),
+    }
 }
 
 /// Abandon the recording.
@@ -1369,7 +1397,7 @@ pub fn insertion_supported() -> bool {
 /// one order. A fresh channel per press rather than a long-lived flag, so a
 /// release belonging to an earlier hold cannot end a later one. And the task
 /// waits only when its press started a recording: the release finishes, it
-/// never starts (KNEG-388, [`release_finishes`]).
+/// never starts (KNEG-388, [`release_generation`]).
 ///
 /// **Reasoned, not measured.** Nothing here has driven two spawned tasks into
 /// that window on purpose; the argument is that the window exists and the design
@@ -1417,7 +1445,7 @@ pub fn on_hotkey(app: &AppHandle, what: crate::shortcuts::Act) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let press = runtime.press().await;
-        let finishes = release_finishes(&press);
+        let generation = release_generation(&press);
         report_press(&app, press);
 
         // Push-to-talk's second half, in the same task as its first. By the time
@@ -1430,7 +1458,7 @@ pub fn on_hotkey(app: &AppHandle, what: crate::shortcuts::Act) {
         // refused, could not open the microphone, or finished a recording left
         // the session idle and the release *started* one that nothing would
         // end (KNEG-388).
-        if let (Some(mut held), true) = (held, finishes) {
+        if let (Some(mut held), Some(generation)) = (held, generation) {
             // `Err` means the sender was dropped, which happens when a later
             // press replaced it. Treated as a release: a hold whose gate has
             // gone is a hold nothing will ever end, and leaving the microphone
@@ -1438,7 +1466,7 @@ pub fn on_hotkey(app: &AppHandle, what: crate::shortcuts::Act) {
             let _ = held.wait_for(|released| *released).await;
             // `None` when something else, the floating microphone, already
             // ended it during the hold: then there is nothing left to finish.
-            if let Some(outcome) = runtime.finish_if_recording().await {
+            if let Some(outcome) = runtime.finish_if_recording(generation).await {
                 report(&app, outcome);
             }
         }
@@ -1451,7 +1479,7 @@ pub fn on_hotkey(app: &AppHandle, what: crate::shortcuts::Act) {
 /// as long as the recording ran. A start refused during exit is silent too.
 fn report_press(app: &AppHandle, press: Result<Pressed, String>) {
     match press {
-        Ok(Pressed::Ignored | Pressed::Started) => {}
+        Ok(Pressed::Ignored | Pressed::Started(_)) => {}
         Ok(Pressed::Finished(outcome)) => report(app, Ok(outcome)),
         Err(message) => report(app, Err(message)),
     }
@@ -1459,24 +1487,25 @@ fn report_press(app: &AppHandle, press: Result<Pressed, String>) {
 
 /// Emit whatever a toggle came back with, success or failure.
 fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, String>) {
-    match outcome {
-        Ok(outcome) => {
-            if let Err(err) = app.emit(OUTCOME_EVENT, outcome) {
-                tracing::warn!(error = %err, "could not report the dictation outcome");
-            }
-        }
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
         Err(message) => {
-            tracing::warn!(%message, "the dictation could not proceed");
-            if let Err(err) = app.emit(
-                OUTCOME_EVENT,
-                kw_app_core::dictation::Outcome::Failed {
-                    message,
-                    history_id: None,
-                },
-            ) {
-                tracing::warn!(error = %err, "could not report the dictation failure");
+            tracing::warn!("the dictation could not proceed");
+            kw_app_core::dictation::Outcome::Failed {
+                message,
+                history_id: None,
             }
         }
+    };
+    if let kw_app_core::dictation::Outcome::Failed { message, .. } = &outcome {
+        if let Err(err) =
+            crate::window_ipc::deliver(app, "overlay", "overlay-dictation-error", message)
+        {
+            tracing::warn!(error = %err, "could not report the overlay failure");
+        }
+    }
+    if let Err(err) = crate::window_ipc::deliver(app, "main", OUTCOME_EVENT, &outcome) {
+        tracing::warn!(error = %err, "could not report the dictation outcome");
     }
 }
 
@@ -1665,17 +1694,14 @@ mod tests {
         // that was refused, failed to open the microphone, or finished a
         // recording left the session idle, and the release started a new one
         // that nothing would end.
-        assert!(release_finishes(&Ok(Pressed::Started)));
-        assert!(!release_finishes(&Ok(Pressed::Ignored)));
-        assert!(!release_finishes(&Ok(Pressed::Finished(
+        assert_eq!(release_generation(&Ok(Pressed::Started(7))), Some(7));
+        assert!(release_generation(&Ok(Pressed::Ignored)).is_none());
+        assert!(release_generation(&Ok(Pressed::Finished(
             kw_app_core::dictation::Outcome::Cancelled
-        ))));
-        assert!(!release_finishes(&Err(
-            start_refusal(true).unwrap_or_default()
-        )));
-        assert!(!release_finishes(&Err(
-            "could not open the microphone".to_owned()
-        )));
+        )))
+        .is_none());
+        assert!(release_generation(&Err(start_refusal(true).unwrap_or_default())).is_none());
+        assert!(release_generation(&Err("could not open the microphone".to_owned())).is_none());
     }
 
     /* ------------------------------- the microphone, kept across restarts (KNEG-341) */
@@ -1778,6 +1804,35 @@ mod tests {
         // Back on. A switch that only goes one way is not a switch, and the one
         // this replaced went neither.
         assert!(history.enabled().await);
+
+        kw_storage::settings::set(db.pool(), HISTORY_ENABLED_KEY, &"invalid")
+            .await
+            .unwrap();
+        assert!(read_history_enabled(&db).await.is_err());
+        assert!(!history.enabled().await);
+    }
+
+    #[tokio::test]
+    async fn saved_route_preserves_local_choice_and_stops_on_read_failure() {
+        let db = Db::open_in_memory().await.unwrap();
+        assert!(resolve_saved_route(&db).await.is_ok());
+        kw_storage::settings::set(
+            db.pool(),
+            ROUTE_SETTINGS_KEY,
+            &serde_json::json!({"transcriptionMode": "local"}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            resolve_saved_route(&db).await,
+            Ok(Transport::Local { .. })
+        ));
+        kw_storage::settings::set(db.pool(), ROUTE_SETTINGS_KEY, &"invalid")
+            .await
+            .unwrap();
+        assert!(resolve_saved_route(&db).await.is_err());
+        db.pool().close().await;
+        assert!(resolve_saved_route(&db).await.is_err());
     }
 
     #[tokio::test]

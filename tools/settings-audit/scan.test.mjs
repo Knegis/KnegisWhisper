@@ -97,14 +97,28 @@ test("a declared key with no command that writes it is caught", () => {
 test("a key expression the scanner cannot resolve fails rather than being skipped", () => {
   const i = inputs();
   i.backend["dictation.rs"] = i.backend["dictation.rs"].replace(
-    "get_or(self.db.pool(), HISTORY_ENABLED_KEY, true)",
-    "get_or(self.db.pool(), whatever_this_returns(), true)"
+    "get_strict(db.pool(), ROUTE_SETTINGS_KEY)",
+    "get_strict(db.pool(), whatever_this_returns())"
   );
   const found = violations(i);
   assert.ok(
     found.some((v) => v.rule === "unresolvable-key-expression"),
     `a shape the scanner does not understand must be loud, got ${JSON.stringify(rules(found))}`
   );
+});
+
+test("the summary writer needs both the command call and the transaction write", () => {
+  for (const removed of ["call", "write"]) {
+    const i = inputs();
+    if (removed === "call") {
+      i.backend["summaries.rs"] = i.backend["summaries.rs"].replace("summary::save_settings(", "different_helper(");
+    } else {
+      i.readSource = file => file === "crates/notes-core/src/summary.rs"
+        ? readSource(file).replace('set_on(&mut *tx, "reasoning.summaries"', 'set_on(&mut *tx, "different.key"')
+        : readSource(file);
+    }
+    assert.ok(violations(i).some(v => v.rule === "command-does-not-write-the-key" && v.key === "reasoning.summaries"));
+  }
 });
 
 test("removing the hotkey family's declaration does not silently drop five keys", () => {

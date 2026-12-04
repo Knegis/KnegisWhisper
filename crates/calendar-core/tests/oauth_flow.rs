@@ -31,7 +31,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use kw_calendar_core::{
     begin_authorization, complete_authorization, ensure_fresh_access_token, store_tokens,
-    CalendarError, CalendarProviderKind, ExchangeError, LoopbackReceiver, ProviderEndpoints,
+    CalendarProviderKind, ExchangeError, LoopbackReceiver, ProviderEndpoints, RedirectError,
     TokenSender,
 };
 use kw_security::{CredentialStore, MemoryCredentialStore};
@@ -225,7 +225,12 @@ async fn full_round_trip_from_authorize_to_stored_refresh_token() {
         simulate_browser_redirect(port, &format!("code=the-auth-code&state={real_state}")).await;
     });
 
-    let callback = receiver.receive(Duration::from_secs(5)).await.unwrap();
+    let callback = receiver
+        .receive_matching(Duration::from_secs(5), "/callback", |callback| {
+            pending.accepts_callback(callback)
+        })
+        .await
+        .unwrap();
     browser.await.unwrap();
 
     let tokens = complete_authorization(
@@ -343,19 +348,14 @@ async fn a_mismatched_state_is_refused_and_the_provider_is_never_contacted() {
         .await;
     });
 
-    let callback = receiver.receive(Duration::from_secs(5)).await.unwrap();
+    let result = receiver
+        .receive_matching(Duration::from_secs(1), "/callback", |callback| {
+            pending.accepts_callback(callback)
+        })
+        .await;
     browser.await.unwrap();
 
-    let err = complete_authorization(
-        &pending,
-        &callback,
-        &provider,
-        &client(),
-        &PlaintextLoopbackSender,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err, CalendarError::StateMismatch));
+    assert!(matches!(result, Err(RedirectError::TimedOut)));
 
     // No exchange was attempted.
     assert_eq!(token_server.request_count().await, 0);

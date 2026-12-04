@@ -13,7 +13,7 @@
 //!
 //! The English CAM++ embedding uses a fixed-commit Hugging Face mirror, downloaded
 //! and hashed on 2026-11-24 to confirm it matches the original pinned bytes. Its
-//! single-file download writes a fixed `.partial` file, checks the exact
+//! single-file download writes to a private staging directory, checks the exact
 //! pinned size and digest, and renames only verified bytes into place. Archive
 //! fallback entries also use `kw_sidecar::extract_with_limit` to enforce a
 //! separate decompression ceiling. Missing pins refuse installation; display
@@ -195,7 +195,13 @@ pub async fn install(
         field: "valid SHA-256 digest",
     })?;
 
-    let partial = root.join(format!("{}.partial", model.id));
+    let staging =
+        kw_security::private_directory::model_staging(root).map_err(|source| InstallError::Io {
+            action: "create model staging directory",
+            path: root.to_owned(),
+            source,
+        })?;
+    let partial = staging.path().join("model");
 
     policy
         .download_to_file_bounded(
@@ -208,13 +214,7 @@ pub async fn install(
         .await?;
 
     progress(Progress::Verifying);
-    if let Err(err) = kw_sidecar::integrity::verify(&partial, expected_size, &digest) {
-        // Removed rather than left for the next attempt to find: a file that
-        // failed its digest is not a head start, and leaving it invites a
-        // resume that trusts the part already on disk.
-        let _ = std::fs::remove_file(&partial);
-        return Err(err.into());
-    }
+    kw_sidecar::integrity::verify(&partial, expected_size, &digest)?;
 
     if model.extract_dir.is_some() {
         let limit = model
@@ -270,6 +270,16 @@ pub async fn install(
     clippy::indexing_slicing
 )]
 mod tests {
+    fn model_fixture() -> tempfile::TempDir {
+        let mut directory = tempfile::Builder::new();
+        directory.prefix("kw-diar-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            directory.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        directory.tempdir().expect("private model fixture")
+    }
     use super::*;
 
     fn shipped() -> &'static [DiarizationModel] {
@@ -330,59 +340,55 @@ mod tests {
         // the directory behind. Without the file check, the next launch reads
         // that as an installed model and the CLI fails much later with a
         // sentence about configuration.
-        let root = std::env::temp_dir().join("kw-diar-install-test");
-        let _ = std::fs::remove_dir_all(&root);
+        let fixture = model_fixture();
+        let root = fixture.path();
         let seg = model(DiarizationRole::Segmentation);
 
-        std::fs::create_dir_all(model_path(&root, seg).unwrap()).unwrap();
+        std::fs::create_dir_all(model_path(root, seg).unwrap()).unwrap();
         assert!(
-            !is_installed(&root, seg),
+            !is_installed(root, seg),
             "an empty directory is not a model"
         );
 
         std::fs::write(
-            model_path(&root, seg)
+            model_path(root, seg)
                 .unwrap()
                 .join(crate::diarization::SEGMENTATION_MODEL_FILE),
             b"not really a model",
         )
         .unwrap();
-        assert!(is_installed(&root, seg));
-
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(is_installed(root, seg));
     }
 
     #[test]
     fn both_must_be_there_before_a_run_can_be_configured() {
         // `installed` is what decides whether the feature can be offered at
         // all. One model of two is not half a diarization -- it is none.
-        let root = std::env::temp_dir().join("kw-diar-pair-test");
-        let _ = std::fs::remove_dir_all(&root);
+        let fixture = model_fixture();
+        let root = fixture.path();
         let seg = model(DiarizationRole::Segmentation);
         let emb = model(DiarizationRole::Embedding);
 
-        assert!(installed(&root, shipped()).is_none(), "nothing installed");
+        assert!(installed(root, shipped()).is_none(), "nothing installed");
 
-        std::fs::create_dir_all(model_path(&root, seg).unwrap()).unwrap();
+        std::fs::create_dir_all(model_path(root, seg).unwrap()).unwrap();
         std::fs::write(
-            model_path(&root, seg)
+            model_path(root, seg)
                 .unwrap()
                 .join(crate::diarization::SEGMENTATION_MODEL_FILE),
             b"x",
         )
         .unwrap();
         assert!(
-            installed(&root, shipped()).is_none(),
+            installed(root, shipped()).is_none(),
             "the segmentation model alone cannot diarize"
         );
 
-        std::fs::write(model_path(&root, emb).unwrap(), b"x").unwrap();
-        let pair = installed(&root, shipped()).expect("both installed");
+        std::fs::write(model_path(root, emb).unwrap(), b"x").unwrap();
+        let pair = installed(root, shipped()).expect("both installed");
         assert!(pair
             .segmentation
             .ends_with(crate::diarization::SEGMENTATION_MODEL_FILE));
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -394,9 +400,10 @@ mod tests {
         let mut unpinned = model(DiarizationRole::Embedding).clone();
         unpinned.sha256 = None;
         let policy = kw_network_policy::NetworkPolicy::new().expect("a policy");
-        let root = std::env::temp_dir().join("kw-diar-unpinned-test");
+        let fixture = model_fixture();
+        let root = fixture.path();
 
-        let err = install(&policy, &unpinned, &root, &mut |_| {})
+        let err = install(&policy, &unpinned, root, &mut |_| {})
             .await
             .expect_err("an unpinned model must not be downloaded");
         assert!(

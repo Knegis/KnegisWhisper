@@ -88,7 +88,7 @@ const PROVIDERS = [
   provider("openai", "OpenAI", true, READY, ["whisper-1", "gpt-4o-transcribe"]),
   provider("groq", "Groq", true, { state: "needs-client", reason: "no Groq client is built yet" }),
   provider("berget", "Berget AI", false, READY),
-  provider("corti", "Corti", true, { state: "unresolvable", reason: "Corti needs an environment and a tenant" }),
+  provider("corti", "Corti", true, { state: "needs-client", reason: "Corti file transcription requires a stored interaction" }),
 ];
 
 const rows = (menu: ReturnType<typeof routeMenu>) =>
@@ -104,7 +104,6 @@ test("the local models come first, under On this computer, then the cloud provid
       ["parakeet:unified", "On this computer"],
       ["cloud:openai", "Cloud"],
       ["cloud:berget", "Cloud"],
-      ["cloud:corti", "Cloud"],
     ],
   );
 });
@@ -135,23 +134,12 @@ test("a provider with no key stored is greyed with \"needs a key\", and choosing
   assert.equal(menu.choices.get("cloud:berget"), undefined);
 });
 
-test("Corti is greyed \"set up in Settings\" unless it is the route in use", () => {
-  const elsewhere = routeMenu(PROVIDERS, local(null), sherpa(null), cloudRoute("openai"));
-  const greyed = elsewhere.options.find((o) => o.id === "cloud:corti");
-  assert.deepEqual(greyed && [greyed.current, greyed.disabled, greyed.reason], [false, true, "set up in Settings"]);
-  assert.equal(elsewhere.choices.get("cloud:corti"), undefined);
-
-  const inUse = routeMenu(PROVIDERS, local(null), sherpa(null), cloudRoute("corti"));
-  const current = inUse.options.find((o) => o.id === "cloud:corti");
-  assert.deepEqual(current && [current.current, current.disabled, current.reason], [true, false, null]);
-});
-
-test("Corti with no key says it needs one first", () => {
-  const providers = [provider("corti", "Corti", false, { state: "unresolvable", reason: "needs an environment" })];
-  const corti = routeMenu(providers, local(null), sherpa(null), cloudRoute("openai")).options.find(
-    (o) => o.id === "cloud:corti",
-  );
-  assert.deepEqual(corti && [corti.disabled, corti.reason], [true, "needs a key"]);
+test("Corti file transcription stays unavailable with a saved key or a legacy selection", () => {
+  for (const route of [cloudRoute("corti"), cloudRoute("openai")]) {
+    const menu = routeMenu(PROVIDERS, local(null), sherpa(null), route);
+    assert.ok(!menu.options.some(option => option.id === "cloud:corti"));
+    assert.equal(menu.choices.get("cloud:corti"), undefined);
+  }
 });
 
 test("a provider whose registry entry lists no model is greyed, as Settings disables its button", () => {
@@ -199,7 +187,7 @@ test("a server that is up is not a route pointing at it: off the local route, no
 
 test("a local route with no server running and no Parakeet model has no current row", () => {
   const menu = routeMenu(PROVIDERS, local(null), sherpa(null), LOCAL_ROUTE);
-  assert.equal(menu.options.length, 6);
+  assert.equal(menu.options.length, 5);
   assert.equal(menu.current, null);
   assert.ok(menu.options.every((o) => !o.current));
 });
@@ -207,7 +195,7 @@ test("a local route with no server running and no Parakeet model has no current 
 test("a route with a problem, or one to a destination the menu does not list, has no current row", () => {
   for (const route of [BROKEN_ROUTE, cloudRoute("self-hosted")]) {
     const menu = routeMenu(PROVIDERS, local("small"), sherpa(null), route);
-    assert.equal(menu.options.length, 6, route.destination);
+    assert.equal(menu.options.length, 5, route.destination);
     assert.equal(menu.current, null, route.destination);
     assert.ok(menu.options.every((o) => !o.current), route.destination);
   }

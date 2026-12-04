@@ -793,7 +793,13 @@ mod tests {
     async fn an_unknown_tool_name_is_invalid_params_not_a_network_call() {
         // A bogus port that nothing listens on: if this test passes, the
         // unknown-tool check happened before any request was attempted.
-        let client = Client::new(1, kw_security::LocalApiToken::generate().unwrap());
+        let identity = kw_local_api::transport::SessionIdentity::generate().unwrap();
+        let client = Client::new(
+            1,
+            kw_security::LocalApiToken::generate().unwrap(),
+            identity.certificate(),
+        )
+        .unwrap();
         let err = call(&client, "not_a_real_tool", &json!({}))
             .await
             .unwrap_err();

@@ -60,7 +60,10 @@ try {
   await waitFor(`document.querySelector('.note-prose .ProseMirror').innerText.includes('beslut')`);
   assert.ok(await cdp.evaluate(`document.querySelector('.note-prose .ProseMirror').innerText.includes('# **beslut** [länk](url)')`));
   await tab('transcript');
-  assert.equal((await invoke('notes_get', { id })).transcript, transcript);
+  const detail = await invoke('notes_get', { id });
+  assert.equal(detail.transcript, null);
+  assert.equal(detail.hasTranscript, true);
+  assert.equal(db.prepare('SELECT transcript FROM notes WHERE id=?').get(id)?.transcript, transcript);
   results.push('literal transcript copy into separate notes; three-tab navigation');
   await tab('replay');
   assert.equal(await cdp.evaluate(`document.querySelector('#note-${id}-panel-replay .transcript') === null`), true);

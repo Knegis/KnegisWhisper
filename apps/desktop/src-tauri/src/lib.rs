@@ -32,6 +32,7 @@ pub mod voice_worker;
 // Test-only: it renders `apps/desktop/src/generated/ipc-types.ts` and asserts
 // the committed copy still matches the Rust types. Nothing at runtime calls it.
 mod capture_interlock;
+mod development_profile;
 #[cfg(test)]
 mod ipc_types;
 mod local_api;
@@ -46,6 +47,7 @@ mod meeting_window;
 mod microphone_check;
 mod overlay;
 mod persistent_overlay;
+mod picked_input;
 mod quit;
 mod reasoning;
 mod recording_attach;
@@ -65,6 +67,7 @@ mod transcript_words;
 mod tray;
 mod update_window;
 mod updater;
+mod window_ipc;
 mod window_placement;
 
 use anyhow::Context as _;
@@ -120,6 +123,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     match single_instance::claim(&kw_storage::paths::data_dir()) {
         single_instance::Claim::Held(lock) => {
             app.manage(lock);
+            if let Err(e) = kw_storage::paths::audio_temp_dir()
+                .and_then(|dir| picked_input::clean_abandoned_databases(&dir))
+            {
+                tracing::warn!(%e, "could not clean interrupted private database snapshots");
+            }
         }
         single_instance::Claim::Taken => {
             tracing::warn!(
@@ -129,6 +137,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(0);
         }
         single_instance::Claim::Unknown(error) => {
+            #[cfg(unix)]
+            return Err(std::io::Error::other(format!(
+                "Could not secure the profile lock: {error}"
+            ))
+            .into());
+            #[cfg(not(unix))]
             tracing::warn!(%error, "could not lock the data folder; starting without the lock");
         }
     }
@@ -378,6 +392,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let calendar_handle = app.handle().clone();
     let calendars = std::sync::Arc::new(
         calendar::CalendarRuntime::new(db.clone(), calendar_credentials, calendar_policy)
+            .with_account_confirmation(app.handle().clone())
             .with_notifier(std::sync::Arc::new(move || {
                 use tauri::Emitter;
                 let _ = calendar_handle.emit(calendar::CHANGED_EVENT, ());
@@ -458,6 +473,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 /// reported inside the setup hook and exits with code 1. On a normal run this
 /// function does not return: the event loop exits the process.
 pub fn run() -> anyhow::Result<()> {
+    let context = tauri::generate_context!();
+    let _isolated_profile = development_profile::prepare(&context.config().identifier)?;
+    #[cfg(unix)]
+    kw_security::private_directory::prepare_profile(
+        &kw_storage::paths::data_dir(),
+        kw_storage::paths::debug_profile().is_none(),
+    )?;
+    kw_storage::paths::prepare_model_cache()?;
     logging::init();
 
     tracing::info!(
@@ -513,7 +536,7 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(window_ipc::authorize(tauri::generate_handler![
             diagnostics::diagnostics,
             commands::settings_get,
             commands::settings_set,
@@ -600,11 +623,13 @@ pub fn run() -> anyhow::Result<()> {
             sharing::folder_share_show_export,
             dictation::dictation_state,
             dictation::dictation_route,
+            dictation::dictation_set_route,
             dictation::dictation_use_local,
             dictation::dictation_local_language,
             dictation::dictation_set_local_language,
             dictation::dictation_set_cloud_provider,
             dictation::dictation_toggle,
+            dictation::overlay_toggle,
             persistent_overlay::overlay_preferences,
             persistent_overlay::overlay_preferences_set,
             persistent_overlay::overlay_position_reset,
@@ -654,6 +679,7 @@ pub fn run() -> anyhow::Result<()> {
             meeting_window::meeting_notification_placement_save,
             meeting_window::meeting_notification_placement_reset,
             meeting::meeting_start,
+            meeting::meeting_accept_offer,
             meeting::meeting_set_calendar,
             meeting::meeting_stop,
             meeting::meeting_cancel,
@@ -697,8 +723,8 @@ pub fn run() -> anyhow::Result<()> {
             calendar::calendar_disconnect,
             calendar::calendar_sync,
             calendar::calendar_set_selected,
-        ])
-        .build(tauri::generate_context!())
+        ]))
+        .build(context)
         .context("the application could not be built")?
         .run(|app, event| {
             if matches!(
@@ -718,3 +744,5 @@ mod meeting_progress_native_test;
 mod recording_state_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]
 mod summary_native_test;
+#[cfg(all(test, windows, feature = "tauri-test"))]
+mod window_ipc_native_test;

@@ -52,9 +52,9 @@
 //! # When a whole-recording pass is needed
 //!
 //! The live events are partials, and what that costs depends on the provider:
-//! `local`'s five-second windows overlap by two and repeat words, and
-//! [`kw_meeting_core::local`] explains why deduplicating them properly is not
-//! possible with what `/inference` returns; `local-streaming` revises one event
+//! `local`'s five-second windows overlap by two, and the words they share are
+//! shown once by a join on text that is right most of the time, not always
+//! ([`kw_meeting_core::stitch`], KNEG-542); `local-streaming` revises one event
 //! per utterance in place and does not repeat at all. Windowed previews need a
 //! whole-recording pass. Local streaming sessions only need that recovery when the
 //! live provider failed, left gaps, or produced no text despite receiving audio.
@@ -112,9 +112,7 @@ use plan::*;
 use save::*;
 mod watcher;
 
-use config::{
-    draft_config, resolve_client, resolve_corti_scope, resolve_key_ref, resolve_provider_config,
-};
+use config::{draft_config, resolve_client, resolve_key_ref, resolve_provider_config};
 
 #[cfg(test)]
 use notes::segment;
@@ -936,19 +934,25 @@ impl MeetingRuntime {
 
         match transition {
             Transition::Offer(offer) => {
-                tracing::info!(
-                    provider = %offer.provider,
-                    evidence = %offer.evidence,
-                    "a meeting appears to be in progress; offering to record it"
-                );
-                if let Err(err) = self.app.emit(OFFER_EVENT, &offer) {
+                tracing::info!("meeting detected; recording offered");
+                if let Err(err) = crate::window_ipc::deliver(
+                    &self.app,
+                    crate::meeting_window::LABEL,
+                    OFFER_EVENT,
+                    &offer,
+                ) {
                     tracing::warn!(error = %err, "could not deliver the recording offer");
                 }
                 crate::meeting_window::show(&self.app, crate::meeting_window::Mode::Compact);
             }
-            Transition::Withdraw(provider) => {
-                tracing::info!(%provider, "the meeting behind the recording offer ended");
-                if let Err(err) = self.app.emit(OFFER_EVENT, Option::<Offer>::None) {
+            Transition::Withdraw => {
+                tracing::info!("the meeting behind the recording offer ended");
+                if let Err(err) = crate::window_ipc::deliver(
+                    &self.app,
+                    crate::meeting_window::LABEL,
+                    OFFER_EVENT,
+                    &Option::<Offer>::None,
+                ) {
                     tracing::warn!(error = %err, "could not withdraw the recording offer");
                 }
                 crate::meeting_window::hide(&self.app);
@@ -973,9 +977,23 @@ impl MeetingRuntime {
     /// stops a dismissed offer coming back five seconds later without swallowing
     /// the next call in a client that remains open.
     pub async fn dismiss(&self) {
-        self.watch.lock().await.watcher.dismiss();
+        let lifecycle = self.lifecycle.lock().await;
+        if !lifecycle.may_poll() {
+            return;
+        }
+        let mut watch = self.watch.lock().await;
+        if watch.watcher.outstanding_offer().is_none() {
+            return;
+        }
+        watch.watcher.dismiss();
+        drop(watch);
         crate::meeting_window::hide(&self.app);
-        if let Err(err) = self.app.emit(OFFER_EVENT, Option::<Offer>::None) {
+        if let Err(err) = crate::window_ipc::deliver(
+            &self.app,
+            crate::meeting_window::LABEL,
+            OFFER_EVENT,
+            &Option::<Offer>::None,
+        ) {
             tracing::warn!(error = %err, "could not clear the recording offer");
         }
     }
@@ -1123,31 +1141,6 @@ impl MeetingRuntime {
                 ))
                 .with_live_events(events),
             ))),
-            Client::CortiRealtime => {
-                // Read from the same settings the batch Corti client uses,
-                // not a second pair of meeting-only ones -- see
-                // `kw_meeting_core::corti`'s module documentation.
-                // `resolve_corti_scope` refuses by name when either is
-                // missing, exactly like `route.rs`'s `required` does for the
-                // same reason.
-                let settings: kw_transcription_core::RouteSettings =
-                    kw_storage::settings::get(self.db.pool(), crate::dictation::ROUTE_SETTINGS_KEY)
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                let (environment, tenant) = resolve_corti_scope(&settings)?;
-
-                Ok(ProviderBuild::without_stream_lease(Box::new(
-                    kw_meeting_core::corti_socket::CortiRealtime::new(
-                        Arc::clone(&self.credentials),
-                        self.policy.clone(),
-                        environment,
-                        tenant,
-                    )
-                    .with_live_events(events),
-                )))
-            }
         }
     }
 
@@ -1163,15 +1156,36 @@ impl MeetingRuntime {
         plan: MeetingPlan,
         calendar: CalendarLinkChoice,
     ) -> Result<Sources, String> {
+        self.start_authorized(provider_id, system_audio, plan, calendar, None, None)
+            .await
+    }
+
+    pub(crate) async fn start_authorized(
+        &self,
+        provider_id: &str,
+        system_audio: bool,
+        plan: MeetingPlan,
+        calendar: CalendarLinkChoice,
+        offer_generation: Option<u64>,
+        api_guard: Option<&kw_local_api::discovery::AccessGuard>,
+    ) -> Result<Sources, String> {
         let _microphone_use = crate::capture_interlock::CaptureInterlock::shared().recording()?;
         // Kept for the entire start, including provider connection. Polling and
         // stop therefore see `Starting`, never a transient idle slot between
         // reserving the session and publishing `Live`.
         let mut lifecycle = self.lifecycle.lock().await;
+        if let Some(expected) = offer_generation {
+            let watch = self.watch.lock().await;
+            if watch.watcher.offer_generation() != Some(expected) {
+                return Err("The meeting offer has ended.".into());
+            }
+        }
+        let plan = plan_at_start(&self.db, plan, provider_id, calendar).await?;
         let generation = lifecycle.begin_start().map_err(str::to_owned)?;
-
-        let plan = plan_at_start(&self.db, plan, provider_id, calendar).await;
-        match self.start_live(provider_id, system_audio, plan).await {
+        match self
+            .start_live(provider_id, system_audio, plan, api_guard)
+            .await
+        {
             Ok(sources) => {
                 if !lifecycle.started(generation) {
                     return Err("the meeting start was superseded".to_owned());
@@ -1210,22 +1224,6 @@ impl MeetingRuntime {
         recovery::scan(&self.db, &crate::recordings::recording_dir()).await
     }
 
-    /// Delete one recording that has no note, and what was kept beside it.
-    ///
-    /// Only while nothing is being recorded, saved or recovered, and the
-    /// lifecycle lock is held until the files are gone: a recovery, or a
-    /// Start, that began in between would be working on a file this removes.
-    pub async fn delete_recording(&self, storage_key: &str) -> Result<(), String> {
-        let lifecycle = self.lifecycle.lock().await;
-        if !lifecycle.may_poll() {
-            return Err(
-                "A meeting is being recorded or saved. Delete the recording once that has finished."
-                    .to_owned(),
-            );
-        }
-        recovery::delete(&self.db, &crate::recordings::recording_dir(), storage_key).await
-    }
-
     /// Recover one interrupted recording using the normal whole-file engine.
     pub async fn recover_recording(&self, storage_key: &str) -> Result<MeetingOutcome, String> {
         let generation = self
@@ -1255,6 +1253,9 @@ impl MeetingRuntime {
             .into_iter()
             .find(|candidate| candidate.storage_key == storage_key)
             .ok_or("This recording is no longer available for recovery")?;
+        let provisional_note_id = kw_notes_core::provisional::note_for(self.db.pool(), storage_key)
+            .await
+            .map_err(|error| error.to_string())?;
         let sidecar = draft::sidecar_path(&path);
         let notes = match std::fs::symlink_metadata(&sidecar) {
             Ok(metadata) if metadata.is_file() => {
@@ -1299,6 +1300,12 @@ impl MeetingRuntime {
                 Ok(None) => (Vec::new(), None, None),
                 Err(error) => (Vec::new(), None, Some(error)),
             };
+        claimed_recovery_failure(
+            &path,
+            provisional_note_id,
+            &segments,
+            transcription_error.as_deref(),
+        )?;
         let label_speakers = speakers_wanted && speaker_note.is_none() && !segments.is_empty();
         if segments.is_empty() && notes.trim().is_empty() {
             return Err(format!(
@@ -1307,7 +1314,11 @@ impl MeetingRuntime {
                 transcription_error.unwrap_or_else(|| "no speech was transcribed and there were no typed notes".into())
             ));
         }
-        let mut details = "Recovered after an interrupted meeting. The recording may end abruptly, and the original capture-source details are unavailable.".to_owned();
+        let mut details = if provisional_note_id.is_some() {
+            "Recovered after the application closed while this meeting was being saved. The transcript is from the whole recording, transcribed afterwards."
+        } else {
+            "Recovered after an interrupted meeting. The recording may end abruptly, and the original capture-source details are unavailable."
+        }.to_owned();
         if let Some(error) = transcription_error {
             details.push_str(&format!(
                 " The whole-recording transcription failed: {error}. Typed notes were preserved."
@@ -1319,7 +1330,7 @@ impl MeetingRuntime {
             details.push_str(&format!(" {speaker_note}"));
         }
         self.progress_stage(FinalisationStage::SavingNote).await;
-        save_recovered_labelling(
+        let outcome = save_recovered_labelling(
             &self.db,
             &path,
             storage_key,
@@ -1328,8 +1339,16 @@ impl MeetingRuntime {
             &details,
             duration,
             label_speakers,
+            provisional_note_id,
         )
-        .await
+        .await?;
+        if let MeetingOutcome::Saved { note_id, .. } = &outcome {
+            if Some(*note_id) == provisional_note_id {
+                let _ = self.app.emit(crate::speaker_labels::EVENT, note_id);
+                let _ = self.app.emit(crate::summaries::SUMMARY_EVENT, note_id);
+            }
+        }
+        Ok(outcome)
     }
 
     /// Build and publish the live resources after `start` reserves a generation.
@@ -1338,6 +1357,7 @@ impl MeetingRuntime {
         provider_id: &str,
         system_audio: bool,
         resolved: calendar_link::StartPlan,
+        api_guard: Option<&kw_local_api::discovery::AccessGuard>,
     ) -> Result<Sources, String> {
         let calendar_link::StartPlan {
             mut plan,
@@ -1424,13 +1444,20 @@ impl MeetingRuntime {
         // The microphone chosen on the Dictation page: one choice for both
         // tasks (KNEG-341). Until this a meeting always opened the default.
         let microphone = crate::dictation::load_device(&self.db).await;
+        let open = || spawn_recorder(path.clone(), system_audio, microphone);
+        let recorder = match api_guard {
+            Some(guard) => guard.while_active(open).unwrap_or_else(|| {
+                Err("Local API access was revoked before capture started.".into())
+            }),
+            None => open(),
+        };
         let Recorder {
             audio,
             commands,
             sources,
             ended: recorder_end,
             levels,
-        } = match spawn_recorder(path.clone(), system_audio, microphone) {
+        } = match recorder {
             Ok(recorder) => recorder,
             Err(err) => {
                 cancel_provider(provider.as_mut()).await;
@@ -1608,9 +1635,7 @@ impl MeetingRuntime {
             // even if Zoom never quit in between.
             self.watch.lock().await.watcher.forget(&provider_id);
 
-            if let Err(err) = self.app.emit(OUTCOME_EVENT, &outcome) {
-                tracing::warn!(error = %err, "could not report the meeting outcome");
-            }
+            deliver_meeting_event(&self.app, OUTCOME_EVENT, &outcome);
         }
         Ok(outcome)
     }
@@ -1723,16 +1748,28 @@ impl MeetingRuntime {
             let _ = self.lifecycle.lock().await.finished(generation);
             return Err("no meeting is being recorded".to_owned());
         };
+        if let Err(error) = draft::mark_discard(&live.recording_path) {
+            self.live.lock().await.replace(live);
+            self.lifecycle.lock().await.phase = SessionPhase::Recording;
+            return Err(format!(
+                "The meeting is still recording. Could not record the discard request: {error}"
+            ));
+        }
         let notes = self.notes.take();
         self.notes.flush().await;
         let recording_path = live.recording_path.clone();
 
-        let _ = live.commands.send(RecorderCommand::Cancel);
+        let (reply, deleted) = tokio::sync::oneshot::channel();
+        let _ = live.commands.send(RecorderCommand::Cancel { reply });
         let _ = live.cancel_pump.send(());
         if let Err(err) = live.pump.await {
             tracing::warn!(error = %err, "the transcription task failed while cancelling");
         }
         self.release_stream(live.stream_lease).await;
+        let deletion = match deleted.await {
+            Ok(result) => result,
+            Err(_) => draft::remove_discarded_audio(&recording_path).map_err(|e| e.to_string()),
+        };
         draft::clear_unfinished(&recording_path);
         if self.lifecycle.lock().await.finished(generation) {
             self.emit_state(MeetingState::Idle);
@@ -1749,14 +1786,15 @@ impl MeetingRuntime {
             )
             .await;
 
-            if let Err(err) = self
-                .app
-                .emit(OUTCOME_EVENT, MeetingOutcome::Cancelled { note_id })
-            {
-                tracing::warn!(error = %err, "could not report the cancellation");
-            }
+            let outcome = match &deletion {
+                Ok(()) => MeetingOutcome::Cancelled { note_id },
+                Err(_) => MeetingOutcome::Failed {
+                    message: "Recording deletion is pending. KnegisWhisper will retry it.".into(),
+                },
+            };
+            deliver_meeting_event(&self.app, OUTCOME_EVENT, &outcome);
         }
-        Ok(())
+        deletion.map_err(|error| format!("Recording deletion is pending: {error}"))
     }
 
     /// Close a meeting that is being recorded because the application is
@@ -1998,22 +2036,23 @@ impl MeetingRuntime {
         // analysis takes minutes, and a note that does not exist yet is lost
         // with whatever ends the application during them.
         let speakers_wanted = crate::diarization::is_enabled(&self.db).await;
-        let saved = select_transcript(
-            provider_id,
-            &transcript,
-            live_failure,
-            finished.mic_delivered == Delivered::Audio
-                || finished.system_delivered == Delivered::Audio,
-            async {
-                match self
-                    .transcribe_whole(&finished.path, save.whole_pass_model.as_deref())
-                    .await?
-                {
-                    Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
-                    None => Ok((Vec::new(), None)),
-                }
-            },
-        )
+        let has_audio = finished.mic_delivered == Delivered::Audio
+            || finished.system_delivered == Delivered::Audio;
+        let provisional = if notes::live_is_whole(provider_id, &transcript, live_failure, has_audio)
+        {
+            None
+        } else {
+            save_provisional(&self.db, save, &finished, &transcript, provider_id).await
+        };
+        let saved = select_transcript(provider_id, &transcript, live_failure, has_audio, async {
+            match self
+                .transcribe_whole(&finished.path, save.whole_pass_model.as_deref())
+                .await?
+            {
+                Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
+                None => Ok((Vec::new(), None)),
+            }
+        })
         .await;
         // The route of the text being saved, not of the live view (KNEG-368).
         let made_by = transcribed_by(provider_id, &saved);
@@ -2021,6 +2060,14 @@ impl MeetingRuntime {
         let from_partials = saved.from_partials;
 
         if saved.segments.is_empty() && notes.trim().is_empty() {
+            if let Some(provisional) = &provisional {
+                if let Err(error) =
+                    kw_notes_core::provisional::discard(self.db.pool(), provisional.note_id).await
+                {
+                    tracing::warn!(%error, "could not discard the empty provisional meeting note");
+                }
+            }
+
             // The distinction this whole change exists for. An empty result used
             // to become `NothingTranscribed` whatever caused it, and that is
             // what a quiet room produces -- so a provider that rejected the
@@ -2058,17 +2105,38 @@ impl MeetingRuntime {
             };
         };
         self.progress_stage(FinalisationStage::SavingNote).await;
-        match save_stopped_labelling(
-            &self.db,
-            note,
-            &save.plan,
-            &finished.path,
-            finished.duration_seconds,
-            removal,
-            label_speakers,
-        )
-        .await
-        {
+        let completed = if let Some(provisional) = &provisional {
+            match complete_stopped(&self.db, provisional, &note, &finished, removal, label_speakers).await {
+                Ok(Some(stopped)) => {
+                    let note_id = stopped.note_id;
+                    let _ = self.app.emit(crate::speaker_labels::EVENT, note_id);
+                    let _ = self.app.emit(crate::summaries::SUMMARY_EVENT, note_id);
+                    Some(stopped)
+                }
+                Ok(None) => None,
+                Err(err) => return MeetingOutcome::Failed {
+                    message: format!("The recording is at {path} but the whole transcript could not be saved to its note: {err}. The note keeps what was saved when the meeting stopped; press Recover on this recording under Meetings to try again."),
+                },
+            }
+        } else {
+            None
+        };
+        let stopped = match completed {
+            Some(stopped) => Ok(stopped),
+            None => {
+                save_stopped_labelling(
+                    &self.db,
+                    note,
+                    &save.plan,
+                    &finished.path,
+                    finished.duration_seconds,
+                    removal,
+                    label_speakers,
+                )
+                .await
+            }
+        };
+        match stopped {
             Ok(stopped) => MeetingOutcome::Saved {
                 note_id: stopped.note_id,
                 speaker_labels_pending: stopped.speaker_labels_pending,
@@ -2199,22 +2267,12 @@ impl MeetingRuntime {
     }
 }
 
-/// Whether a meeting starting now deletes its recording once saved. A
-/// setting that cannot be read keeps the recording.
-async fn delete_recordings(db: &Db) -> bool {
-    match kw_storage::settings::get_or(
-        db.pool(),
-        DELETE_RECORDINGS_KEY,
-        DELETE_RECORDINGS_BY_DEFAULT,
-    )
-    .await
-    {
-        Ok(delete) => delete,
-        Err(error) => {
-            tracing::warn!(%error, "could not read whether to delete meeting recordings; keeping them");
-            DELETE_RECORDINGS_BY_DEFAULT
-        }
-    }
+/// Read the retention choice before creating a recording or recovering a legacy plan.
+async fn delete_recordings(db: &Db) -> Result<bool, String> {
+    kw_storage::settings::get_strict(db.pool(), DELETE_RECORDINGS_KEY)
+        .await
+        .map(|stored| stored.unwrap_or(DELETE_RECORDINGS_BY_DEFAULT))
+        .map_err(|error| format!("Could not read the meeting recording retention setting: {error}"))
 }
 
 /// Ask the recorder to stop, and wait for what it wrote.
@@ -2309,9 +2367,7 @@ fn failed_message(recording_path: &str, reason: &str) -> String {
 fn emit_state(app: &AppHandle, state: MeetingState) {
     crate::tray::meeting(app, state.is_running());
 
-    if let Err(err) = app.emit(STATE_EVENT, state) {
-        tracing::warn!(error = %err, "could not report the meeting state");
-    }
+    deliver_meeting_event(app, STATE_EVENT, &state);
 }
 
 /// Why the live transcription is no longer running, in the words a screen uses.
@@ -2531,20 +2587,24 @@ async fn pump_audio(
         // Drained after sending, so a window transcribed during this call is
         // reported in this call rather than one tick later.
         while let Ok(event) = events.try_recv() {
-            if let Err(err) = app.emit(TRANSCRIPT_EVENT, &event) {
-                tracing::warn!(error = %err, "could not deliver a transcript event");
-            }
+            deliver_meeting_event(&app, TRANSCRIPT_EVENT, &event);
         }
     }
 
     let transcript = provider.finish().await?;
     while let Ok(event) = events.try_recv() {
-        if let Err(err) = app.emit(TRANSCRIPT_EVENT, &event) {
-            tracing::warn!(error = %err, "could not deliver a transcript event");
-        }
+        deliver_meeting_event(&app, TRANSCRIPT_EVENT, &event);
     }
 
     Ok(transcript)
+}
+
+fn deliver_meeting_event(app: &AppHandle, name: &'static str, payload: &impl Serialize) {
+    for label in ["main", crate::meeting_window::LABEL] {
+        if let Err(err) = crate::window_ipc::deliver(app, label, name, payload) {
+            tracing::warn!(error = %err, event = name, window = label, "could not deliver a meeting event");
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ commands */
@@ -2587,15 +2647,49 @@ pub async fn meeting_recover_recording(
     runtime.recover_recording(&storage_key).await
 }
 
-/// Delete an interrupted recording the person chose not to recover
-/// (KNEG-575). `storage_key` is a bare file name, resolved inside the
-/// recordings folder and refused unless recovery would still offer it.
+/// Confirm deletion of a single recoverable recording or the entire current list.
+/// Older desktop callers can still supply one bare `storage_key`.
 #[tauri::command]
 pub async fn meeting_delete_recording(
+    window: tauri::WebviewWindow,
     runtime: State<'_, Arc<MeetingRuntime>>,
-    storage_key: String,
+    storage_key: Option<String>,
+    storage_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
-    runtime.delete_recording(&storage_key).await
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    static CONFIRMATION: Mutex<()> = Mutex::const_new(());
+    let _pending = CONFIRMATION
+        .try_lock()
+        .map_err(|_| "A recording deletion confirmation is already open.")?;
+    let keys = match (storage_key, storage_keys) {
+        (Some(key), None) => vec![key],
+        (None, Some(keys)) => keys,
+        _ => return Err("Choose a recording to delete.".into()),
+    };
+    recovery::delete_confirmed(
+        &runtime.lifecycle,
+        &runtime.db,
+        &crate::recordings::recording_dir(),
+        &keys,
+        |question| async move {
+            let (send, received) = oneshot::channel();
+            window
+                .dialog()
+                .message(question)
+                .parent(&window)
+                .title("Delete recoverable recordings")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Delete".into(),
+                    "Cancel".into(),
+                ))
+                .show(move |approved| {
+                    let _ = send.send(approved);
+                });
+            received.await.unwrap_or(false)
+        },
+    )
+    .await
 }
 
 /// Start recording a meeting, saved under `title` in `folder_id` (KNEG-365).
@@ -2635,6 +2729,57 @@ pub async fn meeting_set_calendar(
     choice: CalendarSetChoice,
 ) -> Result<(), String> {
     runtime.set_calendar(&session_id, choice).await
+}
+
+/// Auxiliary content may request confirmation for a real, still-pending offer.
+/// It cannot choose a different provider or authorize capture on the user's behalf.
+#[tauri::command]
+pub async fn meeting_accept_offer(runtime: State<'_, Arc<MeetingRuntime>>) -> Result<(), String> {
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons};
+    static CONFIRMATION: Mutex<()> = Mutex::const_new(());
+    let _pending = CONFIRMATION
+        .try_lock()
+        .map_err(|_| "A recording confirmation is already open.")?;
+    let generation = {
+        let watch = runtime.watch.lock().await;
+        watch
+            .watcher
+            .offer_generation()
+            .ok_or("There is no current meeting offer.")?
+    };
+    let provider = kw_storage::settings::get::<String>(runtime.db.pool(), PROVIDER_KEY)
+        .await
+        .map_err(|e| format!("Could not read the meeting provider: {e}"))?
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "local".into());
+    let (send, received) = oneshot::channel();
+    runtime
+        .app
+        .dialog()
+        .message(format!(
+            "Record microphone and available system audio using {provider}?"
+        ))
+        .title("Start meeting recording")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Record".into(),
+            "Cancel".into(),
+        ))
+        .show(move |answer| {
+            let _ = send.send(answer);
+        });
+    if received.await.unwrap_or(false) {
+        runtime
+            .start_authorized(
+                &provider,
+                true,
+                MeetingPlan::default(),
+                CalendarLinkChoice::default(),
+                Some(generation),
+                None,
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2709,15 +2854,8 @@ pub async fn meeting_set_language(
 /// The provider last chosen on Settings > Meetings, or `None` before anybody
 /// has.
 ///
-/// Read by that screen to seed its select, by the Meetings page to say who
-/// will transcribe and to pass to `meeting_start`, and by the notification
-/// window when an offer's Record button is pressed, so the ways into a meeting
-/// agree on the provider once a usable one has been saved. Nothing here reads
-/// it at start: `meeting_start` is given its provider by the caller. Before
-/// this key existed the screen fell back to the first
-/// usable provider on every mount and the offer always recorded with the local
-/// one, so a choice of the local provider was forgotten by the next start
-/// (KNEG-317).
+/// The dashboard seeds its selection from this key. An accepted detection
+/// offer reads the same saved choice inside the native recording command.
 #[tauri::command]
 pub async fn meeting_provider(
     state: State<'_, crate::state::AppState>,
@@ -2788,13 +2926,7 @@ pub async fn meeting_set_local_model(
 pub async fn meeting_delete_recordings(
     state: State<'_, crate::state::AppState>,
 ) -> Result<bool, String> {
-    kw_storage::settings::get_or(
-        state.db().pool(),
-        DELETE_RECORDINGS_KEY,
-        DELETE_RECORDINGS_BY_DEFAULT,
-    )
-    .await
-    .map_err(|e| format!("could not read the recordings setting: {e}"))
+    delete_recordings(state.db()).await
 }
 
 /// Delete each meeting's recording once its transcript is saved, or stop. A
@@ -3425,6 +3557,24 @@ mod tests {
 
     /* ------------------------------ deleting the recording once saved (KNEG-409) */
 
+    #[tokio::test]
+    async fn unreadable_retention_prevents_a_meeting_plan() {
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        kw_storage::settings::set(db.pool(), DELETE_RECORDINGS_KEY, &"unknown")
+            .await
+            .unwrap();
+        assert!(plan_at_start(
+            &db,
+            MeetingPlan::default(),
+            "fixture",
+            CalendarLinkChoice::None
+        )
+        .await
+        .is_err());
+        db.pool().close().await;
+        assert!(delete_recordings(&db).await.is_err());
+    }
+
     async fn deleting(db: &kw_storage::Db, on: bool) {
         kw_storage::settings::set(db.pool(), DELETE_RECORDINGS_KEY, &on)
             .await
@@ -3477,6 +3627,7 @@ mod tests {
         assert_eq!(
             plan_at_start(&db, asked, "openai-realtime", CalendarLinkChoice::Auto)
                 .await
+                .unwrap()
                 .plan,
             MeetingPlan {
                 title: Some("Board review".into()),
@@ -3495,6 +3646,7 @@ mod tests {
             CalendarLinkChoice::Auto,
         )
         .await
+        .unwrap()
         .plan;
         assert!(plan.delete_recording);
         // Turned off while the meeting runs: the session's plan and the one
@@ -3515,6 +3667,7 @@ mod tests {
                 CalendarLinkChoice::Auto
             )
             .await
+            .unwrap()
             .plan
             .delete_recording
         );
@@ -3681,6 +3834,554 @@ mod tests {
             .unwrap()
     }
 
+    fn running_transcript() -> MeetingTranscript {
+        MeetingTranscript {
+            events: vec![
+                TranscriptEvent {
+                    text: " live words ".into(),
+                    timestamp: 3.0,
+                    source: AudioSource::System,
+                    speaker: Some("speaker-1".into()),
+                    is_final: false,
+                },
+                TranscriptEvent {
+                    text: "  ".into(),
+                    timestamp: 4.0,
+                    source: AudioSource::Mic,
+                    speaker: None,
+                    is_final: false,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    async fn provisional_fixture(
+        db: &Db,
+        directory: &std::path::Path,
+        typed: &str,
+    ) -> (SaveAs, Finished, Provisional) {
+        let save = save_as(false, typed);
+        let mut finished = finished();
+        finished.path = stopped(directory, &save.plan);
+        draft::mark_unfinished(&finished.path);
+        let provisional = save_provisional(
+            db,
+            &save,
+            &finished,
+            &running_transcript(),
+            "deepgram-realtime",
+        )
+        .await
+        .unwrap();
+        (save, finished, provisional)
+    }
+
+    #[tokio::test]
+    async fn a_provisional_note_keeps_typed_notes_and_the_live_providers_text_before_the_whole_pass(
+    ) {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed notes").await;
+        let note = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.content, save.notes);
+        assert_eq!(note.title, save.title);
+        assert_eq!(note.audio_duration_seconds, Some(12.0));
+        let segments: Vec<kw_notes_core::transcript::Segment> =
+            serde_json::from_str(note.transcript.as_deref().unwrap()).unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "live words");
+        assert_eq!(segments[0].timestamp, Some(3.0));
+        assert_eq!(segments[0].source.as_deref(), Some("system"));
+        assert_eq!(segments[0].speaker.as_deref(), Some("speaker-1"));
+        let made_by: kw_notes_core::TranscribedBy =
+            serde_json::from_str(note.transcribed_by.as_deref().unwrap()).unwrap();
+        assert_eq!(made_by.provider, "deepgram-realtime");
+        assert!(!made_by.on_this_computer);
+        assert!(note.recording_details.unwrap().starts_with(
+            "(Saved when the meeting was stopped, before the whole recording had been transcribed."
+        ));
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert_eq!(speaker_job(&db, provisional.note_id).await, None);
+        assert!(
+            kw_notes_core::recordings::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let listed = recovery::scan(&db, directory.path()).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].note_id, Some(provisional.note_id));
+        assert!(listed[0].unfinished);
+        assert_eq!(listed[0].storage_key, provisional.storage_key);
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert!(draft::plan_path(&finished.path).exists());
+    }
+
+    #[tokio::test]
+    async fn completing_a_stopped_note_preserves_edits_and_then_attaches_and_queues_speakers() {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed notes").await;
+        sqlx::query("UPDATE notes SET content='Edited during the whole pass' WHERE id=?")
+            .bind(provisional.note_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let saved = chosen(true, false, false);
+        let (note, removal) = compose_stopped(
+            &save,
+            &finished,
+            &saved,
+            0,
+            None,
+            transcribed_by("deepgram-realtime", &saved).as_ref(),
+        )
+        .unwrap();
+        let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.note_id, provisional.note_id);
+        assert!(stopped.recording_attached);
+        assert!(stopped.speaker_labels_pending);
+        let completed = kw_notes_core::notes::get(db.pool(), stopped.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.content, "Edited during the whole pass");
+        assert_eq!(completed.transcript, note.transcript);
+        assert_eq!(completed.transcribed_by, note.transcribed_by);
+        assert!(kw_notes_core::provisional::pending(db.pool())
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            speaker_job(&db, stopped.note_id).await.as_deref(),
+            Some("queued")
+        );
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert!(recovery::scan(&db, directory.path())
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!draft::sidecar_path(&finished.path).exists());
+        assert!(!draft::plan_path(&finished.path).exists());
+    }
+
+    #[tokio::test]
+    async fn completion_summarises_the_whole_transcript_once_when_labels_are_not_wanted() {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed").await;
+        let saved = chosen(true, false, false);
+        let (note, removal) = compose_stopped(&save, &finished, &saved, 0, None, None).unwrap();
+        let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.note_id, provisional.note_id);
+        assert_eq!(summary_jobs(&db).await, 1);
+        let source: String =
+            sqlx::query_scalar("SELECT source_transcript FROM note_summary_jobs WHERE note_id=?")
+                .bind(stopped.note_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(Some(source), note.transcript);
+        assert_eq!(speaker_job(&db, stopped.note_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_provisional_note_trashed_during_the_pass_is_replaced_by_the_existing_stop_save() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed").await;
+        sqlx::query("UPDATE notes SET trashed_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(provisional.note_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let (note, removal) =
+            compose_stopped(&save, &finished, &chosen(true, false, false), 0, None, None).unwrap();
+        assert!(
+            complete_stopped(&db, &provisional, &note, &finished, removal, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let stopped = save_stopped_labelling(
+            &db,
+            note,
+            &save.plan,
+            &finished.path,
+            finished.duration_seconds,
+            removal,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_ne!(stopped.note_id, provisional.note_id);
+        assert!(stopped.recording_attached);
+        assert!(kw_notes_core::provisional::pending(db.pool())
+            .await
+            .unwrap()
+            .is_empty());
+        let claims: i64 = sqlx::query_scalar("SELECT count(*) FROM meeting_provisional_notes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(claims, 0);
+    }
+
+    #[tokio::test]
+    async fn an_empty_whole_pass_discards_only_an_unedited_provisional_note() {
+        for edited in [false, true] {
+            let db = Db::open_in_memory().await.unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let (_, _, provisional) = provisional_fixture(&db, directory.path(), "").await;
+            if edited {
+                sqlx::query("UPDATE notes SET content='Added during the pass' WHERE id=?")
+                    .bind(provisional.note_id)
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                kw_notes_core::provisional::discard(db.pool(), provisional.note_id)
+                    .await
+                    .unwrap(),
+                !edited
+            );
+            let listed = recovery::scan(&db, directory.path()).await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].note_id, edited.then_some(provisional.note_id));
+            assert_eq!(
+                kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                edited
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_completes_the_claimed_note_without_overwriting_its_edited_body() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "original typed notes").await;
+        sqlx::query("UPDATE notes SET content='Edited before Recover' WHERE id=?")
+            .bind(provisional.note_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let details = "Recovered after the application closed while this meeting was being saved. The transcript is from the whole recording, transcribed afterwards.";
+        let outcome = save_recovered_labelling(
+            &db,
+            &finished.path,
+            &provisional.storage_key,
+            "old sidecar text",
+            &[segment("Recovered whole", 0.0, None)],
+            details,
+            12.0,
+            true,
+            Some(provisional.note_id),
+        )
+        .await
+        .unwrap();
+        let MeetingOutcome::Saved {
+            note_id,
+            recording_attached,
+            folder_missing,
+            ..
+        } = outcome
+        else {
+            panic!("expected a saved meeting")
+        };
+        assert_eq!(note_id, provisional.note_id);
+        assert!(recording_attached);
+        assert!(!folder_missing);
+        let note = kw_notes_core::notes::get(db.pool(), note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.content, "Edited before Recover");
+        assert_eq!(note.recording_details.as_deref(), Some(details));
+        assert!(note.transcript.unwrap().contains("Recovered whole"));
+        assert!(kw_notes_core::recordings::get(db.pool(), note_id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(!draft::sidecar_path(&finished.path).exists());
+        assert!(!draft::plan_path(&finished.path).exists());
+        assert!(recovery::scan(&db, directory.path())
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(speaker_job(&db, note_id).await.as_deref(), Some("queued"));
+    }
+
+    #[tokio::test]
+    async fn recovery_that_cannot_attach_the_recording_leaves_the_claimed_note_and_sidecars_unchanged(
+    ) {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, finished, provisional) = provisional_fixture(&db, directory.path(), "typed").await;
+        let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(before.transcript.as_deref().unwrap().contains("live words"));
+        assert!(before.recording_details.is_some());
+        sqlx::query("CREATE TRIGGER reject_attachment BEFORE INSERT ON note_recordings BEGIN SELECT RAISE(FAIL, 'injected attachment failure'); END")
+            .execute(db.pool()).await.unwrap();
+
+        let error = save_recovered_labelling(
+            &db,
+            &finished.path,
+            &provisional.storage_key,
+            "typed",
+            &[segment("Recovered whole", 0.0, None)],
+            "Recovered from the whole recording.",
+            12.0,
+            false,
+            Some(provisional.note_id),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.starts_with("Could not save the recovered meeting:"));
+        assert!(error.contains("injected attachment failure"));
+        assert!(error.ends_with(
+            ". Its note is unchanged, and the recording remains available for another attempt."
+        ));
+        let after = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(
+            kw_notes_core::provisional::note_for(db.pool(), &provisional.storage_key)
+                .await
+                .unwrap(),
+            Some(provisional.note_id)
+        );
+        assert!(finished.path.exists());
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert!(draft::plan_path(&finished.path).exists());
+    }
+
+    #[tokio::test]
+    async fn recovery_with_no_whole_transcript_leaves_the_claimed_note_and_sidecars_unchanged() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (_, finished, provisional) = provisional_fixture(&db, directory.path(), "typed").await;
+        let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap();
+        let error = save_recovered_labelling(
+            &db,
+            &finished.path,
+            &provisional.storage_key,
+            "typed",
+            &[],
+            "unused",
+            12.0,
+            false,
+            Some(provisional.note_id),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, format!("The whole recording at {} could not be transcribed: no speech was transcribed. Its note is unchanged, and the recording remains available for another attempt.", finished.path.display()));
+        let failed = claimed_recovery_failure(
+            &finished.path,
+            Some(provisional.note_id),
+            &[],
+            Some("transcriber failed"),
+        )
+        .unwrap_err();
+        assert_eq!(failed, format!("The whole recording at {} could not be transcribed: transcriber failed. Its note is unchanged, and the recording remains available for another attempt.", finished.path.display()));
+        assert_eq!(
+            before,
+            kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+        );
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert!(draft::plan_path(&finished.path).exists());
+        assert_eq!(
+            kw_notes_core::provisional::note_for(db.pool(), &provisional.storage_key)
+                .await
+                .unwrap(),
+            Some(provisional.note_id)
+        );
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert_eq!(speaker_job(&db, provisional.note_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn typed_only_and_failed_whole_passes_complete_the_same_note() {
+        for heard in [false, true] {
+            let db = Db::open_in_memory().await.unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let (save, finished, provisional) =
+                provisional_fixture(&db, directory.path(), "typed").await;
+            let saved = chosen(heard, true, false);
+            let (note, removal) = compose_stopped(
+                &save,
+                &finished,
+                &saved,
+                0,
+                None,
+                transcribed_by("deepgram-realtime", &saved).as_ref(),
+            )
+            .unwrap();
+            let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stopped.note_id, provisional.note_id);
+            let saved_note = kw_notes_core::notes::get(db.pool(), stopped.note_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved_note.content, "typed");
+            assert_eq!(saved_note.transcript, note.transcript);
+            assert_eq!(saved_note.recording_details, note.recording_details);
+            assert_eq!(saved_note.transcribed_by, note.transcribed_by);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_claimed_recording_keeps_its_note_and_queues_its_summary() {
+        for heard in [false, true] {
+            let db = Db::open_in_memory().await.unwrap();
+            summaries_on(&db).await;
+            let directory = tempfile::tempdir().unwrap();
+            let save = save_as(false, "typed notes");
+            let mut finished = finished();
+            finished.path = stopped(directory.path(), &save.plan);
+            let transcript = if heard {
+                running_transcript()
+            } else {
+                MeetingTranscript::default()
+            };
+            let provisional =
+                save_provisional(&db, &save, &finished, &transcript, "deepgram-realtime")
+                    .await
+                    .unwrap();
+            let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .unwrap();
+            recovery::delete_confirmed(
+                &Default::default(),
+                &db,
+                directory.path(),
+                std::slice::from_ref(&provisional.storage_key),
+                |question| async move {
+                    assert!(question.contains(
+                        " A note already saved from a recording stays, with what it holds."
+                    ));
+                    assert!(!question.contains("notes typed during"));
+                    true
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!finished.path.exists());
+            assert!(!draft::sidecar_path(&finished.path).exists());
+            assert!(!draft::plan_path(&finished.path).exists());
+            assert!(kw_notes_core::provisional::pending(db.pool())
+                .await
+                .unwrap()
+                .is_empty());
+            let note = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(note.content, before.content);
+            assert_eq!(note.transcript, before.transcript);
+            assert_eq!(note.updated_at, before.updated_at);
+            assert_eq!(
+                note.recording_details.as_deref(),
+                Some(if heard {
+                    "(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)"
+                } else {
+                    "(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)"
+                })
+            );
+            assert_eq!(summary_jobs(&db).await, i64::from(heard));
+        }
+    }
+
+    #[test]
+    fn a_typed_only_provisional_note_says_what_it_holds_and_empty_meetings_compose_nothing() {
+        let note = compose_provisional(
+            &save_as(false, "typed notes"),
+            &finished(),
+            &MeetingTranscript::default(),
+            "deepgram-realtime",
+        )
+        .unwrap();
+        assert_eq!(note.content, "typed notes");
+        assert_eq!(note.transcript, None);
+        assert_eq!(note.transcribed_by, None);
+        assert_eq!(note.recording_details.as_deref(), Some("(Saved when the meeting was stopped, before the recording had been transcribed. This note holds what was typed during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to add the transcript to this note.)\n\nRecording sources:\n- Microphone: delivered non-silent audio.\n- System audio: opened but delivered no audio blocks."));
+        assert!(compose_provisional(
+            &save_as(false, "  "),
+            &finished(),
+            &MeetingTranscript::default(),
+            "local"
+        )
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_provisional_save_uses_the_same_folder_policy_and_leaves_the_later_save_available_on_failure(
+    ) {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut save = save_as(false, "typed");
+        save.plan.folder_id = Some(99999);
+        let mut finished = finished();
+        finished.path = stopped(directory.path(), &save.plan);
+        let provisional = save_provisional(&db, &save, &finished, &running_transcript(), "local")
+            .await
+            .unwrap();
+        assert!(provisional.folder_missing);
+        assert_eq!(
+            kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .folder_id,
+            None
+        );
+        // The second claim fails atomically; Stop can still use its later save.
+        assert!(
+            save_provisional(&db, &save, &finished, &running_transcript(), "local")
+                .await
+                .is_none()
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
     #[tokio::test]
     async fn a_stopped_meeting_is_saved_whole_before_its_speakers_are_analysed() {
         // The defect this exists for: the note used to be written after the
@@ -3762,10 +4463,19 @@ mod tests {
         draft::write_plan(&wav, &told(true)).unwrap();
         let segments = [segment("hello", 0.0, None)];
 
-        let outcome =
-            save_recovered_labelling(&db, &wav, key, "typed", &segments, "Recovered.", 12.0, true)
-                .await
-                .unwrap();
+        let outcome = save_recovered_labelling(
+            &db,
+            &wav,
+            key,
+            "typed",
+            &segments,
+            "Recovered.",
+            12.0,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
         let MeetingOutcome::Saved {
             note_id,
             recording_removal,

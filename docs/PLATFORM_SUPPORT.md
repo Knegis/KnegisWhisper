@@ -32,7 +32,8 @@ just as easy to claim falsely. Same rule: a row says "verified" only where a rea
 | Provider group | Request shape | Live call |
 | --- | --- | --- |
 | Transcription — OpenAI, Groq, Berget | `HttpBatch`, tested against recorded fixtures | ⚠️ needs a key; unverified |
-| Transcription — Mistral, xAI, Corti | their own clients, tested against fixtures | ⚠️ needs a key; unverified |
+| Transcription — Mistral and xAI | Provider-specific upload clients, covered by fixtures. | Unverified |
+| Corti Speech | Explicit sign-in diagnostics verify the regional OAuth client. File transcription and meetings are unavailable because their documented workflows create provider-side records. | Sign-in tested against a local fixture. |
 | Transcription — Tinfoil | **declined, not unimplemented** — an unattested request would claim Tinfoil's confidentiality without providing it | — |
 | Reasoning — the seven cloud providers | OpenAI-compatible, tested against fixtures | ⚠️ needs a key; unverified |
 | **Enterprise — AWS Bedrock** | Converse body + **SigV4 signing verified against AWS's own published vectors** | ⚠️ **unverified — no AWS organisation credentials** |
@@ -202,23 +203,9 @@ with it — three different facts that a single "it works" would collapse.
 
 ## Meeting transcription providers
 
-Four cloud providers, one local model, and Tinfoil's deliberate refusal. Three different
-epistemic states sit inside the "unverified" claims below, and they are not interchangeable:
+AssemblyAI, Deepgram and OpenAI have streaming clients. Corti and Tinfoil are unavailable. Corti’s meeting streams require a provider-side interaction. The local engines do not send audio off the device.
 
-1. **Reused from tested code.** Corti's OAuth2 token exchange reuses
-   `kw_transcription_core::clients::corti_token_endpoint`/`corti_token_request`/`interpret_token`,
-   already implemented and tested for batch Corti transcription. Not believed -- known to work
-   against that shape.
-2. **Read from vendor documentation, unverified against a live call.** AssemblyAI's and Deepgram's
-   wire shapes, and most of OpenAI Realtime's, are clean-room builds against public documentation
-   with no live socket to check them against yet. Wrong only if that documentation is wrong.
-3. **Invented, with no vendor source at all.** Corti's *socket* wire -- the endpoint path, the
-   message envelope, and most of the session-config block -- has no documentation anywhere to be
-   wrong about; its own implementer said so directly. This is a strictly weaker position than (2),
-   and the table and prose below keep it separate rather than folding it into the same "unverified"
-   word.
-
-**What a provider failure now does, for all five clients.** As of 2026-08-31 a provider that
+**What a provider failure now does, for the implemented clients.** As of 2026-08-31 a provider that
 reports a fault -- an error frame, a close frame with a code and a reason, a dead transport, or a
 first frame this client cannot parse -- ends the session, and Stop reports the provider's own
 sentence rather than an empty transcript. That is a claim about *this application's* wiring only.
@@ -234,7 +221,7 @@ the meeting runs.
 | OpenAI Realtime | two WebSockets, one per capture | ✅ **Verified live, 2026-08-28.** A real meeting transcribed, microphone and system audio, against the GA API. Five live attempts were needed first: the client had been written against the beta shape, which OpenAI has retired — see `docs/BENCH_CHECK.md` |
 | AssemblyAI Realtime | two WebSockets, one per capture | ⚠️ request shaping and the event grammar against fixtures, and most of the wire shape **believed rather than confirmed** -- see below. **No live call and no key for this provider exists on any machine this project has touched.** |
 | Deepgram Realtime | two WebSockets, one per capture | ⚠️ request shaping and the event grammar against fixtures, and most of the wire shape **believed rather than confirmed** -- see below. **No live call and no Deepgram key exists on any machine this project has touched.** |
-| Corti Realtime | two WebSockets, one per capture, authenticated by an OAuth2 client-credentials exchange first | ⚠️ request shaping and the event grammar against fixtures. Two different epistemic states, not one: the **token exchange is reused from working, tested code**, not believed -- `kw_transcription_core::clients::corti_token_endpoint`/`corti_token_request`/`interpret_token` already exist and are already tested for batch Corti transcription. The **socket wire, by contrast, was invented with no vendor source at all** -- weaker than "believed," see below. **No live call and no Corti credential exists on any machine this project has touched.** |
+| Corti Realtime | Unavailable. Corti requires a stored interaction to open a conversational stream. |
 | Tinfoil Realtime | — | **declined.** An unattested socket would present as Tinfoil while providing none of the confidentiality the name means. Same reason as the batch client |
 
 Three things about the OpenAI client are unlike the others and each is a place a
@@ -322,71 +309,7 @@ Realtime: Deepgram's diarization says who *within* a stream, never *which*
 stream, so `AudioSource` still needs two connections to stay a fact rather
 than a guess.
 
-The Corti client is the only one of the five where **two different claims
-deserve two different confidence levels**, because it crosses the network
-twice for two different reasons.
-
-**The OAuth2 token exchange is reused from working, tested code, not
-believed.** `kw_transcription_core::clients::corti_token_endpoint`,
-`corti_token_request` and `interpret_token` already exist and are already
-exercised by `Executor::corti_token` for batch Corti transcription
-(`crates/transcription-core/src/executor.rs`). `crates/meeting-core/src/corti.rs`
-wraps them rather than re-deriving them, and copies the one decision that
-code already makes: the tenant name is the OAuth2 client id, and the secret
-stored under the `corti` credential slot is the client secret. The exchange
-runs once per meeting, before either socket opens, and both sockets carry the
-same access token -- an OAuth2 client-credentials token is meant to be
-presented on more than one request, and nothing in this project's own audit
-of Corti suggests otherwise, unlike Deepgram's documented per-session minted
-tokens.
-
-**The socket wire was invented, which is a weaker claim than "believed" and
-should not be read as the same thing as AssemblyAI's or Deepgram's
-unconfirmed-but-documented wires.** Those two clients are wrong, if they are
-wrong, because public vendor documentation was wrong or was misread -- there
-is a source to check them against. Corti's socket has no such source: no
-vendor documentation for its *streaming* wire exists anywhere in this
-repository or was found while building it, and the person who wrote it said
-so directly and unprompted rather than presenting a guess as a citation.
-Endpoint path, message envelope, and most of the session-config block below
-are this client's own invention, with one exception
-(`configuration.keyterms`) that does have a textual anchor.
-`crates/meeting-core/src/corti.rs`'s module documentation carries the full
-list; repeated here because it bears on capability claims:
-
-- The endpoint path, `wss://api.{environment}.corti.app/audio-bridge/v1/streams`.
-  Only the host template -- `api.{environment}.corti.app` -- is reused from
-  the tested batch endpoint; the path after it is invented.
-- The `Authorization: Bearer <token>` scheme is the one item believed with
-  more confidence than the rest of the socket wire: it is the standard OAuth2
-  bearer convention (RFC 6750), not a Corti-specific guess.
-- That the tenant travels on the socket handshake as a `Tenant-Name` header --
-  the same header name the tested batch request uses, assumed here to apply
-  to a WebSocket handshake, which it has never been tried against.
-- The whole shape of the session configuration message beyond one thing:
-  `configuration.keyterms` as the path for keyterms comes from this project's
-  own audit (`docs/INTEGRATION_PARITY.md`), written before this client and
-  independent of it -- the only piece of the streaming wire with a textual
-  anchor in this repository. `primaryLanguage` (reused from the batch field
-  name), and the `encoding`/`sampleRate`/`channels` fields, are this client's
-  own construction.
-- The incoming message envelope entirely -- a `type` field naming
-  `"ready"`/`"transcript"`/`"error"`, and the fields `text`/`isFinal`/`speaker`
-  -- is the lowest-confidence area in this module, with no textual anchor at
-  all.
-
-`language_detection: false` is declared for Corti, and it is the first
-provider whose client actually reaches `MeetingRuntime::start`'s
-`language_required` refusal in practice: every other client built so far
-declares detection, so the refusal existed but nothing could exercise it end
-to end until a real client existed to be denied a language. Tests in
-`crates/meeting-core/src/capabilities.rs` and
-`apps/desktop/src-tauri/src/meeting.rs` (`corti_refuses_to_start_naming_the_provider_and_the_field_when_no_language_is_set`)
-assert it fires.
-
-Two sockets, one per capture, for the same reason as every client before it:
-a speaker label Corti's wire might carry says who *within* a stream, never
-*which* stream.
+Corti Speech uses a credential record that binds the secret to its issuing region, identity realm and OAuth client ID. The user-triggered sign-in test exchanges the credential at that realm and discards the access token. File and meeting audio stop locally. Corti Models uses its own regional API key. [Authentication](https://docs.corti.ai/authentication/quickstart), [file transcription](https://docs.corti.ai/stt/transcripts), [meeting streams](https://docs.corti.ai/stt/streams).
 
 ## Meeting detection
 

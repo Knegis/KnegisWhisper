@@ -49,10 +49,14 @@ test("the real tree is clean, and all parser inventories are live", () => {
   ]);
   // Four production panels plus import, recording-deletion, vocabulary, placement, speaker-rename
   // (KNEG-318), meeting-provider (KNEG-317) and folder-sharing (KNEG-411) IPC mock webviews.
-  assert.equal(real.builders.length, 16);
+  // The security regressions add three mock windows and one real WebView per label.
+  assert.equal(real.builders.length, 24);
   assert.deepEqual(
     real.builders.filter(({ kind }) => kind === "literal").map(({ file, arg }) => ({ file, arg })),
     [
+      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "update" },
+      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/commands.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/media.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/meeting/draft.rs", arg: "main" },
@@ -64,6 +68,11 @@ test("the real tree is clean, and all parser inventories are live", () => {
       { file: "apps/desktop/src-tauri/src/sharing.rs", arg: "overlay" },
       { file: "apps/desktop/src-tauri/src/vocabulary.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/vocabulary.rs", arg: "overlay" },
+      { file: "apps/desktop/src-tauri/src/window_ipc_native_test.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/window_ipc_native_test.rs", arg: "meeting" },
+      { file: "apps/desktop/src-tauri/src/window_ipc_native_test.rs", arg: "overlay" },
+      { file: "apps/desktop/src-tauri/src/window_ipc_native_test.rs", arg: "update" },
+      { file: "apps/desktop/src-tauri/src/window_ipc_native_test.rs", arg: "dictation-languages" },
     ],
   );
   // KNEG-221: the four panel windows are transparent, and both halves of the

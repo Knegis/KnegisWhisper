@@ -270,6 +270,14 @@ fn dispatch_for(
                 }
             }
         }
+        Ok(ChatRoute::CortiModels) => {
+            match kw_reasoning_core::corti::ModelsKey::load(credentials) {
+                Ok(_) => ReasoningDispatch::Ready,
+                Err(reason) => ReasoningDispatch::NeedsConfig {
+                    reason: reason.into(),
+                },
+            }
+        }
         Ok(_) => ReasoningDispatch::Ready,
         Err(err) => ReasoningDispatch::Unresolvable {
             reason: err.to_string(),
@@ -289,12 +297,20 @@ fn describe(
         Err(reason) => CleanupRoute::Problem { reason },
         Ok(Some((route, model))) => {
             let (destination, leaves_device, caveat) = match &route {
+                ChatRoute::CortiModels => {
+                    match kw_reasoning_core::corti::ModelsKey::load(credentials) {
+                        Ok(saved) => (format!("Corti Models at {}", saved.base), true, None),
+                        Err(reason) => ("Corti Models".into(), true, Some(reason.into())),
+                    }
+                }
                 ChatRoute::SelfHosted { base_url, .. } => (
                     format!("self-hosted at {base_url}"),
-                    // A loopback or LAN address does not leave the machine in
-                    // the sense that matters; anything else does.
-                    !base_url.contains("127.0.0.1") && !base_url.contains("localhost"),
-                    None,
+                    !kw_network_policy::self_hosted_stays_on_device(base_url),
+                    match transcript_origin_ready(credentials, &route, kw_security::endpoint_credential::TranscriptUse::Cleanup) {
+                        Ok(true) => None,
+                        Ok(false) => Some("Save the self-hosted server in Cleanup settings and approve it to send dictated text.".into()),
+                        Err(reason) => Some(reason.to_string()),
+                    },
                 ),
                 ChatRoute::Local => (
                     "local model".to_owned(),
@@ -521,7 +537,7 @@ fn enterprise_status(
         Ok(config) => {
             // A stored configuration that no longer validates is worse than
             // none: it reads as configured and fails at send time. Say so here.
-            let problem = config.validate().err();
+            let problem = config.validate_for(id).err();
             EnterpriseStatus {
                 configured: true,
                 fields: config
@@ -575,6 +591,10 @@ pub fn enterprise_config_clear(
     state: State<'_, crate::state::AppState>,
     provider: String,
 ) -> Result<(), String> {
+    let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
+    if !registry.enterprise.iter().any(|entry| entry.id == provider) {
+        return Err("Unknown enterprise connector".to_owned());
+    }
     let slot = kw_security::KeyRef::new(&provider)
         .ok_or_else(|| format!("{provider} is not a valid slot"))?;
     state
@@ -594,6 +614,7 @@ pub fn enterprise_config_clear(
 /// exists to remove.
 #[tauri::command]
 pub async fn reasoning_set_cleanup(
+    app: tauri::AppHandle,
     state: State<'_, crate::state::AppState>,
     runtime: State<'_, Arc<DictationRuntime>>,
     llm: State<'_, Arc<crate::local_llm::LocalLlm>>,
@@ -604,6 +625,15 @@ pub async fn reasoning_set_cleanup(
     // Resolve before storing. An unresolvable configuration is refused here,
     // where the user is looking at it.
     let resolved = settings.resolve(registry)?;
+    if let Some((route, _)) = &resolved {
+        authorize_transcript_destination(
+            &app,
+            state.credentials(),
+            route,
+            kw_security::endpoint_credential::TranscriptUse::Cleanup,
+        )
+        .await?;
+    }
 
     kw_storage::settings::set(state.db().pool(), CLEANUP_SETTINGS_KEY, &settings)
         .await
@@ -619,6 +649,88 @@ pub async fn reasoning_set_cleanup(
         state.credentials(),
         llm.running_port(),
     ))
+}
+
+pub(crate) async fn authorize_transcript_destination(
+    app: &tauri::AppHandle,
+    store: &dyn kw_security::CredentialStore,
+    route: &ChatRoute,
+    usage: kw_security::endpoint_credential::TranscriptUse,
+) -> Result<(), String> {
+    use kw_security::endpoint_credential::TranscriptUse;
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons};
+    confirm_transcript_origin(store, route, usage, |destination| async move {
+        let disclosure = match usage {
+            TranscriptUse::Cleanup => "Send dictated text to this server for cleanup?",
+            TranscriptUse::Summary => {
+                "Send meeting transcripts and participant names to this server for summaries?"
+            }
+        };
+        let (reply, decision) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .message(format!("{disclosure}\n\n{destination}"))
+            .title("Authorize transcript destination")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Allow".into(),
+                "Cancel".into(),
+            ))
+            .show(move |approved| {
+                let _ = reply.send(approved);
+            });
+        decision.await.unwrap_or(false)
+    })
+    .await
+}
+
+pub(crate) fn transcript_origin_ready(
+    store: &dyn kw_security::CredentialStore,
+    route: &ChatRoute,
+    usage: kw_security::endpoint_credential::TranscriptUse,
+) -> Result<bool, kw_security::CredentialError> {
+    let ChatRoute::SelfHosted { base_url, key_ref } = route else {
+        return Ok(true);
+    };
+    if let Some(slot) = key_ref {
+        if slot.slot() != "custom" {
+            return Err(kw_security::CredentialError::InvalidSlot);
+        }
+        match kw_security::endpoint_credential::get_for_endpoint(store, slot, base_url) {
+            Ok(_) => return Ok(true),
+            Err(kw_security::CredentialError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    usage.approved(store, base_url)
+}
+
+async fn confirm_transcript_origin<F: std::future::Future<Output = bool>>(
+    store: &dyn kw_security::CredentialStore,
+    route: &ChatRoute,
+    usage: kw_security::endpoint_credential::TranscriptUse,
+    confirm: impl FnOnce(String) -> F,
+) -> Result<(), String> {
+    let ChatRoute::SelfHosted { base_url, .. } = route else {
+        return Ok(());
+    };
+    match transcript_origin_ready(store, route, usage) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        // Saving a changed address must remain possible before re-binding its custom key.
+        Err(kw_security::CredentialError::UnapprovedEndpoint) => {
+            if usage.approved(store, base_url).map_err(|e| e.to_string())? {
+                return Ok(());
+            }
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let destination =
+        kw_security::endpoint_credential::origin(base_url).map_err(|e| e.to_string())?;
+    if !confirm(destination.clone()).await {
+        return Err("Transcript destination was not approved.".into());
+    }
+    usage
+        .approve(store, &destination)
+        .map_err(|e| e.to_string())
 }
 
 /// Apply the stored cleanup configuration at startup.
@@ -671,6 +783,63 @@ pub fn apply_at_startup(runtime: &Arc<DictationRuntime>, db: &kw_storage::Db) {
     clippy::indexing_slicing
 )]
 mod tests {
+    #[tokio::test]
+    async fn consent_uses_the_displayed_origin_and_remembers_only_the_approved_operation() {
+        use kw_security::endpoint_credential::TranscriptUse::{Cleanup, Summary};
+        let store = kw_security::MemoryCredentialStore::new();
+        let route = ChatRoute::SelfHosted {
+            base_url: "https://EXAMPLE.test:443/path".into(),
+            key_ref: None,
+        };
+        assert!(
+            confirm_transcript_origin(&store, &route, Cleanup, |origin| async move {
+                assert_eq!(origin, "https://example.test");
+                false
+            })
+            .await
+            .is_err()
+        );
+        assert!(!transcript_origin_ready(&store, &route, Cleanup).unwrap());
+        confirm_transcript_origin(&store, &route, Cleanup, |_| async { true })
+            .await
+            .unwrap();
+        confirm_transcript_origin(&store, &route, Cleanup, |_| async {
+            panic!("already approved")
+        })
+        .await
+        .unwrap();
+        confirm_transcript_origin(&store, &ChatRoute::Local, Summary, |_| async {
+            panic!("local route")
+        })
+        .await
+        .unwrap();
+        assert!(!transcript_origin_ready(&store, &route, Summary).unwrap());
+    }
+
+    #[tokio::test]
+    async fn approving_a_new_origin_preserves_the_existing_keys_destination() {
+        use kw_security::endpoint_credential::{bind_custom, TranscriptUse::Cleanup};
+        let store = kw_security::MemoryCredentialStore::new();
+        let slot = kw_security::KeyRef::new("custom").unwrap();
+        let key = bind_custom(
+            &kw_security::Secret::new("fixture".into()),
+            &["https://old.test"],
+        )
+        .unwrap();
+        store.set(&slot, &key).unwrap();
+        let route = ChatRoute::SelfHosted {
+            base_url: "https://new.test/v1".into(),
+            key_ref: Some(slot),
+        };
+        confirm_transcript_origin(&store, &route, Cleanup, |_| async { true })
+            .await
+            .unwrap();
+        assert!(Cleanup.approved(&store, "https://new.test").unwrap());
+        assert!(matches!(
+            transcript_origin_ready(&store, &route, Cleanup),
+            Err(kw_security::CredentialError::UnapprovedEndpoint)
+        ));
+    }
     use super::*;
     use kw_security::CredentialStore as _;
 
@@ -929,20 +1098,18 @@ mod tests {
         }
     }
 
-    /// Every cloud reasoning provider in the registry can be routed.
-    ///
-    /// If one cannot, the screen would offer a provider that fails at send time,
-    /// which is the mismatch `cloud_chat_providers` exists to prevent.
     #[test]
-    fn every_cloud_provider_the_registry_lists_is_routable() {
+    fn cloud_provider_availability_reflects_its_transport_and_credentials() {
         let store = kw_security::MemoryCredentialStore::default();
         for p in &reg().reasoning {
+            let dispatch = dispatch_for(reg(), &p.id, false, None, &store);
             assert!(
-                matches!(
-                    dispatch_for(reg(), &p.id, false, None, &store),
-                    ReasoningDispatch::Ready
-                ),
-                "{} is in the registry and cannot be routed",
+                match p.id.as_str() {
+                    "corti" => matches!(dispatch, ReasoningDispatch::NeedsConfig { .. }),
+                    "tinfoil" => matches!(dispatch, ReasoningDispatch::Unresolvable { .. }),
+                    _ => matches!(dispatch, ReasoningDispatch::Ready),
+                },
+                "{}: {dispatch:?}",
                 p.id
             );
         }

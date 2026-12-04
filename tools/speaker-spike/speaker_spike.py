@@ -23,6 +23,9 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from private_staging import private_directory
+
 HERE = Path(__file__).resolve().parent
 APPDATA = Path(os.environ["APPDATA"]) / "KnegisWhisper"
 DB = APPDATA / "knegiswhisper.db"
@@ -77,7 +80,7 @@ def read_wav(path: Path) -> np.ndarray:
 
 
 def write_wav(path: Path, samples: np.ndarray):
-    with wave.open(str(path), "wb") as w:
+    with path.open("xb") as output, wave.open(output, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(RATE)
@@ -242,6 +245,13 @@ def reference_clip(note, audio, speaker):
     return (np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)), total
 
 
+def diarize_comparison(combined):
+    with private_directory("kw-speaker-spike-") as scratch:
+        wav = scratch / "comparison.wav"
+        write_wav(wav, combined)
+        return run_diarize(wav)
+
+
 def route2(notes, voices, S, labels, out):
     """Prepend a reference clip from note A's speaker to note B; which cluster does it land in?"""
     by_key = {f"n{v['note']}/{v['speaker']}": i for i, v in enumerate(voices)}
@@ -278,9 +288,7 @@ def route2(notes, voices, S, labels, out):
             b_audio = read_wav(B["wav"])
             offset = len(clip) / RATE + GAP_SECONDS
             combined = np.concatenate([clip, np.zeros(int(GAP_SECONDS * RATE), dtype=np.float32), b_audio])
-            tmp = HERE / f"combo-n{A['id']}-{ref['speaker']}-to-n{B['id']}.wav"
-            write_wav(tmp, combined)
-            turns, dt, rc = run_diarize(tmp)
+            turns, dt, rc = diarize_comparison(combined)
             before = len({v["speaker"] for v in voices if v["note"] == B["id"]})
             after = len({t[2] for t in turns})
             # Cluster covering the reference span.
@@ -311,7 +319,6 @@ def route2(notes, voices, S, labels, out):
                             "voice_cluster": voice_cluster, "match": match, "seconds": round(dt, 1), "rc": rc})
             lines.append(f"| n{ref['note']}/{ref['speaker']} | n{B['id']} | {before} | {after} | {ref_cluster} | {best_label} ({best_cos:.3f}) | {'yes' if match else 'no'} | {dt:.1f} |")
             log(f"route 2: n{ref['note']}/{ref['speaker']} -> n{B['id']}: clusters {before}->{after}, ref in {ref_cluster}, best voice {best_label} ({best_cos:.3f}) in {voice_cluster}, match={match}, {dt:.1f}s")
-            tmp.unlink(missing_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     (HERE / "route2.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
 

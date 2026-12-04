@@ -27,6 +27,25 @@ pub async fn mappings(
     Ok(rows.into_iter().collect())
 }
 
+/// Bound legacy mapping columns before SQLite copies them into the viewer.
+pub(crate) async fn viewer_mappings(
+    conn: &mut sqlx::SqliteConnection,
+    id: i64,
+) -> Result<BTreeMap<String, String>, StorageError> {
+    let entries: Vec<(String,String)> = sqlx::query_as(
+        "SELECT speaker_id, substr(display_name, 1, ?) FROM speaker_mappings WHERE note_id = ? AND octet_length(speaker_id) <= 1024 ORDER BY speaker_id LIMIT 4097")
+        .bind(transcript::MAX_SPEAKER_NAME_BYTES as i64).bind(id).fetch_all(conn).await?;
+    if entries.len() > 4096 {
+        return Err(StorageError::Import(
+            "Too many speakers to display this transcript.".into(),
+        ));
+    }
+    Ok(entries
+        .into_iter()
+        .map(|(id, name)| (id, transcript::bounded_name(&name).to_owned()))
+        .collect())
+}
+
 /// Name one speaker of one note. Whitespace is collapsed; an empty name removes
 /// the mapping. Returns false for a missing note, a note in Trash (KNEG-401)
 /// or a blank speaker id, and writes nothing in any of them.
@@ -36,6 +55,11 @@ pub async fn rename(
     speaker_id: &str,
     name: &str,
 ) -> Result<bool, StorageError> {
+    if name.len() > crate::transcript::MAX_SPEAKER_NAME_BYTES {
+        return Err(StorageError::Import(
+            "Speaker name exceeds the supported length.".to_owned(),
+        ));
+    }
     if speaker_id.trim().is_empty() {
         return Ok(false);
     }
@@ -82,20 +106,22 @@ pub async fn rename(
 /// once, and names already assigned to this note are omitted. A missing note
 /// has no suggestions.
 pub async fn suggestions(pool: &SqlitePool, note_id: i64) -> Result<Vec<String>, StorageError> {
-    let Some(note) = crate::notes::get(pool, note_id).await? else {
+    let Some(participants) = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT CASE WHEN octet_length(participants) <= 1048576 THEN participants END FROM notes WHERE id = ?")
+        .bind(note_id).fetch_optional(pool).await? else {
         return Ok(Vec::new());
     };
-    let used = mappings(pool, note_id).await?;
+    let used = viewer_mappings(&mut *pool.acquire().await?, note_id).await?;
     let mut seen: HashSet<String> = used.values().map(|name| name.to_lowercase()).collect();
     let mut result = Vec::new();
     let meta = NoteMeta {
-        participants: note.participants,
+        participants,
         ..Default::default()
     };
     let others: Vec<(String,)> = sqlx::query_as(
-        "SELECT sm.display_name FROM speaker_mappings sm \
+        "SELECT substr(sm.display_name,1,256) FROM speaker_mappings sm \
          JOIN notes n ON n.id = sm.note_id WHERE sm.note_id != ? AND n.trashed_at IS NULL \
-         ORDER BY n.updated_at DESC, n.id DESC, sm.speaker_id",
+         ORDER BY n.updated_at DESC, n.id DESC, sm.speaker_id LIMIT 4096",
     )
     .bind(note_id)
     .fetch_all(pool)
@@ -104,7 +130,7 @@ pub async fn suggestions(pool: &SqlitePool, note_id: i64) -> Result<Vec<String>,
         .into_iter()
         .chain(others.into_iter().map(|row| row.0))
     {
-        let name = name.trim();
+        let name = transcript::bounded_name(name.trim());
         if !name.is_empty() && seen.insert(name.to_lowercase()) {
             result.push(name.to_owned());
             if result.len() == 20 {

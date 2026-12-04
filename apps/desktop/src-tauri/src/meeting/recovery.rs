@@ -1,10 +1,10 @@
-//! Find application-owned meeting WAVs that never acquired a note.
+//! Find application-owned meeting WAVs that are not attached to a note.
 //!
 //! The renderer receives only bare file names. Recovery resolves them inside
 //! the same recording directory used for playback and rechecks attachment
 //! state immediately before opening a file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use kw_storage::Db;
@@ -13,11 +13,14 @@ use ts_rs::TS;
 
 use super::draft;
 
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoverableRecording {
     pub storage_key: String,
     pub has_notes: bool,
+    /// The note that holds this meeting's typed notes and running transcript,
+    /// saved when it was stopped (KNEG-562). `None` for a recording with no note.
+    pub note_id: Option<i64>,
     /// The name the meeting was given before Start, from the plan beside it
     /// (KNEG-365), tidied as the recovered note's title will be. `None` when
     /// it was given none, or has no plan.
@@ -35,6 +38,11 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
         .map_err(|error| format!("Could not inspect saved meeting recordings: {error}"))?
         .into_iter()
         .collect();
+    let claimed: HashMap<String, i64> = kw_notes_core::provisional::pending(db.pool())
+        .await
+        .map_err(|error| format!("Could not inspect provisional meeting notes: {error}"))?
+        .into_iter()
+        .collect();
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -47,14 +55,32 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
         let Some(key) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
+        if path.extension().is_some_and(|ext| ext == "discarding") {
+            let recording = path.with_extension("wav");
+            if recording
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    kw_notes_core::recordings::is_valid_storage_key(name) && !owned.contains(name)
+                })
+                && draft::remove_discarded_audio(&recording).is_err()
+            {
+                tracing::warn!("a cancelled meeting recording is still awaiting deletion");
+            }
+            continue;
+        }
         if !key.ends_with(".wav")
             || !kw_notes_core::recordings::is_valid_storage_key(key)
             || owned.contains(key)
+            || draft::discard_pending(&path).map_err(|e| e.to_string())?
             || !entry
                 .file_type()
                 .map_err(|error| format!("Could not inspect {key}: {error}"))?
                 .is_file()
         {
+            continue;
+        }
+        if !path.try_exists().map_err(|e| e.to_string())? {
             continue;
         }
         let has_notes = std::fs::symlink_metadata(draft::sidecar_path(&path))
@@ -65,6 +91,7 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
         found.push(RecoverableRecording {
             storage_key: key.to_owned(),
             has_notes,
+            note_id: claimed.get(key).copied(),
             title,
             unfinished: draft::is_unfinished(&path),
         });
@@ -73,7 +100,151 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
     Ok(found)
 }
 
-/// Delete one recording that has no note, with what was kept beside it.
+#[derive(PartialEq, Eq)]
+struct FileIdentity {
+    handle: same_file::Handle,
+    bytes: u64,
+    modified: std::time::SystemTime,
+}
+
+impl FileIdentity {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let file = kw_security::private_directory::open_picker_input(path)?;
+        let metadata = file.metadata()?;
+        Ok(Self {
+            handle: same_file::Handle::from_file(file)?,
+            bytes: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    }
+
+    fn sidecar(path: &Path) -> std::io::Result<Option<Self>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => Self::read(path).map(Some),
+            Ok(metadata) if metadata.is_dir() => Ok(None),
+            Ok(_) => Err(std::io::Error::other("Unexpected recording sidecar")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct SelectedRecording {
+    recording: RecoverableRecording,
+    audio: FileIdentity,
+    notes: Option<FileIdentity>,
+    plan: Option<FileIdentity>,
+}
+
+async fn selected_recordings(
+    db: &Db,
+    directory: &Path,
+    keys: &[String],
+) -> Result<Vec<SelectedRecording>, String> {
+    let requested: HashSet<_> = keys.iter().map(String::as_str).collect();
+    if requested.is_empty() || requested.len() != keys.len() {
+        return Err("Choose a recording to delete.".into());
+    }
+    let current = scan(db, directory).await?;
+    // The dashboard offers one row or Delete all. The batch count shown in
+    // the native dialog must describe the entire current list.
+    if keys.len() > 1 && keys.len() != current.len() {
+        return Err("The recoverable recordings changed. Review the list again.".into());
+    }
+    let mut selected = Vec::new();
+    for recording in current {
+        if requested.contains(recording.storage_key.as_str()) {
+            let path = directory.join(&recording.storage_key);
+            let inspect = |error| format!("Could not verify {}: {error}", recording.storage_key);
+            selected.push(SelectedRecording {
+                audio: FileIdentity::read(&path).map_err(inspect)?,
+                notes: FileIdentity::sidecar(&draft::sidecar_path(&path)).map_err(inspect)?,
+                plan: FileIdentity::sidecar(&draft::plan_path(&path)).map_err(inspect)?,
+                recording,
+            });
+        }
+    }
+    if selected.len() != requested.len() {
+        return Err("This recording is no longer here to delete.".into());
+    }
+    Ok(selected)
+}
+
+fn deletion_question(selected: &[SelectedRecording]) -> String {
+    let mut question = if selected.len() == 1 {
+        "Permanently delete this recoverable recording?".to_owned()
+    } else {
+        format!(
+            "Permanently delete all {} recoverable recordings?",
+            selected.len()
+        )
+    };
+    if selected
+        .iter()
+        .any(|item| item.notes.is_some() && item.recording.note_id.is_none())
+    {
+        question.push_str(" The notes typed during the selected recordings will also be deleted.");
+    }
+    if selected.iter().any(|item| item.recording.note_id.is_some()) {
+        question.push_str(" A note already saved from a recording stays, with what it holds.");
+    }
+    question.push_str(" This cannot be undone.\n");
+    for item in selected.iter().take(6) {
+        question.push('\n');
+        if let Some(title) = &item.recording.title {
+            question.push_str(&title.escape_debug().to_string());
+            question.push_str(" — ");
+        }
+        question.push_str(&item.recording.storage_key.escape_debug().to_string());
+    }
+    if selected.len() > 6 {
+        question.push_str(&format!("\nand {} more", selected.len() - 6));
+    }
+    question
+}
+
+pub(super) async fn delete_confirmed<F: std::future::Future<Output = bool>>(
+    lifecycle: &tokio::sync::Mutex<super::SessionLifecycle>,
+    db: &Db,
+    directory: &Path,
+    keys: &[String],
+    confirm: impl FnOnce(String) -> F,
+) -> Result<(), String> {
+    let (generation, selected) = {
+        let guard = lifecycle.lock().await;
+        if !guard.may_poll() {
+            return Err("Finish the current meeting before deleting recordings.".into());
+        }
+        (
+            guard.generation,
+            selected_recordings(db, directory, keys).await?,
+        )
+    };
+    if !confirm(deletion_question(&selected)).await {
+        return Ok(());
+    }
+    let guard = lifecycle.lock().await;
+    if !guard.may_poll()
+        || guard.generation != generation
+        || selected_recordings(db, directory, keys).await? != selected
+    {
+        return Err("The selected recording changed. Review the list again.".into());
+    }
+    for item in selected {
+        let storage_key = &item.recording.storage_key;
+        delete_files(directory, storage_key)?;
+        if item.recording.note_id.is_some() {
+            kw_notes_core::provisional::release(db.pool(), storage_key,
+                "(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)",
+                "(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)",
+            ).await.map_err(|error| format!("The recording {storage_key} was deleted, but its note could not be updated: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete one unattached recording, with what was kept beside it.
 ///
 /// Until this existed a recording with no note could only be recovered, and
 /// one with nothing in it could not be: recovery refuses a recording that
@@ -94,15 +265,10 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
 /// the WAV first could leave notes on disk that nothing lists or removes.
 /// Only the empty running-meeting marker is removed quietly at the end: without
 /// its WAV it says nothing and nothing reads it.
-pub async fn delete(db: &Db, directory: &Path, storage_key: &str) -> Result<(), String> {
+fn delete_files(directory: &Path, storage_key: &str) -> Result<(), String> {
     let path = kw_notes_core::recordings::resolve(directory, storage_key)
         .filter(|path| path.extension().is_some_and(|ext| ext == "wav"))
         .ok_or("Invalid meeting recording name")?;
-    scan(db, directory)
-        .await?
-        .into_iter()
-        .find(|candidate| candidate.storage_key == storage_key)
-        .ok_or("This recording is no longer here to delete")?;
     draft::try_remove_sidecar(&path).map_err(|error| {
         format!(
             "Could not delete the notes typed during {storage_key}: {error}. Nothing was deleted."
@@ -122,6 +288,141 @@ pub async fn delete(db: &Db, directory: &Path, storage_key: &str) -> Result<(), 
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    async fn delete(db: &Db, directory: &Path, key: &str) -> Result<(), String> {
+        delete_confirmed(
+            &Default::default(),
+            db,
+            directory,
+            &[key.into()],
+            |_| async { true },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn native_deletion_confirmation_names_and_binds_the_selection() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let keys = ["one.wav".to_string(), "two.wav".to_string()];
+        let first = directory.path().join("one.wav");
+        let second = directory.path().join("two.wav");
+        std::fs::write(&first, b"recording one").unwrap();
+        std::fs::write(&second, b"recording two").unwrap();
+        std::fs::write(draft::sidecar_path(&first), b"typed notes").unwrap();
+        let lifecycle = Default::default();
+        delete_confirmed(
+            &lifecycle,
+            &db,
+            directory.path(),
+            &keys,
+            |question| async move {
+                assert!(question.contains("all 2"));
+                assert!(question.contains("one.wav") && question.contains("two.wav"));
+                assert!(question.contains("notes typed"));
+                false
+            },
+        )
+        .await
+        .unwrap();
+        assert!(first.exists() && second.exists() && draft::sidecar_path(&first).exists());
+        delete_confirmed(
+            &lifecycle,
+            &db,
+            directory.path(),
+            &["two.wav".into()],
+            |question| async move {
+                assert!(question.contains("two.wav") && !question.contains("one.wav"));
+                true
+            },
+        )
+        .await
+        .unwrap();
+        assert!(first.exists() && draft::sidecar_path(&first).exists());
+        assert!(!second.exists());
+    }
+
+    #[tokio::test]
+    async fn approving_an_old_confirmation_cannot_delete_replaced_or_attached_audio() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let key = "selected.wav";
+        let path = directory.path().join(key);
+        let notes = draft::sidecar_path(&path);
+        std::fs::write(&path, b"old fixture").unwrap();
+        std::fs::write(&notes, b"notes").unwrap();
+        let lifecycle = Default::default();
+        let keys = [key.to_string()];
+        assert!(
+            delete_confirmed(&lifecycle, &db, directory.path(), &keys, |_| async {
+                std::fs::rename(&path, directory.path().join("old.wav")).unwrap();
+                std::fs::write(&path, b"new fixture").unwrap();
+                true
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new fixture");
+        assert!(
+            delete_confirmed(&lifecycle, &db, directory.path(), &keys, |_| async {
+                std::fs::write(&notes, b"later notes").unwrap();
+                true
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&notes).unwrap(), b"later notes");
+        assert!(
+            delete_confirmed(&lifecycle, &db, directory.path(), &keys, |_| async {
+                kw_notes_core::notes::create_meeting_with_recording(
+                    db.pool(),
+                    &Default::default(),
+                    key,
+                    1.0,
+                )
+                .await
+                .unwrap();
+                true
+            })
+            .await
+            .is_err()
+        );
+        assert!(path.exists() && notes.exists());
+    }
+
+    #[tokio::test]
+    async fn bulk_deletion_refuses_a_changed_list_or_new_meeting_generation() {
+        let db = Db::open_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let keys = ["one.wav".to_string(), "two.wav".to_string()];
+        for key in &keys {
+            std::fs::write(directory.path().join(key), b"fixture").unwrap();
+        }
+        let lifecycle = tokio::sync::Mutex::new(super::super::SessionLifecycle::default());
+        assert!(
+            delete_confirmed(&lifecycle, &db, directory.path(), &keys, |_| async {
+                std::fs::write(directory.path().join("another.wav"), b"fixture").unwrap();
+                true
+            })
+            .await
+            .is_err()
+        );
+        assert!(delete_confirmed(
+            &lifecycle,
+            &db,
+            directory.path(),
+            &["one.wav".into()],
+            |_| async {
+                let mut guard = lifecycle.lock().await;
+                let generation = guard.begin_recovery().unwrap();
+                assert!(guard.finished(generation));
+                true
+            }
+        )
+        .await
+        .is_err());
+        assert!(keys.iter().all(|key| directory.path().join(key).is_file()));
+    }
 
     /// Notes that cannot be removed leave the plan and WAV listed for a retry.
     #[tokio::test]
@@ -187,6 +488,24 @@ mod tests {
         std::fs::write(&wav, b"wav").unwrap();
         std::fs::write(draft::sidecar_path(&wav), b"typed").unwrap();
         std::fs::write(draft::plan_path(&wav), b"{}").unwrap();
+        let temporary = [
+            "notes.md.tmp",
+            "meeting.json.tmp",
+            "notes.md.tmp-A123456789ab",
+            "meeting.json.tmp-A123456789ab",
+        ]
+        .map(|suffix| {
+            let prefix = if suffix.ends_with("A123456789ab") {
+                "."
+            } else {
+                ""
+            };
+            dir.path()
+                .join(format!("{prefix}20261124-090000-a.{suffix}"))
+        });
+        for path in &temporary {
+            std::fs::write(path, b"fixture").unwrap();
+        }
         draft::mark_unfinished(&wav);
         // Another recording beside it, which must be left alone.
         let other = dir.path().join("20261124-100000-b.wav");
@@ -198,6 +517,7 @@ mod tests {
             .unwrap();
 
         assert!(!wav.exists());
+        assert!(temporary.iter().all(|path| !path.exists()));
         assert!(!draft::sidecar_path(&wav).exists());
         assert!(!draft::plan_path(&wav).exists());
         assert!(!draft::is_unfinished(&wav));
@@ -274,6 +594,35 @@ mod tests {
             .await
             .unwrap_err();
         assert!(again.contains("no longer here"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn recovery_retries_discard_and_never_offers_the_marked_audio() {
+        let db = Db::open_in_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("fixture.wav");
+        std::fs::write(&wav, b"fixture").unwrap();
+        draft::mark_discard(&wav).unwrap();
+        assert!(scan(&db, dir.path()).await.unwrap().is_empty());
+        assert!(!wav.exists());
+        assert!(!draft::discard_pending(&wav).unwrap());
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_discard_is_retained_until_the_next_recovery_sweep() {
+        let db = Db::open_in_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("fixture.wav");
+        std::fs::create_dir(&wav).unwrap();
+        draft::mark_discard(&wav).unwrap();
+        assert!(draft::remove_discarded_audio(&wav).is_err());
+        assert!(scan(&db, dir.path()).await.unwrap().is_empty());
+        assert!(draft::discard_pending(&wav).unwrap());
+        std::fs::remove_dir(&wav).unwrap();
+        std::fs::write(&wav, b"fixture").unwrap();
+        assert!(scan(&db, dir.path()).await.unwrap().is_empty());
+        assert!(!wav.exists());
+        assert!(!draft::discard_pending(&wav).unwrap());
     }
 
     #[tokio::test]

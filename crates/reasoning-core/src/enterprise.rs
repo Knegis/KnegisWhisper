@@ -115,7 +115,7 @@ impl EnterpriseConfig {
                 secret_access_key,
                 ..
             } => {
-                blank("region", region)?;
+                bedrock_host(region)?;
                 blank("access key id", access_key_id)?;
                 blank("secret access key", secret_access_key)
             }
@@ -156,6 +156,17 @@ impl EnterpriseConfig {
                 Ok(())
             }
         }
+    }
+
+    /// Validate a record loaded from the selected connector's vault slot.
+    pub fn validate_for(&self, selected: &str) -> Result<(), String> {
+        if self.provider() != selected {
+            return Err(format!(
+                "{selected} was selected but the stored configuration is for {}",
+                self.provider()
+            ));
+        }
+        self.validate()
     }
 
     /// Which fields are filled, for a screen that must never read a value back.
@@ -219,11 +230,7 @@ fn default_token_uri() -> String {
 
 pub const VERTEX_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
-fn vertex_host(region: &str) -> Result<String, String> {
-    if region == "global" {
-        return Ok("aiplatform.googleapis.com".to_owned());
-    }
-
+fn validate_region_label(region: &str) -> Result<(), String> {
     let valid = region.len() <= 63
         && region
             .bytes()
@@ -239,8 +246,61 @@ fn vertex_host(region: &str) -> Result<String, String> {
     if !valid {
         return Err("region must be a lowercase DNS label".to_owned());
     }
+    Ok(())
+}
 
+fn vertex_host(region: &str) -> Result<String, String> {
+    if region == "global" {
+        return Ok("aiplatform.googleapis.com".to_owned());
+    }
+    validate_region_label(region)?;
     Ok(format!("{region}-aiplatform.googleapis.com"))
+}
+
+fn bedrock_host(region: &str) -> Result<String, String> {
+    // AWS Bedrock inference endpoint availability, bedrock-runtime column:
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html
+    const REGIONS: &[&str] = &[
+        "af-south-1",
+        "ap-east-2",
+        "ap-northeast-1",
+        "ap-northeast-2",
+        "ap-northeast-3",
+        "ap-south-1",
+        "ap-south-2",
+        "ap-southeast-1",
+        "ap-southeast-2",
+        "ap-southeast-3",
+        "ap-southeast-4",
+        "ap-southeast-5",
+        "ap-southeast-6",
+        "ap-southeast-7",
+        "ca-central-1",
+        "ca-west-1",
+        "eu-central-1",
+        "eu-central-2",
+        "eu-north-1",
+        "eu-south-1",
+        "eu-south-2",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3",
+        "il-central-1",
+        "me-central-1",
+        "me-south-1",
+        "mx-central-1",
+        "sa-east-1",
+        "us-east-1",
+        "us-east-2",
+        "us-gov-east-1",
+        "us-gov-west-1",
+        "us-west-1",
+        "us-west-2",
+    ];
+    if !REGIONS.contains(&region) {
+        return Err("unsupported Bedrock runtime region".into());
+    }
+    Ok(format!("bedrock-runtime.{region}.amazonaws.com"))
 }
 
 /// A request ready to send: where, what, and the headers it must carry.
@@ -347,10 +407,18 @@ pub fn shape_bedrock(
     };
 
     let body = serde_json::to_vec(&converse_body(messages, options)).unwrap_or_default();
-    let host = format!("bedrock-runtime.{region}.amazonaws.com");
+    let host =
+        bedrock_host(region).map_err(|provider| ChatError::ShapeNotImplemented { provider })?;
     // The model id appears in the path and may contain characters that need
     // encoding — `anthropic.claude-3-5-sonnet-20241022-v2:0` has a colon.
     let path = format!("/model/{}/converse", encode_path_segment(model));
+    let url = format!("https://{host}{path}");
+    let parsed = reqwest::Url::parse(&url).ok();
+    if parsed.is_none_or(|url| url.origin().ascii_serialization() != format!("https://{host}")) {
+        return Err(ChatError::ShapeNotImplemented {
+            provider: "invalid Bedrock service origin".into(),
+        });
+    }
 
     let signed = sigv4::sign(
         &sigv4::Request {
@@ -376,7 +444,7 @@ pub fn shape_bedrock(
     );
 
     Ok(Shaped {
-        url: format!("https://{host}{path}"),
+        url,
         headers: signed.headers,
         body,
         converse_response: true,
@@ -563,7 +631,6 @@ pub fn interpret_token(status: u16, body: &str) -> Result<String, ChatError> {
         return Err(ChatError::ProviderRejected {
             provider: "vertex (token exchange)".to_owned(),
             status,
-            body: body.chars().take(400).collect(),
         });
     }
 
@@ -592,7 +659,6 @@ pub fn interpret_converse(status: u16, body: &str) -> Result<String, ChatError> 
         return Err(ChatError::ProviderRejected {
             provider: "bedrock".to_owned(),
             status,
-            body: body.chars().take(400).collect(),
         });
     }
 
@@ -688,6 +754,33 @@ mod tests {
     fn no_system_prompt_means_no_system_key() {
         let body = converse_body(&[json!({"role": "user", "content": "Hi."})], &options());
         assert!(body.get("system").is_none(), "{body}");
+    }
+
+    #[test]
+    fn bedrock_rejects_unsupported_regions_before_signing() {
+        for invalid in [
+            "eu west",
+            "eu.west",
+            "EU-WEST-1",
+            "-west",
+            "west/1",
+            "moon-west-1",
+            "us-east-99",
+        ] {
+            let mut config = bedrock();
+            if let EnterpriseConfig::Bedrock { region, .. } = &mut config {
+                *region = invalid.to_owned();
+            }
+            assert!(config.validate().is_err());
+            assert!(shape_bedrock(
+                &config,
+                "model",
+                &messages(),
+                &options(),
+                "20150830T123600Z"
+            )
+            .is_err());
+        }
     }
 
     /// The endpoint carries the region and the encoded model id.
