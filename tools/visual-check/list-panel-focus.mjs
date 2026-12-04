@@ -86,18 +86,57 @@ const CHECKS = [
   {
     id: "3",
     claim: "The panel is hidden with its own Hide list button, and its filter field is asked to take focus while it slides.",
-    expectation: "The field does not take focus at 0, 100, 200 and 300 ms into the slide; focus stays on the Show list button throughout and after.",
+    expectation: "At 0, 50, 100, 200 and 300 ms after the panel is marked hidden, timed in the page: the panel is hidden, the field does not take focus and focus is on the Show list button; the same after the slide.",
     async measure(cdp) {
-      await pressText(cdp, "#list-panel button.list-toggle", "");
-      await waitFor(cdp, "document.querySelector('#list-panel').hidden", "the panel to hide");
-      const tries = [];
-      for (let i = 0; i < 4; i += 1) {
-        tries.push(await cdp.evaluate(`(() => { const field = document.querySelector(${JSON.stringify(FILTER)}); field.focus(); return document.activeElement === field; })()`));
-        await delay(100);
-      }
+      // Pressed and timed inside the page. A CDP pointer press pauses 150 ms after the release
+      // (`press` in interactions.mjs), which is most of the first half of the slide, so the
+      // first version of this check never saw the start of it.
+      const tries = await cdp.evaluate(`(async () => {
+        const field = document.querySelector(${JSON.stringify(FILTER)});
+        const toggle = document.querySelector('#list-panel button.list-toggle');
+        const panel = document.querySelector('#list-panel');
+        toggle.focus();
+        // The clock starts when the panel is marked hidden, which is when the slide starts:
+        // the observer is told in the same task as React's commit, before anything is drawn.
+        const marked = new Promise((done) => new MutationObserver((_, observer) => {
+          if (panel.hidden) { observer.disconnect(); done(); }
+        }).observe(panel, { attributes: true, attributeFilter: ['hidden'] }));
+        toggle.click();
+        await marked;
+        const start = performance.now();
+        const tries = [];
+        for (const at of [0, 50, 100, 200, 300]) {
+          const wait = at - (performance.now() - start);
+          if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+          const ms = Math.round(performance.now() - start);
+          const hidden = document.querySelector('#list-panel').hidden;
+          field.focus();
+          const tookFocus = document.activeElement === field;
+          tries.push({ ms, hidden, tookFocus, ...${FOCUS} });
+        }
+        return tries;
+      })()`);
       await delay(AFTER_SLIDE_MS);
       const after = await cdp.evaluate(FOCUS);
-      return { measured: { fieldTookFocus: tries, after }, matches: tries.every((took) => took === false) && after.onShowList };
+      const inSlide = tries.every((at) => at.ms < 400);
+      return { measured: { tries, after },
+        matches: tries.length === 5 && inSlide && tries.every((at) => at.hidden && !at.tookFocus && at.onShowList) && after.onShowList };
+    },
+  },
+  {
+    id: "4",
+    claim: "The window narrows while the folder menu, opened from the panel, is still open.",
+    expectation: "The resize closes the menu and hides the panel; at once and after the slide focus is on the Show list button outside the panel, never on the page.",
+    async measure(cdp) {
+      await pressText(cdp, ".notes-folder-more", null);
+      await waitFor(cdp, "Boolean(document.querySelector('.notes-context-menu')?.contains(document.activeElement))", "the folder menu, holding focus");
+      await size(cdp, 720, 520);
+      await waitFor(cdp, "document.querySelector('#list-panel').hidden && !document.querySelector('.notes-context-menu')", "the panel to hide and the menu to close");
+      await delay(60);
+      const during = await cdp.evaluate(FOCUS);
+      await delay(AFTER_SLIDE_MS);
+      const after = await cdp.evaluate(FOCUS);
+      return { measured: { during, after }, matches: during.onShowList && after.onShowList };
     },
   },
 ];

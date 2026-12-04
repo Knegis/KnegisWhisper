@@ -95,11 +95,18 @@ what hides the panel.
    button outside the panel, at once and after the slide.
 2. Delete folder is asked from the panel's folder menu, the window narrows behind the
    question, and Escape answers no: focus ends on the Show list button, never on the page.
-3. The panel is hidden with its own button and its filter field is asked to take focus at
-   0, 100, 200 and 300 ms: it does not, and focus stays on the Show list button.
+3. The panel is hidden with its own button, pressed and timed inside the page. At 0, 50,
+   100, 200 and 300 ms after the panel is marked hidden, its filter field is asked to take
+   focus: it does not, and focus is on the Show list button each time. The report holds the
+   times as measured. A CDP pointer press pauses 150 ms after the release, so this check
+   presses in the page; its first version did not, and sampled from about 150 ms.
+4. The folder menu is opened from the panel and the window narrows while it is open: the
+   resize closes the menu, and focus is on the Show list button, at once and after the slide.
 
-Against the commit before the change all three are false: the field kept focus for the
-first two tries of check 3, and focus was on the page at the end of 1 and 2.
+Against `e80732e`, before the panel was made inert, all four are false: the field took focus
+at all five times of check 3. Against `c2f4d3f`, the first repair, 1 and 2 are true and 3 and
+4 false: the menu case was not covered, and at 0 ms focus was not yet on the Show list
+button.
 
 ## Transcript follow-ups, settings drafts and meeting progress (2026-10-12)
 

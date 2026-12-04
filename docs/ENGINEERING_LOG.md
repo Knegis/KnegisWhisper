@@ -37,6 +37,24 @@ would strand goes to the Show list button.
   focus wherever it left it before. That was not measured: the one-off probe for it did not
   start. `FolderSharing`'s own repair is left in place; it now does the same thing twice.
 
+**A review of `c2f4d3f` found two things, both true (the same day).** A second reviewer read
+the commit; it could not run a browser.
+
+- *A menu left open while the window narrowed still dropped focus.* Notes closes its menus on
+  any resize and hands focus nowhere. `SplitView` acted only on focus inside the panel or on a
+  dialog's `close`, and the menu is a `div`. The changelog line said menus were covered. Now,
+  when the panel collapses and focus is on the page having last been in the panel, it goes to
+  Show list. A press outside the panel now clears "last in the panel" as a focus does,
+  because a press on the page's ground focuses nothing.
+- *Check 3 did not sample when it said it did.* It pressed with the CDP helper, which pauses
+  150 ms after the release, so its tries were at about 150, 250, 350 and 450 ms, not 0 to
+  300. It now presses inside the page, starts its clock when the panel is marked hidden and
+  records the times it measured. Its first rewrite started the clock at the press and read
+  the field taking focus at 0 ms: the page had not rendered yet. That was the check, not the
+  application.
+- *Measured after both:* four checks, true three runs of three. Against `e80732e` all four
+  false; against `c2f4d3f` 1 and 2 true, 3 and 4 false.
+
 **The fixtures.** xAI is added to the fixture's providers and credential slots as the
 registry lists it: a client, no key. `chip-menus.mjs` drops the row it appended inside
 check 2. Settings > Transcription now draws "Add another cloud service" in the fixtures;
@@ -44,8 +62,8 @@ the sweep's screenshot shows the fold closed, and nobody opened it. `stubInvoke`
 has no caller left and is kept with its test.
 
 **Measured, in headless Edge against dev fixtures, not in the Tauri window.**
-`tools/visual-check/list-panel-focus.mjs`, three checks, true three runs of three, and all
-three false against the commit before the change. `run-all.mjs`: 36 of 36. Frontend
+`tools/visual-check/list-panel-focus.mjs`, three checks at `c2f4d3f` and four after the
+review, as above. `run-all.mjs`: 36 of 36, at `c2f4d3f` and again after the review's fixes. Frontend
 typecheck, 648 tests, the production build, the contract audits and both generator checks
 pass. No Rust file changed and the Rust gates were not rerun.
 
