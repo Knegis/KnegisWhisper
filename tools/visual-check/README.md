@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 35 fixture checks one after another with the arguments
+the page once to warm it, runs the 36 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -79,6 +79,27 @@ node tools/visual-check/destructive-confirms.mjs --url http://127.0.0.1:5191/
 
 What Rust deletes is not measured here; that is `cargo test`'s.
 Measured in headless Edge against dev fixtures, not in the Tauri window; a false check makes it exit 1.
+
+## List panel focus
+
+```
+node tools/visual-check/list-panel-focus.mjs --url http://127.0.0.1:5191/
+```
+
+Where keyboard focus is after the Notes list panel hides (KNEG-581). The panel slides shut
+over 0.4s and is invisible only at the end of it, so each reading is taken during the slide
+and 700 ms later. Each check starts from a fresh load at 1280x800; narrowing to 720x520 is
+what hides the panel.
+
+1. Focus is in the panel's filter field and the window narrows: focus is on the Show list
+   button outside the panel, at once and after the slide.
+2. Delete folder is asked from the panel's folder menu, the window narrows behind the
+   question, and Escape answers no: focus ends on the Show list button, never on the page.
+3. The panel is hidden with its own button and its filter field is asked to take focus at
+   0, 100, 200 and 300 ms: it does not, and focus stays on the Show list button.
+
+Against the commit before the change all three are false: the field kept focus for the
+first two tries of check 3, and focus was on the page at the end of 1 and 2.
 
 ## Transcript follow-ups, settings drafts and meeting progress (2026-10-12)
 
@@ -226,9 +247,8 @@ each reload. It numbers twelve checks (3 is measured in two halves):
    does nothing; ArrowUp to a normal row and Enter chooses it; Escape closes
    with focus back on the chip; Tab closes; `aria-expanded` is right and
    `aria-controls` is present only while open.
-   The greyed row is a provider with no key, which the fixtures stopped having when Corti
-   became a provider with no client (`f34f231`), so the check appends one, xAI, to what
-   `providers` answers (`stubInvoke`'s `append`).
+   The greyed row is a provider with no key: xAI in the fixtures, since Corti became a
+   provider with no client (`f34f231`, KNEG-580).
 3. Choosing updates the chip and the privacy line. 3a, Dictation: a cloud
    provider says "Audio is sent to X", a local model "Audio stays on this
    computer". 3b, Meetings: the provider's line changes and names it; the

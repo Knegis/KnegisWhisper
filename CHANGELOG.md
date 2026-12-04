@@ -29,6 +29,8 @@ No installer release is claimed by this entry. See
   and say what is deleted. Each used to run on one press (KNEG-577).
 - Closing Share folder just after a narrower window hid the list puts keyboard focus on Show
   list. It used to fall to the page a moment later (KNEG-579).
+- The same holds wherever the Notes list is hidden while the keyboard is in it, or in a
+  question or menu opened from it: focus goes to Show list, not to the page (KNEG-581).
 - Search fields, the note title and other text fields no longer draw a blue ring when clicked.
   They show focus by lifting to white. Buttons and checkboxes keep the ring for keyboard use.
 - Speaker labels can be installed again. The English speaker model's download address had

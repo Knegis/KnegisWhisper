@@ -13,6 +13,42 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
+
+Two small items the census of 2026-12-03 left behind (KNEG-581, KNEG-580).
+
+**The panel.** The Notes list panel slides shut over 0.4s and was invisible only at the end of
+it, so for 0.4s a hidden panel's buttons could take focus and then drop it to the page.
+`400530c` repaired that for Share folder alone, in the dialog. It is now repaired where the
+panel is drawn (`SplitView`): a collapsed panel is `inert` at once, and focus the collapse
+would strand goes to the Show list button.
+
+- *Why `inert` alone was not enough.* It stops the panel taking focus, which turns "focus is
+  dropped after 0.4s" into "focus is dropped at once". The two ways focus is stranded each
+  need the move: focus is in the panel as it collapses; or focus left the panel for a dialog,
+  the panel collapsed behind it, and the dialog closes with nowhere to hand focus back.
+- *The second case was not what KNEG-581 believed.* It believed a confirmation's opener was a
+  button in the panel that would take focus and lose it 0.4s later. Measured on the commit
+  before the change: 60 ms after Delete folder's question closed, focus was already on the
+  page. The question is asked from the folder menu, which is drawn outside the panel and is
+  gone by then. So `SplitView` remembers whether focus was last in the panel, and counts a
+  dialog or a menu opened from it as still there.
+- *What it does not change.* With the panel open, a cancelled question from a menu leaves
+  focus wherever it left it before. That was not measured: the one-off probe for it did not
+  start. `FolderSharing`'s own repair is left in place; it now does the same thing twice.
+
+**The fixtures.** xAI is added to the fixture's providers and credential slots as the
+registry lists it: a client, no key. `chip-menus.mjs` drops the row it appended inside
+check 2. Settings > Transcription now draws "Add another cloud service" in the fixtures;
+the sweep's screenshot shows the fold closed, and nobody opened it. `stubInvoke`'s `append`
+has no caller left and is kept with its test.
+
+**Measured, in headless Edge against dev fixtures, not in the Tauri window.**
+`tools/visual-check/list-panel-focus.mjs`, three checks, true three runs of three, and all
+three false against the commit before the change. `run-all.mjs`: 36 of 36. Frontend
+typecheck, 648 tests, the production build, the contract audits and both generator checks
+pass. No Rust file changed and the Rust gates were not rerun.
+
 ## 2026-12-03 — Every browser check run once: six scripts failed, one of them rightly, and one command now runs them all
 
 KNEG-579 said nothing runs the scripts in `tools/visual-check` and that how many pass was not known.

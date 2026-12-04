@@ -34,6 +34,7 @@ export const CHECKS = [
   { name: "follow-ups", args: sharedArgs },
   { name: "known-voices", args: positionalArgs },
   { name: "level-meters", args: sharedArgs },
+  { name: "list-panel-focus", args: sharedArgs },
   { name: "local-models", args: sharedArgs },
   { name: "meeting-discard", args: sharedArgs },
   { name: "meeting-local-model", args: sharedArgs },

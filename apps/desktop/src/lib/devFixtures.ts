@@ -300,6 +300,18 @@ const PROVIDERS: ProviderSummary[] = [
     models: ["voxtral-mini-latest"],
     dispatch: { state: "ready" },
   },
+  // The one provider that could be used and has no key: Dictation's route menu greys it
+  // ("needs a key") and Settings > Transcription offers it under "Add a cloud service".
+  // Corti was that row until it became `needs-client` (KNEG-580).
+  {
+    id: "xai",
+    name: "xAI",
+    credentialSlot: "xai",
+    configured: false,
+    modelCount: 1,
+    models: ["grok-stt"],
+    dispatch: { state: "ready" },
+  },
   {
     id: "groq",
     name: "Groq",
@@ -327,7 +339,7 @@ const PROVIDERS: ProviderSummary[] = [
 ];
 
 /*
- * Thirteen of the registry's twenty-one slots, in its order, with its slot ids,
+ * Fifteen of the registry's twenty-two slots, in its order, with its slot ids,
  * names, kinds, `usedFor` and `feature` (`config/provider-registry.json`,
  * `credentials`). The ids used to be `provider:openai` and the like, which no
  * registry slot is: `PROVIDERS[].credentialSlot` above and the probe's
@@ -345,6 +357,7 @@ const CREDENTIAL_SLOTS: CredentialSlotStatus[] = [
   { slot: "openai", name: "OpenAI", kind: "provider", usedFor: ["transcription", "reasoning"], feature: null, stored: true },
   { slot: "anthropic", name: "Anthropic", kind: "provider", usedFor: ["reasoning"], feature: null, stored: false },
   { slot: "groq", name: "Groq", kind: "provider", usedFor: ["transcription"], feature: null, stored: false },
+  { slot: "xai", name: "xAI", kind: "provider", usedFor: ["transcription"], feature: null, stored: false },
   { slot: "mistral", name: "Mistral", kind: "provider", usedFor: ["transcription"], feature: null, stored: true },
   { slot: "corti", name: "Corti speech", kind: "provider", usedFor: ["transcription"], feature: null, stored: false },
   { slot: "corti-models", name: "Corti Models", kind: "provider", usedFor: ["reasoning"], feature: null, stored: false },

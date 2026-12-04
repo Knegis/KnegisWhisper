@@ -401,6 +401,7 @@ p { line-height: 1.5; }
  * keeps its width and moves by its margin, so nothing in it reflows on the way; `.card` clips what
  * has left. `[hidden]` is still what hides it: `visibility` takes it out of the tab order and the
  * accessibility tree, as `display: none` did, once the slide is over -- and at once on the way in.
+ * Until the slide is over it is `inert` that keeps focus out of it (`SplitView`, KNEG-581).
  *
  * -315px is everything the panel holds in `.split` as now drawn (further down): its 310px, less
  * the 15px its right margin gives back, and the 20px gap after it. Gone, the main area starts at

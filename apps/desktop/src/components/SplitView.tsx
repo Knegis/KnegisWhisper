@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { Icon } from "./Icon";
 
@@ -61,13 +61,49 @@ export function ListToggle({ place = "page" }: { place?: "panel" | "page" }) {
  * at a time, so one `SplitView` is mounted and the id is unique in the document.
  * The panel draws its own toggle (`ListToggle`), wherever suits its actions.
  * `toggleInMain` says the main area draws the closed panel's toggle itself.
+ *
+ * A collapsed panel is `inert` as well as `hidden`. It slides shut over 0.4s
+ * and is only invisible at the end of that (`.list-panel[hidden]` in
+ * `styles.css`), so without `inert` its buttons took focus for those 0.4s and
+ * then dropped it to the page (KNEG-581). Focus that the collapse would strand
+ * goes to the Show list button, in the two ways it can be stranded: it is in
+ * the panel as the panel collapses, or it left the panel for a dialog and the
+ * dialog closes after the collapse, when the browser cannot hand it back.
  */
 export function SplitView({ label, panel, toggleInMain = false, children }: { label: string; panel: ReactNode; toggleInMain?: boolean; children: ReactNode }) {
   const { collapsed } = useContext(PanelCollapsed);
+  const aside = useRef<HTMLElement>(null);
+  // Whether focus was last in the panel. A dialog counts as still there, and so does a menu
+  // drawn outside the panel (`role="dialog"`, as Notes' folder menu is): both are left for
+  // the place they were opened from.
+  const fromPanel = useRef(false);
+  useEffect(() => {
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target as Element;
+      if (!target.closest('dialog, [role="dialog"]')) fromPanel.current = aside.current?.contains(target) ?? false;
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, []);
+  useLayoutEffect(() => {
+    if (!collapsed) return;
+    const showList = () => document.querySelector<HTMLButtonElement>('button[aria-controls="list-panel"]')?.focus();
+    if (aside.current?.contains(document.activeElement)) showList();
+    // `close` does not bubble, so it is caught on the way down. By now the browser has tried to
+    // return focus to whatever opened the dialog; in the inert panel that leaves it on the page
+    // or, until the next frame, on a button of the closed dialog.
+    const onClose = (event: Event) => {
+      const active = document.activeElement;
+      const stranded = !active || active === document.body || (event.target as Element).contains(active) || aside.current?.contains(active);
+      if (fromPanel.current && stranded) showList();
+    };
+    document.addEventListener("close", onClose, true);
+    return () => document.removeEventListener("close", onClose, true);
+  }, [collapsed]);
   return (
     <div className="split" data-list-collapsed={collapsed}>
       {collapsed && !toggleInMain ? <ListToggle /> : null}
-      <aside id="list-panel" className="list-panel" aria-label={label} hidden={collapsed}>
+      <aside ref={aside} id="list-panel" className="list-panel" aria-label={label} hidden={collapsed} inert={collapsed}>
         {panel}
       </aside>
       <div className="split-main">{children}</div>
