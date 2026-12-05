@@ -61,7 +61,7 @@ export const PAGES = {
   },
   shortcuts: {
     title: "Shortcuts",
-    intro: "Choose the keys that start dictation and the other actions.",
+    intro: "Choose the keys that start dictation.",
   },
   "meeting-settings": {
     title: "Meeting settings",

@@ -39,7 +39,10 @@ Remaining limits worth knowing:
 - **Platform privacy:** capture-exclusion readback confirms an OS flag, not that every screen
   recorder honors it. Some native window, capture and shortcut paths remain unsupported or
   unverified outside Windows.
-- **Deferred or declined:** semantic search, chat/voice agents, translation, Apple Calendar,
+- **Search by meaning** is built (KNEG-73, 2026-12-05) and off by default: a local embedding model
+  (BGE-M3, 635 MB, installed by the person) and vectors in SQLite; see `search:semantic` in
+  `config/integration-manifest.json`.
+- **Deferred or declined:** chat/voice agents, translation, Apple Calendar,
   the AEC helper and attested Tinfoil integration are not available. Code blocks remain plain;
   CodeMirror highlighting is excluded under the strict CSP. There is no standalone chat screen.
 - **External verification:** the long OpenAI Realtime reconnect run and release/signing

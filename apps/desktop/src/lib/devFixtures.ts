@@ -641,7 +641,7 @@ const MEETING_PROVIDERS: MeetingProviderSummary[] = [
       reason: "No streaming client for this provider has been written yet.",
     },
     credentialSlot: null,
-    summary: "Audio never leaves this machine. No partials, no speaker labels.",
+    summary: "Audio never leaves this computer. No partials, no speaker labels.",
   },
 ];
 
@@ -926,6 +926,19 @@ let summarySettings: SummarySettings = {
  * queued and processing lines are not what dev mode is for, and a job loop
  * would be a second implementation to keep in step.
  */
+const semantic = { installed: new URLSearchParams(window.location.search).has("semantic"), enabled: new URLSearchParams(window.location.search).has("semantic") };
+function semanticStatus() {
+  let total = 0;
+  for (const note of notes) {
+    if (note.trashedAt !== null) continue;
+    try { total += (JSON.parse(note.transcript ?? "[]") as { text?: string }[]).filter((row) => (row.text ?? "").trim() !== "").length; } catch { /* not a transcript */ }
+  }
+  return {
+    enabled: semantic.enabled, installed: semantic.installed, modelName: "BGE-M3", sizeBytes: 634553760, installing: null, error: null,
+    counts: { indexed: semantic.installed && semantic.enabled ? total : 0, total },
+  };
+}
+
 const summaries = new Map<number, SummaryState>();
 function summaryOf(id: number): SummaryState {
   const known = summaries.get(id);
@@ -935,8 +948,25 @@ function summaryOf(id: number): SummaryState {
   const legacy = note.enhancedContent !== null;
   return {
     noteId: id, content: note.enhancedContent, revision: 0, edited: legacy, outdated: false, legacy,
-    status: null, completed: 0, total: 0, error: null, language: null, generatedAt: null, model: null, references: [],
+    status: null, completed: 0, total: 0, error: null, language: null, generatedAt: null, model: null, references: [], topics: [],
   };
+}
+
+/**
+ * The topics a fixture summary names (KNEG-449): one for each third of the
+ * transcript's rows, invented titles a reader can tell from time blocks. A
+ * transcript under six rows gets none, as a short meeting might.
+ */
+function fixtureTopics(transcript: string | null): SummaryState["topics"] {
+  let rows: unknown[] = [];
+  try { rows = JSON.parse(transcript ?? "[]") as unknown[]; } catch { rows = []; }
+  if (!Array.isArray(rows) || rows.length < 6) return [];
+  const third = Math.floor(rows.length / 3);
+  return [
+    { title: "Fixture topic: where things stand", rowIndex: 0 },
+    { title: "Fixture topic: the open questions", rowIndex: third },
+    { title: "Fixture topic: who does what next", rowIndex: third * 2 },
+  ];
 }
 
 let meetingKeyterms = ["Nordbank", "KnegisWhisper", "WASAPI", "Realtek"];
@@ -2347,7 +2377,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
     return { rows, speakers, continuation };
   },
-  known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labeled recordings from separate days.", voices: [] }),
+  known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labelled recordings from separate days.", voices: [] }),
   known_voices_set_enabled: () => { throw new Error("Known voices has not passed validation"); },
   known_voice_delete: () => null,
   note_speaker_rename: (a) => {
@@ -2396,6 +2426,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!note) return false;
     const participants = fixtureTidyParticipants(note.participants, arg<ParticipantRequest[]>(a, "participants") ?? []);
     notes = notes.map((n) => (n.id === id ? { ...n, participants } : n));
+    // As Rust's freshness check does: the people are part of what a summary was made from.
+    const made = summaries.get(note.id);
+    if (made && participants !== note.participants) summaries.set(note.id, { ...made, outdated: true });
     return true;
   },
   notes_set_folder: (a) => {
@@ -2691,6 +2724,12 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_status: () => meetingStatus,
   meeting_set_calendar: () => null,
   meeting_notes_get: () => meetingNotes,
+  // Rust refuses this unless a meeting is being recorded (`notes_can_open`).
+  meeting_notes_focus: () => {
+    if (!["recording", "recording-without-transcript", "stalled"].includes(meetingStatus.state)) {
+      throw new Error("No meeting is being recorded, so there are no meeting notes to open.");
+    }
+  },
   meeting_notes_update: (a) => {
     meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
     return null;
@@ -2829,6 +2868,28 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   summary_readiness_get: () => summaryConfigured(summarySettings)
     ? { state: "ready" as const }
     : { state: "needs-setup" as const, reason: "Choose a summary provider and model.", target: "summary-settings" as const },
+  // Search by meaning (KNEG-73). `?semantic` starts installed and on. The fixtures have no model:
+  // a "meaning" hit is a row sharing a word of four letters or more with the question, which is
+  // enough to draw the screen and the title bar's group, and says nothing about the real ranking.
+  semantic_status: () => semanticStatus(),
+  semantic_set_enabled: (a) => { semantic.enabled = arg<boolean>(a, "enabled") ?? false; return null; },
+  semantic_install: () => { semantic.installed = true; return null; },
+  semantic_remove: () => { semantic.installed = false; semantic.enabled = false; return null; },
+  semantic_search: (a) => {
+    if (!semantic.installed || !semantic.enabled) return [];
+    const words = new Set((arg<string>(a, "query") ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
+    const hits: { noteId: number; title: string; rowIndex: number; startSeconds: number | null; text: string; score: number }[] = [];
+    for (const note of notes) {
+      if (note.trashedAt !== null) continue;
+      let rows: { text?: string; start?: number }[] = [];
+      try { rows = JSON.parse(note.transcript ?? "[]") as typeof rows; } catch { rows = []; }
+      rows.forEach((row, rowIndex) => {
+        const shared = (row.text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => words.has(w)).length;
+        if (shared > 0) hits.push({ noteId: note.id, title: note.title, rowIndex, startSeconds: row.start ?? null, text: row.text ?? "", score: 0.5 + shared / 10 });
+      });
+    }
+    return hits.sort((x, y) => y.score - x.score).slice(0, arg<number>(a, "limit") ?? 5);
+  },
   note_summary_get: (a) => summaryOf(arg<number>(a, "id") ?? 0),
   note_summary_generate: (a) => {
     const id = arg<number>(a, "id") ?? 0;
@@ -2836,7 +2897,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     // The two refusals `generate` and `route()` make before queueing, in their words.
     if (!summaryConfigured(summarySettings)) throw new Error("Choose a summary provider and model.");
     const note = notes.find((n) => n.id === id);
-    if (!note?.transcript?.trim() || note.transcript.trim() === "[]") throw new Error("This note has no transcript to summarize.");
+    if (!note?.transcript?.trim() || note.transcript.trim() === "[]") throw new Error("This note has no transcript to summarise.");
     const next: SummaryState = {
       ...current,
       content: `## Summary
@@ -2850,6 +2911,7 @@ A fixture summary of "${note.title}", written without a model.
       status: "succeeded", error: null, language: "en", generatedAt: nowIso(),
       // What Rust stores at success: the id the settings named (KNEG-367).
       model: summarySettings.model,
+      topics: fixtureTopics(note.transcript),
     };
     summaries.set(id, next);
     return next;

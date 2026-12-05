@@ -149,6 +149,7 @@ import {
   setSummarySettings,
   startMeeting,
   stopMeeting,
+  focusMeetingNotes,
   type Detected,
   type CalendarLinkChoice,
   type MeetingOutcome,
@@ -191,7 +192,7 @@ import {
   sameMeetingStart,
   summaryPrivacyLine,
 } from "../lib/meetingView";
-import { earlierRecordingsNotice, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_SHOWN_OPEN } from "../lib/interruptedNotice";
+import { earlierRecordingsNotice, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_PILLS } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
 import { localProviderProblem, meetingReadiness } from "../lib/readiness";
 import { summaryConfigured } from "../lib/summaryConfigured";
@@ -249,7 +250,9 @@ export function Meetings({
     return { providers, status, provider, recoverable, language, keyterms, summaries, deleteRecordings };
   }, []);
 
-  const { data, error, reload, guard } = useRefresh(load);
+  const { data, error, reload, guard, fail, clearError } = useRefresh(load);
+  // Take notes changes nothing this page shows, so it reports a refusal without guard's reload.
+  const takeNotes = () => { clearError(); focusMeetingNotes().catch(fail); };
 
   // The Recent list, read on its own: it is only a list of notes, and a
   // failure to read it used to blank Start and Stop with it. Its error and
@@ -940,8 +943,8 @@ export function Meetings({
         Recordings with no note, first, as KNEG-562 ruled: one is the thing to
         act on, and after twenty saved meetings it was below everything else.
         One line for all of them, where each was a card ahead of every saved
-        meeting (KNEG-575). A few open straight away; more wait behind Review.
-        Each can be recovered or deleted, and deleting asks first.
+        meeting (KNEG-575). The list waits behind Review, however few there
+        are. Each can be recovered or deleted, and deleting asks first.
       */}
       {!compact && recoverable.length > 0 ? (
         <div className="unfinished">
@@ -951,13 +954,11 @@ export function Meetings({
               {unfinishedSummary(recoverable.length)}
             </span>
             <span className="unfinished-note">Not notes yet. The recordings are kept on this computer.</span>
-            {recoverable.length > UNFINISHED_SHOWN_OPEN ? (
-              <button type="button" className="pill" aria-expanded={reviewing} aria-controls="unfinished-list" onClick={() => setReviewing((open) => !open)}>
-                {reviewing ? "Hide" : "Review"}
-              </button>
-            ) : null}
+            <button type="button" className="pill" aria-expanded={reviewing} aria-controls="unfinished-list" onClick={() => setReviewing((open) => !open)}>
+              {reviewing ? "Hide" : "Review"}
+            </button>
           </div>
-          {reviewing || recoverable.length <= UNFINISHED_SHOWN_OPEN ? (
+          {reviewing ? (
             <>
               <ul className="unfinished-list" id="unfinished-list">
                 {recoverable.map((candidate) => {
@@ -1007,7 +1008,7 @@ export function Meetings({
           {/* While a meeting has the page, the same recordings as a line of
               pills, the first few of them: nothing can be recovered or deleted
               until the meeting ends, so the rest are a count. */}
-          {compact ? recoverable.slice(0, UNFINISHED_SHOWN_OPEN).map((candidate) => {
+          {compact ? recoverable.slice(0, UNFINISHED_PILLS).map((candidate) => {
             const title = candidate.title ?? interruptedTitle(candidate.storageKey, now);
             return (
               <div className="recent-pill recent-pill-interrupted" key={candidate.storageKey}>
@@ -1017,9 +1018,9 @@ export function Meetings({
               </div>
             );
           }) : null}
-          {compact && recoverable.length > UNFINISHED_SHOWN_OPEN ? (
+          {compact && recoverable.length > UNFINISHED_PILLS ? (
             <div className="recent-pill recent-pill-interrupted recent-pill-more">
-              <span className="recent-interrupted-label">{`and ${recoverable.length - UNFINISHED_SHOWN_OPEN} more unfinished`}</span>
+              <span className="recent-interrupted-label">{`and ${recoverable.length - UNFINISHED_PILLS} more unfinished`}</span>
             </div>
           ) : null}
           {(recent ?? []).map((note, position) => {
@@ -1309,6 +1310,12 @@ export function Meetings({
                         <button type="button" className="glass-plain" onClick={discardAnyway}>Discard anyway</button>
                       </>
                     ) : null}
+                    {/* Notes are typed in the meeting window, so this brings it forward on
+                        them rather than opening a second editor here (KNEG-369). */}
+                    <button type="button" className="glass-plain" onClick={takeNotes}>
+                      <Icon name="notes" size={16} />
+                      Take notes
+                    </button>
                     <button type="button" className="glass-plain" onClick={discard}>
                       <Icon name="discard" size={16} />
                       Discard
@@ -1607,7 +1614,7 @@ export function Meetings({
 
 /** The sentence over the live lines, while they are still arriving. */
 const LIVE_NOTE =
-  "Lines appear as they are heard, and the last one may still change. Local streaming models save the finalized transcript when you stop. Other models process the recording afterwards.";
+  "Lines appear as they are heard, and the last one may still change. Local streaming models save the finalised transcript when you stop. Other models process the recording afterwards.";
 
 /** The same, once nothing more will arrive. */
 const ENDED_NOTE =

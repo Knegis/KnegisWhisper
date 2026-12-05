@@ -1,6 +1,8 @@
 //! Desktop-owned summary worker. UI lifetimes never own processing jobs.
 use crate::{local_llm::LocalLlm, state::AppState};
-use kw_notes_core::summary::{self, Job, SummaryReference, SummarySettings, SummaryState};
+use kw_notes_core::summary::{
+    self, Job, SummaryReference, SummarySettings, SummaryState, SummaryTopic,
+};
 use kw_reasoning_core::summary::{Summary, PROMPT};
 use kw_reasoning_core::{Chat, ChatRoute, ChatSettings, RequestOptions};
 use serde::Serialize;
@@ -546,7 +548,7 @@ async fn generate(
         .map_err(|_| "Could not read the note's speaker names.")?;
     let rows = prompt_rows(&segments, &mappings);
     if rows.is_empty() {
-        return Err("The saved transcript has no speech to summarize.".into());
+        return Err("The saved transcript has no speech to summarise.".into());
     }
     let registry = kw_provider_registry::registry().map_err(|_| "Model registry unavailable.")?;
     let context = if matches!(destination, ChatRoute::Local) {
@@ -631,31 +633,35 @@ async fn generate(
                 next.extend_from_slice(pair);
                 continue;
             }
-            let input =
-                serde_json::to_string(pair).map_err(|_| "Could not encode summary extracts.")?;
+            // Without topics: the combine step's model never joins them, the code
+            // does below, so they would only grow this input past its budget.
+            let input = kw_reasoning_core::summary::combine_input(pair)
+                .map_err(|_| "Could not encode summary extracts.")?;
             let scope = pair
                 .iter()
                 .flat_map(|s| s.items().flat_map(|i| i.sources.iter().cloned()))
                 .collect();
-            next.push(
-                step(
-                    app,
-                    state,
-                    llm,
-                    job,
-                    &settings,
-                    &destination,
-                    &format!("combine-{level}-{index}"),
-                    &input,
-                    &names,
-                    &language,
-                    &scope,
-                    budget,
-                    total,
-                    &mut cache,
-                )
-                .await?,
-            );
+            let mut combined = step(
+                app,
+                state,
+                llm,
+                job,
+                &settings,
+                &destination,
+                &format!("combine-{level}-{index}"),
+                &input,
+                &names,
+                &language,
+                &scope,
+                budget,
+                total,
+                &mut cache,
+            )
+            .await?;
+            // The parts are in transcript order, so their topics are joined here
+            // rather than left to the model, whose scope covers only cited rows.
+            combined.topics = kw_reasoning_core::summary::merge_topics(pair);
+            next.push(combined);
         }
         layer = next;
         level += 1;
@@ -686,11 +692,23 @@ async fn generate(
             &format!("[{label}](#summary-source-s{})", row.index),
         );
     }
+    let topics: Vec<SummaryTopic> = final_summary
+        .topics
+        .iter()
+        .filter_map(|topic| {
+            let row_index: usize = topic.start.strip_prefix('s')?.parse().ok()?;
+            (row_index < segments.len()).then(|| SummaryTopic {
+                title: topic.title.clone(),
+                row_index,
+            })
+        })
+        .collect();
     summary::finish(
         state.db().pool(),
         job,
         &markdown,
         &refs,
+        &topics,
         &final_summary.language,
     )
     .await
@@ -776,8 +794,11 @@ async fn step(
         kw_reasoning_core::ChatError::Transport { .. } => "The summary request could not connect or timed out. Check the provider and retry.".to_owned(),
     })?;
     let result = Summary::parse(&text, allowed)?;
-    let encoded = serde_json::to_string(&result).map_err(|_| "Could not save summary progress.")?;
-    if encoded.len() > max_bytes {
+    // Measured without topics: that is what the next combine step is given.
+    let size = result
+        .bounded_size()
+        .map_err(|_| "Could not save summary progress.")?;
+    if size > max_bytes {
         return Err("The model did not follow the summary size limit. Choose a larger context budget or another model.".into());
     }
     cache.insert(key.into(), result.clone());

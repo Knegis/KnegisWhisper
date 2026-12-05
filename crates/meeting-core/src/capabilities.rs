@@ -144,7 +144,7 @@ impl MeetingProviderCapabilities {
         parts.push(if self.audio_leaves_device {
             "audio is sent to the provider".to_owned()
         } else {
-            "audio stays on this machine".to_owned()
+            "audio stays on this computer".to_owned()
         });
 
         parts.push(match self.keyterms {
@@ -1091,7 +1091,7 @@ mod tests {
             }
             if !provider.audio_leaves_device {
                 assert!(
-                    summary.contains("stays on this machine"),
+                    summary.contains("stays on this computer"),
                     "{}: {summary}",
                     provider.id
                 );

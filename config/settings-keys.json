@@ -371,6 +371,15 @@
       ],
       "ui": "Dictation",
       "reachable": true
+    },
+    "search.semantic": {
+      "what": "Whether search by meaning is on (KNEG-73): a local embedding model reads every transcript row into note_row_vectors, and the title bar's search also lists the rows closest in meaning. Off by default; it does nothing until the model is installed.",
+      "writtenBy": [
+        "semantic_set_enabled",
+        "semantic_remove"
+      ],
+      "ui": "Settings > Intelligence > Local",
+      "reachable": true
     }
   }
 }

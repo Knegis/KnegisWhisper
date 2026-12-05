@@ -22,10 +22,10 @@ export function KnownVoices({ refreshKey }: { refreshKey: string }) {
   if (!error && (!data || (!data.ready && !data.enabled && data.voices.length === 0 && !data.reason?.startsWith("Install")))) return null;
   return <section>
     <h2>Known voices</h2>
-    <p>Recognize remembered participants after a meeting. Only voices you explicitly remember are saved on this computer. Keep the meeting recording, then choose Remember this voice when naming a speaker.</p>
+    <p>Recognise remembered participants after a meeting. Only voices you explicitly remember are saved on this computer. Keep the meeting recording, then choose Remember this voice when naming a speaker.</p>
     {error ? <p className="error" role="alert">{error}</p> : null}
     {!data ? <p>Loading known voices…</p> : <>
-      <label className="switch-row"><span>Recognize returning participants</span><input type="checkbox" role="switch" checked={data.enabled} disabled={busy || (!data.ready && !data.enabled)} onChange={e => { void run(() => setKnownVoicesEnabled(e.target.checked)); }} /></label>
+      <label className="switch-row"><span>Recognise returning participants</span><input type="checkbox" role="switch" checked={data.enabled} disabled={busy || (!data.ready && !data.enabled)} onChange={e => { void run(() => setKnownVoicesEnabled(e.target.checked)); }} /></label>
       {data.reason ? <p>{data.reason}</p> : null}
       {data.ready || data.reason?.startsWith("Install") ? <button disabled={busy} onClick={() => { void run(repairKnownVoices); }}>{data.ready ? "Repair Known voices runtime" : "Install Known voices runtime"}</button> : null}
       {/* One row per voice: the name is the field, so its label is for screen

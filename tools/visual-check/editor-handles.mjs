@@ -3,8 +3,9 @@
  * Measures, against dev fixtures, the note editor's Add and Drag handles: each icon
  * centred in the box that lights up under it, visible at rest, pointed at and pressed
  * in both themes, each box's whole width still its own, and Add still opening the
- * block menu. Crepe's other icons read the same variables, so the handles' colours
- * must stay scoped to them.
+ * block menu. Crepe's other controls (the toolbar, the link tooltip, a table's handles, the
+ * image block) take the same colours in their own scopes; the editor's own variables, which
+ * the table's grid lines and the marked-text grey read, stay as they were.
  *
  * Colours are composited in the page, on a canvas, because the icon's fill and the
  * hover are both translucent. Headless Edge, not the real window. Dragging a block
@@ -326,8 +327,8 @@ export async function runEditorHandles(options) {
 
     await check({
       id: "8",
-      claim: "Crepe's other icons keep their colours; only the handles' are changed.",
-      expectation: "on `.milkdown`, the outline and hover variables still read `--faint` and `--control`; on the handle, they don't",
+      claim: "The editor's own outline and hover variables are unchanged; the handles have their own.",
+      expectation: "on `.milkdown`, the outline and hover variables still read `--faint` and `--control` (the table's grid lines and the marked-text grey read them); on the handle, they don't",
     }, async () => {
       await showHandles(cdp);
       const read = await cdp.evaluate(`(() => {
@@ -348,6 +349,95 @@ export async function runEditorHandles(options) {
         measured: read,
         matches: read.editorOutline === read.faint && read.editorHover === read.control
           && read.handleOutline !== read.faint && read.handleHover !== read.control,
+      };
+    });
+
+    /** The toolbar over marked text, as it lands: its first icon at rest and pointed at. */
+    const readToolbar = () => cdp.evaluate(`(() => {
+      const bar = document.querySelector('.note-editor .milkdown-toolbar');
+      const item = bar?.querySelector('.toolbar-item');
+      if (!bar || !item || getComputedStyle(bar).display === 'none') return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      const paint = (...layers) => {
+        context.clearRect(0, 0, 1, 1);
+        for (const layer of layers) { context.fillStyle = layer; context.fillRect(0, 0, 1, 1); }
+        return [...context.getImageData(0, 0, 1, 1).data];
+      };
+      let ground = 'rgb(255, 255, 255)';
+      for (let el = bar; el; el = el.parentElement) {
+        const color = getComputedStyle(el).backgroundColor;
+        if (paint(color)[3] === 255) { ground = color; break; }
+      }
+      const svg = item.querySelector('svg');
+      const fill = getComputedStyle(svg).fill;
+      const back = getComputedStyle(item).backgroundColor;
+      const r = item.getBoundingClientRect();
+      return { box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, back: paint(ground, back).slice(0, 3), icon: paint(ground, back, fill).slice(0, 3) };
+    })()`);
+
+    for (const [id, scheme] of [["9", "light"], ["10", "dark"]]) {
+      await check({
+        id,
+        claim: `In ${scheme}, the toolbar over marked text shows its icons at rest and pointed at.`,
+        expectation: `a word marked by a double click shows the toolbar; its first icon is at least ${MINIMUM_CONTRAST}:1 on the toolbar at rest and on its hover`,
+      }, () => inScheme(cdp, scheme, async () => {
+        const text = await showHandles(cdp);
+        const word = { x: text.left + 30, y: (text.top + text.bottom) / 2 };
+        await moveTo(cdp, word.x, word.y);
+        for (const type of ["mousePressed", "mouseReleased"]) {
+          await cdp.send("Input.dispatchMouseEvent", { type, x: word.x, y: word.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+        }
+        for (const type of ["mousePressed", "mouseReleased"]) {
+          await cdp.send("Input.dispatchMouseEvent", { type, x: word.x, y: word.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 2 });
+        }
+        await waitFor(cdp, "(() => { const bar = document.querySelector('.note-editor .milkdown-toolbar'); return Boolean(bar) && bar.dataset.show === 'true'; })()", "the toolbar");
+        await delay(300);
+        const rest = await readToolbar();
+        const { x, y } = centre(rest.box);
+        await moveTo(cdp, x, y);
+        await delay(400);
+        const hover = await readToolbar();
+        const measured = { rest: { ...rest, contrast: contrast(rest.icon, rest.back) }, hover: { ...hover, contrast: contrast(hover.icon, hover.back) } };
+        return { measured, matches: measured.rest.contrast >= MINIMUM_CONTRAST && measured.hover.contrast >= MINIMUM_CONTRAST };
+      }));
+    }
+
+    await check({
+      id: "11",
+      claim: "The link preview and editor, a table's handles and the image block take the same colours; a table's grid lines and marked text keep theirs.",
+      expectation: "in each control's scope the outline and hover variables are the toolbar's; inside a table cell, outside the handles, they are still `--faint` and `--control`; text marked in an image caption, an image's link field or a link's address has the same selection background as marked text in a paragraph",
+    }, async () => {
+      await showHandles(cdp);
+      // The link editor is built beside .ProseMirror, not inside it: Milkdown's tooltip provider
+      // appends it to the editor's parent (@milkdown/plugin-tooltip 7.22.1).
+      const read = await cdp.evaluate(`(() => {
+        const editor = document.querySelector('.note-editor .milkdown');
+        const make = (html) => { const host = document.createElement('div'); host.innerHTML = html; editor.appendChild(host); return host; };
+        const host = make('<div class="milkdown-toolbar"></div><div class="milkdown-link-preview"></div><div class="milkdown-link-edit"></div><div class="milkdown-image-block"></div><div class="milkdown-image-inline"></div><div class="milkdown-table-block"><div class="cell-handle"></div><div class="line-handle"></div><table><tr><td class="cell"></td></tr></table></div>'
+          + '<div class="ProseMirror"><p class="plain">text</p><div class="milkdown-image-block"><input class="caption"></div><div class="milkdown-image-inline"><input class="link"></div></div>'
+          + '<div class="milkdown-link-edit"><div class="link-edit"><input class="address"></div></div>');
+        const marked = (selector) => getComputedStyle(host.querySelector(selector), '::selection').backgroundColor;
+        const value = (selector, name) => getComputedStyle(host.querySelector(selector)).getPropertyValue(name).trim();
+        const scopes = ['.milkdown-toolbar', '.milkdown-link-preview', '.milkdown-link-edit', '.milkdown-image-block', '.milkdown-image-inline', '.cell-handle', '.line-handle'];
+        const result = {
+          scopes: Object.fromEntries(scopes.map((selector) => [selector, [value(selector, '--crepe-color-outline'), value(selector, '--crepe-color-hover')]])),
+          cell: [value('.cell', '--crepe-color-outline'), value('.cell', '--crepe-color-hover')],
+          selection: { text: marked('.plain'), caption: marked('.caption'), imageLink: marked('.link'), linkAddress: marked('.address') },
+          faint: getComputedStyle(document.documentElement).getPropertyValue('--faint').trim(),
+          control: getComputedStyle(document.documentElement).getPropertyValue('--control').trim(),
+        };
+        host.remove();
+        return result;
+      })()`);
+      const toolbar = read.scopes[".milkdown-toolbar"];
+      return {
+        measured: read,
+        matches: toolbar[0] !== read.faint && toolbar[1] !== read.control
+          && Object.values(read.scopes).every(([outline, hover]) => outline === toolbar[0] && hover === toolbar[1])
+          && read.cell[0] === read.faint && read.cell[1] === read.control
+          && [read.selection.caption, read.selection.imageLink, read.selection.linkAddress].every((colour) => colour === read.selection.text),
       };
     });
 

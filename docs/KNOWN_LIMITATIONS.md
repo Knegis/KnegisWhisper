@@ -65,7 +65,8 @@ Local transcription does not imply local cleanup or summaries: selecting a cloud
 provider for either sends the relevant text to that provider. Model downloads and
 opt-in integrations also use the network. See [network purposes](NETWORK_BOUNDARY.md).
 
-Semantic search, translation, standalone chat/voice agents and Apple Calendar are
-not available. Do not infer support from another project's feature list.
+Translation, standalone chat/voice agents and Apple Calendar are not available. Search by
+meaning is available, off by default, and needs a 635 MB model installed under Settings > Local
+text models; its ranking has been measured on a handful of questions, not on real meetings. Do not infer support from another project's feature list.
 
 Release readiness is tracked in [KNEG-43](https://linear.app/axelalbertkarlsson/issue/KNEG-43).

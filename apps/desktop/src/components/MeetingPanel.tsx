@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clock } from "../MeetingNotification";
-import { confirmMeetingNotesFlush, onMeetingNotesFlush, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
+import { confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
 import { calendarNoticeLabels, calendarProviderLabel, eventTitle, upcomingTime } from "../lib/upcoming";
 import type { LiveRow } from "../lib/liveTranscript";
 import { useAutosave } from "../lib/useAutosave";
@@ -87,6 +87,22 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
       .catch(cause => { if (active) onProblem(String(cause)); });
     return () => { active = false; unlisten?.(); };
   }, [autosave.flush, onProblem]);
+  // Take notes in the main window (KNEG-369): the notes tab, and the keyboard in the editor, or on
+  // the button that shows the notes when they are covered for a screen share. Never uncovered from
+  // here: that stays the person's own press in this window. A request made while the notes are
+  // still loading, or the editor still being built, waits for it rather than being lost.
+  const [focusWanted, setFocusWanted] = useState(false);
+  const [editorReady, setEditorReady] = useState<number | null>(null);
+  useEffect(() => onMeetingNotesFocus(() => { setTab("notes"); setFocusWanted(true); }), []);
+  useEffect(() => {
+    if (!focusWanted) return;
+    const section = body.current?.querySelector<HTMLElement>(`#meeting-${session}-panel-notes`);
+    const editor = editorReady === session ? section?.querySelector<HTMLElement>(".ProseMirror[contenteditable='true']") : null;
+    const target = showDetails ? editor : section?.querySelector<HTMLElement>("button");
+    if (!target) return;
+    target.focus();
+    setFocusWanted(false);
+  }, [focusWanted, session, showDetails, content, editorReady]);
   const switchTab = (next: Tab, focus = false) => {
     setTab(next);
     if (focus) tabs.current[next]?.focus();
@@ -120,7 +136,7 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
         {!showDetails ? <div>
           <p>This window may appear in screen shares. Your notes and calendar details are hidden.</p>
           <button type="button" onClick={() => setRevealedSession(session)}>Show notes and calendar for this meeting</button>
-        </div> : content === null ? <p role="status">Loading your notes…</p> : <div className="note-editor-host"><NoteEditor key={session} noteId={session} initialContent={content} onChange={value => {
+        </div> : content === null ? <p role="status">Loading your notes…</p> : <div className="note-editor-host"><NoteEditor key={session} noteId={session} initialContent={content} onReady={() => setEditorReady(session)} onChange={value => {
           draft.current = { session, content: value };
           autosave.schedule({ content: value });
         }} /></div>}

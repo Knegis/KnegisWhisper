@@ -48,11 +48,11 @@ export function unfinishedSummary(count: number): string {
 }
 
 /**
- * Whether the list under that line starts open. A few are shown at once, as
- * they were; more than that wait behind Review, so the saved meetings below
- * are not pushed off the page.
+ * How many show as pills while a meeting has the page; the rest are a count.
+ * On the page itself the list always waits behind Review, however few there
+ * are, as the approved plan said (the owner, 2026-12-05).
  */
-export const UNFINISHED_SHOWN_OPEN = 3;
+export const UNFINISHED_PILLS = 3;
 
 export function interruptedMeta(recording: RecoverableRecording): string {
   if (recording.noteId !== null) return "Saved as a note · whole recording not transcribed";

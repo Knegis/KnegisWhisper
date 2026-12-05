@@ -76,9 +76,11 @@ For a recording that still has the marker, the window says so on every screen
 but Meetings -- "A meeting was cut short before it was saved. Its recording and
 typed notes are kept on this computer." -- with **Recover in Meetings**. On
 Meetings, recordings with no note come first under Recent, ahead of saved
-meetings, as one row: "3 unfinished recordings". Up to three are listed straight
-away; more wait behind **Review**. Each reads "Not a note yet · recording kept"
-and has **Recover** and **Delete**. A meeting cut short while it was being saved
+meetings, as one row: "3 unfinished recordings", with **Review**. The list
+waits behind it however few there are (until 2026-12-05 up to three were
+listed straight away, a choice made while building that the owner then
+reversed). Each reads "Not a note yet · recording kept" and has **Recover** and
+**Delete**. A meeting cut short while it was being saved
 usually has its note already, and both the sentence and the row say that instead
 ([the note saved at Stop](#the-note-saved-at-stop)). Until 2026-11-17 they came after up to twenty
 saved meetings, read "Not transcribed", and the page could say "No meetings saved

@@ -41,13 +41,25 @@ Transcript shows the stored transcript line by line, grouped into speaker turns 
 spans more than one time block, into collapsible time sections, under a header that stays in
 view as it scrolls (KNEG-448). A section is 5 minutes of a transcript up to an hour long, 10
 minutes up to three hours and 15 beyond, headed by its range ("5:00 – 10:00") and how many
-lines it has; a transcript inside one block has no section headers. A turn is one speaker's run
+lines it has; a transcript inside one block has no section headers. When the note's summary
+named topics, the sections are those topics instead, each from the line its topic starts on,
+headed by the topic's title (KNEG-449). Only a summary a model made, not edited since and not
+out of date, lends its topics; topics that do not fit the lines are not guessed at, and the time
+blocks stay. A turn is one speaker's run
 of lines under a square marker, the name and when the turn starts. Another speaker, a new
 section or a pause of a minute or more starts a new turn, and a timed line with no speaker
 stands alone. A line with no time is muted, never selected or played, and stays in the turn
 before it unless another speaker said it, when it starts a turn of that speaker's. A speaker
 known by a diarisation label has a name that is a button: it opens the rename form under that
 turn.
+
+The title bar's search finds notes by their words: titles, notes, transcript lines and the names
+given to speakers. With **search by meaning** on (Settings > Local text models; off by default, and
+it needs its 635 MB model installed), it also lists, under "Closest in meaning", the transcript lines
+nearest in meaning to what was typed, up to five and at most two from one note, leaving out lines the
+words already found (KNEG-73). A model on this computer reads each line once; the index keeps a list
+of numbers per line and a hash of its text, never the words, and a line edited since is read again.
+Notes in Trash are neither read nor found.
 
 With a recording, pressing a line, or Enter or Space on it, selects that line alone and plays
 from it to the end; on a note without one, a press only selects. Pressing the selected line
@@ -165,8 +177,9 @@ people are part of what its summary was made from, so changing them marks a fini
 summary out of date and stops one being made; a summary still waiting to start uses the
 people on the note when it starts ([meeting summaries](MEETING_SUMMARIES.md)).
 
-**Trash** (KNEG-401). Delete, in a note's menu, moves the note to Trash without asking, and
-so does dragging the note onto **Trash** at the foot of the library:
+**Trash** (KNEG-401). **Move to Trash**, in a note's menu, does that without asking (the item
+read "Delete" until 2026-12-05, KNEG-577), and so does dragging the note onto **Trash** at
+the foot of the library:
 "Moved “{title}” to Trash." shows above the note that opens in its place, the newest one,
 with **Undo**. Nothing is deleted: the note keeps its transcript, its recording and the file
 behind it, its people and its speaker names, and nothing empties Trash on its own -- it
@@ -187,7 +200,7 @@ imported file; no file name is shown. Empty trash deletes only the notes its que
 counted: one moved to Trash while it was asking, through the local API say, stays. A
 recording that can't be deleted -- an app holding the file open -- stops the whole
 deletion with a line saying so, the notes still in Trash, and pressing again finishes.
-After Delete, focus goes to Undo; after Undo or Restore, to the note's title; after Empty
+After Move to Trash, focus goes to Undo; after Undo or Restore, to the note's title; after Empty
 trash, or Delete forever inside Trash, to Trash's page; after Delete forever on a note
 reached by Back, to the title of the note that opens in its place. Focus moves only while
 nothing else has taken it since the button was pressed: put somewhere else while the action
@@ -203,7 +216,10 @@ native window closure. A failed save retains the draft and prevents those transi
 retry remains available. Blank titles become “Untitled note”.
 
 During a recording, **My notes** in the meeting panel is a separate editor from
-the live **Transcript**. The editor autosaves to memory and a `.notes.md` sidecar
+the live **Transcript**. Notes are typed only there: **Take notes** beside Discard on
+the Meetings page brings the meeting window forward on My notes with the keyboard in
+the editor, or on the button that uncovers them when they are hidden for a screen
+share, which it never presses itself (KNEG-369). The editor autosaves to memory and a `.notes.md` sidecar
 beside the WAV. The panel's Stop action flushes its draft before ending the meeting.
 Stop and Discard in Meetings ask the meeting window to flush and acknowledge the
 draft first; a reported save failure keeps the recording open and shows an error.

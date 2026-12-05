@@ -791,6 +791,17 @@ impl NetworkPolicy {
         Ok(self.direct.request(method, url))
     }
 
+    /// [`Self::loopback`] with POST, so a caller outside this crate need not
+    /// name `reqwest` to post to a sidecar it started (search by meaning's
+    /// embedding server, KNEG-73).
+    pub fn loopback_post(
+        &self,
+        port: u16,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder, PolicyError> {
+        self.loopback(reqwest::Method::POST, port, path)
+    }
+
     /// The WebSocket address of a sidecar this application started, on loopback.
     ///
     /// [`Self::loopback`]'s argument, unchanged: this is not egress, so it is

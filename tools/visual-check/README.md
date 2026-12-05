@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 36 fixture checks one after another with the arguments
+the page once to warm it, runs the 41 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -27,8 +27,10 @@ which only the development fixtures define, and runs nothing if they don't appea
 to read.
 
 On 2026-12-03 the 35 took about 17 minutes on the development machine, `transcript-column`
-4.5 of them. Nothing runs this on a schedule. Run it before a release and after a change to
-a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
+4.5 of them. Since 2026-12-05 the [Browser checks](../../.github/workflows/visual-checks.yml)
+workflow runs it weekly on a hosted Windows runner and on demand, keeping `target/visual-check/`
+as an artifact; it had not yet run on GitHub when written. Run it locally too, before a release
+and after a change to a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
 `run-all.test.mjs`, which CI runs, fails until it is.
 
 A pass is measured in headless Edge against dev fixtures, not in the Tauri window.
@@ -108,6 +110,119 @@ at all five times of check 3. Against `c2f4d3f`, the first repair, 1 and 2 are t
 4 false: the menu case was not covered, and at 0 ms focus was not yet on the Show list
 button.
 
+## Field edges and the live words' gradient
+
+```
+node tools/visual-check/field-edges.mjs --url http://127.0.0.1:5191/
+```
+
+The two contrast findings the owner chose to fix on 2026-12-05 (KNEG-511), in light and dark at
+1000x720. The ground is read from the page: the first ancestor with an opaque background, with
+translucent fills above it composited in.
+
+1-5 and 7-11, one per screen and theme. Each screen names the field styles it must measure:
+
+- Notes: the library filter, the title bar's search, and New folder's field (a field outside a
+  settings page, drawn by the global rule);
+- a note's transcript at 1440x900: Find and the speaker rename field;
+- Settings > Vocabulary: its search and the Add field; Settings > Providers: its search;
+- Settings > Meetings: a textarea, scrolled into view.
+
+Every field on screen, and each named one, must have an inset ring at least 1px wide, with no
+blur or offset, that composited on its ground is at least 3:1 against it; and no input inside a
+search box may draw a second ring of its own. Fields with no fill (a note's title, edited in
+place), the meeting name on its white fill, and a select drawn as a button (the player's speed,
+beside Play and Skip) are skipped.
+
+6 and 12. A meeting is started in the fixtures and a partial line sent through
+`window.kw.transcript`; sampled every 0.5% along `--dusk-text`, the open row's gradient is at
+least 4.5:1 on its ground.
+
+Against the commit before KNEG-511, eleven are false: no field had an edge, and the light
+gradient's warm end, `#c4633f`, was 4.0:1 on white (the dark gradient was 7.2:1 already).
+Against `f7eabd7`, the first version, 1, 2, 7 and 8 are false: the library filter's and Find's
+inner inputs drew a second ring inside their box's.
+
+## Take notes
+
+```
+node tools/visual-check/meeting-take-notes.mjs --url http://127.0.0.1:5191/
+```
+
+Take notes on the Meetings page (KNEG-369). Notes are typed only in the meeting window, so the
+button asks Rust (`meeting_notes_focus`) to bring that window forward on its notes; the window's
+focus and placement are Rust's and are not measured here.
+
+1. With no meeting, Meetings offers no Take notes.
+2. After Start recording, Take notes sits before Discard; one press sends `meeting_notes_focus`
+   once, with no arguments, and no error is shown.
+3. The meeting window's page (`#meeting`, 440x560), recording and reported excluded from capture,
+   starting on Transcript with nothing focused: the ask (the DOM event `window_ipc::deliver`
+   dispatches) selects My notes and focuses the editor.
+4. The same, not excluded from capture, so the notes are covered: My notes is selected and the
+   keyboard is on "Show notes and calendar for this meeting", which the ask does not press.
+5. Asked while the notes are still loading (`meeting_notes_get` held back 1.5 s): once they load,
+   with no second ask, My notes is selected and the editor focused.
+
+Against the commit before KNEG-369, 2 to 5 are false; against `456436e`, the first version, 5 is
+false: the request was tried once and lost while the notes loaded.
+
+## Transcript sections named by topic
+
+```
+node tools/visual-check/transcript-topics.mjs --url http://127.0.0.1:5191/
+```
+
+KNEG-449, on the long fixture note at 1440x900. The fixtures' summary is written without a model
+and names three topics, one for each third of the rows (`fixtureTopics`).
+
+1. With no summary, every section title is a clock range.
+2. After a summary is made (`note_summary_generate`) and the note opened again, the titles are
+   the three topics in order, and the sections' line counts add up to the note's rows.
+3. With the topics showing, a person added through the note's own Add person form (the fixtures
+   mark the summary out of date, as Rust's freshness check does): clock ranges again, the note
+   still open.
+4. After an edit (`note_summary_update`) on a summary made fresh again, and the note opened
+   again, clock ranges again.
+
+Against the commit before KNEG-449, 2 is false; against `ed3daa8`, the first version, 3 is false:
+the column read the summary only when the note opened or the summary itself changed.
+
+## Search by meaning
+
+```
+node tools/visual-check/meaning-search.mjs --url http://127.0.0.1:5191/
+```
+
+KNEG-73, at 1280x800. The fixtures have no model: a "meaning" hit is a row sharing a word of four
+letters or more with the question, so this measures the screens and the wiring, not the ranking,
+which was measured against the real server and model (`docs/ENGINEERING_LOG.md` § 2026-12-05).
+
+1. Settings > Local text models, before install: the section's only button is "Install (635 MB)",
+   and there is no switch.
+2. After Install: a switch, off, and Remove; after the switch: on, and "Lines read" says every line.
+3. On Notes, a question in the title bar: a "Closest in meaning" label and at least one line option
+   after the words' options; pressing the first opens that note.
+4. The switch turned off: the same question lists nothing by meaning.
+
+## Unfinished recordings behind Review
+
+```
+node tools/visual-check/unfinished-review.mjs --url http://127.0.0.1:5191/
+```
+
+The Meetings row for recordings with no note (KNEG-575). The owner decided on 2026-12-05 that
+the list waits behind Review however few there are; until then one to three were listed
+straight away. Each pair starts from a fresh load at 1280x800 with `?interrupted=1` or
+`?interrupted=3`, and Meetings opened from the rail.
+
+1. One recording: "1 unfinished recording", Review with `aria-expanded="false"`, nothing listed.
+2. Review pressed: Hide, one listed with Recover and Delete, no Delete all.
+3. Three recordings: closed in the same way.
+4. Review pressed: three listed with Recover and Delete, and "Delete all 3".
+
+Against the commit before the change all four are false: one to three were listed open, with
+no Review button.
 ## Transcript follow-ups, settings drafts and meeting progress (2026-10-12)
 
 ```powershell
@@ -704,8 +819,19 @@ node tools/visual-check/editor-handles.mjs --url http://127.0.0.1:5191/
 
 Same options as the chip menus (the banner is always removed). Each icon centred in
 its box, at least 3:1 at rest, pointed at and pressed in both themes, a box lighting
-up only with the pointer inside it, Add still opening the block menu, and the colours
-changed on the handles only. Dragging a block isn't exercised.
+up only with the pointer inside it, Add still opening the block menu, and the editor's
+own colour variables unchanged (checks 1-8). Checks 9 and 10 mark a word with a double click
+and measure the toolbar's first icon at rest and pointed at, light and dark, at least 3:1.
+Check 11 reads the variables in each other control's scope (link preview and editor, a
+table's cell and line handles, the image block): the toolbar's, while a table cell outside
+the handles keeps `--faint` and `--control`, which its grid lines read; and text marked in an
+image caption, an image's link field or a link's address has the paragraph's selection grey,
+read with `getComputedStyle(..., '::selection')`. The link editor is built beside `.ProseMirror`,
+as Milkdown's tooltip provider places it. Against `490fd0a`, the first version, 11 is false:
+those three selections took the controls' paler `--wash`; against `f81c4d7`, the link address
+still had no editor grey at all, since its field is outside `.ProseMirror`. Against the commit
+before KNEG-521's remainder was fixed (2026-12-05), 9 to 11 are false: the toolbar's icon
+was 1.22:1 at rest and 1.04:1 pointed at in light. Dragging a block isn't exercised.
 
 ## Meeting local model
 
@@ -810,7 +936,7 @@ node tools/visual-check/trash.mjs --url http://127.0.0.1:5199/
 ```
 
 Same options as the chip menus (the banner is always removed). It measures
-KNEG-401: Delete moving a note to Trash, Trash and its page, a note in Trash
+KNEG-401: Move to Trash moving a note to Trash, Trash and its page, a note in Trash
 read-only, Restore, Delete forever and Empty trash. The fixtures answer
 `notes_trash`, `notes_restore`, `notes_delete_forever`, `notes_trash_list` and
 `notes_empty_trash` as Rust's `trash` module and `recordings` do, a note in
@@ -824,7 +950,7 @@ reached the commands. Focus is read from `document.activeElement`, waited for
 up to 4 s. Checks 1-6 are one sequence from one fresh load; 7, 8 and 9 each
 start from their own. Nine checks:
 
-1. "Scratch" open, Delete in its menu: no question; `notes_trash` gets its id;
+1. "Scratch" open, Move to Trash in its menu: no question; `notes_trash` gets its id;
    "Moved “Scratch” to Trash." with Undo, in the always-drawn `role="status"`
    region above "Weekly sync — platform", the newest note, open in its place;
    focus on Undo; Scratch gone from the library, Trash at 1, and the library's
@@ -902,7 +1028,9 @@ by a script that is logged in order with the page's calls
    or sent to the meeting window, and the meeting is still recording.
 3. Answered yes: the same three steps, then exactly one `meeting_cancel`, with
    no new `emit_to`. The page goes idle with "Discarded. The recording was
-   deleted." A meeting started next shows only Discard and Stop and save.
+   deleted." A meeting started next shows only Take notes, Discard and Stop and save (Take notes
+   since KNEG-369, which first made this check false), and neither the Discarded line nor the
+   unconfirmed-notes warning.
 4. As 3, with `meeting_status` stubbed to 600s in and switched to 1s in while
    the question is open: another meeting, so nothing is cancelled.
 5. Meeting window answering: Stop and save sends one `emit_to`, then

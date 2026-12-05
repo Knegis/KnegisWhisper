@@ -129,7 +129,7 @@ pub fn extract(
         };
         let ptr = create(&config);
         if ptr.is_null() {
-            return Err("Could not initialize speaker extractor".into());
+            return Err("Could not initialise speaker extractor".into());
         }
         let extractor = Owned { ptr, destroy };
         if dim(extractor.ptr) != DIM as i32 {

@@ -55,6 +55,24 @@ pub struct SummaryReference {
     pub row_index: usize,
 }
 
+/// A transcript section named by topic (KNEG-449): its title, and the row it
+/// starts on, as the transcript was when the summary was made.
+#[derive(Clone, Serialize, Deserialize, TS, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryTopic {
+    pub title: String,
+    pub row_index: usize,
+}
+
+impl std::fmt::Debug for SummaryTopic {
+    /// Shape, never words: a title is drawn from the transcript.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SummaryTopic")
+            .field("row_index", &self.row_index)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryState {
@@ -77,6 +95,9 @@ pub struct SummaryState {
     /// summary names only the model (KNEG-367).
     pub model: Option<String>,
     pub references: Vec<SummaryReference>,
+    /// The topics the summary named, empty when it named none. Meant only for
+    /// a summary that is neither edited nor out of date: a reader checks.
+    pub topics: Vec<SummaryTopic>,
 }
 
 #[derive(Clone, FromRow)]
@@ -127,11 +148,12 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
         Option<String>,
         Option<String>,
         Option<String>,
+        String,
     );
-    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
     let legacy = note.enhanced_content.is_some() && meta.as_ref().is_none_or(|m| m.2.is_none());
-    let (revision, edited, hash, refs, language, generated_at, model) =
-        meta.unwrap_or((0, legacy, None, "[]".into(), None, None, None));
+    let (revision, edited, hash, refs, language, generated_at, model, topics) =
+        meta.unwrap_or((0, legacy, None, "[]".into(), None, None, None, "[]".into()));
     let job: Option<(String, i64, i64, Option<String>)> = sqlx::query_as(
         "SELECT status,completed,total,error FROM note_summary_jobs WHERE note_id=?",
     )
@@ -162,6 +184,7 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
         generated_at,
         model: model.filter(|m| !m.trim().is_empty()),
         references: serde_json::from_str(&refs).unwrap_or_default(),
+        topics: serde_json::from_str(&topics).unwrap_or_default(),
     })
 }
 
@@ -181,7 +204,7 @@ pub async fn enqueue(
     // Nothing works on a note in Trash (KNEG-401). Dropping the transaction
     // takes back the meta row inserted above.
     if trashed {
-        return Err("This note is in Trash. Restore it to summarize it.".into());
+        return Err("This note is in Trash. Restore it to summarise it.".into());
     }
     if revision != expected_revision {
         return Err("Summary changed. Reload before regenerating.".into());
@@ -191,7 +214,7 @@ pub async fn enqueue(
     }
     let source = source
         .filter(|s| !s.trim().is_empty() && s.trim() != "[]")
-        .ok_or("This note has no transcript to summarize.")?;
+        .ok_or("This note has no transcript to summarise.")?;
     let config = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     let previous:Option<(String,String,Option<String>,String,String)>=sqlx::query_as("SELECT status,source_transcript,source_participants,settings_json,chunks_json FROM note_summary_jobs WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     if previous
@@ -357,6 +380,7 @@ pub async fn finish(
     job: &Job,
     content: &str,
     refs: &[SummaryReference],
+    topics: &[SummaryTopic],
     language: &str,
 ) -> Result<(), String> {
     let settings: SummarySettings =
@@ -367,8 +391,10 @@ pub async fn finish(
         return Err("The source or summary changed; this result was not saved.".into());
     }
     let refs = serde_json::to_string(refs).map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,references_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,2,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,references_json=excluded.references_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=excluded.prompt_version,generated_at=CURRENT_TIMESTAMP")
-      .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(refs).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let topics = serde_json::to_string(topics).map_err(|e| e.to_string())?;
+    // prompt_version 3: the prompt asks for topics (KNEG-449).
+    sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,references_json,topics_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,?,3,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,references_json=excluded.references_json,topics_json=excluded.topics_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=excluded.prompt_version,generated_at=CURRENT_TIMESTAMP")
+      .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(refs).bind(topics).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("UPDATE notes SET enhanced_content=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(content)
         .bind(job.note_id)
@@ -550,12 +576,52 @@ mod tests {
     /// The model that wrote it, as stored at success, so the summary can name
     /// it (KNEG-367). A note whose summary row exists without one -- created
     /// by an edit before any generation -- names none.
+    /// KNEG-449: the topics a summary named are stored with it and read back;
+    /// a summary made without them reads as none, and a regenerated one
+    /// replaces them.
+    #[tokio::test]
+    async fn a_summarys_topics_are_stored_and_replaced_with_it() {
+        let (db, settings, id) = fixture(true).await;
+        assert!(state(db.pool(), id).await.unwrap().topics.is_empty());
+        let job = claim(db.pool()).await.unwrap().unwrap();
+        let topics = vec![
+            SummaryTopic {
+                title: "Release date".into(),
+                row_index: 0,
+            },
+            SummaryTopic {
+                title: "Installer sign-off".into(),
+                row_index: 2,
+            },
+        ];
+        finish(db.pool(), &job, "Generated", &[], &topics, "en")
+            .await
+            .unwrap();
+        assert_eq!(state(db.pool(), id).await.unwrap().topics, topics);
+        let prompt_version: i64 =
+            sqlx::query_scalar("SELECT prompt_version FROM note_summary_meta WHERE note_id=?")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(prompt_version, 3);
+
+        enqueue(db.pool(), id, &settings, 1, false, false)
+            .await
+            .unwrap();
+        let again = claim(db.pool()).await.unwrap().unwrap();
+        finish(db.pool(), &again, "Regenerated", &[], &[], "en")
+            .await
+            .unwrap();
+        assert!(state(db.pool(), id).await.unwrap().topics.is_empty());
+    }
+
     #[tokio::test]
     async fn a_finished_summary_reports_its_model() {
         let (db, _, id) = fixture(true).await;
         assert_eq!(state(db.pool(), id).await.unwrap().model, None);
         let job = claim(db.pool()).await.unwrap().unwrap();
-        finish(db.pool(), &job, "Generated", &[], "en")
+        finish(db.pool(), &job, "Generated", &[], &[], "en")
             .await
             .unwrap();
         assert_eq!(
@@ -572,7 +638,7 @@ mod tests {
     async fn failed_regeneration_keeps_edits_and_original_notes() {
         let (db, settings, id) = fixture(true).await;
         let job = claim(db.pool()).await.unwrap().unwrap();
-        finish(db.pool(), &job, "Generated", &[], "en")
+        finish(db.pool(), &job, "Generated", &[], &[], "en")
             .await
             .unwrap();
         edit(db.pool(), id, 1, "My edit").await.unwrap();
@@ -596,7 +662,7 @@ mod tests {
         let job = claim(db.pool()).await.unwrap().unwrap();
         edit(db.pool(), id, 0, "Human edit").await.unwrap();
         assert!(!active(db.pool(), &job).await.unwrap());
-        assert!(finish(db.pool(), &job, "Late result", &[], "en")
+        assert!(finish(db.pool(), &job, "Late result", &[], &[], "en")
             .await
             .is_err());
         cancel(db.pool(), id).await.unwrap();
@@ -605,7 +671,9 @@ mod tests {
             .unwrap();
         let next = claim(db.pool()).await.unwrap().unwrap();
         cancel(db.pool(), id).await.unwrap();
-        assert!(finish(db.pool(), &next, "Late", &[], "en").await.is_err());
+        assert!(finish(db.pool(), &next, "Late", &[], &[], "en")
+            .await
+            .is_err());
         enqueue(db.pool(), id, &settings, 1, true, false)
             .await
             .unwrap();
@@ -616,7 +684,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!active(db.pool(), &changed).await.unwrap());
-        assert!(finish(db.pool(), &changed, "Late", &[], "en")
+        assert!(finish(db.pool(), &changed, "Late", &[], &[], "en")
             .await
             .is_err());
     }
@@ -645,7 +713,7 @@ mod tests {
             Some(r#"[{"displayName":"Anna","email":"anna@example.com"}]"#)
         );
         assert!(active(db.pool(), &job).await.unwrap());
-        finish(db.pool(), &job, "Generated", &[], "en")
+        finish(db.pool(), &job, "Generated", &[], &[], "en")
             .await
             .unwrap();
         assert!(!state(db.pool(), id).await.unwrap().outdated);
@@ -659,7 +727,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!active(db.pool(), &running).await.unwrap());
-        assert!(finish(db.pool(), &running, "Late", &[], "en")
+        assert!(finish(db.pool(), &running, "Late", &[], &[], "en")
             .await
             .is_err());
         fail(db.pool(), &running, "stopped").await.unwrap();
@@ -668,7 +736,7 @@ mod tests {
             .await
             .unwrap();
         let job = claim(db.pool()).await.unwrap().unwrap();
-        finish(db.pool(), &job, "Generated", &[], "en")
+        finish(db.pool(), &job, "Generated", &[], &[], "en")
             .await
             .unwrap();
         assert!(!state(db.pool(), id).await.unwrap().outdated);
@@ -705,7 +773,7 @@ mod tests {
     async fn summaries_are_searchable_and_deleted_with_notes() {
         let (db, _, id) = fixture(true).await;
         let job = claim(db.pool()).await.unwrap().unwrap();
-        finish(db.pool(), &job, "UniqueSummaryWord", &[], "en")
+        finish(db.pool(), &job, "UniqueSummaryWord", &[], &[], "en")
             .await
             .unwrap();
         assert_eq!(
@@ -741,7 +809,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             refused,
-            "This note is in Trash. Restore it to summarize it."
+            "This note is in Trash. Restore it to summarise it."
         );
         assert!(claim(db.pool()).await.unwrap().is_none());
         // Nor is its summary edited: a save on its way when it went is refused.
@@ -768,7 +836,9 @@ mod tests {
         let job = claim(db.pool()).await.unwrap().unwrap();
         assert!(crate::trash::trash(db.pool(), id).await.unwrap());
         assert!(!active(db.pool(), &job).await.unwrap());
-        assert!(finish(db.pool(), &job, "Late", &[], "en").await.is_err());
+        assert!(finish(db.pool(), &job, "Late", &[], &[], "en")
+            .await
+            .is_err());
     }
 
     #[tokio::test]

@@ -25,3 +25,14 @@ test("a row whose speaker somebody named says who, before the snippet", () => {
   assert.equal(hitMeta(hit({ index: 3, startSeconds: 760.4, speaker: "Anna Berg" })), "12:40 · Anna Berg: the [budget] was agreed");
   assert.equal(hitMeta(hit({ index: 3, startSeconds: null, speaker: "Anna Berg" })), "Anna Berg: the [budget] was agreed");
 });
+
+test("lines found by meaning that a words hit already points at are not listed twice (KNEG-73)", async () => {
+  const { meaningOptions } = await import("../src/lib/searchHit.js");
+  const words = [hit({ index: 4, startSeconds: 20, speaker: null }), { ...hit(null), id: 2 }];
+  const meaning = [
+    { noteId: 1, rowIndex: 4, title: "Weekly", startSeconds: 20, text: "same row", score: 0.7 },
+    { noteId: 1, rowIndex: 9, title: "Weekly", startSeconds: 45, text: "another row", score: 0.6 },
+    { noteId: 2, rowIndex: 0, title: "Other", startSeconds: null, text: "note hit by its notes, row still new", score: 0.5 },
+  ];
+  assert.deepEqual(meaningOptions(words, meaning).map((m) => `${m.noteId}:${m.rowIndex}`), ["1:9", "2:0"]);
+});

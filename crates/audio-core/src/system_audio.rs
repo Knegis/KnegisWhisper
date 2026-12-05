@@ -92,7 +92,7 @@ impl SystemAudioSupport {
             Self::Available {
                 unverified: true, ..
             } => "Available, never tested on this platform",
-            Self::NoDevice { .. } => "No device on this machine offers it",
+            Self::NoDevice { .. } => "No device on this computer offers it",
             Self::Unsupported { .. } => "Not supported on this system",
         }
     }
@@ -188,11 +188,11 @@ pub fn support() -> SystemAudioSupport {
         None => SystemAudioSupport::NoDevice {
             mechanism,
             reason: if cfg!(target_os = "linux") {
-                "no input device on this machine has a name containing \"monitor\". A PulseAudio \
+                "no input device on this computer has a name containing \"monitor\". A PulseAudio \
                  or PipeWire sink normally publishes one; a bare ALSA setup does not."
                     .to_owned()
             } else {
-                "this machine reports no default output device, so there is nothing playing to \
+                "this computer reports no default output device, so there is nothing playing to \
                  capture."
                     .to_owned()
             },

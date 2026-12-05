@@ -669,7 +669,7 @@ pub(crate) async fn authorize_transcript_destination(
         let (reply, decision) = tokio::sync::oneshot::channel();
         app.dialog()
             .message(format!("{disclosure}\n\n{destination}"))
-            .title("Authorize transcript destination")
+            .title("Authorise transcript destination")
             .buttons(MessageDialogButtons::OkCancelCustom(
                 "Allow".into(),
                 "Cancel".into(),

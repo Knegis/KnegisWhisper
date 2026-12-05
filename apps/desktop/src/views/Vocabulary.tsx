@@ -43,8 +43,8 @@ export function Vocabulary() {
   const saveEdit = () => editGuard.run(persistEdit).catch(cause => { fail(cause); });
   return <div className="view vocabulary-view" data-surface="vocabulary">{addGuard.feedback}{editGuard.feedback}
     <section aria-label="Add a term" className="vocabulary-intro">
-      <p>Add names, words and phrases you want transcription to recognize. Saved terms apply automatically where supported.</p>
-      <p className="muted">Hints do not guarantee spelling or train the model. Keep the list focused on important names and terminology. Local Whisper keeps them on this device. Supported cloud providers receive applicable terms. Changes apply to the next dictation request or new meeting.</p>
+      <p>Add names, words and phrases you want transcription to recognise. Saved terms apply automatically where supported.</p>
+      <p className="muted">Hints do not guarantee spelling or train the model. Keep the list focused on important names and terminology. Local Whisper keeps them on this computer. Supported cloud providers receive applicable terms. Changes apply to the next dictation request or new meeting.</p>
       {error && <p role="alert" className="error">{error}</p>}
       <form className="vocabulary-add" onSubmit={event => { event.preventDefault(); void addGuard.run(persistAdd).catch(fail); }}>
         <input aria-label="Word or phrase" placeholder="e.g. KnegisWhisper or Åsa Karlsson" value={draft} onChange={event => setDraft(event.target.value)} maxLength={100} disabled={busy} />

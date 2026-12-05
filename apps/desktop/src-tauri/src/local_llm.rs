@@ -51,7 +51,7 @@ const SIDECAR: &str = "llama";
 /// Its `--help` lists this as the environment form of `--api-key`. The argument
 /// form would put the key in the process list, which is the place this key exists
 /// to keep other processes out of.
-const API_KEY_ENV: &str = "LLAMA_API_KEY";
+pub(crate) const API_KEY_ENV: &str = "LLAMA_API_KEY";
 
 /// Which model was last started, so a restart can bring it back.
 pub const LOCAL_LLM_MODEL_KEY: &str = "reasoning.localModel";
@@ -457,7 +457,7 @@ fn find_model<'a>(
 /// The whisper models get the same treatment a different way: their URL is
 /// stored whole in the registry and the generator rewrites the revision into it,
 /// because upstream's baseline supplies the URL and this one is composed.
-fn gguf_url(repo: &str, revision: &str, file_name: &str) -> String {
+pub(crate) fn gguf_url(repo: &str, revision: &str, file_name: &str) -> String {
     format!("https://huggingface.co/{repo}/resolve/{revision}/{file_name}")
 }
 
@@ -937,7 +937,7 @@ pub async fn local_llm_install(
 /// from their declared size when this was measured, so the case is not
 /// hypothetical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SizeCheck {
+pub(crate) enum SizeCheck {
     /// Measured against the publisher's own object size, so the download must
     /// match it to the byte.
     Exact(u64),
@@ -956,7 +956,7 @@ impl SizeCheck {
     /// A size flagged as measured but absent is read as [`Self::Unknown`] rather
     /// than trusted: the generator cannot produce that pair, and if it ever did,
     /// the safe reading of "measured, value missing" is that nothing is known.
-    fn of(size_bytes: Option<u64>, measured: bool) -> Self {
+    pub(crate) fn of(size_bytes: Option<u64>, measured: bool) -> Self {
         match (size_bytes, measured) {
             (Some(bytes), true) => Self::Exact(bytes),
             (Some(bytes), false) => Self::Approximate(bytes),
@@ -1009,7 +1009,7 @@ impl SizeCheck {
 /// against a stated oid being reported as a measured one, and the flag exists
 /// precisely because that difference is easy to lose in a sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DigestCheck {
+pub(crate) enum DigestCheck {
     /// A digest **this project measured**: the object was downloaded once,
     /// hashed here, and the result committed to this repository. Seven of the
     /// thirty-nine objects, one per publishing organisation.
@@ -1036,7 +1036,7 @@ impl DigestCheck {
     /// that is missing: the generator cannot produce that pair, and if it ever
     /// did, the safe reading of "measured, value missing" is that nothing is
     /// known.
-    fn of(sha256: Option<&str>, measured: bool) -> Self {
+    pub(crate) fn of(sha256: Option<&str>, measured: bool) -> Self {
         match (sha256, measured) {
             (Some(digest), true) => Self::Measured(digest.to_owned()),
             (Some(digest), false) => Self::Stated(digest.to_owned()),
@@ -1147,7 +1147,7 @@ const fn verified_by(size: SizeCheck, digest: &DigestCheck) -> crate::local_mode
 /// So the strong case gets both protections and the weak case gets the one it
 /// can support. That is the same shape as `models::install` for whisper models,
 /// and for the same reason.
-async fn download_gguf(
+pub(crate) async fn download_gguf(
     policy: &NetworkPolicy,
     url: &str,
     destination: &std::path::Path,
