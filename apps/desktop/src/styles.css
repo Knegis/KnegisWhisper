@@ -1167,8 +1167,10 @@ button.marked:hover:not(:disabled) {
  * this was written under, solid under marked text and under a selected list row, which
  * swallowed the text. The owner chose the grey
  * on 2026-09-26. `--crepe-color-hover` is `--control` in both themes. */
-.note-editor .milkdown .ProseMirror *::selection { background: var(--kw-editor-mark); }
-.note-editor .milkdown .ProseMirror *::-moz-selection { background: var(--kw-editor-mark); }
+/* The link editor is a sibling of `.ProseMirror` (Milkdown's tooltip provider appends it to the
+ * editor's parent), so its address field is named here or it would mark text in the browser's blue. */
+.note-editor .milkdown :is(.ProseMirror, .milkdown-link-edit) *::selection { background: var(--kw-editor-mark); }
+.note-editor .milkdown :is(.ProseMirror, .milkdown-link-edit) *::-moz-selection { background: var(--kw-editor-mark); }
 .note-editor .milkdown .ProseMirror .ProseMirror-selectednode, .note-editor .milkdown .ProseMirror li.ProseMirror-selectednode { background: var(--kw-editor-mark); }
 
 

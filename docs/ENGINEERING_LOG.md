@@ -115,8 +115,9 @@ SQLite "may update" the `-shm` beside a WAL source; that was believed, and the w
 around it rather than traced. Measured with a WAL source held open by a writer and a row only in
 the WAL: one import changed one byte of the 32 KiB `-shm`, offset 104, from 0 to 2. That is
 `aReadMark[1]` in SQLite's `WalCkptInfo`, set to the WAL's two frames: a reader mark and nothing
-else. A new test allows changes only in the 40 bytes of reader marks (96..136); the main file and
-the WAL were already held byte for byte. *Not measured:* a real OpenWhispr `transcriptions.db`,
+else. A new test allows changes only in the five four-byte reader marks (100..120; the review of
+`2323bf6` found the first version allowed the whole 40-byte checkpoint block, lock bytes and
+backfill counter included); the main file and the WAL were already held byte for byte. *Not measured:* a real OpenWhispr `transcriptions.db`,
 which needs the owner's go-ahead to read.
 
 **Crepe's other icons (KNEG-521's remainder).** `e24d45d` fixed the editor's Add and Drag handles
@@ -132,6 +133,10 @@ read them. Now 3.94:1 and 3.86:1 in light, 4.85:1 and 4.6:1 in dark.
   would have marked text in the paler `--wash`. The selection now reads `--kw-editor-mark`,
   resolved once at the editor's root, so no control's hover colour reaches it. Check 11 now
   compares those three selections with a paragraph's: false against `490fd0a`, true now.
+- *Found by the review of `f81c4d7`.* The link editor is not inside `.ProseMirror`: Milkdown's
+  tooltip provider appends it to the editor's parent. Its address field never had the editor's
+  marked-text grey, before this work or after, and check 11 hid that by building it inside. The
+  selection rule now names `.milkdown-link-edit` too, and the check builds it where Milkdown does.
 - *Verified.* `editor-handles.mjs` gains checks 9 to 11, all true, and false against the commit
   before. The toolbar is measured as drawn; the link tooltip, table handles and image block are
   measured by the variables in their scope, not as drawn, because the fixtures' notes have no

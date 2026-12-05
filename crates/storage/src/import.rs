@@ -10,8 +10,8 @@
 //!   wal-index: a reader takes a reader mark there. Measured on 2026-12-05
 //!   (KNEG-507): one import changed one byte of a 32 KiB `-shm`, offset 104,
 //!   the second reader mark, set to the WAL's frame count. The index holds no
-//!   user data and is rebuilt by SQLite. A test holds the change to the 40
-//!   bytes of reader marks. Deleting the target lets the user try again.
+//!   user data and is rebuilt by SQLite. A test holds the change to the five
+//!   four-byte reader marks. Deleting the target lets the user try again.
 //!
 //! * **The source column set is introspected, not assumed.** Upstream's schema
 //!   is whatever seventy conditional `ALTER TABLE` statements happened to
@@ -1228,9 +1228,12 @@ mod tests {
     /// module doc said SQLite "may update" it, which was believed, not traced.
     ///
     /// The wal-index starts with two copies of its 48-byte header and then the
-    /// checkpoint information, whose reader marks a reader takes and releases
-    /// (`WalCkptInfo`, bytes 96..136 in SQLite's `wal.c`). Anything a reader
-    /// changes outside those 40 bytes would be more than a reader mark.
+    /// checkpoint information (`WalCkptInfo` in SQLite's `wal.c`, bytes
+    /// 96..136): `nBackfill` at 96, the five four-byte reader marks
+    /// `aReadMark` at 100..120, then lock bytes, `nBackfillAttempted` and
+    /// padding. A reader takes a reader mark; a change anywhere else, those
+    /// neighbours included, would be more than that. Nothing is required to
+    /// change: the test bounds what may.
     #[tokio::test]
     async fn a_read_only_import_changes_only_reader_marks_in_the_sources_shm() {
         let dir = tempfile::tempdir().unwrap();
@@ -1264,7 +1267,7 @@ mod tests {
             .filter_map(|(i, (a, b))| (a != b).then_some(i))
             .collect();
         assert!(
-            changed.iter().all(|i| (96..136).contains(i)),
+            changed.iter().all(|i| (100..120).contains(i)),
             "bytes changed outside the reader marks: {changed:?}"
         );
         source.close().await;

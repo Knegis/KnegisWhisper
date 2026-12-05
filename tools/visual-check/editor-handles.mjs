@@ -410,11 +410,14 @@ export async function runEditorHandles(options) {
       expectation: "in each control's scope the outline and hover variables are the toolbar's; inside a table cell, outside the handles, they are still `--faint` and `--control`; text marked in an image caption, an image's link field or a link's address has the same selection background as marked text in a paragraph",
     }, async () => {
       await showHandles(cdp);
+      // The link editor is built beside .ProseMirror, not inside it: Milkdown's tooltip provider
+      // appends it to the editor's parent (@milkdown/plugin-tooltip 7.22.1).
       const read = await cdp.evaluate(`(() => {
         const editor = document.querySelector('.note-editor .milkdown');
         const make = (html) => { const host = document.createElement('div'); host.innerHTML = html; editor.appendChild(host); return host; };
         const host = make('<div class="milkdown-toolbar"></div><div class="milkdown-link-preview"></div><div class="milkdown-link-edit"></div><div class="milkdown-image-block"></div><div class="milkdown-image-inline"></div><div class="milkdown-table-block"><div class="cell-handle"></div><div class="line-handle"></div><table><tr><td class="cell"></td></tr></table></div>'
-          + '<div class="ProseMirror"><p class="plain">text</p><div class="milkdown-image-block"><input class="caption"></div><div class="milkdown-image-inline"><input class="link"></div><div class="milkdown-link-edit"><input class="address"></div></div>');
+          + '<div class="ProseMirror"><p class="plain">text</p><div class="milkdown-image-block"><input class="caption"></div><div class="milkdown-image-inline"><input class="link"></div></div>'
+          + '<div class="milkdown-link-edit"><div class="link-edit"><input class="address"></div></div>');
         const marked = (selector) => getComputedStyle(host.querySelector(selector), '::selection').backgroundColor;
         const value = (selector, name) => getComputedStyle(host.querySelector(selector)).getPropertyValue(name).trim();
         const scopes = ['.milkdown-toolbar', '.milkdown-link-preview', '.milkdown-link-edit', '.milkdown-image-block', '.milkdown-image-inline', '.cell-handle', '.line-handle'];
