@@ -677,8 +677,8 @@ documentation check only requires a target to be *named*, not to exist) and corr
 
 ## Chunk I — diarization *(built 2026-09-01)* and semantic search *(built 2026-12-05)*
 
-This chunk was not attempted during the plan itself, and half of it has since been built — by
-discovering that what the chunk said it needed was wrong.
+This chunk was not attempted during the plan itself, and both halves have since been built — each
+by discovering that what the chunk said it needed was not needed.
 
 **Diarization: built, and none of the three named dependencies was real.** This chunk said it
 needed `ort` (ONNX Runtime), a `sherpa-onnx-diarize` sidecar, and `silero_vad.onnx`. The pinned

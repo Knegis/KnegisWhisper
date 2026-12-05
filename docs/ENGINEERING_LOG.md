@@ -199,6 +199,12 @@ a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
   announcement re-read the whole status, hashing every line; progress is now announced at most
   four times a second and the screen merges overlapping reads. **P3:** BUILD_PLAN still called it
   deferred in four places; corrected in place.
+- *Review (Codex, e01b96b).* Three more, all confirmed. A cancelled step was recognised by the switch
+  as it stood at the end, so an old batch that failed after the switch went off and on again showed
+  as an indexing error, and a search whose embedding finished before a switch-off still returned its
+  hits after it. A step is now judged by the generation it began under (`still_current`, tested):
+  moved means cancelled, however the step ended. And one sentence under BUILD_PLAN's chunk I heading
+  still said half was built.
 
 **Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
 optional field, a new column, and an edited summary falling back to time blocks. Read from the code

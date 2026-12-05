@@ -317,6 +317,17 @@ fn parse_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f32>>, String
     Ok(parsed.data.into_iter().map(|item| item.embedding).collect())
 }
 
+/// A step's outcome, judged by the generation it began under rather than by
+/// the switch as it stands now: `None` if search by meaning was turned off or
+/// removed since `began`, whether the step failed or finished -- even if it
+/// has been turned on again meanwhile. Otherwise the step's own result.
+fn still_current<T>(result: Result<T, String>, began: i64, now: i64) -> Result<Option<T>, String> {
+    if now != began {
+        return Ok(None);
+    }
+    result.map(Some)
+}
+
 async fn enabled(state: &AppState) -> bool {
     kw_storage::settings::get_or(state.db().pool(), SETTING, false)
         .await
@@ -359,7 +370,11 @@ async fn index_pending(
             return Ok(any);
         }
         let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
-        let vectors = semantic.embed(state.db(), at, &texts).await?;
+        let embedded = semantic.embed(state.db(), at, &texts).await;
+        // Cancelled by a switch-off or a Remove, not failed.
+        let Some(vectors) = still_current(embedded, at, semantic::generation(pool).await?)? else {
+            return Ok(any);
+        };
         let made: Vec<_> = rows.into_iter().zip(vectors).collect();
         // Stores nothing if the generation moved; the next turn then stops.
         semantic::store(pool, model, at, &made).await?;
@@ -379,8 +394,6 @@ pub fn start(app: AppHandle) {
             if ready {
                 match index_pending(&app, &state, &semantic).await {
                     Ok(_) => semantic.set_error(None),
-                    // Turned off while a batch was running: not a failure.
-                    Err(_) if !enabled(&state).await => semantic.set_error(None),
                     Err(error) => {
                         tracing::warn!(%error, "search by meaning could not index");
                         semantic.set_error(Some(error));
@@ -538,23 +551,16 @@ pub async fn semantic_search(
     if query.chars().count() < 3 || !enabled(&state).await || !model_path().exists() {
         return Ok(Vec::new());
     }
-    let vectors = match semantic.embed(state.db(), at, &[query.to_owned()]).await {
-        Ok(vectors) => vectors,
-        // Turned off while it asked: nothing to show, as when it was off.
-        Err(_) if !enabled(&state).await => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+    // Turned off or removed while it asked: nothing to show, as when it was off.
+    let embedded = semantic.embed(state.db(), at, &[query.to_owned()]).await;
+    let Some(vectors) = still_current(embedded, at, semantic::generation(pool).await?)? else {
+        return Ok(Vec::new());
     };
     let vector = vectors
         .first()
         .ok_or("The embedding server returned no vector.")?;
-    semantic::search(
-        state.db().pool(),
-        &pin().id,
-        vector,
-        limit.unwrap_or(5).min(10),
-        FLOOR,
-    )
-    .await
+    let hits = semantic::search(pool, &pin().id, vector, limit.unwrap_or(5).min(10), FLOOR).await;
+    Ok(still_current(hits, at, semantic::generation(pool).await?)?.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -569,6 +575,27 @@ mod tests {
         assert_eq!(pin.sha256.len(), 64);
         assert!(pin.file_name.ends_with(".gguf"));
         assert!(gguf_url(&pin.hf_repo, &pin.revision, &pin.file_name).contains(&pin.revision));
+    }
+
+    #[test]
+    fn a_step_begun_before_a_switch_off_is_cancelled_however_it_ended() {
+        // The review of e01b96b: judged by the switch as it is now, an old
+        // batch's failure read as a failure once the switch was on again,
+        // and a search that finished after a switch-off returned its hits.
+        let ok: Result<u8, String> = Ok(1);
+        let failed: Result<u8, String> = Err("refused".into());
+        assert_eq!(still_current(ok.clone(), 4, 4), Ok(Some(1)));
+        assert_eq!(still_current(failed.clone(), 4, 4), Err("refused".into()));
+        assert_eq!(
+            still_current(ok, 4, 5),
+            Ok(None),
+            "finished after a switch-off"
+        );
+        assert_eq!(
+            still_current(failed, 4, 6),
+            Ok(None),
+            "failed, and on again since"
+        );
     }
 
     #[test]
