@@ -119,6 +119,11 @@ the image block now take the handle's colours (the text at 50%, the hover `--was
 scopes; the editor's own variables stay, because a table's grid lines and the marked-text grey
 read them. Now 3.94:1 and 3.86:1 in light, 4.85:1 and 4.6:1 in dark.
 
+- *Found by the review of `490fd0a`.* Marked text in the editor read `--crepe-color-hover`, so an
+  image caption, an image's link field and a link's address, inside the newly scoped controls,
+  would have marked text in the paler `--wash`. The selection now reads `--kw-editor-mark`,
+  resolved once at the editor's root, so no control's hover colour reaches it. Check 11 now
+  compares those three selections with a paragraph's: false against `490fd0a`, true now.
 - *Verified.* `editor-handles.mjs` gains checks 9 to 11, all true, and false against the commit
   before. The toolbar is measured as drawn; the link tooltip, table handles and image block are
   measured by the variables in their scope, not as drawn, because the fixtures' notes have no

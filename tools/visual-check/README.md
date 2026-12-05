@@ -760,7 +760,10 @@ own colour variables unchanged (checks 1-8). Checks 9 and 10 mark a word with a 
 and measure the toolbar's first icon at rest and pointed at, light and dark, at least 3:1.
 Check 11 reads the variables in each other control's scope (link preview and editor, a
 table's cell and line handles, the image block): the toolbar's, while a table cell outside
-the handles keeps `--faint` and `--control`, which its grid lines read. Against the commit
+the handles keeps `--faint` and `--control`, which its grid lines read; and text marked in an
+image caption, an image's link field or a link's address has the paragraph's selection grey,
+read with `getComputedStyle(..., '::selection')`. Against `490fd0a`, the first version, 11 is
+false: those three selections took the controls' paler `--wash`. Against the commit
 before KNEG-521's remainder was fixed (2026-12-05), 9 to 11 are false: the toolbar's icon
 was 1.22:1 at rest and 1.04:1 pointed at in light. Dragging a block isn't exercised.
 

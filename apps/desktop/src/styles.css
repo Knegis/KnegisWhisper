@@ -1148,6 +1148,12 @@ button.marked:hover:not(:disabled) {
   --crepe-color-inline-code: var(--accent);
   --crepe-color-error: var(--error);
   --crepe-color-hover: var(--control);
+  /*
+   * Marked text's grey, resolved here once: a control below can take its own hover colour (the
+   * toolbar and image controls take `--wash`) without paling the selection in a caption or a
+   * link's address typed inside it.
+   */
+  --kw-editor-mark: var(--crepe-color-hover);
   --crepe-color-selected: var(--band);
   --crepe-color-inline-area: var(--control);
   --crepe-font-default: var(--font-sans);
@@ -1161,9 +1167,9 @@ button.marked:hover:not(:disabled) {
  * this was written under, solid under marked text and under a selected list row, which
  * swallowed the text. The owner chose the grey
  * on 2026-09-26. `--crepe-color-hover` is `--control` in both themes. */
-.note-editor .milkdown .ProseMirror *::selection { background: var(--crepe-color-hover); }
-.note-editor .milkdown .ProseMirror *::-moz-selection { background: var(--crepe-color-hover); }
-.note-editor .milkdown .ProseMirror .ProseMirror-selectednode, .note-editor .milkdown .ProseMirror li.ProseMirror-selectednode { background: var(--crepe-color-hover); }
+.note-editor .milkdown .ProseMirror *::selection { background: var(--kw-editor-mark); }
+.note-editor .milkdown .ProseMirror *::-moz-selection { background: var(--kw-editor-mark); }
+.note-editor .milkdown .ProseMirror .ProseMirror-selectednode, .note-editor .milkdown .ProseMirror li.ProseMirror-selectednode { background: var(--kw-editor-mark); }
 
 
 /*
@@ -3556,7 +3562,8 @@ button.start-from-transcript:hover:not(:disabled) { background: var(--control-ho
  * Crepe's other controls -- the toolbar over marked text, the link preview and editor, a table's
  * cell and line handles, the image block -- drew their icons in the same `--faint` on `--control`,
  * about 1.3:1 on the toolbar's ground (KNEG-521's remainder, 2026-12-05). They take the handle's
- * colours, scoped to each control so the table's grid lines and the marked-text grey keep theirs.
+ * colours, scoped to each control so the table's grid lines keep theirs. Marked text reads
+ * `--kw-editor-mark`, resolved at the editor's root, so a caption's selection keeps its grey.
  */
 .note-editor .milkdown :is(.milkdown-toolbar, .milkdown-link-preview, .milkdown-link-edit, .milkdown-image-block, .milkdown-image-inline),
 .note-editor .milkdown .milkdown-table-block :is(.cell-handle, .line-handle) {
