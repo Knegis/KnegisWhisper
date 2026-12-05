@@ -122,6 +122,14 @@ appeared three times: once from `StorageError`, once from `sqlx`, once from SQLi
 the message lists once. A test opens a directory where the database should be, the failure checked by hand
 on 2026-11-24, and counts the phrase: three with the old formatting, one now.
 
+- *Found by the review of `a5eecd8`.* Two things. On Unix the private-file check refuses a directory
+  before SQLite sees it, so the phrase would never appear and the test would fail there; it now
+  counts the error's root cause, whatever it is, and checks the SQLite phrase on Windows only. And
+  the other steps of `AppState::open` (the private folders on Unix, the network policy) had lost
+  the outer "could not open the database" that the old wrapper gave every failure, wrongly for
+  them. Each now names itself as its failure's context. *Not run:* the Unix branch; it is read
+  from `prepare_sqlite`.
+
 **What a read-only import writes to the source's `-shm` (KNEG-507).** The importer's doc said
 SQLite "may update" the `-shm` beside a WAL source; that was believed, and the wording was changed
 around it rather than traced. Measured with a WAL source held open by a writer and a row only in
