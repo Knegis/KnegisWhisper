@@ -1029,7 +1029,8 @@ by a script that is logged in order with the page's calls
 3. Answered yes: the same three steps, then exactly one `meeting_cancel`, with
    no new `emit_to`. The page goes idle with "Discarded. The recording was
    deleted." A meeting started next shows only Take notes, Discard and Stop and save (Take notes
-   since KNEG-369, which first made this check false).
+   since KNEG-369, which first made this check false), and neither the Discarded line nor the
+   unconfirmed-notes warning.
 4. As 3, with `meeting_status` stubbed to 600s in and switched to 1s in while
    the question is open: another meeting, so nothing is cancelled.
 5. Meeting window answering: Stop and save sends one `emit_to`, then
