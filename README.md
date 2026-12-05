@@ -68,7 +68,8 @@ Search also finds what a named speaker said. Type the name you gave a speaker, a
 a word, and the note opens at their line. A name belongs to the note it was given in: the same
 person named differently in two notes is two names, and a speaker you never named can't be
 found by name. Recognising the same voice across meetings (Known voices) is built but can't be
-switched on yet.
+switched on yet. When it can, a voice it recognises is found by its name in later meetings too,
+under the name the voice had when that meeting was saved.
 
 <img src="docs/assets/meetings.png" width="100%" alt="The Meetings screen in the native Windows app" />
 

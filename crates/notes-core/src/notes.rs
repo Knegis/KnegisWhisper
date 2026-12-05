@@ -1770,6 +1770,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_voice_remembered_once_is_found_by_name_in_a_later_meeting() {
+        // KNEG-538 part 2. Nobody names anyone in these meetings: Known voices
+        // recognises speaker_1 as a remembered voice, its save writes her name
+        // into the note's speaker mapping, and part 1's index finds her lines
+        // by it. This runs the note save that runs Known voices, with the
+        // switch set here; in this build nothing can set it (KNEG-319).
+        use crate::known_voices as voices;
+        let db = db().await;
+        let p = db.pool();
+        kw_storage::settings::set(p, voices::KNOWN_VOICES_ENABLED_KEY, &true)
+            .await
+            .unwrap();
+        let unit = |axis: usize| {
+            let mut v = vec![0.0_f32; voices::DIM];
+            if let Some(x) = v.get_mut(axis) {
+                *x = 1.0;
+            }
+            v
+        };
+        let stored: Vec<u8> = unit(0).iter().flat_map(|x| x.to_le_bytes()).collect();
+        let voice: i64 = sqlx::query_scalar(
+            "INSERT INTO speaker_profiles(display_name, embedding, model_id, embedding_format, speech_seconds) \
+             VALUES ('Ada Lind', ?, ?, ?, 5.0) RETURNING id",
+        )
+        .bind(stored)
+        .bind(voices::MODEL_ID)
+        .bind(voices::FORMAT)
+        .fetch_one(p)
+        .await
+        .unwrap();
+        let later_meeting = |title: &'static str| async move {
+            let sample = |speaker: &str, axis: usize| voices::Sample {
+                speaker_id: speaker.into(),
+                embedding: unit(axis),
+                seconds: 5.0,
+            };
+            let analysis = voices::Analysis {
+                // speaker_0 sounds like nobody remembered; speaker_1 like Ada.
+                samples: vec![sample("speaker_0", 1), sample("speaker_1", 0)],
+                generation: voices::generation(p).await.unwrap(),
+                source: None,
+                warning: None,
+            };
+            let note = NewNote {
+                title: title.into(),
+                note_type: Some("meeting".into()),
+                transcript: Some(TWO_SPEAKERS.into()),
+                ..Default::default()
+            };
+            let policy = voices::Policy {
+                threshold: 0.9,
+                margin: 0.1,
+                min_seconds: 3.0,
+            };
+            create_with_voices_policy(p, &note, None, &analysis, Some(policy), None)
+                .await
+                .unwrap()
+        };
+
+        let first = later_meeting("Planning").await;
+        let hits = search(p, "ada budget", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, first);
+        assert_eq!(
+            hits[0].transcript_row,
+            Some(SearchHitRow {
+                index: 2,
+                start_seconds: Some(9.0),
+                speaker: Some("Ada Lind".to_owned()),
+            })
+        );
+        // The speaker who matched no voice stays unnamed: her words are not Ada's.
+        assert!(search(p, "ada start", 10).await.unwrap().is_empty());
+
+        // Renaming the voice keeps the name each note already shows, as the
+        // Transcript tab does (known_voices' own test of rename), and a
+        // meeting saved afterwards carries the new name.
+        voices::rename(p, voice, "Ada Berg").await.unwrap();
+        assert!(search(p, "berg", 10).await.unwrap().is_empty());
+        let second = later_meeting("Planning again").await;
+        let hits = search(p, "berg budget", 10).await.unwrap();
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), vec![second]);
+        assert_eq!(search(p, "lind budget", 10).await.unwrap().len(), 1);
+
+        // A name typed for that speaker in a note wins, and search follows it.
+        crate::speakers::rename(p, first, "speaker_1", "Bodil")
+            .await
+            .unwrap();
+        assert!(search(p, "lind", 10).await.unwrap().is_empty());
+        assert_eq!(search(p, "bodil budget", 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_rename_and_a_removed_name_change_what_is_found() {
         let db = db().await;
         let p = db.pool();

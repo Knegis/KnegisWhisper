@@ -138,6 +138,21 @@ Screens were read over CDP on port 9337 (the main window is the target with no `
 - *KNEG-558, in passing.* The build ran its automatic update check at startup and Diagnostics read "Up to
   date. You have v0.2.0, the newest published release": the app's own request, not curl.
 
+**Search by a remembered voice's name (KNEG-538, part 2).** Part 1, names given to speakers, landed
+earlier (migration 0019) and was measured in the application today. Part 2 asked that a person
+remembered once be found in later meetings without being named in each. Read from the code: when
+Known voices recognises a speaker, the note save writes the voice's name into that note's
+`speaker_mappings` row (`known_voices::persist`, origin `automatic`), and part 1's insert trigger on
+`speaker_mappings` re-indexes the note's rows with it. So no search code was needed, and the claim is
+now tested rather than believed: `a_voice_remembered_once_is_found_by_name_in_a_later_meeting` saves
+a meeting through the same save that runs Known voices, with the switch set in the test. "ada budget"
+finds the remembered speaker's line, and not the unrecognised speaker's words. After the voice is
+renamed, earlier notes keep the name they show, as the Transcript tab does, and a meeting saved
+afterwards carries the new name. A name typed in a note wins. With the mapping trigger dropped, the
+test fails (0 hits). *Not verified:* any of it with real voices. Known voices cannot be switched on in
+this build until its matching is validated on labelled recordings (KNEG-319); that is 319's, not this
+issue's.
+
 **Search by meaning (KNEG-73).** The owner chose to build it rather than decline it. The deferral named
 a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
 
