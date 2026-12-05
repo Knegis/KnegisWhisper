@@ -2691,6 +2691,12 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_status: () => meetingStatus,
   meeting_set_calendar: () => null,
   meeting_notes_get: () => meetingNotes,
+  // Rust refuses this unless a meeting is being recorded (`notes_can_open`).
+  meeting_notes_focus: () => {
+    if (!["recording", "recording-without-transcript", "stalled"].includes(meetingStatus.state)) {
+      throw new Error("No meeting is being recorded, so there are no meeting notes to open.");
+    }
+  },
   meeting_notes_update: (a) => {
     meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
     return null;

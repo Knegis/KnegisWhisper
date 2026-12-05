@@ -681,6 +681,7 @@ pub fn run() -> anyhow::Result<()> {
             meeting::meeting_accept_offer,
             meeting::meeting_set_calendar,
             meeting::meeting_stop,
+            meeting::meeting_notes_focus,
             meeting::meeting_cancel,
             meeting::meeting_dismiss,
             meeting::meeting_set_prompt,

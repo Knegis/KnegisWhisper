@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 38 fixture checks one after another with the arguments
+the page once to warm it, runs the 39 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -142,6 +142,27 @@ Against the commit before KNEG-511, eleven are false: no field had an edge, and 
 gradient's warm end, `#c4633f`, was 4.0:1 on white (the dark gradient was 7.2:1 already).
 Against `f7eabd7`, the first version, 1, 2, 7 and 8 are false: the library filter's and Find's
 inner inputs drew a second ring inside their box's.
+
+## Take notes
+
+```
+node tools/visual-check/meeting-take-notes.mjs --url http://127.0.0.1:5191/
+```
+
+Take notes on the Meetings page (KNEG-369). Notes are typed only in the meeting window, so the
+button asks Rust (`meeting_notes_focus`) to bring that window forward on its notes; the window's
+focus and placement are Rust's and are not measured here.
+
+1. With no meeting, Meetings offers no Take notes.
+2. After Start recording, Take notes sits before Discard; one press sends `meeting_notes_focus`
+   once, with no arguments, and no error is shown.
+3. The meeting window's page (`#meeting`, 440x560), recording and reported excluded from capture,
+   starting on Transcript with nothing focused: the ask (the DOM event `window_ipc::deliver`
+   dispatches) selects My notes and focuses the editor.
+4. The same, not excluded from capture, so the notes are covered: My notes is selected and the
+   keyboard is on "Show notes and calendar for this meeting", which the ask does not press.
+
+Against the commit before, 2 to 4 are false.
 
 ## Unfinished recordings behind Review
 

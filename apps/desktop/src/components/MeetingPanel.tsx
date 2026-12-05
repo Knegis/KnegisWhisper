@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clock } from "../MeetingNotification";
-import { confirmMeetingNotesFlush, onMeetingNotesFlush, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
+import { confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
 import { calendarNoticeLabels, calendarProviderLabel, eventTitle, upcomingTime } from "../lib/upcoming";
 import type { LiveRow } from "../lib/liveTranscript";
 import { useAutosave } from "../lib/useAutosave";
@@ -87,6 +87,17 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
       .catch(cause => { if (active) onProblem(String(cause)); });
     return () => { active = false; unlisten?.(); };
   }, [autosave.flush, onProblem]);
+  // Take notes in the main window (KNEG-369): the notes tab, and the keyboard in the editor, or on
+  // the button that shows the notes when they are covered for a screen share. Never uncovered from
+  // here: that stays the person's own press in this window.
+  const [notesAsked, setNotesAsked] = useState(0);
+  useEffect(() => onMeetingNotesFocus(() => { setTab("notes"); setNotesAsked(count => count + 1); }), []);
+  useEffect(() => {
+    if (notesAsked === 0) return;
+    const section = body.current?.querySelector<HTMLElement>(`#meeting-${session}-panel-notes`);
+    const target = section?.querySelector<HTMLElement>(".ProseMirror[contenteditable='true']") ?? section?.querySelector<HTMLElement>("button");
+    target?.focus();
+  }, [notesAsked, session]);
   const switchTab = (next: Tab, focus = false) => {
     setTab(next);
     if (focus) tabs.current[next]?.focus();

@@ -138,6 +138,25 @@ Screens were read over CDP on port 9337 (the main window is the target with no `
 - *KNEG-558, in passing.* The build ran its automatic update check at startup and Diagnostics read "Up to
   date. You have v0.2.0, the newest published release": the app's own request, not curl.
 
+**Take notes from the Meetings page (KNEG-369).** The issue named two designs: an action that opens
+the meeting window's editor, or a second editor in the main window sharing one draft, which needs an
+ownership or merge rule across windows and a flush covering both. The owner asked for it to be built;
+the smaller was chosen, because it meets the issue's own evaluation (note-taking found from the main
+window, a draft left and returned to, the last edit kept at Stop, which the meeting window already
+does) without a second writer to one draft.
+
+- *What it is.* A new command, `meeting_notes_focus`, refused unless a meeting is being recorded
+  (`notes_can_open`: Recording, RecordingWithoutTranscript or Stalled; not while it finishes). It shows
+  the window in Panel mode only if it is hidden, so a moved panel stays put, makes it activatable as
+  Start does, focuses it, and delivers `meeting-notes-focus`. The panel selects My notes and focuses
+  the editor, or, when the notes are covered for a screen share, the button that uncovers them; it
+  never uncovers them itself.
+- *Verified.* A unit test of the state rule; `meeting-take-notes.mjs`, four checks in headless Edge
+  against dev fixtures, three false against the commit before. *Not verified:* the window coming
+  forward and taking focus in the real application; that is Rust's `set_focus`, and Windows may
+  refuse a focus change to a background process, which a person would see as a flashing taskbar
+  button.
+
 **The browser checks get a workflow (KNEG-579).** The owner chose to spend Actions minutes on them.
 `.github/workflows/visual-checks.yml` runs `run-all.mjs` on `windows-latest`, weekly (Wednesday 05:00
 UTC, two days off the pin check) and on dispatch, with an optional `only` list, and uploads

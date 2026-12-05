@@ -149,6 +149,7 @@ import {
   setSummarySettings,
   startMeeting,
   stopMeeting,
+  focusMeetingNotes,
   type Detected,
   type CalendarLinkChoice,
   type MeetingOutcome,
@@ -1307,6 +1308,12 @@ export function Meetings({
                         <button type="button" className="glass-plain" onClick={discardAnyway}>Discard anyway</button>
                       </>
                     ) : null}
+                    {/* Notes are typed in the meeting window, so this brings it forward on
+                        them rather than opening a second editor here (KNEG-369). */}
+                    <button type="button" className="glass-plain" onClick={() => { void guard(focusMeetingNotes); }}>
+                      <Icon name="notes" size={16} />
+                      Take notes
+                    </button>
                     <button type="button" className="glass-plain" onClick={discard}>
                       <Icon name="discard" size={16} />
                       Discard

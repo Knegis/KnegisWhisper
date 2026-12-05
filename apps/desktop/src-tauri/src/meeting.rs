@@ -162,6 +162,8 @@ pub const TRANSCRIPT_EVENT: &str = "meeting-transcript";
 pub const OUTCOME_EVENT: &str = "meeting-outcome";
 /// A meeting appears to be in progress. Carries an `Offer`, or null to clear it.
 pub const OFFER_EVENT: &str = "meeting-offer";
+/// The meeting window is asked to show its notes (KNEG-369). Carries nothing.
+pub const NOTES_FOCUS_EVENT: &str = "meeting-notes-focus";
 
 /// How often the recorder drains the captures.
 ///
@@ -2789,9 +2791,51 @@ pub async fn meeting_stop(
     runtime.stop().await
 }
 
+/// Whether there are meeting notes to open: only while a meeting is being
+/// recorded, when the meeting window is the recording indicator and holds the
+/// notes editor. Not while it finishes, when the notes have been handed to the
+/// note being made.
+const fn notes_can_open(state: MeetingState) -> bool {
+    matches!(
+        state,
+        MeetingState::Recording | MeetingState::RecordingWithoutTranscript | MeetingState::Stalled
+    )
+}
+
+/// Take notes, from the main window (KNEG-369): bring the meeting window
+/// forward on its notes.
+///
+/// Notes stay typed in one place, the meeting window, so no second editor
+/// races the first over one draft. Of the two designs KNEG-369 named, this is
+/// the smaller, chosen on 2026-12-05 when the owner asked for it to be built.
+#[tauri::command]
+pub async fn meeting_notes_focus(
+    app: AppHandle,
+    runtime: State<'_, Arc<MeetingRuntime>>,
+) -> Result<(), String> {
+    if !notes_can_open(runtime.state().await) {
+        return Err("No meeting is being recorded, so there are no meeting notes to open.".into());
+    }
+    crate::meeting_window::focus_notes(&app)
+}
+
 #[tauri::command]
 pub async fn meeting_cancel(runtime: State<'_, Arc<MeetingRuntime>>) -> Result<(), String> {
     runtime.cancel().await
+}
+
+#[cfg(test)]
+mod notes_focus_tests {
+    use super::*;
+
+    #[test]
+    fn notes_open_only_while_a_meeting_is_recorded() {
+        assert!(notes_can_open(MeetingState::Recording));
+        assert!(notes_can_open(MeetingState::RecordingWithoutTranscript));
+        assert!(notes_can_open(MeetingState::Stalled));
+        assert!(!notes_can_open(MeetingState::Idle));
+        assert!(!notes_can_open(MeetingState::Finishing));
+    }
 }
 
 /// Turn away an offer to record, without recording.

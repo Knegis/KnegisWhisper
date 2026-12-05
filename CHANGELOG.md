@@ -8,6 +8,8 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- While a meeting is recorded, **Take notes** on the Meetings page brings the meeting window forward
+  on your notes, with the keyboard in them. Notes are still typed in that one window (KNEG-369).
 - The icons in the note editor's toolbar, link preview, table handles and image block can be seen:
   they were drawn at about 1.2:1 against their background (KNEG-521).
 - Text fields have a visible edge at rest, at least 3:1 against what is around them; before, a

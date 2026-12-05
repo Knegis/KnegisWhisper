@@ -523,6 +523,19 @@ export async function confirmMeetingNotesFlush(requestId: string, error: string 
   return emitTo("main", "meeting-notes-flushed", { requestId, error } satisfies MeetingNotesFlush);
 }
 
+/**
+ * Take notes, from the main window (KNEG-369): bring the meeting window forward
+ * on its notes. Refused unless a meeting is being recorded.
+ */
+export async function focusMeetingNotes(): Promise<void> {
+  return invoke("meeting_notes_focus");
+}
+
+/** The meeting window was asked to show its notes. */
+export function onMeetingNotesFocus(handler: () => void): UnlistenFn {
+  return onWindowMessage<null>("meeting-notes-focus", () => handler());
+}
+
 export async function cancelMeeting(): Promise<void> {
   return invoke("meeting_cancel");
 }

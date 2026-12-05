@@ -405,6 +405,28 @@ pub fn show(app: &AppHandle, mode: Mode) {
     }
 }
 
+/// Bring the window forward on its notes (KNEG-369).
+///
+/// Shown in Panel mode only if it is not already showing, so a panel a person
+/// has moved or resized is left where it is. It is made activatable, as Start
+/// makes it, then focused, and asked to show its notes tab; the panel decides
+/// what takes the keyboard there, since its notes may be covered for a screen
+/// share.
+pub fn focus_notes(app: &AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Err("The meeting window is not there, so its notes cannot be opened.".into());
+    };
+    if !window.is_visible().unwrap_or(false) {
+        show(app, Mode::Panel);
+    }
+    set_activatable(app, true);
+    window
+        .set_focus()
+        .map_err(|error| format!("Could not bring the meeting window forward: {error}"))?;
+    crate::window_ipc::deliver(app, LABEL, crate::meeting::NOTES_FOCUS_EVENT, &())
+        .map_err(|error| format!("Could not ask the meeting window to show its notes: {error}"))
+}
+
 /// Hide the meeting notification.
 pub fn hide(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL) {

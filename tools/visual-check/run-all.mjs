@@ -43,6 +43,7 @@ export const CHECKS = [
   { name: "meeting-plan", args: sharedArgs },
   { name: "meeting-recordings", args: sharedArgs },
   { name: "meeting-speaker-labels", args: sharedArgs },
+  { name: "meeting-take-notes", args: sharedArgs },
   { name: "meetings-calendar", args: sharedArgs },
   { name: "note-meta", args: sharedArgs },
   { name: "note-playback", args: sharedArgs },

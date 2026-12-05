@@ -204,7 +204,10 @@ native window closure. A failed save retains the draft and prevents those transi
 retry remains available. Blank titles become “Untitled note”.
 
 During a recording, **My notes** in the meeting panel is a separate editor from
-the live **Transcript**. The editor autosaves to memory and a `.notes.md` sidecar
+the live **Transcript**. Notes are typed only there: **Take notes** beside Discard on
+the Meetings page brings the meeting window forward on My notes with the keyboard in
+the editor, or on the button that uncovers them when they are hidden for a screen
+share, which it never presses itself (KNEG-369). The editor autosaves to memory and a `.notes.md` sidecar
 beside the WAV. The panel's Stop action flushes its draft before ending the meeting.
 Stop and Discard in Meetings ask the meeting window to flush and acknowledge the
 draft first; a reported save failure keeps the recording open and shows an error.
