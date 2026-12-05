@@ -29,6 +29,7 @@ export const CHECKS = [
   { name: "chip-menus", args: sharedArgs },
   { name: "destructive-confirms", args: sharedArgs },
   { name: "editor-handles", args: sharedArgs },
+  { name: "field-edges", args: sharedArgs },
   { name: "floating-windows", args: positionalArgs },
   { name: "folder-sharing", args: sharedArgs },
   { name: "follow-ups", args: sharedArgs },

@@ -58,6 +58,26 @@ to Trash, which is what it does; "this computer" everywhere a person reads it; a
 - *Verified.* Frontend typecheck and 648 tests; the `tauri-test` lib run, 697; the four crates
   whose strings changed; workspace Clippy on 1.99.0; `trash.mjs` (now pressing Move to Trash)
   and `shell-title-bar.mjs` pass in headless Edge against dev fixtures.
+- *Found by the review:* two more "this machine" phrases reach Diagnostics through system
+  audio's reason, and the two native consent dialogs said "Authorize". Fixed in `a5e8c31`.
+
+**Field edges and the live words (KNEG-511).** Both findings of the earlier design audit needed a
+departure from the approved design, which is why they waited; the owner chose the departure.
+
+- *Fields.* The design's fill alone is 1.15-1.3:1 against the ground, so a field at rest could
+  not be found. Every field now carries `--field-ring`, a 1px inset edge in `--field-edge`:
+  `#76767c` in dark (3.8:1 on `--panel`, 4.2:1 measured on the frame), `#858585` in light
+  (3.5:1 measured on the frame). An inset shadow, not a border, so no field changes height, and
+  focus keeps it under the lift it already had. This reverses the owner's ask of 2026-11-22 that
+  Find in a transcript be a pill with no edge: the later, general decision was taken to cover
+  it, and that is the one judgement here to look at again.
+- *The live words.* Light `--dusk-text`'s warm ends were `#c4633f`, 4.0:1 on white and 3.7:1 on
+  `--strip`, under 4.5:1 for 17px text. `#a34e2d` keeps the hue; the lowest point along the
+  gradient is now 5.5:1 on the measured ground. Dark was 7.2:1 and is unchanged.
+- *Verified.* A new browser check, `field-edges.mjs`: eight checks in light and dark, all true;
+  against the commit before, seven false (the dark gradient was already fine). *Measured in
+  headless Edge against dev fixtures, not in the Tauri window,* and only on the screens it
+  visits; the meeting window's glass panel sits over the desktop and was not measured.
 
 ## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
 
@@ -1417,7 +1437,7 @@ every click logged, it stayed on Dictation, and closing changed nothing. That ru
 owner's desktop, so a person's clicks are the likely cause, but that is believed, not shown.
 
 **Still open from the earlier design audit:** `--dusk-text` contrast, and field edges under 3:1, which the
-boards' borderless fields go against. Focus rings stayed on all fields then; they came off the fields
+boards' borderless fields go against (both fixed on 2026-12-05 at the owner's choice, KNEG-511; see that entry). Focus rings stayed on all fields then; they came off the fields
 that are typed in on 2026-11-22 (see that entry). The palette still uses oem.care's exact
 values, and that remains a blocker before any public release.
 

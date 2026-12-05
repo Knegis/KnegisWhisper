@@ -8,6 +8,9 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- Text fields have a visible edge at rest, at least 3:1 against what is around them; before, a
+  field was a faint fill that was hard to find. In light mode the words still being heard in a
+  meeting are drawn in a darker gradient that stays readable (KNEG-511).
 - A note's menu says **Move to Trash**, which is what it does; it said Delete. The app now says
   "this computer" throughout, and uses British spelling in what it shows (Minimise, recognise,
   summarise) (KNEG-577).

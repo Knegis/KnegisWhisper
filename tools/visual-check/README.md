@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 37 fixture checks one after another with the arguments
+the page once to warm it, runs the 38 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -107,6 +107,29 @@ Against `e80732e`, before the panel was made inert, all four are false: the fiel
 at all five times of check 3. Against `c2f4d3f`, the first repair, 1 and 2 are true and 3 and
 4 false: the menu case was not covered, and at 0 ms focus was not yet on the Show list
 button.
+
+## Field edges and the live words' gradient
+
+```
+node tools/visual-check/field-edges.mjs --url http://127.0.0.1:5191/
+```
+
+The two contrast findings the owner chose to fix on 2026-12-05 (KNEG-511), in light and dark at
+1000x720. The ground is read from the page: the first ancestor with an opaque background, with
+translucent fills above it composited in.
+
+1-3 and 5-7. On Notes (the library filter and the title bar's search), Settings > Vocabulary and
+Settings > Providers, every text field on screen has an inset ring, and that ring composited on
+its ground is at least 3:1 against it. The screen's own field must be among those measured.
+Fields with no fill (a note's title, edited in place) and the meeting name on its white fill are
+skipped.
+
+4 and 8. A meeting is started in the fixtures and a partial line sent through
+`window.kw.transcript`; sampled every 0.5% along `--dusk-text`, the open row's gradient is at
+least 4.5:1 on its ground.
+
+Against the commit before the change, seven are false: no field had an edge, and the light
+gradient's warm end, `#c4633f`, was 4.0:1 on white. The dark gradient was 7.2:1 already.
 
 ## Unfinished recordings behind Review
 

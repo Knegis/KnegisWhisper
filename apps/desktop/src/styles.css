@@ -95,8 +95,15 @@
   --error: #ff8197;
 
   --wash: rgb(255 255 255 / 7%);
-  /* A field at rest: a fill and no edge, as the design draws it. */
+  /*
+   * A field at rest: the design's fill, and an edge the design did not draw.
+   * The fill alone is 1.2-1.3:1 against the ground, so a field at rest could
+   * not be found; the owner chose an edge of at least 3:1 on 2026-12-05
+   * (KNEG-511). `#76767c` is 3.8:1 on `--panel` and 3.1:1 on `--selected`.
+   */
   --field: rgb(255 255 255 / 8%);
+  --field-edge: #76767c;
+  --field-ring: inset 0 0 0 1px var(--field-edge);
   /* A pill at rest: the design's black at 10%, inverted. */
   --control: rgb(255 255 255 / 11%);
   /* Pointed at: the design's pill darkens from 10% to 30%. */
@@ -203,6 +210,8 @@
 
     --wash: rgb(0 0 0 / 6%);
     --field: rgb(0 0 0 / 6.5%);
+    /* 3.4:1 on `--strip`, 3.1:1 on `--selected`, more on white. */
+    --field-edge: #858585;
     --control: rgb(0 0 0 / 10%);
     --control-hover: rgb(0 0 0 / 30%);
 
@@ -219,7 +228,12 @@
     --glass: rgb(250 250 250 / 72%);
 
     --iris-text: linear-gradient(88deg, #5f6ab4, #a85f93 34%, #cc6a4e 66%, #b87418);
-    --dusk-text: linear-gradient(96deg, #c4633f 0%, #8a5a78 30%, #0e3b8d 58%, #3a4c9a 80%, #c4633f 100%);
+    /*
+     * The warm ends were #c4633f, 3.7:1 on `--strip`: too pale for the 17px live
+     * words (KNEG-511). #a34e2d keeps the hue and holds 4.6:1 along the whole
+     * gradient on every light ground it sits on.
+     */
+    --dusk-text: linear-gradient(96deg, #a34e2d 0%, #8a5a78 30%, #0e3b8d 58%, #3a4c9a 80%, #a34e2d 100%);
   }
 }
 
@@ -1294,7 +1308,8 @@ button.transcript-find { flex: none; display: flex; align-items: center; justify
 /*
  * Find in this transcript (KNEG-448), in the head in place of the label while it is open, at the
  * head's 52px: a field drawn as the list panel's search is (`.panel-search`) -- a 34px `--wash`
- * pill with no edge, the owner's ask of 2026-11-22; it had a 1px `--edge` on the page's `--bg` --
+ * pill (no edge from the owner's ask of 2026-11-22 until 2026-12-05, when every field took the
+ * `--field-ring` edge for KNEG-511; before that it had a 1px `--edge` on the page's `--bg`) --
  * with the search icon and the count in it, the count in the machine voice and
  * muted, then Previous, Next and Close, 28px, transparent, with the neutral hover every button
  * has. Focused, the box lifts to `--panel` as every search field does. No case transform: the
@@ -1302,8 +1317,8 @@ button.transcript-find { flex: none; display: flex; align-items: center; justify
  * did, 6px into the head's padding.
  */
 .transcript-findbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; margin: 0 -6px 0 0; letter-spacing: normal; text-transform: none; }
-.transcript-find-field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 4px 0 0; padding: 0 10px; border: 0; border-radius: var(--r-control); background: var(--wash); color: var(--muted); cursor: text; transition: background-color .3s ease, box-shadow .3s ease; }
-.transcript-find-field:focus-within { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
+.transcript-find-field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 4px 0 0; padding: 0 10px; border: 0; border-radius: var(--r-control); background: var(--wash); box-shadow: var(--field-ring); color: var(--muted); cursor: text; transition: background-color .3s ease, box-shadow .3s ease; }
+.transcript-find-field:focus-within { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
 .transcript-find-field > .icon { flex: none; }
 /* Over the unscoped field rules, which fill and pad every input and ring it on focus. */
 .transcript .transcript-find-field input.transcript-find-input { flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); font: 13.5px/18px var(--font-sans); outline: none; }
@@ -2015,7 +2030,8 @@ select:hover {
  * placeholder covers the empty case and not the filled one -- a stored Corti
  * tenant would render as bare text indistinguishable from the label beside it.
  *
- * The fill is the design's pill: 36px, `--field`, no edge, the focus ring
+ * The fill is the design's pill: 36px, `--field`, with the `--field-ring` edge
+ * the design did not draw (KNEG-511, 2026-12-05), the focus ring
  * following its curve. Before 2026-11-10 this was a square `--control` box,
  * and only fields under `.content` were redrawn, so every field outside a
  * settings page -- New folder, Add person, the sharing dialog -- stayed square.
@@ -2028,6 +2044,7 @@ input:not([type="checkbox"], [type="radio"]):not([type="range"], [type="file"]) 
   padding: 0 14px;
   border-radius: var(--r-control);
   background: var(--field);
+  box-shadow: var(--field-ring);
 }
 
 /* Firefox ships a placeholder at less than full opacity, which lands under
@@ -2465,8 +2482,8 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .titlebar-search { position: relative; flex: 0 1 270px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
 .titlebar-search:focus-within { flex-basis: 360px; }
 .titlebar-search > .icon { position: absolute; left: 14px; top: 10px; pointer-events: none; }
-.app-titlebar .titlebar-search input { width: 100%; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--wash); color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
-.app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
+.app-titlebar .titlebar-search input { width: 100%; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--wash); box-shadow: var(--field-ring); color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
+.app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
 .titlebar-search-key { position: absolute; top: 6px; right: 6px; height: 24px; padding: 0 9px; border-radius: var(--r-control); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); font: 12px/24px var(--font-mono); color: var(--text); pointer-events: none; }
 .titlebar-search input::-webkit-search-cancel-button {
   -webkit-appearance: none;
@@ -2830,8 +2847,8 @@ button.note-people-add:hover:not(:disabled), button.note-people-add[aria-expande
  *
  * - **A section heading** gains a `--rule` under it. Only a bare `h2`: every
  *   `h2` with a class -- a hero heading, a panel label -- has its own rule set.
- * - **Fields and selects** are 36px pills on the `--field` fill, with no edge,
- *   as the design draws them. `:not()` with a list, so the rule is exactly as specific as the
+ * - **Fields and selects** are 36px pills on the `--field` fill, with the
+ *   `--field-ring` edge of at least 3:1 the design did not draw (KNEG-511). `:not()` with a list, so the rule is exactly as specific as the
  *   unscoped one it follows and a page's own field rule (Providers' search)
  *   can still outrank it. A select keeps its hover and focus fill.
  * - **A checkbox** is a 16px square filled `--band` when checked: the native
@@ -2877,12 +2894,13 @@ button.note-people-add:hover:not(:disabled), button.note-people-add[aria-expande
   border: 0;
   border-radius: var(--r-control);
   background: var(--field);
+  box-shadow: var(--field-ring);
 }
 .content :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]), select, textarea) { font-family: var(--font-sans); font-size: 15px; font-variant-numeric: tabular-nums; }
 .content :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea) { transition: background-color .3s ease, box-shadow .3s ease; }
-.content :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
+.content :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
 :is(.content, .notes-context-menu, .transcript-rename) select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.content textarea { padding: 10px 14px; border: 0; border-radius: var(--r-row); background: var(--field); color: var(--text); }
+.content textarea { padding: 10px 14px; border: 0; border-radius: var(--r-row); background: var(--field); box-shadow: var(--field-ring); color: var(--text); }
 /* `flex: none`: beside a label long enough to wrap, a flex item's box shrank to 14px wide. */
 .content input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--band); }
 /*
@@ -3416,8 +3434,8 @@ button.panel-action > .icon { margin: 0 -3px; }
 .panel-list > button.panel-action { align-self: flex-start; }
 button.list-toggle { flex: none; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin: 0 0 0 auto; padding: 0; border-radius: 50%; background: transparent; color: var(--text); }
 button.list-toggle[data-collapsed="true"] { position: absolute; z-index: 2; top: 40px; left: 34px; margin: 0; background: var(--wash); animation: kw-fade .3s .2s var(--ease-out) both; }
-.panel-search { flex: none; gap: 9px; height: 40px; margin: 0; padding: 0 16px; background: var(--wash); color: var(--text); transition: background-color .3s ease, box-shadow .3s ease; }
-.panel-search:focus-within { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 5%); }
+.panel-search { flex: none; gap: 9px; height: 40px; margin: 0; padding: 0 16px; background: var(--wash); box-shadow: var(--field-ring); color: var(--text); transition: background-color .3s ease, box-shadow .3s ease; }
+.panel-search:focus-within { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 5%); }
 .panel-search input[type="search"] { font-size: 14px; }
 .panel-section { display: flex; flex-direction: column; gap: 4px; }
 .panel-label { padding: 6px 6px 4px; font: 400 13px/1.3 var(--font-mono); letter-spacing: 0; }
@@ -3574,7 +3592,7 @@ button.transcript-find:hover:not(:disabled) { background: var(--control-hover); 
  */
 .transcript .transcript-rename { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 8px; padding: 14px; border-radius: 18px; background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
 .transcript .transcript-rename input { box-sizing: border-box; width: 100%; min-width: 0; height: 36px; padding: 0 14px; border-radius: var(--r-control); background: var(--field); font-size: 14px; }
-.transcript .transcript-rename input:focus { background: var(--field); box-shadow: none; }
+.transcript .transcript-rename input:focus { background: var(--field); box-shadow: var(--field-ring); }
 .transcript-rename-suggestions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 /* A block, so a long name ends in an ellipsis inside the column, with the whole of it in its title. */
 .transcript-rename-suggestions button.language-pill { display: block; height: 30px; max-width: 100%; padding: 0 12px; overflow: hidden; font-size: 12.5px; line-height: 30px; white-space: nowrap; text-overflow: ellipsis; }
@@ -3866,10 +3884,10 @@ pre.code-panel { margin: 0; max-height: none; padding: 26px 30px; border-radius:
 .content .view section.vocabulary-saved { display: flex; flex-direction: column; gap: 18px; }
 .vocabulary-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .content .vocabulary-head > h2.section-label { margin: 0; }
-.vocabulary-search { display: inline-flex; align-items: center; gap: 9px; width: 260px; max-width: 100%; height: var(--field-height-compact); padding: 0 16px; border-radius: var(--r-control); background: var(--field); }
+.vocabulary-search { display: inline-flex; align-items: center; gap: 9px; width: 260px; max-width: 100%; height: var(--field-height-compact); padding: 0 16px; border-radius: var(--r-control); background: var(--field); box-shadow: var(--field-ring); }
 .content .vocabulary-search > input:not([type="checkbox"]) { flex: 1; min-width: 0; height: auto; padding: 0; border: 0; background: none; box-shadow: none; font-size: 14px; }
 .content .vocabulary-search > input:not([type="checkbox"]):focus { background: none; box-shadow: none; }
-.vocabulary-search:focus-within { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
+.vocabulary-search:focus-within { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
 .content .view section p.vocabulary-undo { display: inline-flex; align-self: flex-start; align-items: center; gap: 14px; max-width: none; margin: 0; padding: 8px 8px 8px 18px; border-radius: var(--r-notice); background: var(--control); font-size: 14px; }
 .content .vocabulary-undo > button:not([class]) { min-height: 30px; margin: 0; background: var(--control); }
 .vocabulary-list { display: flex; flex-wrap: wrap; gap: 10px; max-width: none; margin: 0; padding: 0; }
@@ -4102,11 +4120,11 @@ button.language-pill[aria-pressed="true"], button.language-pill[aria-pressed="tr
 .content .providers-tabs > [role="tab"] { height: 34px; min-height: 0; padding: 0 18px; border-radius: var(--r-control); background: none; color: var(--text); font-size: 13px; letter-spacing: .04em; }
 .content .providers-tabs > [role="tab"]:hover:not(:disabled) { background: var(--control); color: var(--text); }
 .content .providers-tabs > [role="tab"][aria-selected="true"], .content .providers-tabs > [role="tab"][aria-selected="true"]:hover:not(:disabled) { background: var(--band); color: var(--band-ink); }
-.providers-search { display: inline-flex; flex: 0 1 230px; align-items: center; gap: 9px; width: 230px; min-width: 0; height: 42px; padding: 0 16px; border-radius: var(--r-control); background: var(--field); }
+.providers-search { display: inline-flex; flex: 0 1 230px; align-items: center; gap: 9px; width: 230px; min-width: 0; height: 42px; padding: 0 16px; border-radius: var(--r-control); background: var(--field); box-shadow: var(--field-ring); }
 .providers-search > .icon { position: static; }
 .content .providers-search input { flex: 1; min-width: 0; height: auto; padding: 0; background: none; box-shadow: none; font-size: 14px; }
 .content .providers-search input:focus { background: none; box-shadow: none; }
-.providers-search:focus-within { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
+.providers-search:focus-within { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
 .content button.providers-test { min-height: 42px; padding: 0 22px; }
 .providers-lines { display: flex; flex-direction: column; gap: 8px; }
 .providers-lock, .providers-line { max-width: none; margin: 0; padding: 0; font-size: 13px; line-height: 1.45; }
