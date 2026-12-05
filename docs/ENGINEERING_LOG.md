@@ -102,6 +102,15 @@ read by two unit tests through the same `interpret` the application uses.
   with words; the hand-written test for that case stays. The import path was not run in the
   application here.
 
+**What a read-only import writes to the source's `-shm` (KNEG-507).** The importer's doc said
+SQLite "may update" the `-shm` beside a WAL source; that was believed, and the wording was changed
+around it rather than traced. Measured with a WAL source held open by a writer and a row only in
+the WAL: one import changed one byte of the 32 KiB `-shm`, offset 104, from 0 to 2. That is
+`aReadMark[1]` in SQLite's `WalCkptInfo`, set to the WAL's two frames: a reader mark and nothing
+else. A new test allows changes only in the 40 bytes of reader marks (96..136); the main file and
+the WAL were already held byte for byte. *Not measured:* a real OpenWhispr `transcriptions.db`,
+which needs the owner's go-ahead to read.
+
 **Crepe's other icons (KNEG-521's remainder).** `e24d45d` fixed the editor's Add and Drag handles
 and recorded the belief that Crepe's other controls shared their 1:1 icons. Measured: the
 toolbar over marked text drew its icons at 1.22:1 at rest and 1.04:1 pointed at in light (1.36

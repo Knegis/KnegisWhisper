@@ -5,9 +5,13 @@
 //! properties follow from that, and each is tested:
 //!
 //! * **The source connection is read-only.** `SQLITE_OPEN_READONLY` prevents
-//!   changes to its notes and settings. SQLite may update the transient `-shm`
-//!   wal-index beside a WAL database while reading it; that index holds no user
-//!   data and can be rebuilt. Deleting the target lets the user try again.
+//!   changes to its notes and settings, and the main file and its `-wal` are
+//!   left byte for byte. Reading a WAL database still writes to its `-shm`
+//!   wal-index: a reader takes a reader mark there. Measured on 2026-12-05
+//!   (KNEG-507): one import changed one byte of a 32 KiB `-shm`, offset 104,
+//!   the second reader mark, set to the WAL's frame count. The index holds no
+//!   user data and is rebuilt by SQLite. A test holds the change to the 40
+//!   bytes of reader marks. Deleting the target lets the user try again.
 //!
 //! * **The source column set is introspected, not assumed.** Upstream's schema
 //!   is whatever seventy conditional `ALTER TABLE` statements happened to
@@ -1217,6 +1221,52 @@ mod tests {
         );
         assert_eq!(main_before, std::fs::read(&path).unwrap());
         assert_eq!(wal_before, std::fs::read(&wal).unwrap());
+        source.close().await;
+    }
+
+    /// What the read-only import writes to the source's `-shm` (KNEG-507): the
+    /// module doc said SQLite "may update" it, which was believed, not traced.
+    ///
+    /// The wal-index starts with two copies of its 48-byte header and then the
+    /// checkpoint information, whose reader marks a reader takes and releases
+    /// (`WalCkptInfo`, bytes 96..136 in SQLite's `wal.c`). Anything a reader
+    /// changes outside those 40 bytes would be more than a reader mark.
+    #[tokio::test]
+    async fn a_read_only_import_changes_only_reader_marks_in_the_sources_shm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.db");
+        let source = openwhispr_fixture(&path).await;
+        source.execute("PRAGMA journal_mode = WAL").await.unwrap();
+        source
+            .execute("PRAGMA wal_autocheckpoint = 0")
+            .await
+            .unwrap();
+        source
+            .execute("INSERT INTO spaces (name) VALUES ('only in WAL')")
+            .await
+            .unwrap();
+        let mut shm = path.as_os_str().to_owned();
+        shm.push("-shm");
+        let shm = PathBuf::from(shm);
+        let before = std::fs::read(&shm).unwrap();
+
+        let target = Db::open(&dir.path().join("kw.db")).await.unwrap();
+        from_openwhispr(&target, &path, &MemoryCredentialStore::new())
+            .await
+            .unwrap();
+
+        let after = std::fs::read(&shm).unwrap();
+        assert_eq!(before.len(), after.len(), "the index did not grow");
+        let changed: Vec<usize> = before
+            .iter()
+            .zip(&after)
+            .enumerate()
+            .filter_map(|(i, (a, b))| (a != b).then_some(i))
+            .collect();
+        assert!(
+            changed.iter().all(|i| (96..136).contains(i)),
+            "bytes changed outside the reader marks: {changed:?}"
+        );
         source.close().await;
     }
 
