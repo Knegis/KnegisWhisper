@@ -1353,6 +1353,50 @@ mod tests {
         );
     }
 
+    /// What the pinned server (b4938, ggml-base) answered on 2026-12-05 to the
+    /// request this module makes, for 3 s of silence, a 5 s 50 Hz hum, 10 s of
+    /// faint noise and a spoken sentence followed by 12 s of silence. Captured
+    /// with the shipped start arguments and decoder fields; see the fixtures'
+    /// README. The bodies above this test were written by hand from the
+    /// server's source; these are the server's own.
+    #[test]
+    fn what_the_pinned_server_says_when_it_hears_nothing() {
+        macro_rules! fixture {
+            ($name:literal) => {
+                include_str!(concat!("../tests/fixtures/whisper-server-b4938/", $name))
+            };
+        }
+        for (name, body) in [
+            ("silence json", fixture!("silence-3s.json")),
+            ("silence verbose", fixture!("silence-3s.verbose.json")),
+            ("hum json", fixture!("hum-5s.json")),
+            ("hum verbose", fixture!("hum-5s.verbose.json")),
+            ("noise json", fixture!("noise-10s.json")),
+            ("noise verbose", fixture!("noise-10s.verbose.json")),
+        ] {
+            assert_eq!(interpret(200, body), Inference::Empty, "{name}");
+        }
+        // The marker was the whole of the silence and the hum, split into five
+        // tokens in `words`; it is the row's text that decides, so the row goes.
+        assert!(fixture!("silence-3s.verbose.json").contains(r#""word":"BLANK""#));
+    }
+
+    #[test]
+    fn what_the_pinned_server_says_for_a_sentence_then_silence() {
+        let said = "Hello. This is a short test of the dictation.";
+        let json = include_str!("../tests/fixtures/whisper-server-b4938/speech-then-silence.json");
+        assert_eq!(interpret(200, json), Inference::Text(said.to_owned()));
+        let verbose =
+            include_str!("../tests/fixtures/whisper-server-b4938/speech-then-silence.verbose.json");
+        let Inference::Timed { text, segments } = interpret(200, verbose) else {
+            panic!("expected timed segments");
+        };
+        assert_eq!(text, said);
+        assert_eq!(segments.len(), 1);
+        assert!(!segments[0].words.is_empty());
+        assert!(segments.iter().all(|s| !s.text.contains("BLANK")));
+    }
+
     #[test]
     fn a_timed_row_that_is_only_the_marker_is_not_a_row() {
         let body = r#"{"text":" Hello.\n [BLANK_AUDIO]\n","segments":[

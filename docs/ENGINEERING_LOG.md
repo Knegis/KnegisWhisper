@@ -86,6 +86,22 @@ departure from the approved design, which is why they waited; the owner chose th
   inner input with a ring, and accepts only an unblurred, unoffset ring at least 1px wide.
   Against `f7eabd7` it reads the two doubled rings, four checks false.
 
+**What the pinned server says when it hears nothing (KNEG-576).** `cd6cb38` took `[BLANK_AUDIO]` out
+of dictation and imports, tested against bodies written from whisper.cpp's source. The pinned
+server (b4938, `ggml-base`) was now asked, with the shipped start arguments and decoder fields, for
+3 s of silence, a 5 s 50 Hz hum, 10 s of faint noise, and a SAPI sentence followed by 12 s of
+silence. Its eight answers are fixtures (`crates/transcription-core/tests/fixtures/whisper-server-b4938/`),
+read by two unit tests through the same `interpret` the application uses.
+
+- *Measured.* Silence and the hum give ` [BLANK_AUDIO]
+`; in `verbose_json` one row whose words
+  are five tokens (` [`, `BLANK`, `_`, `AUDIO`, `]`), and whose end can lie past the recording
+  (10.0 s for 3 s). Faint noise gives nothing at all. The sentence then silence gave the sentence
+  and no marker row. All six empty answers read as nothing heard; the sentence reads whole.
+- *Believed, not measured.* Whether a larger model or real room tone puts a marker inside a row
+  with words; the hand-written test for that case stays. The import path was not run in the
+  application here.
+
 **Crepe's other icons (KNEG-521's remainder).** `e24d45d` fixed the editor's Add and Drag handles
 and recorded the belief that Crepe's other controls shared their 1:1 icons. Measured: the
 toolbar over marked text drew its icons at 1.22:1 at rest and 1.04:1 pointed at in light (1.36
