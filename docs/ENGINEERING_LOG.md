@@ -215,7 +215,11 @@ a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
   batch is now `run_batch` (pending, embed, store, judged), with the embedder passed in, and the
   test fails a real step: the embedder drops the vectors table, so `store` meets SQLite's own "no
   such table". Without a switch-off the error is reported; switched off and on again during the
-  embedding, the batch is cancelled; and with the guard taken out, the test fails on that error.
+  embedding, the batch is cancelled; and with the guard taken out, the test fails on that error. The
+  review of that commit (`23531fa`) found nothing. The application check was repeated at it, fresh
+  profile database, same notes: switched off at 320 of 1,507 lines, still 320 and no error four
+  seconds later and no hits while off; on again, 800 read with no error and the pilot note first for
+  "is the pilot funded"; Remove then left no vectors, generation 2, no server, no error.
 
 **Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
 optional field, a new column, and an edited summary falling back to time blocks. Read from the code
