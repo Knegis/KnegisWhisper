@@ -8,6 +8,9 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- A note's menu says **Move to Trash**, which is what it does; it said Delete. The app now says
+  "this computer" throughout, and uses British spelling in what it shows (Minimise, recognise,
+  summarise) (KNEG-577).
 - On Meetings, recordings with no note wait behind Review however few there are, so the row is
   one line. One to three used to be listed open (KNEG-575).
 - The setup card on Dictation stays after a first try that failed. Before, any history row ended

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Measures, against dev fixtures, Trash in Notes (KNEG-401): Delete moving a
+ * Measures, against dev fixtures, Trash in Notes (KNEG-401): Move to Trash moving a
  * note to Trash without a question, saying so with Undo, and the note gone
  * from the library and from search; Trash listing it with when it went and how
  * long its recording runs, and saying what the recordings take, with Empty
@@ -116,11 +116,11 @@ async function openNote(cdp, title) {
   await delay(200);
 }
 
-/** Delete from the library row's menu, then wait for the line that says where the note went. */
+/** Move to Trash from the library row's menu, then wait for the line that says where the note went. */
 async function deleteRow(cdp, title) {
   await cdp.evaluate(snippets.openRowMenu(title));
   await waitFor(cdp, "Boolean(document.querySelector('.notes-context-menu'))", "the note's menu");
-  await pressText(cdp, ".notes-context-menu > button", "Delete");
+  await pressText(cdp, ".notes-context-menu > button", "Move to Trash");
   await waitFor(cdp, `document.querySelector('.notes-moved')?.textContent.includes(${JSON.stringify(`“${title}”`)}) ?? false`, `"${title}" to be moved to Trash`);
 }
 
@@ -170,9 +170,9 @@ export async function runTrash(options) {
 
     await check({
       id: "1",
-      claim: "Delete moves a note to Trash without a question, says so with Undo, and the note is gone from the library and from search.",
+      claim: "Move to Trash moves a note to Trash without a question, says so with Undo, and the note is gone from the library and from search.",
       expectation: [
-        `"${SCRATCH}" open; Delete in its menu: no question asked; notes_trash sent { id: 103 };`,
+        `"${SCRATCH}" open; Move to Trash in its menu: no question asked; notes_trash sent { id: 103 };`,
         `"Moved “${SCRATCH}” to Trash." with an Undo button, in the always-drawn role="status" region above the note, and focus on Undo; "${SCRATCH}" not in the library; "${WEEKLY}" open in its place;`,
         `Trash shows 1; the library's search for "${SCRATCH_WORD}" says nothing matches`,
       ].join(" "),

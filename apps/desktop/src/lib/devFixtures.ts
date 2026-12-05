@@ -641,7 +641,7 @@ const MEETING_PROVIDERS: MeetingProviderSummary[] = [
       reason: "No streaming client for this provider has been written yet.",
     },
     credentialSlot: null,
-    summary: "Audio never leaves this machine. No partials, no speaker labels.",
+    summary: "Audio never leaves this computer. No partials, no speaker labels.",
   },
 ];
 
@@ -2347,7 +2347,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
     return { rows, speakers, continuation };
   },
-  known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labeled recordings from separate days.", voices: [] }),
+  known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labelled recordings from separate days.", voices: [] }),
   known_voices_set_enabled: () => { throw new Error("Known voices has not passed validation"); },
   known_voice_delete: () => null,
   note_speaker_rename: (a) => {
@@ -2836,7 +2836,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     // The two refusals `generate` and `route()` make before queueing, in their words.
     if (!summaryConfigured(summarySettings)) throw new Error("Choose a summary provider and model.");
     const note = notes.find((n) => n.id === id);
-    if (!note?.transcript?.trim() || note.transcript.trim() === "[]") throw new Error("This note has no transcript to summarize.");
+    if (!note?.transcript?.trim() || note.transcript.trim() === "[]") throw new Error("This note has no transcript to summarise.");
     const next: SummaryState = {
       ...current,
       content: `## Summary

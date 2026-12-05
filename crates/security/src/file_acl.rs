@@ -153,7 +153,7 @@ impl Permissions {
                  notice"
                 .to_owned(),
             Self::GrantsEveryone => {
-                "readable by every account on this machine — there is no restriction on it at all"
+                "readable by every account on this computer — there is no restriction on it at all"
                     .to_owned()
             }
             Self::Incomplete => "not the access list that was asked for: what read back does not \

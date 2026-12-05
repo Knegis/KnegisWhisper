@@ -165,8 +165,9 @@ people are part of what its summary was made from, so changing them marks a fini
 summary out of date and stops one being made; a summary still waiting to start uses the
 people on the note when it starts ([meeting summaries](MEETING_SUMMARIES.md)).
 
-**Trash** (KNEG-401). Delete, in a note's menu, moves the note to Trash without asking, and
-so does dragging the note onto **Trash** at the foot of the library:
+**Trash** (KNEG-401). **Move to Trash**, in a note's menu, does that without asking (the item
+read "Delete" until 2026-12-05, KNEG-577), and so does dragging the note onto **Trash** at
+the foot of the library:
 "Moved “{title}” to Trash." shows above the note that opens in its place, the newest one,
 with **Undo**. Nothing is deleted: the note keeps its transcript, its recording and the file
 behind it, its people and its speaker names, and nothing empties Trash on its own -- it
@@ -187,7 +188,7 @@ imported file; no file name is shown. Empty trash deletes only the notes its que
 counted: one moved to Trash while it was asking, through the local API say, stays. A
 recording that can't be deleted -- an app holding the file open -- stops the whole
 deletion with a line saying so, the notes still in Trash, and pressing again finishes.
-After Delete, focus goes to Undo; after Undo or Restore, to the note's title; after Empty
+After Move to Trash, focus goes to Undo; after Undo or Restore, to the note's title; after Empty
 trash, or Delete forever inside Trash, to Trash's page; after Delete forever on a note
 reached by Back, to the title of the note that opens in its place. Focus moves only while
 nothing else has taken it since the button was pressed: put somewhere else while the action

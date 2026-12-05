@@ -1605,7 +1605,7 @@ export function Meetings({
 
 /** The sentence over the live lines, while they are still arriving. */
 const LIVE_NOTE =
-  "Lines appear as they are heard, and the last one may still change. Local streaming models save the finalized transcript when you stop. Other models process the recording afterwards.";
+  "Lines appear as they are heard, and the last one may still change. Local streaming models save the finalised transcript when you stop. Other models process the recording afterwards.";
 
 /** The same, once nothing more will arrive. */
 const ENDED_NOTE =

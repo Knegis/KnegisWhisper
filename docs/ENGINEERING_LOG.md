@@ -42,6 +42,23 @@ since its one remaining use is how many show as pills while a meeting has the pa
   recordings: all true, and all four false against the commit before. *Measured in headless
   Edge against dev fixtures, not in the Tauri window.*
 
+**One wording (KNEG-577).** The owner took the three proposals: the note menu's Delete says Move
+to Trash, which is what it does; "this computer" everywhere a person reads it; and one spelling.
+
+- *Which spelling, and why.* British. The docs, the changelog and most of the interface already
+  used it (cancelled, colour, labelled, organisation, normalise), and the US forms were a
+  scattering: Minimize and Maximize on the title bar, recognize, summarize, finalized,
+  initialize, labeled. Product names keep their own spelling (OpenAI Realtime).
+- *Scope.* What a person reads: interface text, the messages Rust returns to it, and the two
+  fixture mirrors of those messages. Comments, logs, probes, config notes and doc prose
+  quoting history were left; `config/sidecars.json` still says "this machine" in descriptions
+  no screen draws.
+- *Left in KNEG-577:* the four save models, "Tidy up" against "Cleanup", the Copy buttons'
+  shared name, date formats and type sizes.
+- *Verified.* Frontend typecheck and 648 tests; the `tauri-test` lib run, 697; the four crates
+  whose strings changed; workspace Clippy on 1.99.0; `trash.mjs` (now pressing Move to Trash)
+  and `shell-title-bar.mjs` pass in headless Edge against dev fixtures.
+
 ## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
 
 Two small items the census of 2026-12-03 left behind (KNEG-581, KNEG-580).

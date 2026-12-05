@@ -181,7 +181,7 @@ pub async fn enqueue(
     // Nothing works on a note in Trash (KNEG-401). Dropping the transaction
     // takes back the meta row inserted above.
     if trashed {
-        return Err("This note is in Trash. Restore it to summarize it.".into());
+        return Err("This note is in Trash. Restore it to summarise it.".into());
     }
     if revision != expected_revision {
         return Err("Summary changed. Reload before regenerating.".into());
@@ -191,7 +191,7 @@ pub async fn enqueue(
     }
     let source = source
         .filter(|s| !s.trim().is_empty() && s.trim() != "[]")
-        .ok_or("This note has no transcript to summarize.")?;
+        .ok_or("This note has no transcript to summarise.")?;
     let config = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     let previous:Option<(String,String,Option<String>,String,String)>=sqlx::query_as("SELECT status,source_transcript,source_participants,settings_json,chunks_json FROM note_summary_jobs WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     if previous
@@ -741,7 +741,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             refused,
-            "This note is in Trash. Restore it to summarize it."
+            "This note is in Trash. Restore it to summarise it."
         );
         assert!(claim(db.pool()).await.unwrap().is_none());
         // Nor is its summary edited: a save on its way when it went is refused.

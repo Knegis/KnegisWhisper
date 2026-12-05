@@ -828,7 +828,7 @@ node tools/visual-check/trash.mjs --url http://127.0.0.1:5199/
 ```
 
 Same options as the chip menus (the banner is always removed). It measures
-KNEG-401: Delete moving a note to Trash, Trash and its page, a note in Trash
+KNEG-401: Move to Trash moving a note to Trash, Trash and its page, a note in Trash
 read-only, Restore, Delete forever and Empty trash. The fixtures answer
 `notes_trash`, `notes_restore`, `notes_delete_forever`, `notes_trash_list` and
 `notes_empty_trash` as Rust's `trash` module and `recordings` do, a note in
@@ -842,7 +842,7 @@ reached the commands. Focus is read from `document.activeElement`, waited for
 up to 4 s. Checks 1-6 are one sequence from one fresh load; 7, 8 and 9 each
 start from their own. Nine checks:
 
-1. "Scratch" open, Delete in its menu: no question; `notes_trash` gets its id;
+1. "Scratch" open, Move to Trash in its menu: no question; `notes_trash` gets its id;
    "Moved “Scratch” to Trash." with Undo, in the always-drawn `role="status"`
    region above "Weekly sync — platform", the newest note, open in its place;
    focus on Undo; Scratch gone from the library, Trash at 1, and the library's

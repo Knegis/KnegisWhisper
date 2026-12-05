@@ -92,7 +92,7 @@ impl SystemAudioSupport {
             Self::Available {
                 unverified: true, ..
             } => "Available, never tested on this platform",
-            Self::NoDevice { .. } => "No device on this machine offers it",
+            Self::NoDevice { .. } => "No device on this computer offers it",
             Self::Unsupported { .. } => "Not supported on this system",
         }
     }

@@ -546,7 +546,7 @@ async fn generate(
         .map_err(|_| "Could not read the note's speaker names.")?;
     let rows = prompt_rows(&segments, &mappings);
     if rows.is_empty() {
-        return Err("The saved transcript has no speech to summarize.".into());
+        return Err("The saved transcript has no speech to summarise.".into());
     }
     let registry = kw_provider_registry::registry().map_err(|_| "Model registry unavailable.")?;
     let context = if matches!(destination, ChatRoute::Local) {
