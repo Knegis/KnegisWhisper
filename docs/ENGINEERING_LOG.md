@@ -156,6 +156,11 @@ does) without a second writer to one draft.
   forward and taking focus in the real application; that is Rust's `set_focus`, and Windows may
   refuse a focus change to a background process, which a person would see as a flashing taskbar
   button.
+- *Found by the review of `456436e`.* A request made while the notes were still loading, or the
+  editor still being built, was tried once and lost. It now waits until the editor reports ready
+  (NoteEditor's `onReady`), and check 5 holds the notes back to prove it. Take notes also went
+  through the page's mutation guard, which reloads eight settings after any action; it reports a
+  refusal without that reload now, since focusing a window changes nothing the page shows.
 
 **The browser checks get a workflow (KNEG-579).** The owner chose to spend Actions minutes on them.
 `.github/workflows/visual-checks.yml` runs `run-all.mjs` on `windows-latest`, weekly (Wednesday 05:00

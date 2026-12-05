@@ -118,6 +118,24 @@ export async function runMeetingTakeNotes(options) {
       return { measured: { after, uncovered },
         matches: after.tab === "My notes" && after.focus === "button: Show notes and calendar for this meeting" && uncovered === false };
     });
+    await run({ id: "5", claim: "Asked while the notes are still loading, the window puts the keyboard in the editor once it is ready.",
+      expectation: "At the ask the notes section reads 'Loading your notes…'; once they load, with no second ask, My notes is selected and the editor focused.",
+      note: "The meeting window at 440x560, reported excluded from capture, with meeting_notes_get held back 1.5 s by a wrapper so the ask lands while the notes load." }, async () => {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 440, height: 560, deviceScaleFactor: 1, mobile: false });
+      await cdp.send("Page.navigate", { url: "about:blank" });
+      await cdp.send("Page.navigate", { url: `${options.url}#meeting` });
+      await waitFor(cdp, "typeof window.kw?.meetingState === 'function'", "the meeting window's fixtures");
+      await cdp.evaluate(`(() => { const t = window.__TAURI_INTERNALS__; const orig = t.invoke.bind(t); t.invoke = async (cmd, args, opts) => { if (cmd === 'meeting_notes_get') await new Promise(r => setTimeout(r, 1500)); const r = await orig(cmd, args, opts); return cmd.startsWith('meeting_status') || cmd === 'get_meeting_status' ? { ...r, notificationExcluded: { state: 'active', evidence: 'stub' } } : r; }; return true; })()`);
+      await cdp.evaluate("kw.meetingState('recording'); true");
+      await waitFor(cdp, "Boolean(document.querySelector('.notify-panel .notify-tabs'))", "the recording panel");
+      await waitFor(cdp, "document.querySelector('.notify-panel [role=tabpanel]:not([hidden])')?.textContent.includes('Loading your notes')", "the notes to be loading");
+      const atAsk = await cdp.evaluate("document.querySelector('.notify-panel [role=tabpanel]:not([hidden])')?.textContent.trim().slice(0, 60) ?? null");
+      await cdp.evaluate(ASK);
+      await waitFor(cdp, "Boolean(document.querySelector('.notify-panel .ProseMirror'))", "the editor", 10000);
+      await delay(600);
+      const after = await cdp.evaluate(PANEL_STATE);
+      return { measured: { atAsk, after }, matches: (atAsk ?? "").includes("Loading your notes") && after.tab === "My notes" && after.focus === "editor" };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

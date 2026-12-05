@@ -161,8 +161,11 @@ focus and placement are Rust's and are not measured here.
    dispatches) selects My notes and focuses the editor.
 4. The same, not excluded from capture, so the notes are covered: My notes is selected and the
    keyboard is on "Show notes and calendar for this meeting", which the ask does not press.
+5. Asked while the notes are still loading (`meeting_notes_get` held back 1.5 s): once they load,
+   with no second ask, My notes is selected and the editor focused.
 
-Against the commit before, 2 to 4 are false.
+Against the commit before KNEG-369, 2 to 5 are false; against `456436e`, the first version, 5 is
+false: the request was tried once and lost while the notes loaded.
 
 ## Unfinished recordings behind Review
 

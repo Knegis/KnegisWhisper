@@ -250,7 +250,9 @@ export function Meetings({
     return { providers, status, provider, recoverable, language, keyterms, summaries, deleteRecordings };
   }, []);
 
-  const { data, error, reload, guard } = useRefresh(load);
+  const { data, error, reload, guard, fail, clearError } = useRefresh(load);
+  // Take notes changes nothing this page shows, so it reports a refusal without guard's reload.
+  const takeNotes = () => { clearError(); focusMeetingNotes().catch(fail); };
 
   // The Recent list, read on its own: it is only a list of notes, and a
   // failure to read it used to blank Start and Stop with it. Its error and
@@ -1310,7 +1312,7 @@ export function Meetings({
                     ) : null}
                     {/* Notes are typed in the meeting window, so this brings it forward on
                         them rather than opening a second editor here (KNEG-369). */}
-                    <button type="button" className="glass-plain" onClick={() => { void guard(focusMeetingNotes); }}>
+                    <button type="button" className="glass-plain" onClick={takeNotes}>
                       <Icon name="notes" size={16} />
                       Take notes
                     </button>
