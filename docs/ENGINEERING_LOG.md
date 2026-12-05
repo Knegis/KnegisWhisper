@@ -138,6 +138,37 @@ Screens were read over CDP on port 9337 (the main window is the target with no `
 - *KNEG-558, in passing.* The build ran its automatic update check at startup and Diagnostics read "Up to
   date. You have v0.2.0, the newest published release": the app's own request, not curl.
 
+**Search by meaning (KNEG-73).** The owner chose to build it rather than decline it. The deferral named
+a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
+
+- *The model.* Measured before building, against the llama.cpp server already pinned (b9763) in
+  embedding mode: ggml-org's BGE-M3 Q8_0 (BAAI, MIT, 635 MB; ggml-org are the llama.cpp maintainers),
+  pinned to commit `9eba04c5` with the digest measured by hashing the download, which agreed with
+  the LFS digest Hugging Face states. EmbeddingGemma (Gemma terms) and Nomic Embed v2 (Apache-2.0)
+  were the alternatives; BGE-M3 is the cleanest licence and needs no query prefix. Eight English and
+  Swedish questions against seven rows: the wanted row first five times and in the top two every
+  time; unrelated rows scored 0.40-0.50, wanted rows 0.41-0.76. CLS pooling is the model's default
+  (forcing it changed nothing). Seven rows embedded in 0.13-0.20 s on this CPU.
+- *The index.* `note_row_vectors` (migration 0022): one vector per transcript row, with the model id
+  and a SHA-256 of the row's text, never the text, so the index is no second copy of a transcript.
+  A row whose text changes is pending again; a hit whose text no longer matches its vector is not
+  returned; notes in Trash are neither indexed nor found; a deleted note's vectors cascade; another
+  model's vectors are pruned. Ranking is brute-force cosine (`kw_notes_core::semantic`), at most two
+  rows from one note, over a floor of 0.42 set from the measurement above.
+- *The runtime.* `semantic.rs`: a second llama.cpp server, embedding only, one slot, on its own
+  loopback port with a per-start key, reached through `ManagedPeer` like the text server, stopped
+  after five idle minutes. A worker embeds pending rows 32 at a time while the switch is on and the
+  model is there, woken by the switch and otherwise every minute. Rows are embedded from their first
+  2000 characters. `kw-network-policy` gains `loopback_post`, so the app still names no `reqwest`.
+- *The screen.* Settings > Local text models gains "search by meaning": Install (635 MB, through the
+  same verified download as text models, and the llama.cpp server if it is missing), the switch,
+  "Lines read", Remove (asks first; deletes the model and the index, never notes). The title bar asks
+  for meaning beside the words and lists "Closest in meaning" after them, leaving out a line the words
+  already point at; its failure shows nothing extra rather than an error.
+- *Contracts.* `search.semantic` registered; `search:semantic` is `replaced-with-local-equivalent`
+  with a dated note; `tools/model-pin --verify-stated` covers the model's own pin file (run live: it
+  matches at its commit).
+
 **Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
 optional field, a new column, and an edited summary falling back to time blocks. Read from the code
 first; every point the issue raised held.

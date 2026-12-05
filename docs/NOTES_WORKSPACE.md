@@ -53,6 +53,14 @@ before it unless another speaker said it, when it starts a turn of that speaker'
 known by a diarisation label has a name that is a button: it opens the rename form under that
 turn.
 
+The title bar's search finds notes by their words: titles, notes, transcript lines and the names
+given to speakers. With **search by meaning** on (Settings > Local text models; off by default, and
+it needs its 635 MB model installed), it also lists, under "Closest in meaning", the transcript lines
+nearest in meaning to what was typed, up to five and at most two from one note, leaving out lines the
+words already found (KNEG-73). A model on this computer reads each line once; the index keeps a list
+of numbers per line and a hash of its text, never the words, and a line edited since is read again.
+Notes in Trash are neither read nor found.
+
 With a recording, pressing a line, or Enter or Space on it, selects that line alone and plays
 from it to the end; on a note without one, a press only selects. Pressing the selected line
 plays it again rather than deselecting it. With Shift, a press or Enter selects every line from

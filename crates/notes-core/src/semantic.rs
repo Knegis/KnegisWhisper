@@ -1,0 +1,336 @@
+//! Search by meaning (KNEG-73): one vector per transcript row, and the rows
+//! whose vectors lie closest to a question's.
+//!
+//! The vectors come from a local embedding model the application runs; this
+//! module neither knows nor cares which, beyond the model id each vector was
+//! made with. It holds the three rules the index lives by:
+//!
+//! * **A vector belongs to the text it was made from.** Each is stored with a
+//!   hash of its row's text, never the text itself, so the index adds no copy of
+//!   a transcript. A row whose text has changed since is pending again, and a hit
+//!   whose text no longer matches its vector is not returned.
+//! * **Only notes a person can open are indexed or found.** Notes in Trash are
+//!   left out of both; a deleted note's vectors go with it (`ON DELETE CASCADE`).
+//! * **One model at a time.** Vectors from another model are not comparable and
+//!   are pruned, so changing the model rebuilds the index.
+//!
+//! Ranking is brute force: every vector, one cosine each. At a few thousand rows
+//! of 1024 dimensions that is a few million multiplications, well under the
+//! time the query's own embedding takes; an approximate index would be a large
+//! dependency for nothing a person would notice.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+use ts_rs::TS;
+
+/// A row waiting for its vector.
+#[derive(Clone)]
+pub struct PendingRow {
+    pub note_id: i64,
+    pub row_index: usize,
+    pub text: String,
+    pub hash: String,
+}
+
+impl std::fmt::Debug for PendingRow {
+    /// Shape, never words.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingRow")
+            .field("note_id", &self.note_id)
+            .field("row_index", &self.row_index)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How far the index has got, for the screen.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexCounts {
+    /// Rows with a current vector.
+    pub indexed: usize,
+    /// Rows with text, in notes not in Trash.
+    pub total: usize,
+}
+
+/// A row found by meaning.
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningHit {
+    pub note_id: i64,
+    pub title: String,
+    /// The row's position in the stored transcript: `TranscriptRow::index`.
+    pub row_index: usize,
+    pub start_seconds: Option<f64>,
+    pub text: String,
+    /// Cosine similarity, -1 to 1; higher is closer.
+    pub score: f32,
+}
+
+impl std::fmt::Debug for MeaningHit {
+    /// Shape, never words.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeaningHit")
+            .field("note_id", &self.note_id)
+            .field("row_index", &self.row_index)
+            .field("score", &self.score)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The hash a vector is stored with: of the row's text, exactly as stored.
+#[must_use]
+pub fn text_hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// A vector as stored: little-endian `f32`s.
+#[must_use]
+pub fn encode(vector: &[f32]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+/// A stored vector, or `None` when its bytes are not whole `f32`s.
+#[must_use]
+pub fn decode(bytes: &[u8]) -> Option<Vec<f32>> {
+    let (chunks, rest) = bytes.as_chunks::<4>();
+    rest.is_empty().then(|| {
+        chunks
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect()
+    })
+}
+
+/// Cosine similarity, or `None` for vectors of different lengths or no length.
+#[must_use]
+pub fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let (mut dot, mut aa, mut bb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (f64::from(*x), f64::from(*y));
+        dot += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    if aa == 0.0 || bb == 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Some((dot / (aa.sqrt() * bb.sqrt())) as f32)
+}
+
+/// Every row with text in every note not in Trash: `(note, row, text, start)`.
+async fn rows(pool: &SqlitePool) -> Result<Vec<(i64, usize, String, Option<f64>)>, String> {
+    let notes: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, transcript FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (note_id, transcript) in notes {
+        let Ok(serde_json::Value::Array(segments)) = serde_json::from_str(&transcript) else {
+            continue;
+        };
+        for (row_index, segment) in segments.iter().enumerate() {
+            let Some(text) = segment.get("text").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            let start = segment.get("start").and_then(serde_json::Value::as_f64);
+            out.push((note_id, row_index, text.to_owned(), start));
+        }
+    }
+    Ok(out)
+}
+
+/// The stored hashes for `model`, by note and row.
+async fn hashes(pool: &SqlitePool, model: &str) -> Result<HashMap<(i64, usize), String>, String> {
+    let stored: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT note_id, row_index, text_hash FROM note_row_vectors WHERE model = ?",
+    )
+    .bind(model)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(stored
+        .into_iter()
+        .filter_map(|(note, row, hash)| Some(((note, usize::try_from(row).ok()?), hash)))
+        .collect())
+}
+
+/// Up to `limit` rows that have no current vector for `model`.
+pub async fn pending(
+    pool: &SqlitePool,
+    model: &str,
+    limit: usize,
+) -> Result<Vec<PendingRow>, String> {
+    let stored = hashes(pool, model).await?;
+    Ok(rows(pool)
+        .await?
+        .into_iter()
+        .filter_map(|(note_id, row_index, text, _)| {
+            let hash = text_hash(&text);
+            (stored.get(&(note_id, row_index)) != Some(&hash)).then_some(PendingRow {
+                note_id,
+                row_index,
+                text,
+                hash,
+            })
+        })
+        .take(limit)
+        .collect())
+}
+
+/// How many rows have a current vector for `model`, of how many could.
+pub async fn counts(pool: &SqlitePool, model: &str) -> Result<IndexCounts, String> {
+    let stored = hashes(pool, model).await?;
+    let all = rows(pool).await?;
+    let indexed = all
+        .iter()
+        .filter(|(note, row, text, _)| stored.get(&(*note, *row)) == Some(&text_hash(text)))
+        .count();
+    Ok(IndexCounts {
+        indexed,
+        total: all.len(),
+    })
+}
+
+/// Store vectors for `model`, replacing whatever each row had.
+pub async fn store(
+    pool: &SqlitePool,
+    model: &str,
+    made: &[(PendingRow, Vec<f32>)],
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    for (row, vector) in made {
+        let index = i64::try_from(row.row_index).map_err(|e| e.to_string())?;
+        // A note deleted while its rows were being embedded is skipped, not an error.
+        sqlx::query(
+            "INSERT INTO note_row_vectors(note_id, row_index, model, text_hash, vector)
+             SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?)
+             ON CONFLICT(note_id, row_index) DO UPDATE SET
+               model = excluded.model, text_hash = excluded.text_hash, vector = excluded.vector",
+        )
+        .bind(row.note_id)
+        .bind(index)
+        .bind(model)
+        .bind(&row.hash)
+        .bind(encode(vector))
+        .bind(row.note_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+/// Remove vectors that can no longer be found: another model's, a note's in
+/// Trash, and rows past the end of a transcript that got shorter. Returns how
+/// many went.
+pub async fn prune(pool: &SqlitePool, model: &str) -> Result<u64, String> {
+    sqlx::query(
+        "DELETE FROM note_row_vectors WHERE model <> ?
+           OR note_id IN (SELECT id FROM notes WHERE trashed_at IS NOT NULL OR transcript IS NULL)
+           OR row_index >= (SELECT CASE WHEN json_valid(n.transcript) AND json_type(n.transcript) = 'array'
+                                        THEN json_array_length(n.transcript) ELSE 0 END
+                            FROM notes n WHERE n.id = note_row_vectors.note_id)",
+    )
+    .bind(model)
+    .execute(pool)
+    .await
+    .map(|done| done.rows_affected())
+    .map_err(|e| e.to_string())
+}
+
+/// Remove the whole index.
+pub async fn clear(pool: &SqlitePool) -> Result<u64, String> {
+    sqlx::query("DELETE FROM note_row_vectors")
+        .execute(pool)
+        .await
+        .map(|done| done.rows_affected())
+        .map_err(|e| e.to_string())
+}
+
+/// The `limit` rows closest to `query`, at least `min_score` close, at most
+/// two from any one note so one long meeting does not fill the list. A row
+/// whose text changed after its vector was made is left out.
+pub async fn search(
+    pool: &SqlitePool,
+    model: &str,
+    query: &[f32],
+    limit: usize,
+    min_score: f32,
+) -> Result<Vec<MeaningHit>, String> {
+    let stored: Vec<(i64, i64, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT v.note_id, v.row_index, v.text_hash, v.vector FROM note_row_vectors v
+         JOIN notes n ON n.id = v.note_id WHERE v.model = ? AND n.trashed_at IS NULL",
+    )
+    .bind(model)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut scored: Vec<(f32, i64, usize, String)> = stored
+        .into_iter()
+        .filter_map(|(note, row, hash, bytes)| {
+            let score = cosine(query, &decode(&bytes)?)?;
+            (score >= min_score).then_some((score, note, usize::try_from(row).ok()?, hash))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let current: HashMap<(i64, usize), (String, Option<f64>)> = rows(pool)
+        .await?
+        .into_iter()
+        .map(|(note, row, text, start)| ((note, row), (text, start)))
+        .collect();
+    let titles: HashMap<i64, String> =
+        sqlx::query_as::<_, (i64, String)>("SELECT id, title FROM notes WHERE trashed_at IS NULL")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect();
+
+    let mut per_note: HashMap<i64, usize> = HashMap::new();
+    let mut hits = Vec::new();
+    for (score, note_id, row_index, hash) in scored {
+        if hits.len() >= limit {
+            break;
+        }
+        let Some((text, start)) = current.get(&(note_id, row_index)) else {
+            continue;
+        };
+        if text_hash(text) != hash {
+            continue;
+        }
+        let taken = per_note.entry(note_id).or_insert(0);
+        if *taken >= 2 {
+            continue;
+        }
+        *taken += 1;
+        hits.push(MeaningHit {
+            note_id,
+            title: titles.get(&note_id).cloned().unwrap_or_default(),
+            row_index,
+            start_seconds: *start,
+            text: text.clone(),
+            score,
+        });
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+#[path = "semantic_tests.rs"]
+mod tests;

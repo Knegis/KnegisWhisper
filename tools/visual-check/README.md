@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 40 fixture checks one after another with the arguments
+the page once to warm it, runs the 41 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -187,6 +187,23 @@ and names three topics, one for each third of the rows (`fixtureTopics`).
 
 Against the commit before KNEG-449, 2 is false; against `ed3daa8`, the first version, 3 is false:
 the column read the summary only when the note opened or the summary itself changed.
+
+## Search by meaning
+
+```
+node tools/visual-check/meaning-search.mjs --url http://127.0.0.1:5191/
+```
+
+KNEG-73, at 1280x800. The fixtures have no model: a "meaning" hit is a row sharing a word of four
+letters or more with the question, so this measures the screens and the wiring, not the ranking,
+which was measured against the real server and model (`docs/ENGINEERING_LOG.md` § 2026-12-05).
+
+1. Settings > Local text models, before install: the section's only button is "Install (635 MB)",
+   and there is no switch.
+2. After Install: a switch, off, and Remove; after the switch: on, and "Lines read" says every line.
+3. On Notes, a question in the title bar: a "Closest in meaning" label and at least one line option
+   after the words' options; pressing the first opens that note.
+4. The switch turned off: the same question lists nothing by meaning.
 
 ## Unfinished recordings behind Review
 

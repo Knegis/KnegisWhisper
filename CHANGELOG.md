@@ -8,6 +8,10 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- Search by meaning: with it turned on under Settings > Local text models, the title bar's search
+  also lists the transcript lines closest in meaning to what you type, in Swedish, English and other
+  languages. Off by default; it needs a 635 MB model you install, runs on this computer and sends
+  nothing. The database moves to version 22 (KNEG-73).
 - A meeting's transcript sections can be named by topic, from its summary, instead of by time.
   Summaries made from now on name the topics; an edited or out-of-date summary keeps the time
   sections. The database moves to version 21, which older builds cannot open (KNEG-449).

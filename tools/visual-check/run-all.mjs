@@ -37,6 +37,7 @@ export const CHECKS = [
   { name: "level-meters", args: sharedArgs },
   { name: "list-panel-focus", args: sharedArgs },
   { name: "local-models", args: sharedArgs },
+  { name: "meaning-search", args: sharedArgs },
   { name: "meeting-discard", args: sharedArgs },
   { name: "meeting-local-model", args: sharedArgs },
   { name: "meeting-microphone", args: sharedArgs },

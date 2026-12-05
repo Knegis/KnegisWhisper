@@ -454,6 +454,49 @@ export type SummaryReference = { id: string, rowIndex: number, };
  */
 export type SummaryTopic = { title: string, rowIndex: number, };
 
+/**
+ * How far the index has got, for the screen.
+ */
+export type IndexCounts = {
+/**
+ * Rows with a current vector.
+ */
+indexed: number,
+/**
+ * Rows with text, in notes not in Trash.
+ */
+total: number, };
+
+/**
+ * A row found by meaning.
+ */
+export type MeaningHit = { noteId: number, title: string,
+/**
+ * The row's position in the stored transcript: `TranscriptRow::index`.
+ */
+rowIndex: number, startSeconds: number | null, text: string,
+/**
+ * Cosine similarity, -1 to 1; higher is closer.
+ */
+score: number, };
+
+/**
+ * What the screen shows.
+ */
+export type SemanticStatus = { enabled: boolean,
+/**
+ * The model file is there.
+ */
+installed: boolean, modelName: string, sizeBytes: number,
+/**
+ * Bytes written and expected, while it downloads.
+ */
+installing: [number, number | null] | null,
+/**
+ * The last thing that went wrong, until something works again.
+ */
+error: string | null, counts: IndexCounts, };
+
 export type SummaryState = { noteId: number, content: string | null, revision: number, edited: boolean, outdated: boolean, legacy: boolean, status: string | null, completed: number, total: number, error: string | null, language: string | null, generatedAt: string | null,
 /**
  * The model that wrote the summary, as the settings named it when it

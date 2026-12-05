@@ -16,3 +16,15 @@ export function hitMeta(hit: SearchHit): string {
   const start = row?.startSeconds;
   return start === null || start === undefined ? said : `${formatClock(start)} · ${said}`;
 }
+
+/**
+ * The lines found by meaning to list after the words' hits (KNEG-73): those a
+ * words hit does not already point at, in their own order.
+ */
+export function meaningOptions<H extends { id: number; transcriptRow: { index: number } | null }, M extends { noteId: number; rowIndex: number }>(
+  hits: readonly H[],
+  meaning: readonly M[],
+): M[] {
+  const shown = new Set(hits.filter((hit) => hit.transcriptRow !== null).map((hit) => `${hit.id}:${hit.transcriptRow!.index}`));
+  return meaning.filter((hit) => !shown.has(`${hit.noteId}:${hit.rowIndex}`));
+}

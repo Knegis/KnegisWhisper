@@ -693,6 +693,12 @@ manifest entries are `ported-with-new-rust-implementation` and `reachable: true`
 repository — only its line count is, in `docs/PORTING_MATRIX.md`. The assignment rule was written
 from scratch and is labelled **invented** rather than ported.
 
+**Semantic search: built on 2026-12-05 (KNEG-73), with neither remaining dependency.** The owner chose
+to build it. The vector store is a SQLite table (`note_row_vectors`, migration 0022) ranked by brute-force
+cosine, and the text-embedding model is BGE-M3, pinned in `config/embedding-model.json` and run by the
+llama.cpp server already pinned for local text models; `search:semantic` is
+`replaced-with-local-equivalent`. What follows is the state before that.
+
 **Semantic search: still deferred, on narrower ground.** The dependency claim shared an origin with
 diarization's, and it was **re-checked on 2026-09-01 (KNEG-73)** rather than left standing. Two of
 its four claims were false: ONNX Runtime is already in the tree, inside the pinned sherpa archive,

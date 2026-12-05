@@ -926,6 +926,19 @@ let summarySettings: SummarySettings = {
  * queued and processing lines are not what dev mode is for, and a job loop
  * would be a second implementation to keep in step.
  */
+const semantic = { installed: new URLSearchParams(window.location.search).has("semantic"), enabled: new URLSearchParams(window.location.search).has("semantic") };
+function semanticStatus() {
+  let total = 0;
+  for (const note of notes) {
+    if (note.trashedAt !== null) continue;
+    try { total += (JSON.parse(note.transcript ?? "[]") as { text?: string }[]).filter((row) => (row.text ?? "").trim() !== "").length; } catch { /* not a transcript */ }
+  }
+  return {
+    enabled: semantic.enabled, installed: semantic.installed, modelName: "BGE-M3", sizeBytes: 634553760, installing: null, error: null,
+    counts: { indexed: semantic.installed && semantic.enabled ? total : 0, total },
+  };
+}
+
 const summaries = new Map<number, SummaryState>();
 function summaryOf(id: number): SummaryState {
   const known = summaries.get(id);
@@ -2855,6 +2868,28 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   summary_readiness_get: () => summaryConfigured(summarySettings)
     ? { state: "ready" as const }
     : { state: "needs-setup" as const, reason: "Choose a summary provider and model.", target: "summary-settings" as const },
+  // Search by meaning (KNEG-73). `?semantic` starts installed and on. The fixtures have no model:
+  // a "meaning" hit is a row sharing a word of four letters or more with the question, which is
+  // enough to draw the screen and the title bar's group, and says nothing about the real ranking.
+  semantic_status: () => semanticStatus(),
+  semantic_set_enabled: (a) => { semantic.enabled = arg<boolean>(a, "enabled") ?? false; return null; },
+  semantic_install: () => { semantic.installed = true; return null; },
+  semantic_remove: () => { semantic.installed = false; semantic.enabled = false; return null; },
+  semantic_search: (a) => {
+    if (!semantic.installed || !semantic.enabled) return [];
+    const words = new Set((arg<string>(a, "query") ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
+    const hits: { noteId: number; title: string; rowIndex: number; startSeconds: number | null; text: string; score: number }[] = [];
+    for (const note of notes) {
+      if (note.trashedAt !== null) continue;
+      let rows: { text?: string; start?: number }[] = [];
+      try { rows = JSON.parse(note.transcript ?? "[]") as typeof rows; } catch { rows = []; }
+      rows.forEach((row, rowIndex) => {
+        const shared = (row.text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => words.has(w)).length;
+        if (shared > 0) hits.push({ noteId: note.id, title: note.title, rowIndex, startSeconds: row.start ?? null, text: row.text ?? "", score: 0.5 + shared / 10 });
+      });
+    }
+    return hits.sort((x, y) => y.score - x.score).slice(0, arg<number>(a, "limit") ?? 5);
+  },
   note_summary_get: (a) => summaryOf(arg<number>(a, "id") ?? 0),
   note_summary_generate: (a) => {
     const id = arg<number>(a, "id") ?? 0;

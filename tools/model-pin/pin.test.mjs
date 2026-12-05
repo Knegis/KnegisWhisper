@@ -45,6 +45,7 @@ import {
   pinnedTargets,
   registry,
   statedTargets,
+  embeddingTargets,
 } from "./pin.mjs";
 import {
   body,
@@ -846,4 +847,12 @@ test("a pin stays bound to its parent for the whole operation", async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the embedding model's own pin is read as a stated target (KNEG-73)", () => {
+  const [target] = embeddingTargets();
+  assert.equal(target.id, "embedding/bge-m3-q8_0");
+  assert.equal(target.revision.length, 40);
+  assert.equal(target.sha256.length, 64);
+  assert.equal(target.measured, true);
 });

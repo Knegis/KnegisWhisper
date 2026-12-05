@@ -22,6 +22,7 @@ pub mod private_files;
 pub mod provisional;
 pub mod recording_state;
 pub mod recordings;
+pub mod semantic;
 pub mod sharing;
 pub mod speaker_labels;
 pub mod speakers;

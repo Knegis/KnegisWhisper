@@ -52,6 +52,7 @@ mod quit;
 mod reasoning;
 mod recording_attach;
 mod recordings;
+mod semantic;
 mod sharing;
 mod sherpa_stream;
 mod shortcuts;
@@ -278,6 +279,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     speaker_labels::start(handle.clone(), state.clone());
     let llm_endpoint = llm.endpoint();
     app.manage(std::sync::Arc::clone(&llm));
+    // Search by meaning (KNEG-73). The worker does nothing until it is turned
+    // on and its model is installed; its server starts only then.
+    app.manage(std::sync::Arc::new(
+        semantic::Semantic::new(policy.clone())
+            .map_err(|e| anyhow::anyhow!(e))
+            .context("could not prepare search by meaning")?,
+    ));
+    semantic::start(handle.clone());
 
     let session = std::sync::Arc::new(dictation::DictationRuntime::build(
         handle.clone(),
@@ -658,6 +667,11 @@ pub fn run() -> anyhow::Result<()> {
             integrations::cli_status,
             integrations::mcp_status,
             local_llm::local_llm_status,
+            semantic::semantic_status,
+            semantic::semantic_set_enabled,
+            semantic::semantic_install,
+            semantic::semantic_remove,
+            semantic::semantic_search,
             local_llm::local_llm_install,
             local_llm::local_llm_start,
             local_llm::local_llm_stop,

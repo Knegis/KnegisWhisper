@@ -1744,6 +1744,31 @@ export const restoreVocabulary = () => invoke<void>("vocabulary_restore");
 
 
 export type { SummarySettings, SummaryState, SummaryReference, SummaryTopic, SummaryReadiness, SummarySetupTarget } from "../generated/ipc-types.js";
+export type { SemanticStatus, MeaningHit, IndexCounts } from "../generated/ipc-types.js";
+
+/* --------------------------------------------------------- search by meaning */
+
+/** Search by meaning (KNEG-73): whether it is on, the model, the index's progress. */
+export async function getSemanticStatus(): Promise<import("../generated/ipc-types.js").SemanticStatus> {
+  return invoke("semantic_status");
+}
+/** The `search.semantic` writer. Called from Settings > Local text models only (settings audit, rule F). */
+export async function setSemanticSearchEnabled(enabled: boolean): Promise<void> {
+  return invoke("semantic_set_enabled", { enabled });
+}
+/** Download the embedding model, verified against its pinned digest; the person's own press. */
+export async function installSemanticModel(): Promise<void> {
+  return invoke("semantic_install");
+}
+/** Turn search by meaning off and delete its index and model. Notes are untouched. */
+export async function removeSemanticModel(): Promise<void> {
+  return invoke("semantic_remove");
+}
+/** The transcript rows closest in meaning; empty while it is off or not installed. */
+export async function searchByMeaning(query: string, limit = 5): Promise<import("../generated/ipc-types.js").MeaningHit[]> {
+  return invoke("semantic_search", { query, limit });
+}
+export const onSemanticChanged = (handler: () => void) => listen("semantic-changed", () => handler());
 import type { SummarySettings, SummaryState, SummaryReadiness } from "../generated/ipc-types.js";
 export const getSummaryReadiness = () => invoke<SummaryReadiness>("summary_readiness_get");
 export const getSummarySettings = () => invoke<SummarySettings>("summary_settings_get");
