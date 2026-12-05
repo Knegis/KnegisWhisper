@@ -635,8 +635,7 @@ async fn generate(
             }
             // Without topics: the combine step's model never joins them, the code
             // does below, so they would only grow this input past its budget.
-            let stripped: Vec<Summary> = pair.iter().map(Summary::without_topics).collect();
-            let input = serde_json::to_string(&stripped)
+            let input = kw_reasoning_core::summary::combine_input(pair)
                 .map_err(|_| "Could not encode summary extracts.")?;
             let scope = pair
                 .iter()
@@ -796,9 +795,10 @@ async fn step(
     })?;
     let result = Summary::parse(&text, allowed)?;
     // Measured without topics: that is what the next combine step is given.
-    let encoded = serde_json::to_string(&result.without_topics())
+    let size = result
+        .bounded_size()
         .map_err(|_| "Could not save summary progress.")?;
-    if encoded.len() > max_bytes {
+    if size > max_bytes {
         return Err("The model did not follow the summary size limit. Choose a larger context budget or another model.".into());
     }
     cache.insert(key.into(), result.clone());

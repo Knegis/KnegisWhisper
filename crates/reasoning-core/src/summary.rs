@@ -58,8 +58,11 @@ fn lenient_topics<'de, D: serde::Deserializer<'de>>(
     use serde::Deserialize as _;
     Ok(
         match Option::<serde_json::Value>::deserialize(deserializer)? {
+            // Objects only: a derived struct also accepts a positional array, so
+            // `["Heading", "s0"]` would otherwise pass for a topic.
             Some(serde_json::Value::Array(items)) => items
                 .into_iter()
+                .filter(serde_json::Value::is_object)
                 .filter_map(|item| serde_json::from_value::<Topic>(item).ok())
                 .collect(),
             _ => Vec::new(),
@@ -67,18 +70,41 @@ fn lenient_topics<'de, D: serde::Deserializer<'de>>(
     )
 }
 
+/// A summary as a combine step sees it: every field but its topics, borrowed.
+/// Topics are joined in code ([`merge_topics`]), never by the model, so
+/// sending them would only grow the next step's input past the budget the
+/// size limit protects. Serialises exactly as a [`Summary`] with no topics.
+#[derive(Serialize)]
+struct Bare<'a> {
+    language: &'a str,
+    overview: &'a [Item],
+    decisions: &'a [Item],
+    actions: &'a [Item],
+    questions: &'a [Item],
+}
+
 impl Summary {
-    /// The summary without its topics: what a combine step is given, and what
-    /// its size limit is measured on. Topics are joined in code
-    /// ([`merge_topics`]), never by the model, so sending them would only grow
-    /// the next step's input past the budget the limit protects.
-    #[must_use]
-    pub fn without_topics(&self) -> Self {
-        Self {
-            topics: Vec::new(),
-            ..self.clone()
+    fn bare(&self) -> Bare<'_> {
+        Bare {
+            language: &self.language,
+            overview: &self.overview,
+            decisions: &self.decisions,
+            actions: &self.actions,
+            questions: &self.questions,
         }
     }
+
+    /// The bytes a step's size limit is measured on: the summary without its
+    /// topics, as the next combine step will be given it.
+    pub fn bounded_size(&self) -> Result<usize, serde_json::Error> {
+        serde_json::to_vec(&self.bare()).map(|bytes| bytes.len())
+    }
+}
+
+/// What a combine step is given for two consecutive parts: both, without
+/// their topics (see [`Bare`]).
+pub fn combine_input(parts: &[Summary]) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&parts.iter().map(Summary::bare).collect::<Vec<_>>())
 }
 
 /// The row a source ID names: `s12` is row 12.
@@ -408,6 +434,7 @@ mod tests {
             r#"[{"title":null,"start":"s0"},{"title":"Kept","start":"s3"}]"#,
             r#"[{"title":"Extra field","start":"s0","why":"x"},{"title":"Kept","start":"s3"}]"#,
             r#"[7,"text",{"title":"Kept","start":"s3"}]"#,
+            r#"[["Heading","s0"],{"title":"Kept","start":"s3"}]"#,
         ] {
             let body = format!(
                 r#"{{"language":"en","overview":[{{"text":"Plan","sources":["s0"]}}],"decisions":[],"actions":[],"questions":[],"topics":{topics}}}"#
@@ -427,25 +454,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_summary_without_its_topics_is_what_a_combine_step_sees() {
-        let s = Summary {
+    fn with_topics(text: &str, topics: usize) -> Summary {
+        Summary {
             language: "en".into(),
             overview: vec![Item {
-                text: "Plan".into(),
+                text: text.into(),
                 sources: vec!["s0".into()],
             }],
             decisions: vec![],
             actions: vec![],
             questions: vec![],
-            topics: vec![Topic {
-                title: "Release date".into(),
-                start: "s0".into(),
-            }],
-        };
-        let stripped = serde_json::to_string(&s.without_topics()).unwrap();
-        assert!(!stripped.contains("topics"));
-        assert!(stripped.contains("Plan"));
+            topics: (0..topics)
+                .map(|i| Topic {
+                    title: format!("A long enough topic title {i}"),
+                    start: format!("s{i}"),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_combine_step_is_given_its_parts_without_topics_and_sized_without_them() {
+        // KNEG-449, the review of ed3daa8: merged topics grew a later layer's
+        // input past the budget. The worker builds its combine input and
+        // measures each step with these two, so the bound holds however many
+        // topics a part carries.
+        let plain = [with_topics("Plan", 0), with_topics("Budget", 0)];
+        let topical = [with_topics("Plan", 24), with_topics("Budget", 24)];
+        assert_eq!(
+            combine_input(&topical).unwrap(),
+            combine_input(&plain).unwrap()
+        );
+        assert!(!combine_input(&topical).unwrap().contains("topic title"));
+        assert_eq!(
+            topical[0].bounded_size().unwrap(),
+            plain[0].bounded_size().unwrap()
+        );
+        // And it is a summary's own encoding, so a combine step reads what an
+        // extract step returned, as it did before topics.
+        assert_eq!(
+            serde_json::to_string(&topical[0].bare()).unwrap(),
+            serde_json::to_string(&plain[0]).unwrap()
+        );
     }
 
     #[test]
