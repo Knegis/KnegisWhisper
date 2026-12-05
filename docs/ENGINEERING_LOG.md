@@ -102,6 +102,42 @@ read by two unit tests through the same `interpret` the application uses.
   with words; the hand-written test for that case stays. The import path was not run in the
   application here.
 
+**Measured in the application, off the owner's data (KNEG-571, 573, 574, 538, 569, 564, 558).** A
+release build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` is optimised and `panic=abort`, serves the
+embedded frontend from `http://tauri.localhost/`, and still honours `KW_AUTOMATION_PROFILE`. It was started
+on fresh profiles under `target/native/`, given an access list of the user, SYSTEM and Administrators only:
+a folder that inherits more is refused at startup by the private-folder check, as the first attempt found.
+Screens were read over CDP on port 9337 (the main window is the target with no `#` in its address).
+
+- *KNEG-571.* Shortcuts draws one card, Dictation (fixtures draw three); its intro still promised "the other
+  actions" and now says only what is there. Providers lists "Your own server" alone under custom endpoints and
+  no company accounts. A key stored for the dead `translation-custom` slot showed as "Translation, Key saved"
+  after a reload, and a synthetic AWS Bedrock company account made "company accounts" appear on Providers and
+  on Cleanup & summaries. Neither credential is real; the profile's store is in memory.
+- *KNEG-573.* With the real registry: speech models, 1 recommended and "All models (14 more)" closed; text
+  models, 6 recommended and "All models (29 more)" closed, family headings inside.
+- *KNEG-574.* Diagnostics' meeting detection read the microphone watcher over 1 capture device, the meeting
+  window hidden from capture by read-back, and no meeting application running. Meeting settings no longer
+  carries either mechanism line, and Known voices is not drawn.
+- *KNEG-538.* A synthetic note with two unnamed speakers, `speaker_0` named Anna through
+  `note_speaker_rename`: the index then held Anna on her two lines. The title bar found "anna budget" and
+  "anna friday" on her lines, nothing for "anna another" (the other speaker said it), and the note for
+  "budget".
+- *KNEG-569.* The b4938 server and `ggml-base` copied into the profile; `local_server_start` ran it as the
+  app's child, in a job by `IsProcessInJob`. The app was ended with no cleanup; the server was gone 266 ms
+  later.
+- *KNEG-564, the lock.* A second copy on the same profile exited with code 0 and the log line "another copy
+  of KnegisWhisper is using this data folder"; the first kept running.
+- *KNEG-564, the plugin.* A throwaway profile skips the single-instance plugin, so a scratch build, never
+  committed, forced `shows_the_running_copy` to true. The first copy's main window was closed to the tray
+  through its own close (`WM_CLOSE`), then a second copy was started on another profile: it exited with code
+  0, and the first copy logged "a second copy was started; showing this one" with its main window visible,
+  not minimised and in the foreground. A first try hid the window with a raw `ShowWindow(SW_HIDE)` behind
+  the window library's back; the window then took the foreground but stayed hidden, because the library
+  still counted it visible. That was the method, not the application.
+- *KNEG-558, in passing.* The build ran its automatic update check at startup and Diagnostics read "Up to
+  date. You have v0.2.0, the newest published release": the app's own request, not curl.
+
 **The browser checks get a workflow (KNEG-579).** The owner chose to spend Actions minutes on them.
 `.github/workflows/visual-checks.yml` runs `run-all.mjs` on `windows-latest`, weekly (Wednesday 05:00
 UTC, two days off the pin check) and on dispatch, with an optional `only` list, and uploads
@@ -136,7 +172,7 @@ on 2026-11-24, and counts the phrase: three with the old formatting, one now.
   open database file", each once; the log had the same; the process exited with code 1 once the box
   was closed. Read through UI Automation, closed with `WM_CLOSE`. A shipped release ignores the
   throwaway profile, so this is as close as a check off the owner's data can get.
-- *Seen on the way, fixed.* The box showed the log path with Windows' `\?\` long-path prefix, which
+- *Seen on the way, fixed.* The box showed the log path with Windows' `\\?\` long-path prefix, which
   nobody types; `startup_failure` now drops it. A first run on a profile folder that inherited wide
   permissions stopped earlier, with the private-folder check's own reason, which still said "this
   machine's administrators"; the two access-list sentences say "this computer's" now (KNEG-577).
