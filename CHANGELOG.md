@@ -8,6 +8,8 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- The icons in the note editor's toolbar, link preview, table handles and image block can be seen:
+  they were drawn at about 1.2:1 against their background (KNEG-521).
 - Text fields have a visible edge at rest, at least 3:1 against what is around them; before, a
   field was a faint fill that was hard to find. In light mode the words still being heard in a
   meeting are drawn in a darker gradient that stays readable (KNEG-511).

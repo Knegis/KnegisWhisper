@@ -79,6 +79,19 @@ departure from the approved design, which is why they waited; the owner chose th
   headless Edge against dev fixtures, not in the Tauri window,* and only on the screens it
   visits; the meeting window's glass panel sits over the desktop and was not measured.
 
+**Crepe's other icons (KNEG-521's remainder).** `e24d45d` fixed the editor's Add and Drag handles
+and recorded the belief that Crepe's other controls shared their 1:1 icons. Measured: the
+toolbar over marked text drew its icons at 1.22:1 at rest and 1.04:1 pointed at in light (1.36
+and 1.02 in dark). The toolbar, the link preview and editor, a table's cell and line handles and
+the image block now take the handle's colours (the text at 50%, the hover `--wash`) in their own
+scopes; the editor's own variables stay, because a table's grid lines and the marked-text grey
+read them. Now 3.94:1 and 3.86:1 in light, 4.85:1 and 4.6:1 in dark.
+
+- *Verified.* `editor-handles.mjs` gains checks 9 to 11, all true, and false against the commit
+  before. The toolbar is measured as drawn; the link tooltip, table handles and image block are
+  measured by the variables in their scope, not as drawn, because the fixtures' notes have no
+  link, table or image.
+
 ## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
 
 Two small items the census of 2026-12-03 left behind (KNEG-581, KNEG-580).

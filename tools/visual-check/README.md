@@ -745,8 +745,14 @@ node tools/visual-check/editor-handles.mjs --url http://127.0.0.1:5191/
 
 Same options as the chip menus (the banner is always removed). Each icon centred in
 its box, at least 3:1 at rest, pointed at and pressed in both themes, a box lighting
-up only with the pointer inside it, Add still opening the block menu, and the colours
-changed on the handles only. Dragging a block isn't exercised.
+up only with the pointer inside it, Add still opening the block menu, and the editor's
+own colour variables unchanged (checks 1-8). Checks 9 and 10 mark a word with a double click
+and measure the toolbar's first icon at rest and pointed at, light and dark, at least 3:1.
+Check 11 reads the variables in each other control's scope (link preview and editor, a
+table's cell and line handles, the image block): the toolbar's, while a table cell outside
+the handles keeps `--faint` and `--control`, which its grid lines read. Against the commit
+before KNEG-521's remainder was fixed (2026-12-05), 9 to 11 are false: the toolbar's icon
+was 1.22:1 at rest and 1.04:1 pointed at in light. Dragging a block isn't exercised.
 
 ## Meeting local model
 

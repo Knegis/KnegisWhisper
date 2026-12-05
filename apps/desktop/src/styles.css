@@ -3552,6 +3552,17 @@ button.start-from-transcript:hover:not(:disabled) { background: var(--control-ho
 .note-editor .milkdown .milkdown-block-handle .operation-item { display: flex; align-items: center; justify-content: center; width: 20px; height: 28px; padding: 0; }
 .note-editor .milkdown .milkdown-block-handle .operation-item .milkdown-icon { flex: none; pointer-events: none; }
 .note-editor .milkdown .milkdown-block-handle .operation-item.active svg { fill: var(--band-ink); }
+/*
+ * Crepe's other controls -- the toolbar over marked text, the link preview and editor, a table's
+ * cell and line handles, the image block -- drew their icons in the same `--faint` on `--control`,
+ * about 1.3:1 on the toolbar's ground (KNEG-521's remainder, 2026-12-05). They take the handle's
+ * colours, scoped to each control so the table's grid lines and the marked-text grey keep theirs.
+ */
+.note-editor .milkdown :is(.milkdown-toolbar, .milkdown-link-preview, .milkdown-link-edit, .milkdown-image-block, .milkdown-image-inline),
+.note-editor .milkdown .milkdown-table-block :is(.cell-handle, .line-handle) {
+  --crepe-color-outline: color-mix(in srgb, var(--text) 50%, transparent);
+  --crepe-color-hover: var(--wash);
+}
 
 /* The AI summary. */
 .summary-pane { display: flex; flex-direction: column; gap: 6px; }
