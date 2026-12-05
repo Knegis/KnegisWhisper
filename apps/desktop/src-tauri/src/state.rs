@@ -149,8 +149,8 @@ mod open_tests {
         std::fs::create_dir(&path).unwrap();
         let error = open_database(&path)
             .await
-            .err()
-            .expect("a directory is no database");
+            .map(drop)
+            .expect_err("a directory is no database");
         let boxed: Box<dyn std::error::Error> = error.into();
         let message =
             crate::startup_failure::message(boxed.as_ref(), std::path::Path::new("app.log"));
