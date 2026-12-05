@@ -27,8 +27,10 @@ which only the development fixtures define, and runs nothing if they don't appea
 to read.
 
 On 2026-12-03 the 35 took about 17 minutes on the development machine, `transcript-column`
-4.5 of them. Nothing runs this on a schedule. Run it before a release and after a change to
-a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
+4.5 of them. Since 2026-12-05 the [Browser checks](../../.github/workflows/visual-checks.yml)
+workflow runs it weekly on a hosted Windows runner and on demand, keeping `target/visual-check/`
+as an artifact; it had not yet run on GitHub when written. Run it locally too, before a release
+and after a change to a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
 `run-all.test.mjs`, which CI runs, fails until it is.
 
 A pass is measured in headless Edge against dev fixtures, not in the Tauri window.

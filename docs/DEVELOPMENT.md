@@ -186,7 +186,11 @@ successful hosted Windows run.
 
 [Release](../.github/workflows/release.yml) is manually dispatched. The separate
 [sidecar-pin verifier](../.github/workflows/pin-verify.yml) has a weekly schedule and manual dispatch;
-it is not triggered by pushes. Publishing, signing configuration and installed-release
+it is not triggered by pushes. So does [Browser checks](../.github/workflows/visual-checks.yml)
+(KNEG-579): every fixture check in `tools/visual-check`, through `run-all.mjs`, in headless Edge on
+a hosted Windows runner, with each check's report and log kept as an artifact for 14 days. A
+dispatch can name a subset (`only`). Until it has run once on GitHub, whether the runner image's
+Edge suits the checks is believed, not seen. Publishing, signing configuration and installed-release
 validation are not implied by a successful development build. See
 [SECURITY.md](SECURITY.md) for updater signing.
 

@@ -102,6 +102,18 @@ read by two unit tests through the same `interpret` the application uses.
   with words; the hand-written test for that case stays. The import path was not run in the
   application here.
 
+**The browser checks get a workflow (KNEG-579).** The owner chose to spend Actions minutes on them.
+`.github/workflows/visual-checks.yml` runs `run-all.mjs` on `windows-latest`, weekly (Wednesday 05:00
+UTC, two days off the pin check) and on dispatch, with an optional `only` list, and uploads
+`target/visual-check/` whatever the result.
+
+- *Why weekly and not per pull request.* One full pass took about 18 minutes locally; a hosted runner
+  is slower and Windows minutes count double. Weekly catches a check going stale, which is how two
+  went unnoticed for weeks, without paying on every change.
+- *Not verified.* It has not run: proving it needs a push and a dispatch, and neither was asked
+  for. That the runner image's Edge is found by `findEdge` and behaves as the local one does in the
+  timing-sensitive checks is believed. The YAML parses; `actionlint` is not installed here.
+
 **A startup failure names each cause once (KNEG-570).** `setup` wrapped the database step's error with
 `anyhow!("could not open the database: {error:#}")`. `{:#}` joins every cause of a chain into the one line,
 and `startup_failure::message` then has no causes left to deduplicate, so "unable to open database file"
