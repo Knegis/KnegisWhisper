@@ -214,7 +214,7 @@ export async function runMeetingDiscard(options) {
       expectation: [
         "after check 1's state, Discard anyway with the confirmation dialog answering true: the status read, the question, the status read again, then exactly one meeting_cancel;",
         "no plugin:event|emit_to and no meeting_stop; the page idle with the caveat",
-        `"${DISCARDED}"; then Start again: the live view with only Discard and Stop and save, and not the caveat`,
+        `"${DISCARDED}"; then Start again: the live view with only Take notes, Discard and Stop and save (Take notes since KNEG-369), and not the caveat`,
       ].join(" "),
       note: "The fixtures' meeting_cancel reports the cancelled outcome as Rust's cancel does, with no note kept: this tab has no meeting window to have typed in. It does not announce the idle state, so the page's own clearing of the anyway buttons is what the restart shows.",
     }, async () => {
@@ -240,7 +240,7 @@ export async function runMeetingDiscard(options) {
           && count(calls, "meeting_cancel") === 1 && count(calls, "plugin:event|emit_to") === 0
           && count(calls, "meeting_stop") === 0
           && !page.live && page.caveats.includes(DISCARDED)
-          && next.live && JSON.stringify(next.actions) === JSON.stringify(["Discard", "Stop and save"])
+          && next.live && JSON.stringify(next.actions) === JSON.stringify(["Take notes", "Discard", "Stop and save"])
           && !next.caveats.includes(CAVEAT),
         screenshots: [shot],
       };

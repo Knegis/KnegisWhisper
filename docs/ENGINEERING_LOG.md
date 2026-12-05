@@ -287,6 +287,10 @@ does) without a second writer to one draft.
   (NoteEditor's `onReady`), and check 5 holds the notes back to prove it. Take notes also went
   through the page's mutation guard, which reloads eight settings after any action; it reports a
   refusal without that reload now, since focusing a window changes nothing the page shows.
+- *Found by the full browser suite at the end of the batch.* `meeting-discard.mjs` check 3 asserted
+  the live view's buttons as exactly Discard and Stop and save, so Take notes made it false; the runs
+  while building this checked only the new check and `meeting-plan`. The expectation now includes
+  Take notes. The suite at `966f645` was 40 of 41; with this, the three meeting checks pass.
 
 **The browser checks get a workflow (KNEG-579).** The owner chose to spend Actions minutes on them.
 `.github/workflows/visual-checks.yml` runs `run-all.mjs` on `windows-latest`, weekly (Wednesday 05:00
