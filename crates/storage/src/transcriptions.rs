@@ -252,10 +252,19 @@ pub async fn forget_audio(pool: &SqlitePool, id: i64) -> Result<AudioForgotten, 
 ///
 /// A failed, cancelled or empty attempt is a row too, and a first try that
 /// failed is exactly when the setup guide is still needed (KNEG-329).
+///
+/// "Text" is what Rust's `str::trim` leaves something of, as dictation itself
+/// decides. SQLite's one-argument `trim` strips only spaces, so a row of tabs
+/// or no-break spaces (an import can carry one) would count; the second
+/// argument lists every character `char::is_whitespace` accepts.
 pub async fn any_with_text(pool: &SqlitePool) -> Result<bool, StorageError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM transcriptions
-                        WHERE status = 'completed' AND trim(text) <> '')",
+                        WHERE status = 'completed'
+                          AND trim(text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760,
+                                              8192, 8193, 8194, 8195, 8196, 8197, 8198,
+                                              8199, 8200, 8201, 8202, 8232, 8233, 8239,
+                                              8287, 12288)) <> '')",
     )
     .fetch_one(pool)
     .await?)
@@ -343,6 +352,28 @@ mod tests {
             .await
             .unwrap();
         record(p, &entry("   "), Status::Completed).await.unwrap();
+        // Every character `str::trim` strips, which is how dictation decides
+        // that nothing was heard, so the two cannot disagree.
+        let every_space: String = (0..=0x10_FFFF_u32)
+            .filter_map(char::from_u32)
+            .filter(|c| c.is_whitespace())
+            .collect();
+        assert!(every_space.trim().is_empty());
+        record(p, &entry(&every_space), Status::Completed)
+            .await
+            .unwrap();
+        assert!(!any_with_text(p).await.unwrap());
+        record(p, &entry("\u{a0}x\u{3000}"), Status::Completed)
+            .await
+            .unwrap();
+        assert!(
+            any_with_text(p).await.unwrap(),
+            "text between spaces is text"
+        );
+        clear(p).await.unwrap();
+        record(p, &entry("half a sentence"), Status::Cancelled)
+            .await
+            .unwrap();
         assert!(!any_with_text(p).await.unwrap());
 
         record(p, &entry("hello"), Status::Completed).await.unwrap();

@@ -13,6 +13,26 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-05 — The owner's eight decisions, and the batch that needed none
+
+The owner answered eight open design questions in one message and asked for the batch that needed
+no decision to be built, each commit reviewed by one Codex session. This entry grows with the
+batch; each part names its commit.
+
+**A failed first try keeps the setup card (KNEG-329).** The card was pending while history was
+empty, and a failed or cancelled dictation writes a row, so the person whose first try failed
+lost the guide on their next visit. Pending is now "no dictation has worked": no completed row
+with text, held in storage as `transcriptions::any_with_text`.
+
+- *The trade.* An existing profile whose history holds only failures sees the card after this
+  update. That is the case the decision is for, so it was kept.
+- *Found by the review.* SQLite's one-argument `trim` strips spaces only, so a completed row of
+  tabs or no-break spaces counted as text. Dictation decides "nothing heard" with Rust's
+  `str::trim`; the query now lists the same characters, and a test builds the set from
+  `char::is_whitespace` so the two cannot drift.
+- *Verified.* Unit test in storage; an IPC test runs the command through a failed row, one that
+  worked and a dismissal. *Not verified:* a failed first try in the application.
+
 ## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
 
 Two small items the census of 2026-12-03 left behind (KNEG-581, KNEG-580).
@@ -516,7 +536,8 @@ saved or recovered. Without it a recording that transcribes to nothing could nev
 profile's route resolves to OpenAI with no problem, so the page read "Press … to dictate" and the first dictation
 failed at Stop. A setup card on Dictation gives three steps: where speech becomes text, a five-second microphone
 check, and a first try shown in the card. It installs nothing and sends nothing; it is closed for good by Skip or
-Done, and never shown to a profile with dictation history. Its first step is done by the readiness check's own
+Done, and never shown to a profile where a dictation has worked (until 2026-12-05 any history row ended it, so a
+failed first try did too; see that day's entry). Its first step is done by the readiness check's own
 reading, so the card cannot say ready when the page does not.
 
 **Verified.**
