@@ -102,6 +102,14 @@ read by two unit tests through the same `interpret` the application uses.
   with words; the hand-written test for that case stays. The import path was not run in the
   application here.
 
+**A startup failure names each cause once (KNEG-570).** `setup` wrapped the database step's error with
+`anyhow!("could not open the database: {error:#}")`. `{:#}` joins every cause of a chain into the one line,
+and `startup_failure::message` then has no causes left to deduplicate, so "unable to open database file"
+appeared three times: once from `StorageError`, once from `sqlx`, once from SQLite. The step now attaches
+"could not open the database" as context (`state::open_database`) and keeps the error as its cause, which
+the message lists once. A test opens a directory where the database should be, the failure checked by hand
+on 2026-11-24, and counts the phrase: three with the old formatting, one now.
+
 **What a read-only import writes to the source's `-shm` (KNEG-507).** The importer's doc said
 SQLite "may update" the `-shm` beside a WAL source; that was believed, and the wording was changed
 around it rather than traced. Measured with a WAL source held open by a writer and a row only in
@@ -701,8 +709,8 @@ a failed build through the same function. **Verified once by hand in a debug bui
 the database file should be, a box titled KnegisWhisper showed the reason and the log's path, the log had the
 error line, and the process exited with code 1. The moved body was compared with the old closure and differs
 only in whitespace and trailing commas. The reason shown repeated "unable to open database file" three times,
-because that step's error already embeds its own chain; the message is true and ugly. **Not verified:** a
-release build. **Not covered:** macOS and Linux print to stderr and show no box.
+because that step's error already embeds its own chain; the message is true and ugly (fixed on 2026-12-05,
+see that day's entry). **Not verified:** a release build. **Not covered:** macOS and Linux print to stderr and show no box.
 
 **Model servers and the diarizer end with the application on Windows (KNEG-569).** `kw_sidecar::job` holds one
 process-wide kill-on-close Job Object. The program never closes its handle; Windows does when the process ends

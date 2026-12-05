@@ -33,6 +33,17 @@ impl std::fmt::Debug for AppState {
     }
 }
 
+/// Open the application's database, saying so if it cannot be.
+///
+/// The step's own error is kept as the cause, not formatted into the message:
+/// `{:#}` on an error chain joins every cause, and the startup message lists
+/// the causes again, so "unable to open database file" was shown three times
+/// (KNEG-570).
+async fn open_database(path: &std::path::Path) -> anyhow::Result<Db> {
+    use anyhow::Context as _;
+    Db::open(path).await.context("could not open the database")
+}
+
 impl AppState {
     /// Open the database at its usual location and bring it up to date.
     pub async fn open() -> anyhow::Result<Self> {
@@ -45,7 +56,7 @@ impl AppState {
             )?;
         }
         tracing::info!(path = %path.display(), "opening the database");
-        let db = Db::open(&path).await?;
+        let db = open_database(&path).await?;
         Ok(Self {
             db,
             credentials: if kw_storage::paths::debug_profile().is_some() {
@@ -121,5 +132,33 @@ impl AppState {
     #[must_use]
     pub const fn policy(&self) -> &kw_network_policy::NetworkPolicy {
         &self.policy
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod open_tests {
+    use super::*;
+
+    /// A directory where the database should be, the failure KNEG-570 was
+    /// checked with by hand: the startup message names each cause once.
+    #[tokio::test]
+    async fn a_database_that_cannot_be_opened_is_explained_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("knegiswhisper.db");
+        std::fs::create_dir(&path).unwrap();
+        let error = open_database(&path)
+            .await
+            .err()
+            .expect("a directory is no database");
+        let boxed: Box<dyn std::error::Error> = error.into();
+        let message =
+            crate::startup_failure::message(boxed.as_ref(), std::path::Path::new("app.log"));
+        assert!(message.contains("could not open the database"), "{message}");
+        assert_eq!(
+            message.matches("unable to open database file").count(),
+            1,
+            "{message}"
+        );
     }
 }

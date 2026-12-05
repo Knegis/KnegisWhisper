@@ -158,8 +158,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // application is usable, so it is awaited here and a failure aborts
     // startup with a readable message rather than leaving every command
     // erroring later.
-    let state = tauri::async_runtime::block_on(AppState::open())
-        .map_err(|error| anyhow::anyhow!("could not open the database: {error:#}"))?;
+    let state = tauri::async_runtime::block_on(AppState::open())?;
 
     let bindings = tauri::async_runtime::block_on(commands::load_bindings(&state))
         .map_err(|e| anyhow::anyhow!(e))
