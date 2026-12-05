@@ -328,6 +328,19 @@ fn still_current<T>(result: Result<T, String>, began: i64, now: i64) -> Result<O
     result.map(Some)
 }
 
+/// Run `step`, begun under generation `began`, and judge how it ended by the
+/// generation once it has (`still_current`). Every step of indexing and of a
+/// search goes through this, so a database error met while a teardown was
+/// writing is a cancellation like any other, not an indexing failure.
+async fn judged<T>(
+    db: &Db,
+    began: i64,
+    step: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<Option<T>, String> {
+    let ended = step.await;
+    still_current(ended, began, semantic::generation(db.pool()).await?)
+}
+
 async fn enabled(state: &AppState) -> bool {
     kw_storage::settings::get_or(state.db().pool(), SETTING, false)
         .await
@@ -354,32 +367,41 @@ async fn index_pending(
     semantic: &Semantic,
 ) -> Result<bool, String> {
     let model = &pin().id;
-    semantic::prune(state.db().pool(), model).await?;
-    let pool = state.db().pool();
+    let db = state.db();
+    let pool = db.pool();
+    let began = semantic::generation(pool).await?;
+    let pruned = semantic::prune(pool, model);
+    if judged(db, began, pruned).await?.is_none() {
+        return Ok(false);
+    }
     let mut any = false;
     loop {
         // Read before the switch: a switch-off after this point moves the
         // generation on, and the batch then neither starts the server nor
-        // stores what it made.
+        // stores what it made, and however it ends it is cancelled.
         let at = semantic::generation(pool).await?;
         if !enabled(state).await {
             return Ok(any);
         }
-        let rows = semantic::pending(pool, model, BATCH).await?;
-        if rows.is_empty() {
-            return Ok(any);
-        }
-        let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
-        let embedded = semantic.embed(state.db(), at, &texts).await;
-        // Cancelled by a switch-off or a Remove, not failed.
-        let Some(vectors) = still_current(embedded, at, semantic::generation(pool).await?)? else {
-            return Ok(any);
+        let batch = async {
+            let rows = semantic::pending(pool, model, BATCH).await?;
+            if rows.is_empty() {
+                return Ok(false);
+            }
+            let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
+            let vectors = semantic.embed(db, at, &texts).await?;
+            let made: Vec<_> = rows.into_iter().zip(vectors).collect();
+            semantic::store(pool, model, at, &made).await?;
+            Ok(true)
         };
-        let made: Vec<_> = rows.into_iter().zip(vectors).collect();
-        // Stores nothing if the generation moved; the next turn then stops.
-        semantic::store(pool, model, at, &made).await?;
-        any = true;
-        let _ = app.emit(EVENT, ());
+        match judged(db, at, batch).await? {
+            Some(true) => {
+                any = true;
+                let _ = app.emit(EVENT, ());
+            }
+            // Nothing left, or cancelled.
+            Some(false) | None => return Ok(any),
+        }
     }
 }
 
@@ -552,15 +574,14 @@ pub async fn semantic_search(
         return Ok(Vec::new());
     }
     // Turned off or removed while it asked: nothing to show, as when it was off.
-    let embedded = semantic.embed(state.db(), at, &[query.to_owned()]).await;
-    let Some(vectors) = still_current(embedded, at, semantic::generation(pool).await?)? else {
-        return Ok(Vec::new());
+    let asked = async {
+        let vectors = semantic.embed(state.db(), at, &[query.to_owned()]).await?;
+        let vector = vectors
+            .first()
+            .ok_or("The embedding server returned no vector.")?;
+        semantic::search(pool, &pin().id, vector, limit.unwrap_or(5).min(10), FLOOR).await
     };
-    let vector = vectors
-        .first()
-        .ok_or("The embedding server returned no vector.")?;
-    let hits = semantic::search(pool, &pin().id, vector, limit.unwrap_or(5).min(10), FLOOR).await;
-    Ok(still_current(hits, at, semantic::generation(pool).await?)?.unwrap_or_default())
+    Ok(judged(state.db(), at, asked).await?.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -596,6 +617,36 @@ mod tests {
             Ok(None),
             "failed, and on again since"
         );
+    }
+
+    #[tokio::test]
+    async fn a_database_step_that_fails_across_a_switch_off_is_cancelled() {
+        // The review of 29ae31a: only the embedding was judged, so a lock met
+        // by pending or store while a teardown wrote read as a failure.
+        let db = Db::open_in_memory().await.unwrap();
+        let locked = || async { Err::<(), String>("database is locked".into()) };
+
+        // Same generation: a real failure, reported.
+        let began = semantic::generation(db.pool()).await.unwrap();
+        assert_eq!(
+            judged(&db, began, locked()).await,
+            Err("database is locked".into())
+        );
+
+        // Off while it ran, and on again before it was judged: cancelled.
+        let across = async {
+            semantic::invalidate(db.pool()).await?;
+            locked().await
+        };
+        assert_eq!(judged(&db, began, across).await, Ok(None));
+
+        // A step that finished after the switch-off is cancelled too.
+        let began = semantic::generation(db.pool()).await.unwrap();
+        let finished = async {
+            semantic::invalidate(db.pool()).await?;
+            Ok::<u8, String>(7)
+        };
+        assert_eq!(judged(&db, began, finished).await, Ok(None));
     }
 
     #[test]

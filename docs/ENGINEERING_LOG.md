@@ -205,6 +205,13 @@ a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
   hits after it. A step is now judged by the generation it began under (`still_current`, tested):
   moved means cancelled, however the step ended. And one sentence under BUILD_PLAN's chunk I heading
   still said half was built.
+- *Review (Codex, 29ae31a).* One more, confirmed: only the embedding was judged that way, so a
+  database error in `pending` or `store`, such as a lock met while a teardown wrote (the reviewer
+  reproduced one with the exact insert), still showed as an indexing failure. Each batch as a whole,
+  the prune before them, and a search from its embedding to its hits now run through `judged`, which
+  awaits the step and then reads the generation. Test: a failing database step across a switch-off
+  and back on is cancelled, a finished one too, and the same failure without a switch-off is
+  reported.
 
 **Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
 optional field, a new column, and an edited summary falling back to time blocks. Read from the code
