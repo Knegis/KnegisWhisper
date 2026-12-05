@@ -168,6 +168,37 @@ a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
 - *Contracts.* `search.semantic` registered; `search:semantic` is `replaced-with-local-equivalent`
   with a dated note; `tools/model-pin --verify-stated` covers the model's own pin file (run live: it
   matches at its commit).
+- *Measured in the application.* A release build with debug assertions on a private throwaway
+  profile, the llama.cpp server and the model copied in, three synthetic notes (seven lines, English
+  and Swedish). Turned on over IPC: all seven lines read in 3.1 s including the server's start; the
+  server ran as the app's child with `--embedding` on 127.0.0.1. The index table holds ids, the
+  model, a hash and a 4096-byte vector per line, and no text column. Six questions typed into the
+  title bar: the line meant came first for four ("vem ansvarar för översättningen", "is the pilot
+  funded", "när är nästa möte", "kitchen equipment"); "when do we ship" put the hiring line above the
+  release line, as the pre-build measurement had, and "who is responsible for translations" put the
+  release line, which also names the localisation pass, above Anna's. At most two lines came from one
+  note. Turned off: search returned nothing and the server was gone. *Not measured:* a real library;
+  the floor of 0.42 lets weakly related lines into a short list, which reads as a ranked list should.
+- *Review (Codex, 95f6dae).* Three findings, all confirmed. **P2:** turning it off or pressing Remove
+  did not stop a batch already in flight: the worker read the switch once per batch, so a batch
+  could start the server after the switch-off had stopped it, and a batch embedded before Remove
+  could store its vectors after Remove had cleared the index (`store` checked only that the note
+  existed). Fixed with one gate, a generation in the database (`semantic_index`, in migration 0022,
+  which no build has shipped): turning off moves it on, and clearing moves it on in the same
+  transaction as the delete; a batch reads it before reading the switch, a server start is refused
+  under the server's lock if it moved, and every insert checks it in its own statement, so the check
+  and the write cannot be split. Remove now clears before it stops the server. A run cut short by
+  the switch is no longer reported as an indexing failure. Test: a batch that finishes after a clear
+  or a switch-off stores nothing. Measured in the application afterwards, the same kind of build
+  and profile with a fourth synthetic note of 1,500 lines so indexing ran for a while: Remove
+  pressed at 320 of 1,507 lines left no vectors, the generation at 1, no server and no model file,
+  and still no vectors four seconds later; the switch turned off at 320 left 320 four seconds later
+  and no error, and turned on again it read all 1,507 and answered a question. Indexing was running
+  at both presses; whether a batch was mid-request at that instant is not observable from outside.
+  **P3:** each downloaded chunk announced progress and each
+  announcement re-read the whole status, hashing every line; progress is now announced at most
+  four times a second and the screen merges overlapping reads. **P3:** BUILD_PLAN still called it
+  deferred in four places; corrected in place.
 
 **Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
 optional field, a new column, and an edited summary falling back to time blocks. Read from the code
@@ -192,17 +223,25 @@ first; every point the issue raised held.
   topic join it. NoteWorkspace reads the summary state itself and again on `note-summary-changed`.
 - *Verified.* Unit tests in `reasoning-core` (old shape reads, bad topics dropped, parts joined), in
   `notes-core` (stored, replaced, `prompt_version` 3) and three in the frontend; `transcript-topics.mjs`,
-  three checks in headless Edge against dev fixtures, the second false against the commit before.
+  four checks in headless Edge against dev fixtures (the fourth added with the review's stale-summary
+  fix), the second false against the commit before.
   *Not verified:* a real model asked for topics. Whether models give sensible titles and starts is
   believed from the prompt, not measured; nothing ran a summary end to end with this prompt.
 - *Found by the review of `ed3daa8`.* Three things, all fixed. Merged topics went back into the next
   combine step's input, so a long meeting's later layers could exceed the budget the size limit
   protects (a synthetic four-extract case did); combine inputs and the size limit now leave topics
-  out (`Summary::without_topics`). A topic of the wrong shape (no title, a null, an extra field)
+  out. A topic of the wrong shape (no title, a null, an extra field)
   failed the whole summary at deserialisation, before it could be dropped; topics are now read one
   by one and a bad one is dropped. And the column re-read the summary only when the note opened or
   the summary changed, but the people and the transcript are part of its freshness, so adding a
   person left topic headings over an out-of-date summary; it re-reads when either changes.
+- *Found by the review of `ea4f6f0`.* Three more, all fixed in `b14bda2`. serde's derived `Topic`
+  also accepted a positional array, so `["Heading","s0"]` passed for a topic; only objects are read
+  now. The test of the topic-free combine input exercised a helper the worker did not call; the
+  worker now builds the input with `combine_input` and sizes each step with `Summary::bounded_size`,
+  and the test asserts both leave topics out and encode exactly as a summary without them. And the
+  helper cloned every summary to serialise it; a borrowed view does it without the copy. The review
+  of `b14bda2` found nothing.
 
 **Take notes from the Meetings page (KNEG-369).** The issue named two designs: an action that opens
 the meeting window's editor, or a second editor in the main window sharing one draft, which needs an

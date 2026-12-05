@@ -70,7 +70,8 @@ integration parity OK — 102 entries against baseline c4000db9802d
 So this plan front-loaded the screens, then closed genuine backend gaps behind them, then did the
 platform work that no amount of UI could substitute for — meetings, calendars, media import, MCP,
 packaging — leaving only the AEC helper and `search:semantic` in the deliberately-deferred
-state chunk I and chunk E4 describe below.
+state chunk I and chunk E4 describe below. `search:semantic` has since been built (2026-12-05,
+KNEG-73); the AEC helper remains.
 
 ## Decisions taken (2026-08-25)
 
@@ -97,7 +98,7 @@ state chunk I and chunk E4 describe below.
 | 5 — Calendars | **Complete** | Google and Microsoft: loopback PKCE, calendar list and incremental sync, all reachable — no client ID on this machine, so no live call has been made. Apple Calendar: `temporarily-deferred`, described in `kw_calendar_core::apple` and implemented nowhere, for lack of a macOS machine |
 | 6 — Local API and CLI | **Verified on Windows** | `Integrations > CLI` is now built. (Chunk H built its screen and phase 7's `Integrations > MCP` screen together, in one task, since both render the same discovery-permissions state) |
 | 7 — MCP | **Complete** | `tools/knegiswhisper-mcp`, a stdio server (~1573 lines incl. tests), reusing the local API's tool surface and token comparison. 28 crate tests plus protocol tests. Unverified by a person driving a real MCP client — see `BENCH_CHECK.md` |
-| 8 — Media import, diarization, semantic search | Local media import complete; URL import withdrawn; **diarization built 2026-09-01**; semantic search deferred | `media:{audio,video}-import` and `media:openwhispr-import` are reachable through `Notes > Upload`. `media:url-import` was reachable at the close of this plan and is not now: the command was unregistered because the fetch belongs to `yt-dlp` and cannot be policed — see chunk G. The two diarization models and `search:semantic` stay `temporarily-deferred` — Qdrant sidecar, ONNX Runtime, embeddings, none attempted this run |
+| 8 — Media import, diarization, semantic search | Local media import complete; URL import withdrawn; **diarization built 2026-09-01**; **semantic search built 2026-12-05** | `media:{audio,video}-import` and `media:openwhispr-import` are reachable through `Notes > Upload`. `media:url-import` was reachable at the close of this plan and is not now: the command was unregistered because the fetch belongs to `yt-dlp` and cannot be policed — see chunk G. The two diarization models were built on 2026-09-01. `search:semantic` was `temporarily-deferred` at the close of this plan and was built on 2026-12-05 (KNEG-73) as search by meaning, with neither the Qdrant sidecar nor ONNX Runtime: SQLite vectors and a pinned GGUF embedding model run by the pinned llama.cpp server |
 | 9 — Packaging | Written, unrun | `createUpdaterArtifacts: true` now (chunk J), release/CI workflows exist and pass locally, but no signing identity exists, no release has ever been published, and **selective PR checks are configured** (2026-09-05); the full matrix remains manual and new hosted execution is still unobserved |
 
 ## The unlock arithmetic
@@ -114,7 +115,7 @@ Why the order below is what it is. Each chunk's integrations-made-reachable:
 | F — calendars *(done)* | new crate | **2 of 3** (Google, Microsoft; Apple `temporarily-deferred` for lack of a macOS machine) |
 | G — media import *(done)* | ffmpeg, yt-dlp sidecars | **4 at the time, 3 now**: audio/video/url import on the two new sidecars, plus `media:openwhispr-import` — already written and tested, newly given the screen that made it reachable. URL import was withdrawn after this plan closed; see the chunk G section |
 | H — MCP + CLI screens *(done)* | MCP server | **2** |
-| I — diarization *(built 2026-09-01)* + semantic search *(deferred)* | sherpa + Qdrant | **2 of 3**. Diarization was built after this plan closed and needed none of what this chunk said it needed — see the chunk. `search:semantic` stays `temporarily-deferred`. (The 2 Parakeet local-ASR models Task 18 measured are chunk B4's work, not this chunk, and became reachable with the `Settings > Transcription > Local` selector) |
+| I — diarization *(built 2026-09-01)* + semantic search *(built 2026-12-05)* | sherpa; SQLite + llama.cpp | **3 of 3**. Diarization and semantic search were both built after this plan closed, and neither needed what this chunk said it needed (no Qdrant) — see the chunk. (The 2 Parakeet local-ASR models Task 18 measured are chunk B4's work, not this chunk, and became reachable with the `Settings > Transcription > Local` selector) |
 
 ---
 
@@ -674,7 +675,7 @@ documentation check only requires a target to be *named*, not to exist) and corr
 
 ---
 
-## Chunk I — diarization *(built 2026-09-01)* and semantic search *(deferred)*
+## Chunk I — diarization *(built 2026-09-01)* and semantic search *(built 2026-12-05)*
 
 This chunk was not attempted during the plan itself, and half of it has since been built — by
 discovering that what the chunk said it needed was wrong.
@@ -699,16 +700,16 @@ cosine, and the text-embedding model is BGE-M3, pinned in `config/embedding-mode
 llama.cpp server already pinned for local text models; `search:semantic` is
 `replaced-with-local-equivalent`. What follows is the state before that.
 
-**Semantic search: still deferred, on narrower ground.** The dependency claim shared an origin with
-diarization's, and it was **re-checked on 2026-09-01 (KNEG-73)** rather than left standing. Two of
-its four claims were false: ONNX Runtime is already in the tree, inside the pinned sherpa archive,
-and the `ort` crate belongs to one design rather than to the feature — diarization drives an ONNX
-model without it. Two are real: there is no vector store and no pinned text-embedding model. So
-`search:semantic` stays `temporarily-deferred` on those two, and the entry's `interface` and
-`degradation` fields — which named a module that has never existed and a UI fallback that was never
-built — were corrected in place. `search:sqlite-fts` already works through the FTS5
-external-content table and its three triggers, and it is not a fallback: it is the whole of search
-and always has been. Upstream's Qdrant port range is recorded in `docs/PORTING_MATRIX.md`.
+**Semantic search, as it stood from 2026-09-01: deferred, on narrower ground.** The dependency claim
+shared an origin with diarization's, and it was **re-checked on 2026-09-01 (KNEG-73)** rather than
+left standing. Two of its four claims were false: ONNX Runtime was already in the tree, inside the
+pinned sherpa archive, and the `ort` crate belonged to one design rather than to the feature —
+diarization drives an ONNX model without it. Two were real: there was no vector store and no pinned
+text-embedding model. So `search:semantic` stayed `temporarily-deferred` on those two, and the
+entry's `interface` and `degradation` fields — which named a module that never existed and a UI
+fallback that was never built — were corrected in place. `search:sqlite-fts` works through the FTS5
+external-content table and its three triggers, and it is not a fallback: keyword search stands on
+its own, and search by meaning is listed beside it. Upstream's Qdrant port range is recorded in `docs/PORTING_MATRIX.md`.
 
 ---
 
@@ -792,7 +793,7 @@ and always has been. Upstream's Qdrant port range is recorded in `docs/PORTING_M
 | Calendars, real round trip | Google + Microsoft OAuth client IDs as PKCE public clients | Flow, storage, UI, stub server — all built |
 | Apple Calendar | A macOS machine to write and verify an EventKit binding against, which does not exist in this development environment, and the binding itself, which does not exist anywhere in this repository | Google and Microsoft calendar sync, which are unrelated |
 | AEC helper | cmake + MSVC/clang and a `contents: write` run | Meetings themselves — echo cancellation only matters on speakers, and system audio capture (what actually gates recording) is done |
-| Semantic search (chunk I) | A vector store and a pinned text-embedding model — neither in the tree. **Re-checked 2026-09-01 (KNEG-73):** ONNX Runtime is already here inside the sherpa archive and the `ort` crate is not required, so the claim is two dependencies rather than four | FTS5 keyword search, which is fully functional and is the whole of search rather than a fallback — nothing semantic was ever built to fall back from. Diarization, which was built on 2026-09-01 and shared this row until then |
+| ~~Semantic search (chunk I)~~ | **Built on 2026-12-05 (KNEG-73).** The vector store is a SQLite table and the embedding model is BGE-M3, pinned in `config/embedding-model.json` and run by the pinned llama.cpp server. Before that, re-checked on 2026-09-01: ONNX Runtime was already here inside the sherpa archive and the `ort` crate was not required, so the claim was two dependencies rather than four | Nothing: FTS5 keyword search works as before, and search by meaning is off until the person installs its model and turns it on. Diarization, which was built on 2026-09-01, shared this row until then |
 | Whether diarization's speaker turns are right | A recording with two people in it, and somebody who was there to say whether the turns match | Everything else about diarization: the flags, the parsing, the renumbering and the install are all covered, and one voice cannot be confused with another |
 | The rewritten agent-skills docs | Someone to write `docs/agent-skills/`, referencing `knegiswhisper`/`knegiswhisper-mcp` instead of the vendor endpoints — the manifest claimed this was done; it was not, and Task 19 corrected the claim rather than writing the docs under time pressure | Nothing else — documentation only |
 | Signed installers | A code-signing identity | Unsigned builds |

@@ -474,8 +474,16 @@ function SearchByMeaning() {
   const [status, setStatus] = useState<SemanticStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // One status read at a time: an event that arrives during one asks for one
+  // more after it, however many arrive.
+  const reading = useRef<"idle" | "busy" | "again">("idle");
   const load = useCallback(async () => {
-    try { setStatus(await getSemanticStatus()); } catch (cause) { setProblem(message(cause)); }
+    if (reading.current !== "idle") { reading.current = "again"; return; }
+    do {
+      reading.current = "busy";
+      try { setStatus(await getSemanticStatus()); } catch (cause) { setProblem(message(cause)); }
+    } while ((reading.current as string) === "again");
+    reading.current = "idle";
   }, []);
   useEffect(() => {
     void load();

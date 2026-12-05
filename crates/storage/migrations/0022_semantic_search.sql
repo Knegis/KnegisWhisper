@@ -11,3 +11,13 @@ CREATE TABLE note_row_vectors (
     vector BLOB NOT NULL,
     PRIMARY KEY (note_id, row_index)
 );
+
+-- The index's generation. Turning search by meaning off or removing it moves
+-- the generation on, and a batch of vectors is stored only under the
+-- generation it was started in, so a batch still in flight when the index was
+-- cleared cannot fill it again.
+CREATE TABLE semantic_index (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation INTEGER NOT NULL
+);
+INSERT INTO semantic_index (id, generation) VALUES (1, 0);

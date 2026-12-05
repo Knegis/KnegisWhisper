@@ -42,7 +42,17 @@ fn embed(text: &str) -> Vec<f32> {
         .collect()
 }
 
+fn embedded(rows: Vec<PendingRow>) -> Vec<(PendingRow, Vec<f32>)> {
+    rows.into_iter()
+        .map(|row| {
+            let v = embed(&row.text);
+            (row, v)
+        })
+        .collect()
+}
+
 async fn index_all(pool: &SqlitePool) {
+    let at = generation(pool).await.unwrap();
     let rows = pending(pool, MODEL, 1000).await.unwrap();
     let made: Vec<_> = rows
         .into_iter()
@@ -51,7 +61,7 @@ async fn index_all(pool: &SqlitePool) {
             (row, v)
         })
         .collect();
-    store(pool, MODEL, &made).await.unwrap();
+    store(pool, MODEL, at, &made).await.unwrap();
 }
 
 #[test]
@@ -220,7 +230,8 @@ async fn prune_removes_other_models_trash_and_rows_past_the_end() {
         text: "Installer sign-off.".into(),
         hash: text_hash("Installer sign-off."),
     };
-    store(p, "another-model", &[(other, vec![1.0])])
+    let at = generation(p).await.unwrap();
+    store(p, "another-model", at, &[(other, vec![1.0])])
         .await
         .unwrap();
     sqlx::query("UPDATE notes SET transcript = ? WHERE id = ?")
@@ -259,6 +270,7 @@ async fn a_vector_for_a_note_deleted_meanwhile_is_skipped() {
     let db = db().await;
     let p = db.pool();
     let id = note(p, "Gone", &["Release moves to Thursday."]).await;
+    let at = generation(p).await.unwrap();
     let rows = pending(p, MODEL, 10).await.unwrap();
     sqlx::query("DELETE FROM notes WHERE id = ?")
         .bind(id)
@@ -272,10 +284,43 @@ async fn a_vector_for_a_note_deleted_meanwhile_is_skipped() {
             (row, v)
         })
         .collect();
-    store(p, MODEL, &made).await.unwrap();
+    assert_eq!(store(p, MODEL, at, &made).await.unwrap(), 0);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM note_row_vectors")
         .fetch_one(p)
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn a_batch_that_finishes_after_a_clear_or_a_switch_off_stores_nothing() {
+    // The review of 95f6dae: Remove cleared the index while a batch was being
+    // embedded, and the batch then filled it again.
+    let db = db().await;
+    let p = db.pool();
+    note(
+        p,
+        "Weekly",
+        &["Release moves to Thursday.", "The budget is approved."],
+    )
+    .await;
+    for teardown in ["clear", "invalidate"] {
+        let at = generation(p).await.unwrap();
+        let made = embedded(pending(p, MODEL, 10).await.unwrap());
+        if teardown == "clear" {
+            clear(p).await.unwrap();
+        } else {
+            invalidate(p).await.unwrap();
+        }
+        assert_eq!(store(p, MODEL, at, &made).await.unwrap(), 0, "{teardown}");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM note_row_vectors")
+            .fetch_one(p)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{teardown}");
+    }
+    // A batch started after the teardown is stored as usual.
+    let at = generation(p).await.unwrap();
+    let made = embedded(pending(p, MODEL, 10).await.unwrap());
+    assert_eq!(store(p, MODEL, at, &made).await.unwrap(), 2);
 }

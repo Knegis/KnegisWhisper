@@ -22,7 +22,7 @@ use kw_notes_core::semantic::{self, IndexCounts, MeaningHit};
 use kw_security::{LocalApiToken, Secret};
 use kw_sidecar::process::{self, HttpHealth, Launch, Running, StartTimings};
 use kw_sidecar::{catalog::Catalog, pid::PidStore, port};
-use kw_storage::paths;
+use kw_storage::{paths, Db};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _, Manager as _, State};
 use tokio::sync::{Mutex, Notify};
@@ -49,6 +49,10 @@ const BATCH: usize = 32;
 const MAX_CHARS: usize = 2000;
 /// The server stops after this long with nothing asked of it.
 const IDLE: Duration = Duration::from_secs(300);
+/// How often a download's progress is announced.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Why a server start was refused: search by meaning went off meanwhile.
+const TURNED_OFF: &str = "Search by meaning was turned off.";
 
 /// The model, from `config/embedding-model.json`.
 #[derive(Debug, Deserialize)]
@@ -139,9 +143,21 @@ impl Semantic {
         }
     }
 
-    /// The server's port and peer, starting it if it is not running.
-    async fn ensure_server(&self) -> Result<(u16, ManagedPeer, Secret), String> {
+    /// The server's port and peer, starting it if it is not running -- unless
+    /// the index has moved past `generation`, the one the caller started
+    /// under, which means search by meaning was turned off or removed since.
+    /// The check is made under the server's lock, which `stop_server` takes
+    /// after the teardown moves the generation on: either this start is
+    /// refused, or it happens first and the teardown stops it.
+    async fn ensure_server(
+        &self,
+        db: &Db,
+        generation: i64,
+    ) -> Result<(u16, ManagedPeer, Secret), String> {
         let mut held = self.server.lock().await;
+        if semantic::generation(db.pool()).await? != generation {
+            return Err(TURNED_OFF.to_owned());
+        }
         let health = HttpHealth::new(self.policy.clone(), "/health").require_success();
         if let Some(server) = held.as_ref() {
             if process::Health::is_ready_for(&health, server.port, &server.peer).await {
@@ -210,9 +226,14 @@ impl Semantic {
         }
     }
 
-    /// Vectors for `texts`, in order.
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
-        let (port, peer, key) = self.ensure_server().await?;
+    /// Vectors for `texts`, in order, for work started under `generation`.
+    async fn embed(
+        &self,
+        db: &Db,
+        generation: i64,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, String> {
+        let (port, peer, key) = self.ensure_server(db, generation).await?;
         let inputs: Vec<String> = texts
             .iter()
             .map(|t| t.chars().take(MAX_CHARS).collect())
@@ -323,19 +344,25 @@ async fn index_pending(
 ) -> Result<bool, String> {
     let model = &pin().id;
     semantic::prune(state.db().pool(), model).await?;
+    let pool = state.db().pool();
     let mut any = false;
     loop {
+        // Read before the switch: a switch-off after this point moves the
+        // generation on, and the batch then neither starts the server nor
+        // stores what it made.
+        let at = semantic::generation(pool).await?;
         if !enabled(state).await {
             return Ok(any);
         }
-        let rows = semantic::pending(state.db().pool(), model, BATCH).await?;
+        let rows = semantic::pending(pool, model, BATCH).await?;
         if rows.is_empty() {
             return Ok(any);
         }
         let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
-        let vectors = semantic.embed(&texts).await?;
+        let vectors = semantic.embed(state.db(), at, &texts).await?;
         let made: Vec<_> = rows.into_iter().zip(vectors).collect();
-        semantic::store(state.db().pool(), model, &made).await?;
+        // Stores nothing if the generation moved; the next turn then stops.
+        semantic::store(pool, model, at, &made).await?;
         any = true;
         let _ = app.emit(EVENT, ());
     }
@@ -352,6 +379,8 @@ pub fn start(app: AppHandle) {
             if ready {
                 match index_pending(&app, &state, &semantic).await {
                     Ok(_) => semantic.set_error(None),
+                    // Turned off while a batch was running: not a failure.
+                    Err(_) if !enabled(&state).await => semantic.set_error(None),
                     Err(error) => {
                         tracing::warn!(%error, "search by meaning could not index");
                         semantic.set_error(Some(error));
@@ -391,6 +420,8 @@ pub async fn semantic_set_enabled(
         .await
         .map_err(|e| e.to_string())?;
     if !enabled {
+        // The generation first, then the server: see `ensure_server`.
+        semantic::invalidate(state.db().pool()).await?;
         semantic.stop_server().await;
     }
     semantic.wake.notify_one();
@@ -433,6 +464,9 @@ pub async fn semantic_install(
         let dir = paths::model_cache_dir().path;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let model = pin();
+        // A chunk at a time is thousands of events, and each one has the
+        // screen re-read the status; four a second is enough to watch.
+        let mut emitted: Option<Instant> = None;
         download_gguf(
             &semantic.policy,
             &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
@@ -443,7 +477,10 @@ pub async fn semantic_install(
                 if let Ok(mut held) = semantic.installing.lock() {
                     *held = Some((written, total));
                 }
-                let _ = app.emit(EVENT, ());
+                if emitted.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                    emitted = Some(Instant::now());
+                    let _ = app.emit(EVENT, ());
+                }
             },
             &mut || {},
         )
@@ -471,8 +508,11 @@ pub async fn semantic_remove(
     kw_storage::settings::set(state.db().pool(), SETTING, &false)
         .await
         .map_err(|e| e.to_string())?;
-    semantic.stop_server().await;
+    // Clearing moves the generation on, so a batch in flight neither restarts
+    // the server nor fills the index again; then the server, whose model file
+    // Windows would not delete while it is open.
     semantic::clear(state.db().pool()).await?;
+    semantic.stop_server().await;
     let path = model_path();
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| format!("Could not delete the model: {e}"))?;
@@ -493,10 +533,17 @@ pub async fn semantic_search(
     limit: Option<usize>,
 ) -> Result<Vec<MeaningHit>, String> {
     let query = query.trim();
+    let pool = state.db().pool();
+    let at = semantic::generation(pool).await?;
     if query.chars().count() < 3 || !enabled(&state).await || !model_path().exists() {
         return Ok(Vec::new());
     }
-    let vectors = semantic.embed(&[query.to_owned()]).await?;
+    let vectors = match semantic.embed(state.db(), at, &[query.to_owned()]).await {
+        Ok(vectors) => vectors,
+        // Turned off while it asked: nothing to show, as when it was off.
+        Err(_) if !enabled(&state).await => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
     let vector = vectors
         .first()
         .ok_or("The embedding server returned no vector.")?;

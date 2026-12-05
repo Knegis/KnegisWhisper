@@ -206,19 +206,43 @@ pub async fn counts(pool: &SqlitePool, model: &str) -> Result<IndexCounts, Strin
     })
 }
 
-/// Store vectors for `model`, replacing whatever each row had.
+/// The index's generation. Work is started under one and stored under it.
+pub async fn generation(pool: &SqlitePool) -> Result<i64, String> {
+    sqlx::query_scalar("SELECT generation FROM semantic_index WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Move the generation on, so nothing started before now is stored.
+pub async fn invalidate(pool: &SqlitePool) -> Result<(), String> {
+    sqlx::query("UPDATE semantic_index SET generation = generation + 1 WHERE id = 1")
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Store vectors for `model`, replacing whatever each row had, but only while
+/// the index is still at `generation`, the one the batch was started under: a
+/// batch that finishes after search by meaning was turned off or removed
+/// stores nothing. Each insert checks the generation itself, so a clear
+/// cannot fall between the check and the write. Returns how many were stored.
 pub async fn store(
     pool: &SqlitePool,
     model: &str,
+    generation: i64,
     made: &[(PendingRow, Vec<f32>)],
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut stored = 0;
     for (row, vector) in made {
         let index = i64::try_from(row.row_index).map_err(|e| e.to_string())?;
         // A note deleted while its rows were being embedded is skipped, not an error.
-        sqlx::query(
+        stored += sqlx::query(
             "INSERT INTO note_row_vectors(note_id, row_index, model, text_hash, vector)
              SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?)
+               AND (SELECT generation FROM semantic_index WHERE id = 1) = ?
              ON CONFLICT(note_id, row_index) DO UPDATE SET
                model = excluded.model, text_hash = excluded.text_hash, vector = excluded.vector",
         )
@@ -228,11 +252,14 @@ pub async fn store(
         .bind(&row.hash)
         .bind(encode(vector))
         .bind(row.note_id)
+        .bind(generation)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .rows_affected();
     }
-    tx.commit().await.map_err(|e| e.to_string())
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(stored)
 }
 
 /// Remove vectors that can no longer be found: another model's, a note's in
@@ -253,13 +280,21 @@ pub async fn prune(pool: &SqlitePool, model: &str) -> Result<u64, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Remove the whole index.
+/// Remove the whole index, moving the generation on in the same transaction
+/// so a batch still in flight cannot fill it again.
 pub async fn clear(pool: &SqlitePool) -> Result<u64, String> {
-    sqlx::query("DELETE FROM note_row_vectors")
-        .execute(pool)
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE semantic_index SET generation = generation + 1 WHERE id = 1")
+        .execute(&mut *tx)
         .await
-        .map(|done| done.rows_affected())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let removed = sqlx::query("DELETE FROM note_row_vectors")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(removed)
 }
 
 /// The `limit` rows closest to `query`, at least `min_score` close, at most
