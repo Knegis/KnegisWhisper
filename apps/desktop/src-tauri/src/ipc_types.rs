@@ -163,6 +163,7 @@ fn render() -> String {
             kw_reasoning_core::enterprise::EnterpriseConfig,
             kw_notes_core::summary::SummarySettings,
             kw_notes_core::summary::SummaryReference,
+            kw_notes_core::summary::SummaryTopic,
             kw_notes_core::summary::SummaryState,
             kw_notes_core::speaker_labels::SpeakerLabelState,
             crate::summaries::SummarySetupTarget,

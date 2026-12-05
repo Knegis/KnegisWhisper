@@ -41,7 +41,11 @@ Transcript shows the stored transcript line by line, grouped into speaker turns 
 spans more than one time block, into collapsible time sections, under a header that stays in
 view as it scrolls (KNEG-448). A section is 5 minutes of a transcript up to an hour long, 10
 minutes up to three hours and 15 beyond, headed by its range ("5:00 – 10:00") and how many
-lines it has; a transcript inside one block has no section headers. A turn is one speaker's run
+lines it has; a transcript inside one block has no section headers. When the note's summary
+named topics, the sections are those topics instead, each from the line its topic starts on,
+headed by the topic's title (KNEG-449). Only a summary a model made, not edited since and not
+out of date, lends its topics; topics that do not fit the lines are not guessed at, and the time
+blocks stay. A turn is one speaker's run
 of lines under a square marker, the name and when the turn starts. Another speaker, a new
 section or a pause of a minute or more starts a new turn, and a timed line with no speaker
 stands alone. A line with no time is muted, never selected or played, and stays in the turn

@@ -1,6 +1,8 @@
 //! Desktop-owned summary worker. UI lifetimes never own processing jobs.
 use crate::{local_llm::LocalLlm, state::AppState};
-use kw_notes_core::summary::{self, Job, SummaryReference, SummarySettings, SummaryState};
+use kw_notes_core::summary::{
+    self, Job, SummaryReference, SummarySettings, SummaryState, SummaryTopic,
+};
 use kw_reasoning_core::summary::{Summary, PROMPT};
 use kw_reasoning_core::{Chat, ChatRoute, ChatSettings, RequestOptions};
 use serde::Serialize;
@@ -637,25 +639,27 @@ async fn generate(
                 .iter()
                 .flat_map(|s| s.items().flat_map(|i| i.sources.iter().cloned()))
                 .collect();
-            next.push(
-                step(
-                    app,
-                    state,
-                    llm,
-                    job,
-                    &settings,
-                    &destination,
-                    &format!("combine-{level}-{index}"),
-                    &input,
-                    &names,
-                    &language,
-                    &scope,
-                    budget,
-                    total,
-                    &mut cache,
-                )
-                .await?,
-            );
+            let mut combined = step(
+                app,
+                state,
+                llm,
+                job,
+                &settings,
+                &destination,
+                &format!("combine-{level}-{index}"),
+                &input,
+                &names,
+                &language,
+                &scope,
+                budget,
+                total,
+                &mut cache,
+            )
+            .await?;
+            // The parts are in transcript order, so their topics are joined here
+            // rather than left to the model, whose scope covers only cited rows.
+            combined.topics = kw_reasoning_core::summary::merge_topics(pair);
+            next.push(combined);
         }
         layer = next;
         level += 1;
@@ -686,11 +690,23 @@ async fn generate(
             &format!("[{label}](#summary-source-s{})", row.index),
         );
     }
+    let topics: Vec<SummaryTopic> = final_summary
+        .topics
+        .iter()
+        .filter_map(|topic| {
+            let row_index: usize = topic.start.strip_prefix('s')?.parse().ok()?;
+            (row_index < segments.len()).then(|| SummaryTopic {
+                title: topic.title.clone(),
+                row_index,
+            })
+        })
+        .collect();
     summary::finish(
         state.db().pool(),
         job,
         &markdown,
         &refs,
+        &topics,
         &final_summary.language,
     )
     .await

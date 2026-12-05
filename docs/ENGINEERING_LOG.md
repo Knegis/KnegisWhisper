@@ -138,6 +138,33 @@ Screens were read over CDP on port 9337 (the main window is the target with no `
 - *KNEG-558, in passing.* The build ran its automatic update check at startup and Diagnostics read "Up to
   date. You have v0.2.0, the newest published release": the app's own request, not curl.
 
+**Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
+optional field, a new column, and an edited summary falling back to time blocks. Read from the code
+first; every point the issue raised held.
+
+- *The protocol.* `Summary` gains `topics: [{title, start}]`, optional with `serde(default)` and
+  skipped when empty, so a response or a step saved in `chunks_json` before this still reads (the
+  type keeps `deny_unknown_fields`). The prompt asks for at most twelve, titles of at most six words,
+  each starting on a cited row. A bad topic is dropped, not fatal: topics only name sections, and a
+  summary that is right about decisions should not fail over a misplaced heading.
+- *Combining.* The combine step's model sees only the rows the pair cites, which need not include
+  where a subject starts. So the code joins the parts' topics (`merge_topics`): parts are in order,
+  and a subject named the same on both sides of a boundary keeps the earlier start. The model's own
+  topics from a combine are ignored.
+- *Storage.* Migration 0021 adds `topics_json` (title and row index, as `references_json` resolves
+  citations), written by `finish`, which now records `prompt_version` 3. A database at 21 is refused
+  by every older build, as 20 already was. Shared-folder packages read `references_json` strictly and
+  were left alone, so a recipient sees time blocks.
+- *The column.* `summaryTopics` lends topics only from a summary a model made, not edited, not out of
+  date and not legacy; `transcriptSections` uses them only if every topic starts on a row the
+  transcript has, in strictly increasing order, and otherwise keeps time blocks. Rows before the first
+  topic join it. NoteWorkspace reads the summary state itself and again on `note-summary-changed`.
+- *Verified.* Unit tests in `reasoning-core` (old shape reads, bad topics dropped, parts joined), in
+  `notes-core` (stored, replaced, `prompt_version` 3) and three in the frontend; `transcript-topics.mjs`,
+  three checks in headless Edge against dev fixtures, the second false against the commit before.
+  *Not verified:* a real model asked for topics. Whether models give sensible titles and starts is
+  believed from the prompt, not measured; nothing ran a summary end to end with this prompt.
+
 **Take notes from the Meetings page (KNEG-369).** The issue named two designs: an action that opens
 the meeting window's editor, or a second editor in the main window sharing one draft, which needs an
 ownership or merge rule across windows and a flush covering both. The owner asked for it to be built;

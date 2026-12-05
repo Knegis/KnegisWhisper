@@ -1743,7 +1743,7 @@ export const deleteVocabulary = (id: number) => invoke<void>("vocabulary_delete"
 export const restoreVocabulary = () => invoke<void>("vocabulary_restore");
 
 
-export type { SummarySettings, SummaryState, SummaryReference, SummaryReadiness, SummarySetupTarget } from "../generated/ipc-types.js";
+export type { SummarySettings, SummaryState, SummaryReference, SummaryTopic, SummaryReadiness, SummarySetupTarget } from "../generated/ipc-types.js";
 import type { SummarySettings, SummaryState, SummaryReadiness } from "../generated/ipc-types.js";
 export const getSummaryReadiness = () => invoke<SummaryReadiness>("summary_readiness_get");
 export const getSummarySettings = () => invoke<SummarySettings>("summary_settings_get");

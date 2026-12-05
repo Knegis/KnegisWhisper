@@ -8,6 +8,9 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- A meeting's transcript sections can be named by topic, from its summary, instead of by time.
+  Summaries made from now on name the topics; an edited or out-of-date summary keeps the time
+  sections. The database moves to version 21, which older builds cannot open (KNEG-449).
 - While a meeting is recorded, **Take notes** on the Meetings page brings the meeting window forward
   on your notes, with the keyboard in them. Notes are still typed in that one window (KNEG-369).
 - The icons in the note editor's toolbar, link preview, table handles and image block can be seen:

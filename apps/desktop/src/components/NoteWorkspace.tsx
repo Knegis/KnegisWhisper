@@ -7,7 +7,7 @@ import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
 import { workspaceSaveText } from "../lib/saveStatus";
 import { transcriptToMarkdown } from "../lib/noteBody";
 import { noteMeta, noteWhen } from "../lib/noteMeta";
-import { lastStartedLine, NO_SELECTION, sectionMarks, selectionInterval, transcriptSections, type LineSelection } from "../lib/transcriptLayout";
+import { lastStartedLine, NO_SELECTION, sectionMarks, selectionInterval, summaryTopics, transcriptSections, type LineSelection } from "../lib/transcriptLayout";
 import { message } from "../lib/useRefresh";
 import { speakerLabelLine } from "../lib/speakerLabels";
 import { askConfirm } from "./ConfirmDialog";
@@ -17,7 +17,8 @@ import { NoteEditor } from "./NoteEditor";
 import { NotePeople } from "./NotePeople";
 import { PlayerHeader } from "./PlayerHeader";
 import { SummaryPane, type SummaryPaneHandle } from "./SummaryPane";
-import type { SummarySetupTarget } from "../lib/ipc";
+import type { SummarySetupTarget, SummaryTopic } from "../lib/ipc";
+import { getNoteSummary, onNoteSummaryChanged } from "../lib/ipc";
 import { RecordingPlayer, type RecordingPlayerHandle } from "./RecordingPlayer";
 import { ListToggle, PanelCollapsed } from "./SplitView";
 import { TranscriptHeading, TranscriptPanel } from "./TranscriptPanel";
@@ -502,7 +503,17 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   // scrubber: every section start after the first (KNEG-448). Computed once per rows, so a render
   // for playback, four a second, hands the panel and the player the same arrays.
   const transcriptRows = transcript?.rows;
-  const sections = useMemo(() => transcriptSections(transcriptRows ?? []), [transcriptRows]);
+  // Topics from the note's summary name the sections when it can stand for this transcript
+  // (KNEG-449); read here as well as in the summary pane, and again when the summary changes.
+  const [topics, setTopics] = useState<readonly SummaryTopic[]>([]);
+  useEffect(() => {
+    let active = true;
+    const load = () => { getNoteSummary(note.id).then((state) => { if (active) setTopics(summaryTopics(state)); }, () => { if (active) setTopics([]); }); };
+    load();
+    const subscription = onNoteSummaryChanged((id) => { if (id === note.id) load(); });
+    return () => { active = false; void subscription.then((stop) => stop()).catch(() => undefined); };
+  }, [note.id]);
+  const sections = useMemo(() => transcriptSections(transcriptRows ?? [], topics), [transcriptRows, topics]);
   const marks = useMemo(() => sectionMarks(sections), [sections]);
   // Who the card names: the speaker of the last line to have started, which holds through the
   // gaps between lines (KNEG-448).

@@ -935,8 +935,25 @@ function summaryOf(id: number): SummaryState {
   const legacy = note.enhancedContent !== null;
   return {
     noteId: id, content: note.enhancedContent, revision: 0, edited: legacy, outdated: false, legacy,
-    status: null, completed: 0, total: 0, error: null, language: null, generatedAt: null, model: null, references: [],
+    status: null, completed: 0, total: 0, error: null, language: null, generatedAt: null, model: null, references: [], topics: [],
   };
+}
+
+/**
+ * The topics a fixture summary names (KNEG-449): one for each third of the
+ * transcript's rows, invented titles a reader can tell from time blocks. A
+ * transcript under six rows gets none, as a short meeting might.
+ */
+function fixtureTopics(transcript: string | null): SummaryState["topics"] {
+  let rows: unknown[] = [];
+  try { rows = JSON.parse(transcript ?? "[]") as unknown[]; } catch { rows = []; }
+  if (!Array.isArray(rows) || rows.length < 6) return [];
+  const third = Math.floor(rows.length / 3);
+  return [
+    { title: "Fixture topic: where things stand", rowIndex: 0 },
+    { title: "Fixture topic: the open questions", rowIndex: third },
+    { title: "Fixture topic: who does what next", rowIndex: third * 2 },
+  ];
 }
 
 let meetingKeyterms = ["Nordbank", "KnegisWhisper", "WASAPI", "Realtek"];
@@ -2856,6 +2873,7 @@ A fixture summary of "${note.title}", written without a model.
       status: "succeeded", error: null, language: "en", generatedAt: nowIso(),
       // What Rust stores at success: the id the settings named (KNEG-367).
       model: summarySettings.model,
+      topics: fixtureTopics(note.transcript),
     };
     summaries.set(id, next);
     return next;

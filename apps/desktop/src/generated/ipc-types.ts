@@ -448,6 +448,12 @@ contextBudget: number, };
 
 export type SummaryReference = { id: string, rowIndex: number, };
 
+/**
+ * A transcript section named by topic (KNEG-449): its title, and the row it
+ * starts on, as the transcript was when the summary was made.
+ */
+export type SummaryTopic = { title: string, rowIndex: number, };
+
 export type SummaryState = { noteId: number, content: string | null, revision: number, edited: boolean, outdated: boolean, legacy: boolean, status: string | null, completed: number, total: number, error: string | null, language: string | null, generatedAt: string | null,
 /**
  * The model that wrote the summary, as the settings named it when it
@@ -456,7 +462,12 @@ export type SummaryState = { noteId: number, content: string | null, revision: n
  * `provider` alone can't say that (a typed URL wins over it), so the
  * summary names only the model (KNEG-367).
  */
-model: string | null, references: Array<SummaryReference>, };
+model: string | null, references: Array<SummaryReference>,
+/**
+ * The topics the summary named, empty when it named none. Meant only for
+ * a summary that is neither edited nor out of date: a reader checks.
+ */
+topics: Array<SummaryTopic>, };
 
 /**
  * What a note shows of its speaker labels. `None` for a note that never

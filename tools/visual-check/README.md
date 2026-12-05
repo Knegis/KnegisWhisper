@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 39 fixture checks one after another with the arguments
+the page once to warm it, runs the 40 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -166,6 +166,22 @@ focus and placement are Rust's and are not measured here.
 
 Against the commit before KNEG-369, 2 to 5 are false; against `456436e`, the first version, 5 is
 false: the request was tried once and lost while the notes loaded.
+
+## Transcript sections named by topic
+
+```
+node tools/visual-check/transcript-topics.mjs --url http://127.0.0.1:5191/
+```
+
+KNEG-449, on the long fixture note at 1440x900. The fixtures' summary is written without a model
+and names three topics, one for each third of the rows (`fixtureTopics`).
+
+1. With no summary, every section title is a clock range.
+2. After a summary is made (`note_summary_generate`) and the note opened again, the titles are
+   the three topics in order, and the sections' line counts add up to the note's rows.
+3. After an edit (`note_summary_update`) and the note opened again, clock ranges again.
+
+Against the commit before, 2 is false.
 
 ## Unfinished recordings behind Review
 

@@ -440,7 +440,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            applied, 20,
+            applied, 21,
             "each storage migration must be recorded exactly once"
         );
         second.close().await;
