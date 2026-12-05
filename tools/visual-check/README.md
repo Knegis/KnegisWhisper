@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 36 fixture checks one after another with the arguments
+the page once to warm it, runs the 37 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -108,6 +108,24 @@ at all five times of check 3. Against `c2f4d3f`, the first repair, 1 and 2 are t
 4 false: the menu case was not covered, and at 0 ms focus was not yet on the Show list
 button.
 
+## Unfinished recordings behind Review
+
+```
+node tools/visual-check/unfinished-review.mjs --url http://127.0.0.1:5191/
+```
+
+The Meetings row for recordings with no note (KNEG-575). The owner decided on 2026-12-05 that
+the list waits behind Review however few there are; until then one to three were listed
+straight away. Each pair starts from a fresh load at 1280x800 with `?interrupted=1` or
+`?interrupted=3`, and Meetings opened from the rail.
+
+1. One recording: "1 unfinished recording", Review with `aria-expanded="false"`, nothing listed.
+2. Review pressed: Hide, one listed with Recover and Delete, no Delete all.
+3. Three recordings: closed in the same way.
+4. Review pressed: three listed with Recover and Delete, and "Delete all 3".
+
+Against the commit before the change all four are false: one to three were listed open, with
+no Review button.
 ## Transcript follow-ups, settings drafts and meeting progress (2026-10-12)
 
 ```powershell

@@ -33,6 +33,15 @@ with text, held in storage as `transcriptions::any_with_text`.
 - *Verified.* Unit test in storage; an IPC test runs the command through a failed row, one that
   worked and a dismissal. *Not verified:* a failed first try in the application.
 
+**Unfinished recordings always wait behind Review (KNEG-575).** The approved plan said one row
+with Review; building it, one to three were listed open, and that departure was never put to
+the owner. Asked, the owner chose the plan. `UNFINISHED_SHOWN_OPEN` became `UNFINISHED_PILLS`,
+since its one remaining use is how many show as pills while a meeting has the page.
+
+- *Verified.* A new browser check, `unfinished-review.mjs`, four checks at one and three
+  recordings: all true, and all four false against the commit before. *Measured in headless
+  Edge against dev fixtures, not in the Tauri window.*
+
 ## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
 
 Two small items the census of 2026-12-03 left behind (KNEG-581, KNEG-580).

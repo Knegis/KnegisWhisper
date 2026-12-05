@@ -191,7 +191,7 @@ import {
   sameMeetingStart,
   summaryPrivacyLine,
 } from "../lib/meetingView";
-import { earlierRecordingsNotice, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_SHOWN_OPEN } from "../lib/interruptedNotice";
+import { earlierRecordingsNotice, interruptedMeta, interruptedNotice, unfinishedSummary, UNFINISHED_PILLS } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
 import { localProviderProblem, meetingReadiness } from "../lib/readiness";
 import { summaryConfigured } from "../lib/summaryConfigured";
@@ -940,8 +940,8 @@ export function Meetings({
         Recordings with no note, first, as KNEG-562 ruled: one is the thing to
         act on, and after twenty saved meetings it was below everything else.
         One line for all of them, where each was a card ahead of every saved
-        meeting (KNEG-575). A few open straight away; more wait behind Review.
-        Each can be recovered or deleted, and deleting asks first.
+        meeting (KNEG-575). The list waits behind Review, however few there
+        are. Each can be recovered or deleted, and deleting asks first.
       */}
       {!compact && recoverable.length > 0 ? (
         <div className="unfinished">
@@ -951,13 +951,11 @@ export function Meetings({
               {unfinishedSummary(recoverable.length)}
             </span>
             <span className="unfinished-note">Not notes yet. The recordings are kept on this computer.</span>
-            {recoverable.length > UNFINISHED_SHOWN_OPEN ? (
-              <button type="button" className="pill" aria-expanded={reviewing} aria-controls="unfinished-list" onClick={() => setReviewing((open) => !open)}>
-                {reviewing ? "Hide" : "Review"}
-              </button>
-            ) : null}
+            <button type="button" className="pill" aria-expanded={reviewing} aria-controls="unfinished-list" onClick={() => setReviewing((open) => !open)}>
+              {reviewing ? "Hide" : "Review"}
+            </button>
           </div>
-          {reviewing || recoverable.length <= UNFINISHED_SHOWN_OPEN ? (
+          {reviewing ? (
             <>
               <ul className="unfinished-list" id="unfinished-list">
                 {recoverable.map((candidate) => {
@@ -1007,7 +1005,7 @@ export function Meetings({
           {/* While a meeting has the page, the same recordings as a line of
               pills, the first few of them: nothing can be recovered or deleted
               until the meeting ends, so the rest are a count. */}
-          {compact ? recoverable.slice(0, UNFINISHED_SHOWN_OPEN).map((candidate) => {
+          {compact ? recoverable.slice(0, UNFINISHED_PILLS).map((candidate) => {
             const title = candidate.title ?? interruptedTitle(candidate.storageKey, now);
             return (
               <div className="recent-pill recent-pill-interrupted" key={candidate.storageKey}>
@@ -1017,9 +1015,9 @@ export function Meetings({
               </div>
             );
           }) : null}
-          {compact && recoverable.length > UNFINISHED_SHOWN_OPEN ? (
+          {compact && recoverable.length > UNFINISHED_PILLS ? (
             <div className="recent-pill recent-pill-interrupted recent-pill-more">
-              <span className="recent-interrupted-label">{`and ${recoverable.length - UNFINISHED_SHOWN_OPEN} more unfinished`}</span>
+              <span className="recent-interrupted-label">{`and ${recoverable.length - UNFINISHED_PILLS} more unfinished`}</span>
             </div>
           ) : null}
           {(recent ?? []).map((note, position) => {
