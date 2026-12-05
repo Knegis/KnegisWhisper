@@ -43,26 +43,62 @@ const COLOUR = `
   const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
 `;
 
-const FIELDS = `(() => {
+const WRAPPERS = ".vocabulary-search, .providers-search, .panel-search, .transcript-find-field";
+
+/**
+ * Every field on screen, each required selector's own reading, and any input inside a wrapper
+ * that draws a ring of its own (the wrapper's ring is the edge; a second one is a defect).
+ * A ring counts only if it is inset, unblurred, unoffset and at least 1px wide.
+ */
+const fields = (required) => `(() => {
   ${COLOUR}
-  const selectors = 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"]), select, textarea, .vocabulary-search, .providers-search, .panel-search, .transcript-find-field';
+  const ringOf = (style) => {
+    for (const part of style.boxShadow.split(/,(?![^(]*\\))/)) {
+      if (!/inset/.test(part)) continue;
+      const colour = part.match(/rgba?\\([^)]+\\)/);
+      const lengths = [...part.replace(/rgba?\\([^)]+\\)/, '').matchAll(/(-?[0-9.]+)px/g)].map((m) => Number(m[1]));
+      const [x = 0, y = 0, blur = 0, spread = 0] = lengths;
+      if (colour && x === 0 && y === 0 && blur === 0 && spread >= 1) return parse(colour[0]);
+    }
+    return null;
+  };
+  const read = (element) => {
+    const style = getComputedStyle(element);
+    const edge = ringOf(style);
+    const behind = ground(element);
+    return { field: (element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.className || element.tagName).toString().slice(0, 40),
+      in: (element.parentElement?.className || element.parentElement?.tagName || '').toString().slice(0, 40), fill: style.backgroundColor,
+      height: Math.round(element.getBoundingClientRect().height), edge: edge ? hex(over(edge, behind)) : null, ground: hex(behind),
+      contrast: edge ? Math.round(ratio(over(edge, behind), behind) * 100) / 100 : 0 };
+  };
+  const onScreen = (element) => {
+    const box = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return box.width >= 40 && box.height >= 20 && box.bottom > 0 && box.top < innerHeight && style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const selectors = 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"]), select, textarea, ${WRAPPERS}';
   const seen = [];
   for (const element of document.querySelectorAll(selectors)) {
-    const box = element.getBoundingClientRect();
-    if (box.width < 40 || box.height < 20 || box.bottom < 0 || box.top > innerHeight) continue;
-    if (element.closest('.vocabulary-search, .providers-search, .panel-search, .transcript-find-field') && element.tagName === 'INPUT') continue;
+    if (!onScreen(element)) continue;
+    if (element.tagName === 'INPUT' && element.closest('${WRAPPERS}')) continue;
     if (element.matches('.meeting-name')) continue;
-    const style = getComputedStyle(element);
-    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    // A select is drawn as a field only on a settings page, in the note menu and in the rename
+    // form; anywhere else it is chromed as a button (styles.css: "A select is a button that
+    // happens to remember its answer"), as the player's speed is beside Play and Skip.
+    if (element.tagName === 'SELECT' && !element.closest('.content, .notes-context-menu, .transcript-rename')) continue;
     // A heading edited in place (a note's title) has no fill and is not drawn as a field.
-    if ((parse(style.backgroundColor)?.a ?? 0) === 0) continue;
-    const ring = style.boxShadow.match(/(rgba?\\([^)]+\\))[^,]*inset|inset[^,]*?(rgba?\\([^)]+\\))/);
-    const edge = ring ? parse(ring[1] ?? ring[2]) : null;
-    const behind = ground(element);
-    seen.push({ field: (element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.className || element.tagName).toString().slice(0, 40),
-      edge: edge ? hex(over(edge, behind)) : null, ground: hex(behind), contrast: edge ? Math.round(ratio(over(edge, behind), behind) * 100) / 100 : 0 });
+    if ((parse(getComputedStyle(element).backgroundColor)?.a ?? 0) === 0) continue;
+    seen.push(read(element));
   }
-  return seen;
+  const own = Object.fromEntries(${JSON.stringify(required)}.map((selector) => {
+    const element = [...document.querySelectorAll(selector)].find(onScreen);
+    return [selector, element ? read(element) : null];
+  }));
+  const innerRings = [...document.querySelectorAll('${WRAPPERS}')].filter(onScreen)
+    .flatMap((wrapper) => [...wrapper.querySelectorAll('input')])
+    .filter((input) => getComputedStyle(input).boxShadow !== 'none')
+    .map((input) => ({ field: input.getAttribute('aria-label') || input.className, boxShadow: getComputedStyle(input).boxShadow }));
+  return { fields: seen, own, innerRings };
 })()`;
 
 const GRADIENT = `(() => {
@@ -84,10 +120,47 @@ const GRADIENT = `(() => {
   return { drawn: Boolean(text), fontSize: text ? getComputedStyle(text).fontSize : null, ground: behind ? hex(behind) : null, stops: stops.length, worst };
 })()`;
 
+const NOTE = "Weekly sync — platform";
+const openNote = async (cdp) => {
+  await cdp.evaluate(snippets.clickText("button.nav-pill", "Notes"));
+  await waitFor(cdp, "Boolean(document.querySelector('.list-panel .notes-entry'))", "the Notes library");
+  await cdp.evaluate(snippets.openNotesEntry(NOTE));
+  await waitFor(cdp, "Boolean(document.querySelector('button.transcript-speaker'))", "the transcript's speakers");
+};
+const settled = () => new Promise((done) => setTimeout(done, 250));
+
+/** Each screen names the field styles it must measure, as selectors. */
 const SCREENS = [
-  { name: "Notes library and title bar", own: "panel-search", open: async (cdp) => { await pressText(cdp, "button.nav-pill", "Notes"); await waitFor(cdp, "Boolean(document.querySelector('.panel-search'))", "the library filter"); } },
-  { name: "Settings > Vocabulary", own: "vocabulary-search", open: async (cdp) => { await cdp.evaluate(snippets.openSettingsScreen("Vocabulary")); await waitFor(cdp, "Boolean(document.querySelector('.vocabulary-search'))", "the vocabulary search"); } },
-  { name: "Settings > Providers", own: "providers-search", open: async (cdp) => { await cdp.evaluate(snippets.openSettingsScreen("Providers")); await waitFor(cdp, "Boolean(document.querySelector('.providers-search'))", "the providers search"); } },
+  { name: "Notes library, title bar and New folder", required: [".panel-search", ".app-titlebar .titlebar-search input", '.notes-tool-panel input[aria-label="Folder name"]'],
+    open: async (cdp) => {
+      await pressText(cdp, "button.nav-pill", "Notes");
+      await waitFor(cdp, "Boolean(document.querySelector('.panel-search'))", "the library filter");
+      await cdp.evaluate("document.querySelector('button.panel-tool[aria-label=\"New folder\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('.notes-tool-panel input'))", "the New folder field");
+      await cdp.evaluate("document.activeElement?.blur()");
+      await settled();
+    } },
+  { name: "a note's transcript: Find and Rename", required: [".transcript-find-field", "form.transcript-rename input"], wide: true,
+    open: async (cdp) => {
+      await openNote(cdp);
+      await cdp.evaluate("document.querySelector('button.transcript-find').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('.transcript-find-field'))", "Find");
+      await cdp.evaluate("document.querySelector('button.transcript-speaker').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('form.transcript-rename input'))", "the rename form");
+      await cdp.evaluate("document.activeElement?.blur()");
+      await settled();
+    } },
+  { name: "Settings > Vocabulary", required: [".vocabulary-search", ".vocabulary-add input"],
+    open: async (cdp) => { await cdp.evaluate(snippets.openSettingsScreen("Vocabulary")); await waitFor(cdp, "Boolean(document.querySelector('.vocabulary-search'))", "the vocabulary search"); } },
+  { name: "Settings > Providers", required: [".providers-search"],
+    open: async (cdp) => { await cdp.evaluate(snippets.openSettingsScreen("Providers")); await waitFor(cdp, "Boolean(document.querySelector('.providers-search'))", "the providers search"); } },
+  { name: "Settings > Meetings", required: [".content textarea"],
+    open: async (cdp) => {
+      await cdp.evaluate(snippets.openSettingsScreen("Meetings"));
+      await waitFor(cdp, "Boolean(document.querySelector('.content textarea'))", "a textarea");
+      await cdp.evaluate("document.querySelector('.content textarea').scrollIntoView({ block: 'center' })");
+      await settled();
+    } },
 ];
 
 export async function runFieldEdges(options) {
@@ -108,20 +181,21 @@ export async function runFieldEdges(options) {
         id += 1;
         const check = {
           id: String(id),
-          claim: `${scheme}: every text field on ${screen.name} has an edge of at least 3:1 against the ground around it.`,
-          expectation: `The screen's own field (.${screen.own}) is among those measured; each has an inset ring, and the ring composited on the ground is 3:1 or more against it.`,
-          note: "Fresh fixture load at 1000x720, banner removed; fields smaller than 40x20, off screen or with no fill (a title edited in place) are skipped, as is the meeting name on its own white fill.",
+          claim: `${scheme}: on ${screen.name}, every text field at rest has an edge of at least 3:1 against the ground around it, and no input inside a search box draws a second one.`,
+          expectation: `Each of ${screen.required.join(" | ")} measured; every field measured has an inset ring at least 1px wide, unblurred and unoffset, that is 3:1 or more on its ground; no input inside a search box has a box-shadow.`,
+          note: `Fresh fixture load at ${screen.wide ? "1440x900" : "1000x720"}, banner removed, focus moved off any field; fields smaller than 40x20, off screen or with no fill (a title edited in place) are skipped, as are the meeting name on its own white fill and a select drawn as a button (the player's speed).`,
         };
         try {
-          await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 720, deviceScaleFactor: 1, mobile: false });
+          await cdp.send("Emulation.setDeviceMetricsOverride", { ...(screen.wide ? { width: 1440, height: 900 } : { width: 1000, height: 720 }), deviceScaleFactor: 1, mobile: false });
           await reload(cdp);
           await waitFor(cdp, "Boolean(document.querySelector('.app-titlebar') && document.querySelector('.split-main, .content'))", "the fixture shell");
           await cdp.evaluate(snippets.removeFixtureBanner());
           report.header.fixtureBannerRemoved = true;
           await screen.open(cdp);
-          const fields = await cdp.evaluate(FIELDS);
-          addCheck(report, { ...check, measured: { fields },
-            matches: fields.some((field) => field.field.includes(screen.own)) && fields.every((field) => field.edge !== null && field.contrast >= 3) });
+          const measured = await cdp.evaluate(fields(screen.required));
+          const good = (field) => field !== null && field.edge !== null && field.contrast >= 3;
+          addCheck(report, { ...check, measured,
+            matches: Object.values(measured.own).every(good) && measured.fields.every(good) && measured.innerRings.length === 0 });
         } catch (error) {
           addCheck(report, { ...check, measured: { failedAt: error.message }, matches: false });
         }

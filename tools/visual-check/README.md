@@ -118,18 +118,28 @@ The two contrast findings the owner chose to fix on 2026-12-05 (KNEG-511), in li
 1000x720. The ground is read from the page: the first ancestor with an opaque background, with
 translucent fills above it composited in.
 
-1-3 and 5-7. On Notes (the library filter and the title bar's search), Settings > Vocabulary and
-Settings > Providers, every text field on screen has an inset ring, and that ring composited on
-its ground is at least 3:1 against it. The screen's own field must be among those measured.
-Fields with no fill (a note's title, edited in place) and the meeting name on its white fill are
-skipped.
+1-5 and 7-11, one per screen and theme. Each screen names the field styles it must measure:
 
-4 and 8. A meeting is started in the fixtures and a partial line sent through
+- Notes: the library filter, the title bar's search, and New folder's field (a field outside a
+  settings page, drawn by the global rule);
+- a note's transcript at 1440x900: Find and the speaker rename field;
+- Settings > Vocabulary: its search and the Add field; Settings > Providers: its search;
+- Settings > Meetings: a textarea, scrolled into view.
+
+Every field on screen, and each named one, must have an inset ring at least 1px wide, with no
+blur or offset, that composited on its ground is at least 3:1 against it; and no input inside a
+search box may draw a second ring of its own. Fields with no fill (a note's title, edited in
+place), the meeting name on its white fill, and a select drawn as a button (the player's speed,
+beside Play and Skip) are skipped.
+
+6 and 12. A meeting is started in the fixtures and a partial line sent through
 `window.kw.transcript`; sampled every 0.5% along `--dusk-text`, the open row's gradient is at
 least 4.5:1 on its ground.
 
-Against the commit before the change, seven are false: no field had an edge, and the light
-gradient's warm end, `#c4633f`, was 4.0:1 on white. The dark gradient was 7.2:1 already.
+Against the commit before KNEG-511, eleven are false: no field had an edge, and the light
+gradient's warm end, `#c4633f`, was 4.0:1 on white (the dark gradient was 7.2:1 already).
+Against `f7eabd7`, the first version, 1, 2, 7 and 8 are false: the library filter's and Find's
+inner inputs drew a second ring inside their box's.
 
 ## Unfinished recordings behind Review
 

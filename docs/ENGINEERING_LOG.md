@@ -78,6 +78,13 @@ departure from the approved design, which is why they waited; the owner chose th
   against the commit before, seven false (the dark gradient was already fine). *Measured in
   headless Edge against dev fixtures, not in the Tauri window,* and only on the screens it
   visits; the meeting window's glass panel sits over the desktop and was not measured.
+- *Found by the review of `f7eabd7`.* The library filter's and Find's inner inputs took the global
+  input rule's ring as well as their box's, so each drew two. Their rules now clear it. The
+  check had missed it: it skipped those inputs, visited neither Find nor the rename form, and
+  would have taken a zero-width inset shadow as an edge. It now names the field styles each
+  screen must measure (New folder's field, Find, Rename, a textarea among them), fails on an
+  inner input with a ring, and accepts only an unblurred, unoffset ring at least 1px wide.
+  Against `f7eabd7` it reads the two doubled rings, four checks false.
 
 **Crepe's other icons (KNEG-521's remainder).** `e24d45d` fixed the editor's Add and Drag handles
 and recorded the belief that Crepe's other controls shared their 1:1 icons. Measured: the
