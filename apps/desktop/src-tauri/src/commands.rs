@@ -1038,7 +1038,7 @@ pub async fn provider_credential_set(
                 "Allow this key to be sent to these servers?\n\n{}",
                 origins.join("\n")
             ))
-            .title("Authorize custom provider key")
+            .title("Authorise custom provider key")
             .buttons(MessageDialogButtons::OkCancelCustom(
                 "Allow".into(),
                 "Cancel".into(),
@@ -1105,7 +1105,7 @@ async fn store_provider_credential<F: std::future::Future<Output = bool>>(
             .await
             .map_err(|e| fail("could not read custom destinations", e))?;
         if !confirm_custom(origins.clone()).await {
-            return Err("Custom key authorization was cancelled.".into());
+            return Err("Custom key authorisation was cancelled.".into());
         }
         // Serialize route changes only during the final comparison and vault write.
         let mut current = pool
@@ -1120,7 +1120,7 @@ async fn store_provider_credential<F: std::future::Future<Output = bool>>(
         }
         let refs: Vec<_> = origins.iter().map(String::as_str).collect();
         let stored = kw_security::endpoint_credential::bind_custom(&supplied, &refs)
-            .map_err(|e| fail("could not authorize the custom key", e))?;
+            .map_err(|e| fail("could not authorise the custom key", e))?;
         state
             .credentials()
             .set(&key, &stored)
@@ -1128,7 +1128,7 @@ async fn store_provider_credential<F: std::future::Future<Output = bool>>(
         return current
             .commit()
             .await
-            .map_err(|e| fail("could not finish custom key authorization", e));
+            .map_err(|e| fail("could not finish custom key authorisation", e));
     }
     state
         .credentials()
