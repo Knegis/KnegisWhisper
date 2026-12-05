@@ -8,6 +8,8 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- The setup card on Dictation stays after a first try that failed. Before, any history row ended
+  it, so a person whose first dictation failed lost the guide when they needed it most (KNEG-329).
 - Dictation no longer types or saves `[BLANK_AUDIO]` when the local model hears no words. The
   Dictation page says "Nothing was heard, so nothing was inserted." and no history row is
   written (KNEG-576).

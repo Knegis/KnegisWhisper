@@ -22,8 +22,8 @@ release's installation notes and [known limitations](KNOWN_LIMITATIONS.md).
 The first time KnegisWhisper opens, **Dictation** shows a short setup: where
 speech becomes text, a five-second microphone check, and a first try. It
 downloads nothing and sends nothing by itself, and **Skip setup** closes it for
-good. It is not shown on a profile that has already dictated. The steps below
-are the same ground, by hand.
+good. It is not shown once a dictation has worked; a first try that failed
+leaves it in place. The steps below are the same ground, by hand.
 
 1. Open **Settings > Transcription** and select a local Whisper route.
 2. Install its required runtime and model through the app. Downloads require a

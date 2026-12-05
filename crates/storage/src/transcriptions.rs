@@ -248,6 +248,19 @@ pub async fn forget_audio(pool: &SqlitePool, id: i64) -> Result<AudioForgotten, 
     Ok(AudioForgotten::Cleared)
 }
 
+/// Whether any dictation has worked: completed, with text.
+///
+/// A failed, cancelled or empty attempt is a row too, and a first try that
+/// failed is exactly when the setup guide is still needed (KNEG-329).
+pub async fn any_with_text(pool: &SqlitePool) -> Result<bool, StorageError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM transcriptions
+                        WHERE status = 'completed' AND trim(text) <> '')",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 /// How many entries exist.
 pub async fn count(pool: &SqlitePool) -> Result<i64, StorageError> {
     Ok(sqlx::query_scalar("SELECT count(*) FROM transcriptions")
@@ -317,6 +330,23 @@ mod tests {
         assert_eq!(rows[0].id, id);
         assert_eq!(rows[0].status, "failed");
         assert_eq!(rows[0].error_code.as_deref(), Some("rate_limited"));
+    }
+
+    #[tokio::test]
+    async fn only_a_dictation_that_gave_text_counts_as_one_that_worked() {
+        let db = db().await;
+        let p = db.pool();
+        assert!(!any_with_text(p).await.unwrap());
+
+        record(p, &entry(""), Status::Failed).await.unwrap();
+        record(p, &entry("half a sentence"), Status::Cancelled)
+            .await
+            .unwrap();
+        record(p, &entry("   "), Status::Completed).await.unwrap();
+        assert!(!any_with_text(p).await.unwrap());
+
+        record(p, &entry("hello"), Status::Completed).await.unwrap();
+        assert!(any_with_text(p).await.unwrap());
     }
 
     #[tokio::test]

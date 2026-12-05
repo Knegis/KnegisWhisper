@@ -136,6 +136,48 @@ mod speaker_ipc_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_first_try_keeps_the_setup_guide_and_one_that_worked_ends_it() {
+        use kw_storage::transcriptions::{record, NewTranscription, Status};
+        let state = AppState::in_memory().await.unwrap();
+        let db = state.db().clone();
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
+                setup_guide_pending,
+                setup_guide_dismiss
+            ]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = WebviewWindow::builder(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let pending = || invoke(&main, "setup_guide_pending", json!({})).unwrap();
+        assert_eq!(pending(), json!(true));
+
+        let failed = NewTranscription {
+            error_message: Some("no key".to_owned()),
+            ..Default::default()
+        };
+        record(db.pool(), &failed, Status::Failed).await.unwrap();
+        assert_eq!(
+            pending(),
+            json!(true),
+            "a failed first try still needs the guide"
+        );
+
+        let worked = NewTranscription {
+            text: "hello".to_owned(),
+            ..Default::default()
+        };
+        record(db.pool(), &worked, Status::Completed).await.unwrap();
+        assert_eq!(pending(), json!(false));
+
+        kw_storage::transcriptions::clear(db.pool()).await.unwrap();
+        invoke(&main, "setup_guide_dismiss", json!({})).unwrap();
+        assert_eq!(pending(), json!(false), "closed is closed");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn window_ipc_enforces_window_and_native_calendar_ownership() {
         let state = AppState::in_memory().await.unwrap();
         let db = state.db().clone();
@@ -688,10 +730,12 @@ async fn reapply(
 
 /// Whether the setup guide on Dictation is still to be shown (KNEG-329).
 ///
-/// Shown until it is dismissed or finished, and never to a profile that has
-/// already dictated: somebody with history has found their way, and a guide
-/// appearing over a working setup after an update would be noise. A profile
-/// whose history is switched off and empty sees it once and can skip it.
+/// Shown until it is dismissed or finished, and never to a profile where a
+/// dictation has worked: somebody with text in their history has found their
+/// way, and a guide appearing over a working setup after an update would be
+/// noise. A failed or empty first try is a history row too, and it is the
+/// moment the guide is most needed, so it does not count. A profile whose
+/// history is switched off sees it until it is closed.
 #[tauri::command]
 pub async fn setup_guide_pending(state: State<'_, AppState>) -> CmdResult<bool> {
     let pool = state.db().pool();
@@ -701,10 +745,10 @@ pub async fn setup_guide_pending(state: State<'_, AppState>) -> CmdResult<bool> 
     if dismissed {
         return Ok(false);
     }
-    let dictated = transcriptions::recent(pool, 1, None)
+    let worked = transcriptions::any_with_text(pool)
         .await
         .map_err(|e| fail("could not read history", e))?;
-    Ok(dictated.is_empty())
+    Ok(!worked)
 }
 
 /// The setup guide was finished or skipped; it is not shown again.
