@@ -179,9 +179,14 @@ and names three topics, one for each third of the rows (`fixtureTopics`).
 1. With no summary, every section title is a clock range.
 2. After a summary is made (`note_summary_generate`) and the note opened again, the titles are
    the three topics in order, and the sections' line counts add up to the note's rows.
-3. After an edit (`note_summary_update`) and the note opened again, clock ranges again.
+3. With the topics showing, a person added through the note's own Add person form (the fixtures
+   mark the summary out of date, as Rust's freshness check does): clock ranges again, the note
+   still open.
+4. After an edit (`note_summary_update`) on a summary made fresh again, and the note opened
+   again, clock ranges again.
 
-Against the commit before, 2 is false.
+Against the commit before KNEG-449, 2 is false; against `ed3daa8`, the first version, 3 is false:
+the column read the summary only when the note opened or the summary itself changed.
 
 ## Unfinished recordings behind Review
 

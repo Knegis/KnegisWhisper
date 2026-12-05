@@ -75,9 +75,33 @@ export async function runTranscriptTopics(options) {
       return { measured: { made, titles, lines, rows }, matches: made === 3 && JSON.stringify(titles) === JSON.stringify(TOPICS) && lines === rows };
     });
 
-    await run({ id: "3", claim: "Once the person edits the summary, the sections are time blocks again.",
+    await run({ id: "3", claim: "Adding a person, which makes the summary out of date, puts the time blocks back without reopening the note.",
+      expectation: "With the topics showing, a person added through the note's own Add person form: every section title reads as a clock range, the note still open.",
+      note: "A fresh summary made first; the form filled and submitted in the page (no CDP keystrokes); the fixtures mark the summary out of date, as Rust's freshness check does." }, async () => {
+      await cdp.evaluate(`${invoke("note_summary_generate", { id: 106, replaceEdited: true })}.then(() => true)`);
+      await open(cdp, OTHER);
+      await open(cdp, NOTE);
+      const before = await cdp.evaluate(TITLES);
+      await cdp.evaluate("[...document.querySelectorAll('.note-detail button')].find(b => b.textContent.trim() === 'Add person').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('form.note-people-form input[type=email]'))", "the Add person form");
+      await cdp.evaluate(`(() => { const input = document.querySelector('form.note-people-form input[type=email]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(input, 'bodil@example.com'); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await delay(100);
+      await cdp.evaluate("document.querySelector('form.note-people-form').requestSubmit()");
+      let timedOut = false;
+      try { await waitFor(cdp, `${TITLES}.every(t => /^\\d+:\\d\\d – \\d+:\\d\\d$/.test(t))`, "the time blocks to come back", 5000); }
+      catch { timedOut = true; }
+      const people = await cdp.evaluate("[...document.querySelectorAll('.note-people-list li')].map(li => li.textContent.trim())");
+      const summary = await cdp.evaluate(`${invoke("note_summary_get", { id: 106 })}.then(s => ({ outdated: s.outdated, edited: s.edited, topics: s.topics.length }))`);
+      const after = await cdp.evaluate(TITLES);
+      const stillOpen = await cdp.evaluate(noteOpen(NOTE));
+      return { measured: { before, after, stillOpen, timedOut, people, summary },
+        matches: !timedOut && JSON.stringify(before) === JSON.stringify(TOPICS) && after.every((t) => /^\d+:\d\d – \d+:\d\d$/.test(t)) && stillOpen };
+    });
+
+    await run({ id: "4", claim: "Once the person edits the summary, the sections are time blocks again.",
       expectation: "After an edit saved through note_summary_update and the note opened again, every section title reads as a clock range.",
-      note: "The edit is the fixtures' note_summary_update, as the summary pane's save sends it." }, async () => {
+      note: "The edit is the fixtures' note_summary_update, as the summary pane's save sends it, on a summary made fresh again first." }, async () => {
+      await cdp.evaluate(`${invoke("note_summary_generate", { id: 106, replaceEdited: true })}.then(() => true)`);
       await cdp.evaluate(`${invoke("note_summary_get", { id: 106 })}.then(s => ${"window.__TAURI_INTERNALS__"}.invoke('note_summary_update', { id: 106, revision: s.revision, content: 'Edited by hand.' }))`);
       await open(cdp, OTHER);
       await open(cdp, NOTE);

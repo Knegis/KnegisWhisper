@@ -39,9 +39,46 @@ pub struct Summary {
     pub decisions: Vec<Item>,
     pub actions: Vec<Item>,
     pub questions: Vec<Item>,
-    /// Optional, so a response or a saved step from before KNEG-449 still reads.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Optional, so a response or a saved step from before KNEG-449 still reads,
+    /// and read leniently: a topic of the wrong shape is dropped here, as a
+    /// topic with a bad start is dropped by [`Summary::parse`], rather than
+    /// failing a summary whose items are sound.
+    #[serde(
+        default,
+        deserialize_with = "lenient_topics",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub topics: Vec<Topic>,
+}
+
+/// Each topic read on its own; anything that is not an array of topics is none.
+fn lenient_topics<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Topic>, D::Error> {
+    use serde::Deserialize as _;
+    Ok(
+        match Option::<serde_json::Value>::deserialize(deserializer)? {
+            Some(serde_json::Value::Array(items)) => items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value::<Topic>(item).ok())
+                .collect(),
+            _ => Vec::new(),
+        },
+    )
+}
+
+impl Summary {
+    /// The summary without its topics: what a combine step is given, and what
+    /// its size limit is measured on. Topics are joined in code
+    /// ([`merge_topics`]), never by the model, so sending them would only grow
+    /// the next step's input past the budget the limit protects.
+    #[must_use]
+    pub fn without_topics(&self) -> Self {
+        Self {
+            topics: Vec::new(),
+            ..self.clone()
+        }
+    }
 }
 
 /// The row a source ID names: `s12` is row 12.
@@ -361,6 +398,54 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_topic_of_the_wrong_shape_is_dropped_and_the_summary_stands() {
+        let allowed = BTreeSet::from(["s0".into(), "s3".into()]);
+        for topics in [
+            r#"[{"start":"s0"},{"title":"Kept","start":"s3"}]"#,
+            r#"[{"title":null,"start":"s0"},{"title":"Kept","start":"s3"}]"#,
+            r#"[{"title":"Extra field","start":"s0","why":"x"},{"title":"Kept","start":"s3"}]"#,
+            r#"[7,"text",{"title":"Kept","start":"s3"}]"#,
+        ] {
+            let body = format!(
+                r#"{{"language":"en","overview":[{{"text":"Plan","sources":["s0"]}}],"decisions":[],"actions":[],"questions":[],"topics":{topics}}}"#
+            );
+            let s = Summary::parse(&body, &allowed).unwrap();
+            let titles: Vec<&str> = s.topics.iter().map(|t| t.title.as_str()).collect();
+            assert_eq!(titles, vec!["Kept"], "{topics}");
+        }
+        for topics in ["null", r#"{"title":"Not a list","start":"s0"}"#, "\"text\""] {
+            let body = format!(
+                r#"{{"language":"en","overview":[],"decisions":[],"actions":[],"questions":[],"topics":{topics}}}"#
+            );
+            assert!(
+                Summary::parse(&body, &allowed).unwrap().topics.is_empty(),
+                "{topics}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_summary_without_its_topics_is_what_a_combine_step_sees() {
+        let s = Summary {
+            language: "en".into(),
+            overview: vec![Item {
+                text: "Plan".into(),
+                sources: vec!["s0".into()],
+            }],
+            decisions: vec![],
+            actions: vec![],
+            questions: vec![],
+            topics: vec![Topic {
+                title: "Release date".into(),
+                start: "s0".into(),
+            }],
+        };
+        let stripped = serde_json::to_string(&s.without_topics()).unwrap();
+        assert!(!stripped.contains("topics"));
+        assert!(stripped.contains("Plan"));
     }
 
     #[test]

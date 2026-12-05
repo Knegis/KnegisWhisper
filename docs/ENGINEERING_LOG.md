@@ -164,6 +164,14 @@ first; every point the issue raised held.
   three checks in headless Edge against dev fixtures, the second false against the commit before.
   *Not verified:* a real model asked for topics. Whether models give sensible titles and starts is
   believed from the prompt, not measured; nothing ran a summary end to end with this prompt.
+- *Found by the review of `ed3daa8`.* Three things, all fixed. Merged topics went back into the next
+  combine step's input, so a long meeting's later layers could exceed the budget the size limit
+  protects (a synthetic four-extract case did); combine inputs and the size limit now leave topics
+  out (`Summary::without_topics`). A topic of the wrong shape (no title, a null, an extra field)
+  failed the whole summary at deserialisation, before it could be dropped; topics are now read one
+  by one and a bad one is dropped. And the column re-read the summary only when the note opened or
+  the summary changed, but the people and the transcript are part of its freshness, so adding a
+  person left topic headings over an out-of-date summary; it re-reads when either changes.
 
 **Take notes from the Meetings page (KNEG-369).** The issue named two designs: an action that opens
 the meeting window's editor, or a second editor in the main window sharing one draft, which needs an

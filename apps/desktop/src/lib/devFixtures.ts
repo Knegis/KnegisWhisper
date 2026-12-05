@@ -2413,6 +2413,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!note) return false;
     const participants = fixtureTidyParticipants(note.participants, arg<ParticipantRequest[]>(a, "participants") ?? []);
     notes = notes.map((n) => (n.id === id ? { ...n, participants } : n));
+    // As Rust's freshness check does: the people are part of what a summary was made from.
+    const made = summaries.get(note.id);
+    if (made && participants !== note.participants) summaries.set(note.id, { ...made, outdated: true });
     return true;
   },
   notes_set_folder: (a) => {

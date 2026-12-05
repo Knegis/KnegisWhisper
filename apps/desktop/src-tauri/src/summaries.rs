@@ -633,8 +633,11 @@ async fn generate(
                 next.extend_from_slice(pair);
                 continue;
             }
-            let input =
-                serde_json::to_string(pair).map_err(|_| "Could not encode summary extracts.")?;
+            // Without topics: the combine step's model never joins them, the code
+            // does below, so they would only grow this input past its budget.
+            let stripped: Vec<Summary> = pair.iter().map(Summary::without_topics).collect();
+            let input = serde_json::to_string(&stripped)
+                .map_err(|_| "Could not encode summary extracts.")?;
             let scope = pair
                 .iter()
                 .flat_map(|s| s.items().flat_map(|i| i.sources.iter().cloned()))
@@ -792,7 +795,9 @@ async fn step(
         kw_reasoning_core::ChatError::Transport { .. } => "The summary request could not connect or timed out. Check the provider and retry.".to_owned(),
     })?;
     let result = Summary::parse(&text, allowed)?;
-    let encoded = serde_json::to_string(&result).map_err(|_| "Could not save summary progress.")?;
+    // Measured without topics: that is what the next combine step is given.
+    let encoded = serde_json::to_string(&result.without_topics())
+        .map_err(|_| "Could not save summary progress.")?;
     if encoded.len() > max_bytes {
         return Err("The model did not follow the summary size limit. Choose a larger context budget or another model.".into());
     }

@@ -504,7 +504,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   // for playback, four a second, hands the panel and the player the same arrays.
   const transcriptRows = transcript?.rows;
   // Topics from the note's summary name the sections when it can stand for this transcript
-  // (KNEG-449); read here as well as in the summary pane, and again when the summary changes.
+  // (KNEG-449); read here as well as in the summary pane, and again when the summary changes or
+  // what it was made from does: the people and the transcript are both in its freshness check, so
+  // a change to either can make it out of date with no summary event.
   const [topics, setTopics] = useState<readonly SummaryTopic[]>([]);
   useEffect(() => {
     let active = true;
@@ -512,7 +514,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     load();
     const subscription = onNoteSummaryChanged((id) => { if (id === note.id) load(); });
     return () => { active = false; void subscription.then((stop) => stop()).catch(() => undefined); };
-  }, [note.id]);
+  }, [note.id, note.participants, transcriptRows]);
   const sections = useMemo(() => transcriptSections(transcriptRows ?? [], topics), [transcriptRows, topics]);
   const marks = useMemo(() => sectionMarks(sections), [sections]);
   // Who the card names: the speaker of the last line to have started, which holds through the
