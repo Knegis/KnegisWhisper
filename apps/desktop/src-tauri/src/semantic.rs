@@ -341,6 +341,30 @@ async fn judged<T>(
     still_current(ended, began, semantic::generation(db.pool()).await?)
 }
 
+/// One batch begun under generation `at`: the pending rows, their vectors
+/// from `embed`, stored -- all of it judged by the generation once it ends.
+/// `Some(true)` if a batch was stored, `Some(false)` if nothing was pending,
+/// `None` if search by meaning was turned off or removed meanwhile.
+async fn run_batch<F, Fut>(db: &Db, at: i64, embed: F) -> Result<Option<bool>, String>
+where
+    F: FnOnce(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Vec<f32>>, String>>,
+{
+    let model = &pin().id;
+    let batch = async {
+        let rows = semantic::pending(db.pool(), model, BATCH).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
+        let vectors = embed(texts).await?;
+        let made: Vec<_> = rows.into_iter().zip(vectors).collect();
+        semantic::store(db.pool(), model, at, &made).await?;
+        Ok(true)
+    };
+    judged(db, at, batch).await
+}
+
 async fn enabled(state: &AppState) -> bool {
     kw_storage::settings::get_or(state.db().pool(), SETTING, false)
         .await
@@ -383,18 +407,8 @@ async fn index_pending(
         if !enabled(state).await {
             return Ok(any);
         }
-        let batch = async {
-            let rows = semantic::pending(pool, model, BATCH).await?;
-            if rows.is_empty() {
-                return Ok(false);
-            }
-            let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
-            let vectors = semantic.embed(db, at, &texts).await?;
-            let made: Vec<_> = rows.into_iter().zip(vectors).collect();
-            semantic::store(pool, model, at, &made).await?;
-            Ok(true)
-        };
-        match judged(db, at, batch).await? {
+        let embed = |texts: Vec<String>| async move { semantic.embed(db, at, &texts).await };
+        match run_batch(db, at, embed).await? {
             Some(true) => {
                 any = true;
                 let _ = app.emit(EVENT, ());
@@ -619,34 +633,73 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_database_step_that_fails_across_a_switch_off_is_cancelled() {
-        // The review of 29ae31a: only the embedding was judged, so a lock met
-        // by pending or store while a teardown wrote read as a failure.
+    /// A database with one note of two transcript rows.
+    async fn one_note() -> Db {
         let db = Db::open_in_memory().await.unwrap();
-        let locked = || async { Err::<(), String>("database is locked".into()) };
+        sqlx::query("INSERT INTO notes(title, note_type, transcript) VALUES ('Weekly', 'meeting', ?)")
+            .bind(r#"[{"start":0,"text":"Release moves to Thursday."},{"start":5,"text":"The budget is approved."}]"#)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        db
+    }
 
-        // Same generation: a real failure, reported.
-        let began = semantic::generation(db.pool()).await.unwrap();
-        assert_eq!(
-            judged(&db, began, locked()).await,
-            Err("database is locked".into())
+    async fn vectors(db: &Db) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM note_row_vectors")
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_batch_whose_store_fails_across_a_switch_off_is_cancelled() {
+        // The reviews of 29ae31a and f5dd3af: a database error in a batch's
+        // own steps read as an indexing failure, and the test before this one
+        // never ran those steps. Here store meets SQLite's own error: the
+        // embedder drops the table it writes to.
+        let made = |texts: Vec<String>| vec![vec![1.0_f32, 0.5]; texts.len()];
+
+        // As usual: stored, and then nothing is pending.
+        let db = one_note().await;
+        let at = semantic::generation(db.pool()).await.unwrap();
+        let fine = |texts: Vec<String>| async move { Ok(made(texts)) };
+        assert_eq!(run_batch(&db, at, fine).await, Ok(Some(true)));
+        assert_eq!(vectors(&db).await, 2);
+        let none = |_: Vec<String>| async { Ok(Vec::new()) };
+        assert_eq!(run_batch(&db, at, none).await, Ok(Some(false)));
+
+        // The same failure with no switch-off: reported.
+        let db = one_note().await;
+        let pool = db.pool().clone();
+        let at = semantic::generation(&pool).await.unwrap();
+        let breaks = |texts: Vec<String>| async move {
+            sqlx::query("DROP TABLE note_row_vectors")
+                .execute(&pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(made(texts))
+        };
+        let failed = run_batch(&db, at, breaks).await;
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|e| e.contains("note_row_vectors")),
+            "{failed:?}"
         );
 
-        // Off while it ran, and on again before it was judged: cancelled.
-        let across = async {
-            semantic::invalidate(db.pool()).await?;
-            locked().await
+        // Switched off while it embedded, and on again before it ended: cancelled.
+        let db = one_note().await;
+        let pool = db.pool().clone();
+        let at = semantic::generation(&pool).await.unwrap();
+        let off_then_breaks = |texts: Vec<String>| async move {
+            semantic::invalidate(&pool).await?;
+            sqlx::query("DROP TABLE note_row_vectors")
+                .execute(&pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(made(texts))
         };
-        assert_eq!(judged(&db, began, across).await, Ok(None));
-
-        // A step that finished after the switch-off is cancelled too.
-        let began = semantic::generation(db.pool()).await.unwrap();
-        let finished = async {
-            semantic::invalidate(db.pool()).await?;
-            Ok::<u8, String>(7)
-        };
-        assert_eq!(judged(&db, began, finished).await, Ok(None));
+        assert_eq!(run_batch(&db, at, off_then_breaks).await, Ok(None));
     }
 
     #[test]

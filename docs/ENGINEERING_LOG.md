@@ -209,9 +209,13 @@ a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
   database error in `pending` or `store`, such as a lock met while a teardown wrote (the reviewer
   reproduced one with the exact insert), still showed as an indexing failure. Each batch as a whole,
   the prune before them, and a search from its embedding to its hits now run through `judged`, which
-  awaits the step and then reads the generation. Test: a failing database step across a switch-off
-  and back on is cancelled, a finished one too, and the same failure without a switch-off is
-  reported.
+  awaits the step and then reads the generation.
+- *Review (Codex, f5dd3af).* The code met the requirements; the test did not: it handed `judged` a
+  made-up error, so putting `pending` or `store` back outside the guard would have passed it. The
+  batch is now `run_batch` (pending, embed, store, judged), with the embedder passed in, and the
+  test fails a real step: the embedder drops the vectors table, so `store` meets SQLite's own "no
+  such table". Without a switch-off the error is reported; switched off and on again during the
+  embedding, the batch is cancelled; and with the guard taken out, the test fails on that error.
 
 **Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
 optional field, a new column, and an edited summary falling back to time blocks. Read from the code
