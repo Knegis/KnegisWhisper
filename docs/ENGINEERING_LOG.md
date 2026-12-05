@@ -129,6 +129,17 @@ on 2026-11-24, and counts the phrase: three with the old formatting, one now.
   the outer "could not open the database" that the old wrapper gave every failure, wrongly for
   them. Each now names itself as its failure's context. *Not run:* the Unix branch; it is read
   from `prepare_sqlite`.
+- *Measured in an optimised build.* A release build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`
+  (optimised, `panic=abort`, and so honouring `KW_AUTOMATION_PROFILE`), started on a private
+  throwaway profile with a directory where the database goes: a box titled KnegisWhisper read "could
+  not open the database" and "database error: error returned from database: (code: 526) unable to
+  open database file", each once; the log had the same; the process exited with code 1 once the box
+  was closed. Read through UI Automation, closed with `WM_CLOSE`. A shipped release ignores the
+  throwaway profile, so this is as close as a check off the owner's data can get.
+- *Seen on the way, fixed.* The box showed the log path with Windows' `\?\` long-path prefix, which
+  nobody types; `startup_failure` now drops it. A first run on a profile folder that inherited wide
+  permissions stopped earlier, with the private-folder check's own reason, which still said "this
+  machine's administrators"; the two access-list sentences say "this computer's" now (KNEG-577).
 
 **What a read-only import writes to the source's `-shm` (KNEG-507).** The importer's doc said
 SQLite "may update" the `-shm` beside a WAL source; that was believed, and the wording was changed
