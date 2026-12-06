@@ -22,12 +22,12 @@ fn blocker() -> Option<String> {
     }
     if voices::RELEASE_POLICY.is_none() {
         return Some(
-            "Known voices is awaiting validation on labeled recordings from separate days.".into(),
+            "Known voices is awaiting validation on labelled recordings from separate days.".into(),
         );
     }
     if !crate::diarization::voice_runtime_ready() {
         return Some(
-            "Install the Known voices runtime to recognize returning participants.".into(),
+            "Install the Known voices runtime to recognise returning participants.".into(),
         );
     }
     crate::diarization::voice_model().err()

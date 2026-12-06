@@ -48,10 +48,10 @@ test("an interrupted row says it is kept, not that it was never transcribed", ()
 });
 
 test("the recordings with no note are counted in one line (KNEG-575)", async () => {
-  const { unfinishedSummary, UNFINISHED_SHOWN_OPEN } = await import("../src/lib/interruptedNotice.js");
+  const { unfinishedSummary, UNFINISHED_PILLS } = await import("../src/lib/interruptedNotice.js");
   assert.equal(unfinishedSummary(1), "1 unfinished recording");
   assert.equal(unfinishedSummary(24), "24 unfinished recordings");
-  assert.equal(UNFINISHED_SHOWN_OPEN, 3);
+  assert.equal(UNFINISHED_PILLS, 3);
 });
 
 test("a meeting saved at Stop says its note holds what was saved", () => {

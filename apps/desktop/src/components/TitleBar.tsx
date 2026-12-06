@@ -69,8 +69,8 @@ export function TitleBar({ view, onSelect, sheetOpen, onOpenSheet, onOpenNote, c
         <TitleBarSearch onOpenNote={onOpenNote} />
         <SettingsPill view={view} open={sheetOpen} onOpen={onOpenSheet} />
         <div className="app-titlebar-buttons">
-          <button type="button" disabled={!native} aria-label="Minimize window" title="Minimize" onClick={() => void act(w => w.minimize())}><Icon name="minimise" size={18} /></button>
-          <button type="button" disabled={!native} aria-label={maximized ? "Restore window" : "Maximize window"} title={maximized ? "Restore" : "Maximize"} onClick={() => void act(w => w.toggleMaximize())}><Icon name={maximized ? "restore" : "maximise"} size={18} /></button>
+          <button type="button" disabled={!native} aria-label="Minimise window" title="Minimise" onClick={() => void act(w => w.minimize())}><Icon name="minimise" size={18} /></button>
+          <button type="button" disabled={!native} aria-label={maximized ? "Restore window" : "Maximise window"} title={maximized ? "Restore" : "Maximise"} onClick={() => void act(w => w.toggleMaximize())}><Icon name={maximized ? "restore" : "maximise"} size={18} /></button>
           <button type="button" disabled={!native} className="window-close" aria-label="Close window" title="Close" onClick={() => void act(w => w.close())}><Icon name="close" size={18} /></button>
         </div>
       </div>

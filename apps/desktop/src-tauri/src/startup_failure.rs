@@ -24,8 +24,19 @@ pub fn message(error: &dyn Error, log: &Path) -> String {
         }
         source = cause.source();
     }
-    lines.push(format!("The log file is at {}.", log.display()));
+    lines.push(format!("The log file is at {}.", shown(log)));
     lines.join("\n")
+}
+
+/// A path as a person types it: without the `\\?\` prefix Windows uses for
+/// long paths, which the data folder carries once it has been canonicalised.
+fn shown(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    text.strip_prefix(r"\\?\")
+        .map_or_else(|| text.clone(), str::to_owned)
 }
 
 /// Log the failure and wait for a native Windows message box to be answered.
@@ -130,6 +141,27 @@ mod tests {
         let message = message(&error, Path::new("app.log"));
         assert_eq!(message.matches("migration failed").count(), 1);
         assert_eq!(message.matches("disk full").count(), 1);
+    }
+
+    #[test]
+    fn the_log_path_is_shown_as_a_person_types_it() {
+        // As measured on 2026-12-05 in a release build: the data folder is
+        // canonicalised, so the log path carried the long-path prefix.
+        let message = message(
+            &failure("could not open the database", None),
+            Path::new(r"\\?\C:\Users\Ada\AppData\Roaming\KnegisWhisper\logs\knegiswhisper.log"),
+        );
+        assert!(
+            message.ends_with(
+                r"The log file is at C:\Users\Ada\AppData\Roaming\KnegisWhisper\logs\knegiswhisper.log."
+            ),
+            "{message}"
+        );
+        assert_eq!(
+            shown(Path::new(r"\\?\UNC\server\share\app.log")),
+            r"\\server\share\app.log"
+        );
+        assert_eq!(shown(Path::new("logs/app.log")), "logs/app.log");
     }
 
     #[test]

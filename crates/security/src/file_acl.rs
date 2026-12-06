@@ -134,7 +134,7 @@ impl Permissions {
                 "readable only by your user account, verified by reading the mode back".to_owned()
             }
             Self::OwnerAndAdministrators => "readable by your user account, the system and this \
-                 machine's administrators, and by nobody else — verified by reading the access \
+                 computer's administrators, and by nobody else — verified by reading the access \
                  list back"
                 .to_owned(),
             Self::InheritedFromProfile => "of whatever permissions the directory holding it \
@@ -146,14 +146,14 @@ impl Permissions {
             ),
             Self::ExtraTrustees { count } => format!(
                 "readable by {count} account(s) or group(s) beyond your own, the system and this \
-                 machine's administrators"
+                 computer's administrators"
             ),
             Self::StillInheriting => "still inheriting its access list from the directory above \
                  it, so what it grants is whatever that directory grants and can change without \
                  notice"
                 .to_owned(),
             Self::GrantsEveryone => {
-                "readable by every account on this machine — there is no restriction on it at all"
+                "readable by every account on this computer — there is no restriction on it at all"
                     .to_owned()
             }
             Self::Incomplete => "not the access list that was asked for: what read back does not \

@@ -1,0 +1,13 @@
+{
+  "$comment": "The text-embedding model search by meaning installs and runs (KNEG-73), through the pinned llama.cpp server in embedding mode. Pinned to a commit and digest like every model here; the digest was measured on 2026-12-05 by hashing the downloaded file, and it agrees with the LFS digest Hugging Face states. MIT licence (BAAI bge-m3), converted by ggml-org, the llama.cpp maintainers. tools/model-pin re-reads the stated digest.",
+  "id": "bge-m3-q8_0",
+  "name": "BGE-M3",
+  "hfRepo": "ggml-org/bge-m3-Q8_0-GGUF",
+  "revision": "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
+  "fileName": "bge-m3-q8_0.gguf",
+  "sha256": "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173",
+  "sha256Measured": true,
+  "sizeBytes": 634553760,
+  "dimensions": 1024,
+  "licence": "MIT"
+}

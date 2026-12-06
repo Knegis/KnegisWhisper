@@ -8,7 +8,7 @@ In Settings > Cleanup & summaries > Meeting summaries, select a provider/model a
 Unsaved changes are identified beside the form. Leaving via navigation or Return to note offers
 Save changes, Discard changes or Stay. A failed write keeps the draft; edits made during a save
 remain pending. Settings retain their existing immediate, blur and explicit save conventions.
-Automatic generation is off by default. Enable it to summarize newly saved meetings
+Automatic generation is off by default. Enable it to summarise newly saved meetings
 and completed audio/video imports, including imports submitted through the local API.
 Turning it off cancels queued automatic jobs; already-running jobs have a Cancel action.
 Older notes can use Generate summary without enabling automatic generation.
@@ -61,6 +61,14 @@ name holding an `@` is taken for an address and left out.
 - `apps/desktop/src-tauri/src/summaries.rs`: one desktop-owned sequential worker,
   cancellation/invalidation, checkpoint reuse, provider routing and native exports.
 - `SummaryPane.tsx`, `SummarySettingsPanel.tsx`: separate settings, autosave and actions.
+
+The prompt also asks for topics: the subjects discussed, in order, each a title of at most six
+words and the source ID of the row where it starts (KNEG-449, `prompt_version` 3). A topic that
+names no cited row, has no title or repeats a start is dropped, never failing the summary, since
+topics only name transcript sections. Combining joins the parts' topics in code rather than
+asking the model, and a subject that runs across a part boundary keeps its first start. They are
+stored with the summary (`topics_json`, migration 0021) as titles and row indices; shared-folder
+packages do not carry them.
 
 Long transcripts are extracted in bounded sections, then combined pairwise until one
 summary remains. Completed extracts are persisted. Queued work survives restart;

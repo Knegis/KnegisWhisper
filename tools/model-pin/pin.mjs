@@ -165,6 +165,7 @@ import { isEntryPoint } from "../ci/entry.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REGISTRY = join(REPO_ROOT, "config/provider-registry.json");
+const EMBEDDING = join(REPO_ROOT, "config/embedding-model.json");
 
 export function die(message) {
   console.error(`model-pin: ${message}`);
@@ -851,8 +852,21 @@ async function modelInfo(repo) {
  * Reading `main` asks whether upstream has published since, which is normal
  * and is reported as news.
  */
+/**
+ * Search by meaning's embedding model (KNEG-73), pinned in its own file
+ * because it is no registry model. The same shape and the same rules as a
+ * registry pin: a digest, a size and a commit, or a `die()`.
+ */
+export function embeddingTargets(pin = JSON.parse(readFileSync(EMBEDDING, "utf8"))) {
+  if (!/^[0-9a-f]{64}$/.test(String(pin.sha256)) || !Number.isSafeInteger(pin.sizeBytes) || !/^[0-9a-f]{40}$/.test(String(pin.revision))) {
+    die(`${EMBEDDING} is not a whole pin: it needs a sha256, a sizeBytes and a 40-character revision.`);
+  }
+  return [{ id: `embedding/${pin.id}`, repo: pin.hfRepo, revision: pin.revision, file: pin.fileName,
+    sha256: pin.sha256.toLowerCase(), sizeBytes: pin.sizeBytes, measured: pin.sha256Measured === true }];
+}
+
 export async function verifyStated(only) {
-  const targets = statedTargets().filter((t) => !only || t.id === only || t.id.startsWith(only + "/"));
+  const targets = [...statedTargets(), ...embeddingTargets()].filter((t) => !only || t.id === only || t.id.startsWith(only + "/"));
 
   if (targets.length === 0) {
     die(

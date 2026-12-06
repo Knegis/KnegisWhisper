@@ -905,7 +905,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                 </button>
                 {/* To Trash, without a question: Undo is beside the line that says so (KNEG-401). */}
                 <button type="button" onClick={() => { setContext(null); moveToTrash(context.note); }}>
-                  Delete
+                  Move to Trash
                 </button>
         <div className="row">
           <span className="row-label">Export format</span>

@@ -54,6 +54,15 @@ import {
   verificationLabel,
   type Plain,
 } from "../lib/labels";
+import { askConfirm } from "../components/ConfirmDialog";
+import {
+  getSemanticStatus,
+  installSemanticModel,
+  onSemanticChanged,
+  removeSemanticModel,
+  setSemanticSearchEnabled,
+  type SemanticStatus,
+} from "../lib/ipc";
 import {
   getLocalLlmStatus,
   installLocalLlm,
@@ -448,6 +457,94 @@ export function SettingsIntelligenceLocal() {
           </>
         )}
       </section>
+
+      <SearchByMeaning />
     </div>
+  );
+}
+
+/**
+ * Search by meaning (KNEG-73): the model that reads transcript lines into
+ * vectors, the switch, and how far the index has got. On this screen because
+ * it is a model on this computer, installed and removed like the others. The
+ * `search.semantic` writer is called from this file only (settings audit,
+ * rule F).
+ */
+function SearchByMeaning() {
+  const [status, setStatus] = useState<SemanticStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  // One status read at a time: an event that arrives during one asks for one
+  // more after it, however many arrive.
+  const reading = useRef<"idle" | "busy" | "again">("idle");
+  const load = useCallback(async () => {
+    if (reading.current !== "idle") { reading.current = "again"; return; }
+    do {
+      reading.current = "busy";
+      try { setStatus(await getSemanticStatus()); } catch (cause) { setProblem(message(cause)); }
+    } while ((reading.current as string) === "again");
+    reading.current = "idle";
+  }, []);
+  useEffect(() => {
+    void load();
+    const subscription = onSemanticChanged(() => { void load(); });
+    return () => { void subscription.then((stop) => stop()).catch(() => undefined); };
+  }, [load]);
+  const act = async (work: () => Promise<void>) => {
+    setBusy(true); setProblem(null);
+    try { await work(); } catch (cause) { setProblem(message(cause)); }
+    finally { setBusy(false); await load(); }
+  };
+  if (status === null) return problem ? <section><h2>search by meaning</h2><FailureLine text="Couldn't read search by meaning." detail={problem} /></section> : null;
+  const { counts } = status;
+  const installing = status.installing;
+  return (
+    <section data-meaning-search>
+      <h2>search by meaning</h2>
+      <p className="muted">
+        Find what was said when you don't remember the words. With this on, the title bar's search also
+        lists the transcript lines closest in meaning to what you type, in Swedish, English and other
+        languages. A model on this computer reads each line once; nothing is sent anywhere.
+      </p>
+      {status.installed ? (
+        <>
+          <label className="switch-row">
+            <span>Search by meaning</span>
+            <input type="checkbox" role="switch" checked={status.enabled} disabled={busy}
+              onChange={(event) => { const enabled = event.currentTarget.checked; void act(() => setSemanticSearchEnabled(enabled)); }} />
+          </label>
+          {status.enabled ? (
+            <Row label="Lines read" value={counts.total === 0 ? "No transcripts yet" : counts.indexed >= counts.total ? `All ${counts.total.toLocaleString()} lines` : `${counts.indexed.toLocaleString()} of ${counts.total.toLocaleString()} lines`} />
+          ) : null}
+          <button type="button" disabled={busy} onClick={() => {
+            void (async () => {
+              if (!(await askConfirm(`Remove search by meaning? The model (${size(status.sizeBytes)}) and what it read are deleted from this computer. Your notes aren't changed.`, { confirm: "Remove", destructive: true }))) return;
+              await act(removeSemanticModel);
+            })();
+          }}>Remove</button>
+        </>
+      ) : installing ? (
+        <Row label="Progress" value={`Downloading ${size(installing[0])} of ${size(installing[1] ?? status.sizeBytes)}`} />
+      ) : (
+        <button type="button" disabled={busy} onClick={() => { void act(installSemanticModel); }}>
+          Install ({size(status.sizeBytes)})
+        </button>
+      )}
+      {status.error ? <FailureLine text="Search by meaning stopped." detail={status.error} /> : null}
+      {problem ? <FailureLine text="That didn't work." detail={problem} /> : null}
+      <LearnMore summary="About the model">
+        <p>
+          {status.modelName} (BAAI, MIT licence), {size(status.sizeBytes)}, pinned to one version and checked
+          against its digest when it downloads. It runs in the same local server as the text models, only
+          while it is reading or answering, and stops after a few idle minutes. What it keeps is a list of
+          numbers per line, not the words.
+        </p>
+        <p>
+          Results are ranked by closeness, and a line with none of your words can come first. Measured on a
+          handful of English and Swedish questions, the line meant was first in five of eight and in the top
+          two every time; treat the list as a place to look, not an answer.
+        </p>
+      </LearnMore>
+    </section>
   );
 }

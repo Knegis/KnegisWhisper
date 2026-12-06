@@ -8,6 +8,27 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- Search by meaning: with it turned on under Settings > Local text models, the title bar's search
+  also lists the transcript lines closest in meaning to what you type, in Swedish, English and other
+  languages. Off by default; it needs a 635 MB model you install, runs on this computer and sends
+  nothing. The database moves to version 22 (KNEG-73).
+- A meeting's transcript sections can be named by topic, from its summary, instead of by time.
+  Summaries made from now on name the topics; an edited or out-of-date summary keeps the time
+  sections. The database moves to version 21, which older builds cannot open (KNEG-449).
+- While a meeting is recorded, **Take notes** on the Meetings page brings the meeting window forward
+  on your notes, with the keyboard in them. Notes are still typed in that one window (KNEG-369).
+- The icons in the note editor's toolbar, link preview, table handles and image block can be seen:
+  they were drawn at about 1.2:1 against their background (KNEG-521).
+- Text fields have a visible edge at rest, at least 3:1 against what is around them; before, a
+  field was a faint fill that was hard to find. In light mode the words still being heard in a
+  meeting are drawn in a darker gradient that stays readable (KNEG-511).
+- A note's menu says **Move to Trash**, which is what it does; it said Delete. The app now says
+  "this computer" throughout, and uses British spelling in what it shows (Minimise, recognise,
+  summarise) (KNEG-577).
+- On Meetings, recordings with no note wait behind Review however few there are, so the row is
+  one line. One to three used to be listed open (KNEG-575).
+- The setup card on Dictation stays after a first try that failed. Before, any history row ended
+  it, so a person whose first dictation failed lost the guide when they needed it most (KNEG-329).
 - Dictation no longer types or saves `[BLANK_AUDIO]` when the local model hears no words. The
   Dictation page says "Nothing was heard, so nothing was inserted." and no history row is
   written (KNEG-576).
@@ -29,6 +50,8 @@ No installer release is claimed by this entry. See
   and say what is deleted. Each used to run on one press (KNEG-577).
 - Closing Share folder just after a narrower window hid the list puts keyboard focus on Show
   list. It used to fall to the page a moment later (KNEG-579).
+- The same holds wherever the Notes list is hidden while the keyboard is in it, or in a
+  question or menu opened from it: focus goes to Show list, not to the page (KNEG-581).
 - Search fields, the note title and other text fields no longer draw a blue ring when clicked.
   They show focus by lifting to white. Buttons and checkboxes keep the ring for keyboard use.
 - Speaker labels can be installed again. The English speaker model's download address had

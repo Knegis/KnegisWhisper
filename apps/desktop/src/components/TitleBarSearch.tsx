@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { searchNotes, type SearchHit } from "../lib/ipc";
-import { hitMeta } from "../lib/searchHit";
+import { searchByMeaning, searchNotes, type MeaningHit, type SearchHit } from "../lib/ipc";
+import { hitMeta, meaningOptions } from "../lib/searchHit";
 import { Icon } from "./Icon";
 
 /**
@@ -25,6 +25,9 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  // Search by meaning (KNEG-73): asked beside the words, listed after them, and nothing while it is off.
+  const [meaning, setMeaning] = useState<MeaningHit[]>([]);
+  const [meaningLoading, setMeaningLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -45,25 +48,37 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
   }, []);
   useEffect(() => {
     let cancelled = false;
-    setHits([]); setActive(0); setError(null);
-    if (!open || !query.trim()) { setLoading(false); return; }
+    setHits([]); setMeaning([]); setActive(0); setError(null);
+    if (!open || !query.trim()) { setLoading(false); setMeaningLoading(false); return; }
     setLoading(true);
+    setMeaningLoading(query.trim().length >= 3);
     const timer = window.setTimeout(() => {
       void searchNotes(query.trim(), 8).then(value => { if (!cancelled) setHits(value); })
         .catch(e => { if (!cancelled) setError(String(e)); })
         .finally(() => { if (!cancelled) setLoading(false); });
+      // Its failure is not the words' failure: a meaning search that fails shows nothing extra.
+      if (query.trim().length >= 3) {
+        void searchByMeaning(query.trim(), 5).then(value => { if (!cancelled) setMeaning(value); })
+          .catch(() => { if (!cancelled) setMeaning([]); })
+          .finally(() => { if (!cancelled) setMeaningLoading(false); });
+      }
     }, 180);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [query, open]);
+  // Lines found by meaning that the words already found are not listed twice.
+  const extra = meaningOptions(hits, meaning);
+  const options = hits.length + extra.length;
   // A hit in a meeting transcript opens the note at its row (KNEG-406).
   const choose = (hit: SearchHit) => { onOpenNote(hit.id, hit.transcriptRow?.index); setOpen(false); input.current?.blur(); };
+  const chooseMeaning = (hit: MeaningHit) => { onOpenNote(hit.noteId, hit.rowIndex); setOpen(false); input.current?.blur(); };
+  const optionId = (index: number) => index < hits.length ? `titlebar-hit-${hits[index]!.id}` : `titlebar-meaning-${extra[index - hits.length]!.noteId}-${extra[index - hits.length]!.rowIndex}`;
   // No `title` on the field: the trailing hint already says Ctrl+K, and the
   // window's tooltip would open under the field exactly where the results do.
   return <div className="titlebar-search" ref={root} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     <Icon name="search" size={16} />
     <input ref={input} type="search" role="combobox" aria-label="Search notes and meetings" placeholder="Search notes and meetings" aria-keyshortcuts="Control+K Meta+K"
       value={query} aria-expanded={open} aria-controls={open ? "titlebar-search-results" : undefined} aria-autocomplete="list"
-      aria-activedescendant={open && hits[active] ? `titlebar-hit-${hits[active].id}` : undefined}
+      aria-activedescendant={open && active < options ? optionId(active) : undefined}
       onClick={() => { if (query.trim()) setOpen(true); }}
       onChange={event => { setQuery(event.target.value); setHits([]); setLoading(!!event.target.value.trim()); setOpen(true); }}
       onKeyDown={event => {
@@ -73,19 +88,31 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
         if (event.key === "ArrowDown" && !open) { event.preventDefault(); setOpen(true); }
         else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && open) {
           event.preventDefault();
-          setActive(value => hits.length ? (value + (event.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length : 0);
+          setActive(value => options ? (value + (event.key === "ArrowDown" ? 1 : -1) + options) % options : 0);
         }
-        if (event.key === "Enter" && open && hits[active]) { event.preventDefault(); choose(hits[active]); }
+        if (event.key === "Enter" && open && active < options) {
+          event.preventDefault();
+          if (active < hits.length) choose(hits[active]!); else chooseMeaning(extra[active - hits.length]!);
+        }
       }} />
     <span className="titlebar-search-key" aria-hidden="true">ctrl k</span>
     {open && <div className="titlebar-search-popup">
-      <div className="titlebar-search-status" role="status">{!query.trim() ? "Search titles, notes, transcripts and speaker names" : loading ? "Searching…" : error ? "Search unavailable" : hits.length ? `${hits.length} result${hits.length === 1 ? "" : "s"}` : "No matching notes"}</div>
+      <div className="titlebar-search-status" role="status">{!query.trim() ? "Search titles, notes, transcripts and speaker names" : loading ? "Searching…" : error ? "Search unavailable" : hits.length ? `${hits.length} result${hits.length === 1 ? "" : "s"}` : extra.length ? "No notes with these words" : meaningLoading ? "Searching…" : "No matching notes"}</div>
       {error && <p className="error" role="alert">{error}</p>}
       <div id="titlebar-search-results" role="listbox" aria-label="Matching notes">
         {hits.map((hit, index) => <button type="button" role="option" aria-selected={index === active} id={`titlebar-hit-${hit.id}`} key={hit.id}
           onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(hit)}>
           <strong>{hit.title || "Untitled note"}</strong><span>{hitMeta(hit)}</span>
         </button>)}
+        {extra.length > 0 ? <div className="titlebar-search-group" role="presentation">Closest in meaning</div> : null}
+        {extra.map((hit, offset) => {
+          const index = hits.length + offset;
+          return <button type="button" role="option" aria-selected={index === active} id={optionId(index)} key={`${hit.noteId}-${hit.rowIndex}`}
+            onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => chooseMeaning(hit)}>
+            <strong>{hit.title || "Untitled note"}</strong><span>{hit.text}</span>
+          </button>;
+        })}
+        {meaningLoading && !loading && hits.length === 0 ? <div className="titlebar-search-status">Searching by meaning…</div> : null}
       </div>
     </div>}
   </div>;

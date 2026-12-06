@@ -1,4 +1,4 @@
-import type { TranscriptRow } from "../generated/ipc-types.js";
+import type { SummaryState, SummaryTopic, TranscriptRow } from "../generated/ipc-types.js";
 import { formatClock } from "./clock.js";
 
 /**
@@ -25,11 +25,11 @@ export type TranscriptTurn = {
 };
 
 export type TranscriptSection = {
-  /** `s${blockStart}` in seconds. */
+  /** `s${blockStart}` in seconds, or `topic-${firstRowIndex}` for a section named by topic. */
   key: string;
   startSeconds: number | null;
   endSeconds: number | null;
-  /** "5:00 – 10:00"; empty for the single section of an untimed transcript. */
+  /** "5:00 – 10:00", or the topic's title; empty for the single section of an untimed transcript. */
   title: string;
   /** Every row in the section, untimed ones included. */
   lineCount: number;
@@ -106,6 +106,52 @@ function turnsOf(rows: readonly TranscriptRow[]): TranscriptTurn[] {
 }
 
 /**
+ * The topics a note's summary named, when they can stand for its transcript
+ * (KNEG-449): the summary exists, was made by a model and not since edited by
+ * the person, and its transcript is the one shown. Otherwise none, and the
+ * column keeps its time blocks.
+ */
+export function summaryTopics(state: SummaryState | null): readonly SummaryTopic[] {
+  if (state === null || state.content === null || state.edited || state.outdated || state.legacy) return [];
+  return state.topics;
+}
+
+/**
+ * Group rows into sections by the summary's topics (KNEG-449): each from the
+ * row its topic starts on to the row before the next, split into speaker turns.
+ * Rows before the first topic join the first section. `null` unless every topic
+ * starts on a row this transcript has, in strictly increasing order: topics that
+ * do not fit the rows are not guessed at, and the caller keeps time blocks.
+ */
+function topicSections(rows: readonly TranscriptRow[], topics: readonly SummaryTopic[]): TranscriptSection[] | null {
+  if (topics.length === 0) return null;
+  const at = new Map(rows.map((row, position) => [row.index, position]));
+  const starts: number[] = [];
+  for (const topic of topics) {
+    const position = at.get(topic.rowIndex);
+    if (position === undefined || topic.title.trim() === "") return null;
+    if (starts.length > 0 && position <= starts[starts.length - 1]!) return null;
+    starts.push(position);
+  }
+  starts[0] = 0;
+  const extent = transcriptExtent(rows);
+  const groups = starts.map((start, i) => rows.slice(start, starts[i + 1] ?? rows.length));
+  const firstStart = (group: readonly TranscriptRow[]) => group.find((row) => row.startSeconds !== null)?.startSeconds ?? null;
+  return groups.map((group, i) => {
+    const start = firstStart(group);
+    const next = groups[i + 1];
+    return {
+      key: `topic-${topics[i]!.rowIndex}`,
+      startSeconds: start,
+      endSeconds: next === undefined ? (start === null ? null : extent) : firstStart(next),
+      title: topics[i]!.title,
+      lineCount: group.length,
+      turns: turnsOf(group),
+    };
+  });
+}
+
+/**
  * Group rows into time sections of `blockSecondsFor(extent)` seconds, each
  * split into speaker turns. A row's block is `floor(start / block)` but never
  * earlier than the block already reached, so an out-of-order row stays where
@@ -113,9 +159,12 @@ function turnsOf(rows: readonly TranscriptRow[]): TranscriptTurn[] {
  * section. Untimed rows follow the row before them into its section (leading
  * ones join the first section), and into its turn when they are unlabelled or
  * by the same speaker. An all-untimed transcript is one titleless section.
+ * Given topics that fit the rows, sections follow the topics instead.
  */
-export function transcriptSections(rows: readonly TranscriptRow[]): TranscriptSection[] {
+export function transcriptSections(rows: readonly TranscriptRow[], topics: readonly SummaryTopic[] = []): TranscriptSection[] {
   if (rows.length === 0) return [];
+  const named = topicSections(rows, topics);
+  if (named !== null) return named;
   const extent = transcriptExtent(rows);
   const block = blockSecondsFor(extent);
 

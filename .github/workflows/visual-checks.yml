@@ -1,0 +1,72 @@
+name: Browser checks
+
+# Runs every fixture check in tools/visual-check in headless Edge, through the
+# one runner (`node tools/visual-check/run-all.mjs`), which starts and stops its
+# own Vite fixture server (KNEG-579). Until 2026-12-05 nothing ran them but a
+# person; two of them had gone stale unnoticed for weeks.
+#
+# What a pass means: measured in headless Edge against dev fixtures, not in the
+# Tauri window. The checks are timing-sensitive and run one after another, so a
+# failure here is first a reason to read that check's log in the artifact, not
+# proof of a defect.
+#
+# Weekly and on demand, not per pull request: one full pass took about 18
+# minutes on the development machine on 2026-12-03, a hosted Windows runner is
+# slower, and Windows minutes count double against the Actions budget. The
+# owner chose on 2026-12-05 to spend them here. `only` runs a subset, for
+# trying a repair without paying for the whole pass.
+on:
+  schedule:
+    # 05:00 UTC every Wednesday, two days off the pin check's Monday.
+    - cron: "0 5 * * 3"
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Comma-separated check names to run (empty runs them all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-checks:
+    name: Browser checks (headless Edge, dev fixtures)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - run: npm ci
+        working-directory: apps/desktop
+
+      # The runner image carries Edge (believed from the image's documentation,
+      # not yet seen on a run); findEdge in browser.mjs looks under both Program
+      # Files folders and fails with that message if it is absent.
+      - name: Run the checks
+        shell: pwsh
+        env:
+          KW_ONLY: ${{ github.event.inputs.only }}
+        run: |
+          $arguments = @("tools/visual-check/run-all.mjs")
+          if ($env:KW_ONLY) { $arguments += @("--only", $env:KW_ONLY) }
+          node @arguments
+
+      - name: Keep every check's report and log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-check-${{ github.run_id }}
+          path: target/visual-check/
+          retention-days: 14
+          if-no-files-found: warn

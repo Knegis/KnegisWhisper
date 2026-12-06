@@ -299,7 +299,7 @@ Leave the terminal visible beside the window — the log is the fastest diagnosi
    stronger guarantee is worth more than the accuracy.
 
 4. **Point dictation at it.** Press **Use for dictation** on the installed model. The **Dictation
-   goes to** row should name it, with `audio stays on this machine`, and the Dictation page's
+   goes to** row should name it, with `audio stays on this computer`, and the Dictation page's
    control bar should say *Audio stays on this computer*.
 
 5. **Turn on airplane mode.** Everything from here must work with no network at all. If it does

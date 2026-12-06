@@ -385,3 +385,38 @@ test("sameProps compares every key either side has, but the ones excepted", () =
   assert.equal(sameProps({ a: 1, selected }, { a: 1, selected: new Set([1]) }, ["selected"]), true);
   assert.equal(sameProps({ a: Number.NaN }, { a: Number.NaN }, []), true);
 });
+
+test("a summary's topics name the sections, and rows before the first join it (KNEG-449)", () => {
+  const rows = [row(0, 0, 4), row(1, 5, 9), row(2, 10, 14), row(3, 15, 19), row(4, null, null), row(5, 30, 34)];
+  const sections = transcriptSections(rows, [{ title: "Release date", rowIndex: 1 }, { title: "Installer sign-off", rowIndex: 3 }]);
+  assert.deepEqual(sections.map((s) => [s.key, s.title, s.lineCount, s.startSeconds, s.endSeconds]), [
+    ["topic-1", "Release date", 3, 0, 15],
+    ["topic-3", "Installer sign-off", 3, 15, 34],
+  ]);
+});
+
+test("topics that do not fit the rows leave the time blocks", () => {
+  const rows = [row(0, 0, 4), row(1, 5, 9), row(2, 10, 14)];
+  const blocks = transcriptSections(rows).map((s) => s.title);
+  for (const topics of [
+    [{ title: "Gone", rowIndex: 7 }],
+    [{ title: "B", rowIndex: 2 }, { title: "A", rowIndex: 1 }],
+    [{ title: "A", rowIndex: 1 }, { title: "Same row", rowIndex: 1 }],
+    [{ title: "  ", rowIndex: 0 }],
+  ]) {
+    assert.deepEqual(transcriptSections(rows, topics).map((s) => s.title), blocks, JSON.stringify(topics));
+  }
+});
+
+test("only a summary the model made for this transcript lends its topics", async () => {
+  const { summaryTopics } = await import("../src/lib/transcriptLayout.js");
+  const topics = [{ title: "Release date", rowIndex: 0 }];
+  const state = { noteId: 1, content: "## Overview", revision: 1, edited: false, outdated: false, legacy: false, status: "succeeded",
+    completed: 1, total: 1, error: null, language: "en", generatedAt: null, model: "m", references: [], topics };
+  assert.deepEqual(summaryTopics(state), topics);
+  assert.deepEqual(summaryTopics({ ...state, edited: true }), []);
+  assert.deepEqual(summaryTopics({ ...state, outdated: true }), []);
+  assert.deepEqual(summaryTopics({ ...state, legacy: true }), []);
+  assert.deepEqual(summaryTopics({ ...state, content: null }), []);
+  assert.deepEqual(summaryTopics(null), []);
+});

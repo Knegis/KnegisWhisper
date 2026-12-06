@@ -13,6 +13,427 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-05 — The owner's eight decisions, and the batch that needed none
+
+The owner answered eight open design questions in one message and asked for the batch that needed
+no decision to be built, each commit reviewed by one Codex session. This entry grows with the
+batch; each part names its commit.
+
+**A failed first try keeps the setup card (KNEG-329).** The card was pending while history was
+empty, and a failed or cancelled dictation writes a row, so the person whose first try failed
+lost the guide on their next visit. Pending is now "no dictation has worked": no completed row
+with text, held in storage as `transcriptions::any_with_text`.
+
+- *The trade.* An existing profile whose history holds only failures sees the card after this
+  update. That is the case the decision is for, so it was kept.
+- *Found by the review.* SQLite's one-argument `trim` strips spaces only, so a completed row of
+  tabs or no-break spaces counted as text. Dictation decides "nothing heard" with Rust's
+  `str::trim`; the query now lists the same characters, and a test builds the set from
+  `char::is_whitespace` so the two cannot drift.
+- *Verified.* Unit test in storage; an IPC test runs the command through a failed row, one that
+  worked and a dismissal. *Not verified:* a failed first try in the application.
+
+**Unfinished recordings always wait behind Review (KNEG-575).** The approved plan said one row
+with Review; building it, one to three were listed open, and that departure was never put to
+the owner. Asked, the owner chose the plan. `UNFINISHED_SHOWN_OPEN` became `UNFINISHED_PILLS`,
+since its one remaining use is how many show as pills while a meeting has the page.
+
+- *Verified.* A new browser check, `unfinished-review.mjs`, four checks at one and three
+  recordings: all true, and all four false against the commit before. *Measured in headless
+  Edge against dev fixtures, not in the Tauri window.*
+
+**One wording (KNEG-577).** The owner took the three proposals: the note menu's Delete says Move
+to Trash, which is what it does; "this computer" everywhere a person reads it; and one spelling.
+
+- *Which spelling, and why.* British. The docs, the changelog and most of the interface already
+  used it (cancelled, colour, labelled, organisation, normalise), and the US forms were a
+  scattering: Minimize and Maximize on the title bar, recognize, summarize, finalized,
+  initialize, labeled. Product names keep their own spelling (OpenAI Realtime).
+- *Scope.* What a person reads: interface text, the messages Rust returns to it, and the two
+  fixture mirrors of those messages. Comments, logs, probes, config notes and doc prose
+  quoting history were left; `config/sidecars.json` still says "this machine" in descriptions
+  no screen draws.
+- *Left in KNEG-577:* the four save models, "Tidy up" against "Cleanup", the Copy buttons'
+  shared name, date formats and type sizes.
+- *Verified.* Frontend typecheck and 648 tests; the `tauri-test` lib run, 697; the four crates
+  whose strings changed; workspace Clippy on 1.99.0; `trash.mjs` (now pressing Move to Trash)
+  and `shell-title-bar.mjs` pass in headless Edge against dev fixtures.
+- *Found by the review:* two more "this machine" phrases reach Diagnostics through system
+  audio's reason, and the two native consent dialogs said "Authorize". Fixed in `a5e8c31`.
+
+**Field edges and the live words (KNEG-511).** Both findings of the earlier design audit needed a
+departure from the approved design, which is why they waited; the owner chose the departure.
+
+- *Fields.* The design's fill alone is 1.15-1.3:1 against the ground, so a field at rest could
+  not be found. Every field now carries `--field-ring`, a 1px inset edge in `--field-edge`:
+  `#76767c` in dark (3.8:1 on `--panel`, 4.2:1 measured on the frame), `#858585` in light
+  (3.5:1 measured on the frame). An inset shadow, not a border, so no field changes height, and
+  focus keeps it under the lift it already had. This reverses the owner's ask of 2026-11-22 that
+  Find in a transcript be a pill with no edge: the later, general decision was taken to cover
+  it, and that is the one judgement here to look at again.
+- *The live words.* Light `--dusk-text`'s warm ends were `#c4633f`, 4.0:1 on white and 3.7:1 on
+  `--strip`, under 4.5:1 for 17px text. `#a34e2d` keeps the hue; the lowest point along the
+  gradient is now 5.5:1 on the measured ground. Dark was 7.2:1 and is unchanged.
+- *Verified.* A new browser check, `field-edges.mjs`: eight checks in light and dark, all true;
+  against the commit before, seven false (the dark gradient was already fine). *Measured in
+  headless Edge against dev fixtures, not in the Tauri window,* and only on the screens it
+  visits; the meeting window's glass panel sits over the desktop and was not measured.
+- *Found by the review of `f7eabd7`.* The library filter's and Find's inner inputs took the global
+  input rule's ring as well as their box's, so each drew two. Their rules now clear it. The
+  check had missed it: it skipped those inputs, visited neither Find nor the rename form, and
+  would have taken a zero-width inset shadow as an edge. It now names the field styles each
+  screen must measure (New folder's field, Find, Rename, a textarea among them), fails on an
+  inner input with a ring, and accepts only an unblurred, unoffset ring at least 1px wide.
+  Against `f7eabd7` it reads the two doubled rings, four checks false.
+
+**What the pinned server says when it hears nothing (KNEG-576).** `cd6cb38` took `[BLANK_AUDIO]` out
+of dictation and imports, tested against bodies written from whisper.cpp's source. The pinned
+server (b4938, `ggml-base`) was now asked, with the shipped start arguments and decoder fields, for
+3 s of silence, a 5 s 50 Hz hum, 10 s of faint noise, and a SAPI sentence followed by 12 s of
+silence. Its eight answers are fixtures (`crates/transcription-core/tests/fixtures/whisper-server-b4938/`),
+read by two unit tests through the same `interpret` the application uses.
+
+- *Measured.* Silence and the hum give ` [BLANK_AUDIO]
+`; in `verbose_json` one row whose words
+  are five tokens (` [`, `BLANK`, `_`, `AUDIO`, `]`), and whose end can lie past the recording
+  (10.0 s for 3 s). Faint noise gives nothing at all. The sentence then silence gave the sentence
+  and no marker row. All six empty answers read as nothing heard; the sentence reads whole.
+- *Believed, not measured.* Whether a larger model or real room tone puts a marker inside a row
+  with words; the hand-written test for that case stays. The import path was not run in the
+  application here.
+
+**Measured in the application, off the owner's data (KNEG-571, 573, 574, 538, 569, 564, 558).** A
+release build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` is optimised and `panic=abort`, serves the
+embedded frontend from `http://tauri.localhost/`, and still honours `KW_AUTOMATION_PROFILE`. It was started
+on fresh profiles under `target/native/`, given an access list of the user, SYSTEM and Administrators only:
+a folder that inherits more is refused at startup by the private-folder check, as the first attempt found.
+Screens were read over CDP on port 9337 (the main window is the target with no `#` in its address).
+
+- *KNEG-571.* Shortcuts draws one card, Dictation (fixtures draw three); its intro still promised "the other
+  actions" and now says only what is there. Providers lists "Your own server" alone under custom endpoints and
+  no company accounts. A key stored for the dead `translation-custom` slot showed as "Translation, Key saved"
+  after a reload, and a synthetic AWS Bedrock company account made "company accounts" appear on Providers and
+  on Cleanup & summaries. Neither credential is real; the profile's store is in memory.
+- *KNEG-573.* With the real registry: speech models, 1 recommended and "All models (14 more)" closed; text
+  models, 6 recommended and "All models (29 more)" closed, family headings inside.
+- *KNEG-574.* Diagnostics' meeting detection read the microphone watcher over 1 capture device, the meeting
+  window hidden from capture by read-back, and no meeting application running. Meeting settings no longer
+  carries either mechanism line, and Known voices is not drawn.
+- *KNEG-538.* A synthetic note with two unnamed speakers, `speaker_0` named Anna through
+  `note_speaker_rename`: the index then held Anna on her two lines. The title bar found "anna budget" and
+  "anna friday" on her lines, nothing for "anna another" (the other speaker said it), and the note for
+  "budget".
+- *KNEG-569.* The b4938 server and `ggml-base` copied into the profile; `local_server_start` ran it as the
+  app's child, in a job by `IsProcessInJob`. The app was ended with no cleanup; the server was gone 266 ms
+  later.
+- *KNEG-564, the lock.* A second copy on the same profile exited with code 0 and the log line "another copy
+  of KnegisWhisper is using this data folder"; the first kept running.
+- *KNEG-564, the plugin.* A throwaway profile skips the single-instance plugin, so a scratch build, never
+  committed, forced `shows_the_running_copy` to true. The first copy's main window was closed to the tray
+  through its own close (`WM_CLOSE`), then a second copy was started on another profile: it exited with code
+  0, and the first copy logged "a second copy was started; showing this one" with its main window visible,
+  not minimised and in the foreground. A first try hid the window with a raw `ShowWindow(SW_HIDE)` behind
+  the window library's back; the window then took the foreground but stayed hidden, because the library
+  still counted it visible. That was the method, not the application.
+- *KNEG-558, in passing.* The build ran its automatic update check at startup and Diagnostics read "Up to
+  date. You have v0.2.0, the newest published release": the app's own request, not curl.
+
+**Search by a remembered voice's name (KNEG-538, part 2).** Part 1, names given to speakers, landed
+earlier (migration 0019) and was measured in the application today. Part 2 asked that a person
+remembered once be found in later meetings without being named in each. Read from the code: when
+Known voices recognises a speaker, the note save writes the voice's name into that note's
+`speaker_mappings` row (`known_voices::persist`, origin `automatic`), and part 1's insert trigger on
+`speaker_mappings` re-indexes the note's rows with it. So no search code was needed, and the claim is
+now tested rather than believed: `a_voice_remembered_once_is_found_by_name_in_a_later_meeting` saves
+a meeting through the same save that runs Known voices, with the switch set in the test. "ada budget"
+finds the remembered speaker's line, and not the unrecognised speaker's words. After the voice is
+renamed, earlier notes keep the name they show, as the Transcript tab does, and a meeting saved
+afterwards carries the new name. A name typed in a note wins. With the mapping trigger dropped, the
+test fails (0 hits). *Not verified:* any of it with real voices. Known voices cannot be switched on in
+this build until its matching is validated on labelled recordings (KNEG-319); that is 319's, not this
+issue's.
+
+**Search by meaning (KNEG-73).** The owner chose to build it rather than decline it. The deferral named
+a Qdrant sidecar, MiniLM and ONNX Runtime; none of the three was used.
+
+- *The model.* Measured before building, against the llama.cpp server already pinned (b9763) in
+  embedding mode: ggml-org's BGE-M3 Q8_0 (BAAI, MIT, 635 MB; ggml-org are the llama.cpp maintainers),
+  pinned to commit `9eba04c5` with the digest measured by hashing the download, which agreed with
+  the LFS digest Hugging Face states. EmbeddingGemma (Gemma terms) and Nomic Embed v2 (Apache-2.0)
+  were the alternatives; BGE-M3 is the cleanest licence and needs no query prefix. Eight English and
+  Swedish questions against seven rows: the wanted row first five times and in the top two every
+  time; unrelated rows scored 0.40-0.50, wanted rows 0.41-0.76. CLS pooling is the model's default
+  (forcing it changed nothing). Seven rows embedded in 0.13-0.20 s on this CPU.
+- *The index.* `note_row_vectors` (migration 0022): one vector per transcript row, with the model id
+  and a SHA-256 of the row's text, never the text, so the index is no second copy of a transcript.
+  A row whose text changes is pending again; a hit whose text no longer matches its vector is not
+  returned; notes in Trash are neither indexed nor found; a deleted note's vectors cascade; another
+  model's vectors are pruned. Ranking is brute-force cosine (`kw_notes_core::semantic`), at most two
+  rows from one note, over a floor of 0.42 set from the measurement above.
+- *The runtime.* `semantic.rs`: a second llama.cpp server, embedding only, one slot, on its own
+  loopback port with a per-start key, reached through `ManagedPeer` like the text server, stopped
+  after five idle minutes. A worker embeds pending rows 32 at a time while the switch is on and the
+  model is there, woken by the switch and otherwise every minute. Rows are embedded from their first
+  2000 characters. `kw-network-policy` gains `loopback_post`, so the app still names no `reqwest`.
+- *The screen.* Settings > Local text models gains "search by meaning": Install (635 MB, through the
+  same verified download as text models, and the llama.cpp server if it is missing), the switch,
+  "Lines read", Remove (asks first; deletes the model and the index, never notes). The title bar asks
+  for meaning beside the words and lists "Closest in meaning" after them, leaving out a line the words
+  already point at; its failure shows nothing extra rather than an error.
+- *Contracts.* `search.semantic` registered; `search:semantic` is `replaced-with-local-equivalent`
+  with a dated note; `tools/model-pin --verify-stated` covers the model's own pin file (run live: it
+  matches at its commit).
+- *Measured in the application.* A release build with debug assertions on a private throwaway
+  profile, the llama.cpp server and the model copied in, three synthetic notes (seven lines, English
+  and Swedish). Turned on over IPC: all seven lines read in 3.1 s including the server's start; the
+  server ran as the app's child with `--embedding` on 127.0.0.1. The index table holds ids, the
+  model, a hash and a 4096-byte vector per line, and no text column. Six questions typed into the
+  title bar: the line meant came first for four ("vem ansvarar för översättningen", "is the pilot
+  funded", "när är nästa möte", "kitchen equipment"); "when do we ship" put the hiring line above the
+  release line, as the pre-build measurement had, and "who is responsible for translations" put the
+  release line, which also names the localisation pass, above Anna's. At most two lines came from one
+  note. Turned off: search returned nothing and the server was gone. *Not measured:* a real library;
+  the floor of 0.42 lets weakly related lines into a short list, which reads as a ranked list should.
+- *Review (Codex, 95f6dae).* Three findings, all confirmed. **P2:** turning it off or pressing Remove
+  did not stop a batch already in flight: the worker read the switch once per batch, so a batch
+  could start the server after the switch-off had stopped it, and a batch embedded before Remove
+  could store its vectors after Remove had cleared the index (`store` checked only that the note
+  existed). Fixed with one gate, a generation in the database (`semantic_index`, in migration 0022,
+  which no build has shipped): turning off moves it on, and clearing moves it on in the same
+  transaction as the delete; a batch reads it before reading the switch, a server start is refused
+  under the server's lock if it moved, and every insert checks it in its own statement, so the check
+  and the write cannot be split. Remove now clears before it stops the server. A run cut short by
+  the switch is no longer reported as an indexing failure. Test: a batch that finishes after a clear
+  or a switch-off stores nothing. Measured in the application afterwards, the same kind of build
+  and profile with a fourth synthetic note of 1,500 lines so indexing ran for a while: Remove
+  pressed at 320 of 1,507 lines left no vectors, the generation at 1, no server and no model file,
+  and still no vectors four seconds later; the switch turned off at 320 left 320 four seconds later
+  and no error, and turned on again it read all 1,507 and answered a question. Indexing was running
+  at both presses; whether a batch was mid-request at that instant is not observable from outside.
+  **P3:** each downloaded chunk announced progress and each
+  announcement re-read the whole status, hashing every line; progress is now announced at most
+  four times a second and the screen merges overlapping reads. **P3:** BUILD_PLAN still called it
+  deferred in four places; corrected in place.
+- *Review (Codex, e01b96b).* Three more, all confirmed. A cancelled step was recognised by the switch
+  as it stood at the end, so an old batch that failed after the switch went off and on again showed
+  as an indexing error, and a search whose embedding finished before a switch-off still returned its
+  hits after it. A step is now judged by the generation it began under (`still_current`, tested):
+  moved means cancelled, however the step ended. And one sentence under BUILD_PLAN's chunk I heading
+  still said half was built.
+- *Review (Codex, 29ae31a).* One more, confirmed: only the embedding was judged that way, so a
+  database error in `pending` or `store`, such as a lock met while a teardown wrote (the reviewer
+  reproduced one with the exact insert), still showed as an indexing failure. Each batch as a whole,
+  the prune before them, and a search from its embedding to its hits now run through `judged`, which
+  awaits the step and then reads the generation.
+- *Review (Codex, f5dd3af).* The code met the requirements; the test did not: it handed `judged` a
+  made-up error, so putting `pending` or `store` back outside the guard would have passed it. The
+  batch is now `run_batch` (pending, embed, store, judged), with the embedder passed in, and the
+  test fails a real step: the embedder drops the vectors table, so `store` meets SQLite's own "no
+  such table". Without a switch-off the error is reported; switched off and on again during the
+  embedding, the batch is cancelled; and with the guard taken out, the test fails on that error. The
+  review of that commit (`23531fa`) found nothing. The application check was repeated at it, fresh
+  profile database, same notes: switched off at 320 of 1,507 lines, still 320 and no error four
+  seconds later and no hits while off; on again, 800 read with no error and the pilot note first for
+  "is the pilot funded"; Remove then left no vectors, generation 2, no server, no error.
+
+**Transcript sections named by topic (KNEG-449).** The owner approved the design as one bundle: an
+optional field, a new column, and an edited summary falling back to time blocks. Read from the code
+first; every point the issue raised held.
+
+- *The protocol.* `Summary` gains `topics: [{title, start}]`, optional with `serde(default)` and
+  skipped when empty, so a response or a step saved in `chunks_json` before this still reads (the
+  type keeps `deny_unknown_fields`). The prompt asks for at most twelve, titles of at most six words,
+  each starting on a cited row. A bad topic is dropped, not fatal: topics only name sections, and a
+  summary that is right about decisions should not fail over a misplaced heading.
+- *Combining.* The combine step's model sees only the rows the pair cites, which need not include
+  where a subject starts. So the code joins the parts' topics (`merge_topics`): parts are in order,
+  and a subject named the same on both sides of a boundary keeps the earlier start. The model's own
+  topics from a combine are ignored.
+- *Storage.* Migration 0021 adds `topics_json` (title and row index, as `references_json` resolves
+  citations), written by `finish`, which now records `prompt_version` 3. A database at 21 is refused
+  by every older build, as 20 already was. Shared-folder packages read `references_json` strictly and
+  were left alone, so a recipient sees time blocks.
+- *The column.* `summaryTopics` lends topics only from a summary a model made, not edited, not out of
+  date and not legacy; `transcriptSections` uses them only if every topic starts on a row the
+  transcript has, in strictly increasing order, and otherwise keeps time blocks. Rows before the first
+  topic join it. NoteWorkspace reads the summary state itself and again on `note-summary-changed`.
+- *Verified.* Unit tests in `reasoning-core` (old shape reads, bad topics dropped, parts joined), in
+  `notes-core` (stored, replaced, `prompt_version` 3) and three in the frontend; `transcript-topics.mjs`,
+  four checks in headless Edge against dev fixtures (the fourth added with the review's stale-summary
+  fix), the second false against the commit before.
+  *Not verified:* a real model asked for topics. Whether models give sensible titles and starts is
+  believed from the prompt, not measured; nothing ran a summary end to end with this prompt.
+- *Found by the review of `ed3daa8`.* Three things, all fixed. Merged topics went back into the next
+  combine step's input, so a long meeting's later layers could exceed the budget the size limit
+  protects (a synthetic four-extract case did); combine inputs and the size limit now leave topics
+  out. A topic of the wrong shape (no title, a null, an extra field)
+  failed the whole summary at deserialisation, before it could be dropped; topics are now read one
+  by one and a bad one is dropped. And the column re-read the summary only when the note opened or
+  the summary changed, but the people and the transcript are part of its freshness, so adding a
+  person left topic headings over an out-of-date summary; it re-reads when either changes.
+- *Found by the review of `ea4f6f0`.* Three more, all fixed in `b14bda2`. serde's derived `Topic`
+  also accepted a positional array, so `["Heading","s0"]` passed for a topic; only objects are read
+  now. The test of the topic-free combine input exercised a helper the worker did not call; the
+  worker now builds the input with `combine_input` and sizes each step with `Summary::bounded_size`,
+  and the test asserts both leave topics out and encode exactly as a summary without them. And the
+  helper cloned every summary to serialise it; a borrowed view does it without the copy. The review
+  of `b14bda2` found nothing.
+
+**Take notes from the Meetings page (KNEG-369).** The issue named two designs: an action that opens
+the meeting window's editor, or a second editor in the main window sharing one draft, which needs an
+ownership or merge rule across windows and a flush covering both. The owner asked for it to be built;
+the smaller was chosen, because it meets the issue's own evaluation (note-taking found from the main
+window, a draft left and returned to, the last edit kept at Stop, which the meeting window already
+does) without a second writer to one draft.
+
+- *What it is.* A new command, `meeting_notes_focus`, refused unless a meeting is being recorded
+  (`notes_can_open`: Recording, RecordingWithoutTranscript or Stalled; not while it finishes). It shows
+  the window in Panel mode only if it is hidden, so a moved panel stays put, makes it activatable as
+  Start does, focuses it, and delivers `meeting-notes-focus`. The panel selects My notes and focuses
+  the editor, or, when the notes are covered for a screen share, the button that uncovers them; it
+  never uncovers them itself.
+- *Verified.* A unit test of the state rule; `meeting-take-notes.mjs`, four checks in headless Edge
+  against dev fixtures, three false against the commit before. *Not verified:* the window coming
+  forward and taking focus in the real application; that is Rust's `set_focus`, and Windows may
+  refuse a focus change to a background process, which a person would see as a flashing taskbar
+  button.
+- *Found by the review of `456436e`.* A request made while the notes were still loading, or the
+  editor still being built, was tried once and lost. It now waits until the editor reports ready
+  (NoteEditor's `onReady`), and check 5 holds the notes back to prove it. Take notes also went
+  through the page's mutation guard, which reloads eight settings after any action; it reports a
+  refusal without that reload now, since focusing a window changes nothing the page shows.
+- *Found by the full browser suite at the end of the batch.* `meeting-discard.mjs` check 3 asserted
+  the live view's buttons as exactly Discard and Stop and save, so Take notes made it false; the runs
+  while building this checked only the new check and `meeting-plan`. The expectation now includes
+  Take notes. The suite at `966f645` was 40 of 41; with this, the three meeting checks pass. Its
+  review found the same check promised the Discarded caveat would be gone after a new Start but
+  tested the other caveat (the unconfirmed-notes warning); it now tests both.
+
+**The browser checks get a workflow (KNEG-579).** The owner chose to spend Actions minutes on them.
+`.github/workflows/visual-checks.yml` runs `run-all.mjs` on `windows-latest`, weekly (Wednesday 05:00
+UTC, two days off the pin check) and on dispatch, with an optional `only` list, and uploads
+`target/visual-check/` whatever the result.
+
+- *Why weekly and not per pull request.* One full pass took about 18 minutes locally; a hosted runner
+  is slower and Windows minutes count double. Weekly catches a check going stale, which is how two
+  went unnoticed for weeks, without paying on every change.
+- *Not verified.* It has not run: proving it needs a push and a dispatch, and neither was asked
+  for. That the runner image's Edge is found by `findEdge` and behaves as the local one does in the
+  timing-sensitive checks is believed. The YAML parses; `actionlint` is not installed here.
+
+**A startup failure names each cause once (KNEG-570).** `setup` wrapped the database step's error with
+`anyhow!("could not open the database: {error:#}")`. `{:#}` joins every cause of a chain into the one line,
+and `startup_failure::message` then has no causes left to deduplicate, so "unable to open database file"
+appeared three times: once from `StorageError`, once from `sqlx`, once from SQLite. The step now attaches
+"could not open the database" as context (`state::open_database`) and keeps the error as its cause, which
+the message lists once. A test opens a directory where the database should be, the failure checked by hand
+on 2026-11-24, and counts the phrase: three with the old formatting, one now.
+
+- *Found by the review of `a5eecd8`.* Two things. On Unix the private-file check refuses a directory
+  before SQLite sees it, so the phrase would never appear and the test would fail there; it now
+  counts the error's root cause, whatever it is, and checks the SQLite phrase on Windows only. And
+  the other steps of `AppState::open` (the private folders on Unix, the network policy) had lost
+  the outer "could not open the database" that the old wrapper gave every failure, wrongly for
+  them. Each now names itself as its failure's context. *Not run:* the Unix branch; it is read
+  from `prepare_sqlite`.
+- *Measured in an optimised build.* A release build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`
+  (optimised, `panic=abort`, and so honouring `KW_AUTOMATION_PROFILE`), started on a private
+  throwaway profile with a directory where the database goes: a box titled KnegisWhisper read "could
+  not open the database" and "database error: error returned from database: (code: 526) unable to
+  open database file", each once; the log had the same; the process exited with code 1 once the box
+  was closed. Read through UI Automation, closed with `WM_CLOSE`. A shipped release ignores the
+  throwaway profile, so this is as close as a check off the owner's data can get.
+- *Seen on the way, fixed.* The box showed the log path with Windows' `\\?\` long-path prefix, which
+  nobody types; `startup_failure` now drops it. A first run on a profile folder that inherited wide
+  permissions stopped earlier, with the private-folder check's own reason, which still said "this
+  machine's administrators"; the two access-list sentences say "this computer's" now (KNEG-577).
+
+**What a read-only import writes to the source's `-shm` (KNEG-507).** The importer's doc said
+SQLite "may update" the `-shm` beside a WAL source; that was believed, and the wording was changed
+around it rather than traced. Measured with a WAL source held open by a writer and a row only in
+the WAL: one import changed one byte of the 32 KiB `-shm`, offset 104, from 0 to 2. That is
+`aReadMark[1]` in SQLite's `WalCkptInfo`, set to the WAL's two frames: a reader mark and nothing
+else. A new test allows changes only in the five four-byte reader marks (100..120; the review of
+`2323bf6` found the first version allowed the whole 40-byte checkpoint block, lock bytes and
+backfill counter included); the main file and the WAL were already held byte for byte. *Not measured:* a real OpenWhispr `transcriptions.db`,
+which needs the owner's go-ahead to read.
+
+**Crepe's other icons (KNEG-521's remainder).** `e24d45d` fixed the editor's Add and Drag handles
+and recorded the belief that Crepe's other controls shared their 1:1 icons. Measured: the
+toolbar over marked text drew its icons at 1.22:1 at rest and 1.04:1 pointed at in light (1.36
+and 1.02 in dark). The toolbar, the link preview and editor, a table's cell and line handles and
+the image block now take the handle's colours (the text at 50%, the hover `--wash`) in their own
+scopes; the editor's own variables stay, because a table's grid lines and the marked-text grey
+read them. Now 3.94:1 and 3.86:1 in light, 4.85:1 and 4.6:1 in dark.
+
+- *Found by the review of `490fd0a`.* Marked text in the editor read `--crepe-color-hover`, so an
+  image caption, an image's link field and a link's address, inside the newly scoped controls,
+  would have marked text in the paler `--wash`. The selection now reads `--kw-editor-mark`,
+  resolved once at the editor's root, so no control's hover colour reaches it. Check 11 now
+  compares those three selections with a paragraph's: false against `490fd0a`, true now.
+- *Found by the review of `f81c4d7`.* The link editor is not inside `.ProseMirror`: Milkdown's
+  tooltip provider appends it to the editor's parent. Its address field never had the editor's
+  marked-text grey, before this work or after, and check 11 hid that by building it inside. The
+  selection rule now names `.milkdown-link-edit` too, and the check builds it where Milkdown does.
+- *Verified.* `editor-handles.mjs` gains checks 9 to 11, all true, and false against the commit
+  before. The toolbar is measured as drawn; the link tooltip, table handles and image block are
+  measured by the variables in their scope, not as drawn, because the fixtures' notes have no
+  link, table or image.
+
+## 2026-12-04 — The hidden list panel takes no focus, and the fixtures have a provider with no key again
+
+Two small items the census of 2026-12-03 left behind (KNEG-581, KNEG-580).
+
+**The panel.** The Notes list panel slides shut over 0.4s and was invisible only at the end of
+it, so for 0.4s a hidden panel's buttons could take focus and then drop it to the page.
+`400530c` repaired that for Share folder alone, in the dialog. It is now repaired where the
+panel is drawn (`SplitView`): a collapsed panel is `inert` at once, and focus the collapse
+would strand goes to the Show list button.
+
+- *Why `inert` alone was not enough.* It stops the panel taking focus, which turns "focus is
+  dropped after 0.4s" into "focus is dropped at once". The two ways focus is stranded each
+  need the move: focus is in the panel as it collapses; or focus left the panel for a dialog,
+  the panel collapsed behind it, and the dialog closes with nowhere to hand focus back.
+- *The second case was not what KNEG-581 believed.* It believed a confirmation's opener was a
+  button in the panel that would take focus and lose it 0.4s later. Measured on the commit
+  before the change: 60 ms after Delete folder's question closed, focus was already on the
+  page. The question is asked from the folder menu, which is drawn outside the panel and is
+  gone by then. So `SplitView` remembers whether focus was last in the panel, and counts a
+  dialog or a menu opened from it as still there.
+- *What it does not change.* With the panel open, a cancelled question from a menu leaves
+  focus wherever it left it before. That was not measured: the one-off probe for it did not
+  start. `FolderSharing`'s own repair is left in place; it now does the same thing twice.
+
+**A review of `c2f4d3f` found two things, both true (the same day).** A second reviewer read
+the commit; it could not run a browser.
+
+- *A menu left open while the window narrowed still dropped focus.* Notes closes its menus on
+  any resize and hands focus nowhere. `SplitView` acted only on focus inside the panel or on a
+  dialog's `close`, and the menu is a `div`. The changelog line said menus were covered. Now,
+  when the panel collapses and focus is on the page having last been in the panel, it goes to
+  Show list. A press outside the panel now clears "last in the panel" as a focus does,
+  because a press on the page's ground focuses nothing.
+- *Check 3 did not sample when it said it did.* It pressed with the CDP helper, which pauses
+  150 ms after the release, so its tries were at about 150, 250, 350 and 450 ms, not 0 to
+  300. It now presses inside the page, starts its clock when the panel is marked hidden and
+  records the times it measured. Its first rewrite started the clock at the press and read
+  the field taking focus at 0 ms: the page had not rendered yet. That was the check, not the
+  application.
+- *Measured after both:* four checks, true three runs of three. Against `e80732e` all four
+  false; against `c2f4d3f` 1 and 2 true, 3 and 4 false.
+
+**The fixtures.** xAI is added to the fixture's providers and credential slots as the
+registry lists it: a client, no key. `chip-menus.mjs` drops the row it appended inside
+check 2. Settings > Transcription now draws "Add another cloud service" in the fixtures;
+the sweep's screenshot shows the fold closed, and nobody opened it. `stubInvoke`'s `append`
+has no caller left and is kept with its test.
+
+**Measured, in headless Edge against dev fixtures, not in the Tauri window.**
+`tools/visual-check/list-panel-focus.mjs`, three checks at `c2f4d3f` and four after the
+review, as above. `run-all.mjs`: 36 of 36, at `c2f4d3f` and again after the review's fixes. Frontend
+typecheck, 648 tests, the production build, the contract audits and both generator checks
+pass. No Rust file changed and the Rust gates were not rerun.
+
 ## 2026-12-03 — Every browser check run once: six scripts failed, one of them rightly, and one command now runs them all
 
 KNEG-579 said nothing runs the scripts in `tools/visual-check` and that how many pass was not known.
@@ -462,7 +883,8 @@ saved or recovered. Without it a recording that transcribes to nothing could nev
 profile's route resolves to OpenAI with no problem, so the page read "Press … to dictate" and the first dictation
 failed at Stop. A setup card on Dictation gives three steps: where speech becomes text, a five-second microphone
 check, and a first try shown in the card. It installs nothing and sends nothing; it is closed for good by Skip or
-Done, and never shown to a profile with dictation history. Its first step is done by the readiness check's own
+Done, and never shown to a profile where a dictation has worked (until 2026-12-05 any history row ended it, so a
+failed first try did too; see that day's entry). Its first step is done by the readiness check's own
 reading, so the card cannot say ready when the page does not.
 
 **Verified.**
@@ -530,8 +952,8 @@ a failed build through the same function. **Verified once by hand in a debug bui
 the database file should be, a box titled KnegisWhisper showed the reason and the log's path, the log had the
 error line, and the process exited with code 1. The moved body was compared with the old closure and differs
 only in whitespace and trailing commas. The reason shown repeated "unable to open database file" three times,
-because that step's error already embeds its own chain; the message is true and ugly. **Not verified:** a
-release build. **Not covered:** macOS and Linux print to stderr and show no box.
+because that step's error already embeds its own chain; the message is true and ugly (fixed on 2026-12-05,
+see that day's entry). **Not verified:** a release build. **Not covered:** macOS and Linux print to stderr and show no box.
 
 **Model servers and the diarizer end with the application on Windows (KNEG-569).** `kw_sidecar::job` holds one
 process-wide kill-on-close Job Object. The program never closes its handle; Windows does when the process ends
@@ -1316,7 +1738,7 @@ every click logged, it stayed on Dictation, and closing changed nothing. That ru
 owner's desktop, so a person's clicks are the likely cause, but that is believed, not shown.
 
 **Still open from the earlier design audit:** `--dusk-text` contrast, and field edges under 3:1, which the
-boards' borderless fields go against. Focus rings stayed on all fields then; they came off the fields
+boards' borderless fields go against (both fixed on 2026-12-05 at the owner's choice, KNEG-511; see that entry). Focus rings stayed on all fields then; they came off the fields
 that are typed in on 2026-11-22 (see that entry). The palette still uses oem.care's exact
 values, and that remains a blocker before any public release.
 
