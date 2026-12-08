@@ -34,8 +34,9 @@ other's does. The recorder calls it on every drain.
   deciding would narrow that, at the cost of a second more lost to a crash. It was not done:
   the cpal capture thread is event-driven at about 10 ms, and a one-second stall is a guess,
   not a measurement. Recorded in `KNOWN_LIMITATIONS.md`.
-- *Not changed.* The live pump still gets the raw per-source blocks. Whether the live
-  transcript's system-audio times carry the same offset after an idle start was not examined.
+- *Not changed.* The live pump still gets the raw per-source blocks. From the code, the local
+  windowed pump times each source from its own samples, so after an idle start the live
+  transcript's system-audio rows are early by the idle time. This is believed, not run: KNEG-591.
 - *Not verified.* The tests use synthetic blocks only: 60 s recovered with
   `recover_interrupted`, a late start at a whole drain and at half a drain, the streams
   swapped, and equivalence with the old mixer when both deliver. The real case is
@@ -59,7 +60,7 @@ failed one by itself, because the registry settles before it discards.
   fails at the first failed-save dialog. The worker's sandbox could not start the fixture
   server and Edge, so every browser run was the orchestrator's.
 - *Not covered.* The meeting window's notes use the same autosave. Page switches do not
-  unmount that window, and what a failed save costs there was not checked.
+  unmount that window, and what a failed save costs there was not checked: KNEG-592.
 
 **The largest API page hid the last record (KNEG-588).** The handlers asked storage for one row
 more than the page, and storage clamps every request to 500, so at `limit=500` the probe came
@@ -76,8 +77,9 @@ hash, `store`'s `EXISTS`, `search`'s filters and the next prune already cover th
 `run_batch` keeps its generation check.
 
 - *Not changed.* `counts` still reads every transcript whenever the status is read, and the
-  Settings screen reads it after each batch while open. Each wake also starts a pass from the
-  first note, so an index that is already current is still read once per wake, as before.
+  Settings screen reads it after each batch while open: KNEG-593. Each wake also starts a pass
+  from the first note, so an index that is already current is still read once per wake, as
+  before.
 
 **Meaning hits had no time (KNEG-590).** The indexer read a segment's `"start"`, but `Segment`
 is saved as `"timestamp"`, and the test fixture wrote `"start"`, which hid it. Rows are now read
@@ -92,20 +94,20 @@ stable, 1.99.0, and its `chunks_exact_to_as_chunks` failed a KNEG-586 test, so a
 crates this run changed. Worker briefs now need to name `cargo +1.99.0 clippy`. Mid-run the owner
 asked for a silent machine for two hours. That showed `transcript-search.mjs` launches Edge
 without `--mute-audio` and calls the real `play()`, so a run can sound the fixture tone. Most of
-the checks that play pass the flag themselves.
+the checks that play pass the flag themselves: KNEG-594.
 
-**Verified on the merged tree** (`78992fc`, plus `8345378` for 1.99.0 Clippy):
+**Verified on the merged tree** (`78992fc`; `e6c8da1` from 1.99.0 Clippy on). Claude Code
+stopped the first gate run when the machine ran low on memory, and the rest ran once the owner
+said to.
 
 - every contract audit and both generator checks; the tool tests (209); `tsc`; the frontend tests
   (653); the build; `fmt`;
-- Clippy on 1.90 for the workspace;
-- Clippy on 1.99.0 for the app with `tauri-test`, and for the four library crates;
-- each slice's own crate tests, rerun outside the sandbox;
-- the three dialog browser checks.
-
-**Not run yet:** the workspace tests, the app's `tauri-test` tests, 1.99.0 Clippy on the whole
-workspace, the licence notices and the full browser suite. Claude Code stopped the gate run
-because the machine ran low on memory, and it is restarted only at the owner's word.
+- Clippy on 1.90 and on 1.99.0, for the whole workspace and for the app with `tauri-test`;
+- the workspace tests and the app's `tauri-test` tests (705, 19 ignored as before), all passing;
+- the licence notices;
+- 41 of the 42 browser checks in one run. `calendar-settings`, first in the run, failed because
+  Edge did not start within 10 seconds, and passed alone. The same launch timeout hit the first
+  check of an earlier run today: KNEG-595.
 
 ---
 

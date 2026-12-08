@@ -501,6 +501,6 @@ drops the edit without writing it. **Stay** keeps it on screen with its error. A
 failed edit is never retried by itself on the way out, nor when the title field
 loses focus. The summary draft is covered by the same entry. Notes typed in the
 meeting window use the same autosave and are not covered. Page switches do not
-unmount that window, and what a failed save costs there has not been checked.
+unmount that window, and what a failed save costs there has not been checked (KNEG-592).
 `tools/visual-check/note-draft-navigation.mjs` covers the page switch; on the
 code before this change it fails at the first failed save.
