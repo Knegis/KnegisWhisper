@@ -17,6 +17,7 @@ import { NoteEditor } from "./NoteEditor";
 import { NotePeople } from "./NotePeople";
 import { PlayerHeader } from "./PlayerHeader";
 import { SummaryPane, type SummaryPaneHandle } from "./SummaryPane";
+import { useUnsavedWork } from "./SettingsDrafts";
 import type { SummarySetupTarget, SummaryTopic } from "../lib/ipc";
 import { getNoteSummary, onNoteSummaryChanged } from "../lib/ipc";
 import { RecordingPlayer, type RecordingPlayerHandle } from "./RecordingPlayer";
@@ -411,12 +412,20 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     const normalized = draft.current.title.trim() || "Untitled note";
     if (normalized !== draft.current.title) {
       draft.current.title = normalized; setTitle(normalized);
-      autosave.schedule({ title: normalized, content: draft.current.content });
+      // The pending patch already carries the trimmed title; blur (including showModal) must not retry a failed draft (KNEG-587).
+      if (!autosave.hasPending()) autosave.schedule({ title: normalized, content: draft.current.content });
     }
-  }, [autosave.schedule]);
+  }, [autosave.hasPending, autosave.schedule]);
   const flush = useCallback(async () => {
     normalizeTitle(); await autosave.flush(); await summaryRef.current?.flush();
   }, [normalizeTitle, autosave.flush]);
+  useUnsavedWork({
+    label: `Note “${title.trim() ? title : "Untitled note"}”`,
+    dirty: () => autosave.hasPending() || summaryRef.current?.unsaved() === true,
+    settle: async () => { await autosave.settle(); await summaryRef.current?.settle(); },
+    save: flush,
+    discard: () => { autosave.discard(); summaryRef.current?.discardDraft(); },
+  }, [autosave.status, title, summarySave]);
   useImperativeHandle(ref, () => ({ flush }), [flush]);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;

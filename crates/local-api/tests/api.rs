@@ -338,6 +338,39 @@ async fn has_more_is_computed_rather_than_guessed() {
 }
 
 #[tokio::test]
+async fn notes_maximum_page_reports_remaining_records() {
+    for (count, expected_more, limit) in [
+        (500usize, false, 500usize),
+        (501, true, 500),
+        (501, true, 499),
+    ] {
+        let db = Db::open_in_memory().await.unwrap();
+        for index in 0..count {
+            notes::create(
+                db.pool(),
+                &notes::NewNote {
+                    title: format!("note {index}"),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let harness = Harness::with_db(db).await;
+        let body: serde_json::Value = harness
+            .get(&format!("/v1/notes/list?limit={limit}"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["data"].as_array().unwrap().len(), limit);
+        assert_eq!(body["has_more"], expected_more);
+        assert_eq!(body["next_cursor"], serde_json::Value::Null);
+        harness.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn an_unsupported_cursor_on_notes_is_refused_rather_than_ignored() {
     // Accepting it and doing nothing is how a caller comes to trust a cursor
     // that pages nothing.
@@ -446,6 +479,58 @@ async fn transcriptions_page_by_cursor() {
     assert_eq!(texts, ["two", "one"]);
 
     harness.stop().await;
+}
+
+#[tokio::test]
+async fn transcriptions_maximum_page_reports_and_follows_remaining_records() {
+    for (count, expected_more, limit) in [
+        (500usize, false, 500usize),
+        (501, true, 500),
+        (501, true, 499),
+    ] {
+        let db = Db::open_in_memory().await.unwrap();
+        for index in 0..count {
+            transcriptions::record(
+                db.pool(),
+                &transcriptions::NewTranscription {
+                    text: format!("transcription {index}"),
+                    ..Default::default()
+                },
+                transcriptions::Status::Completed,
+            )
+            .await
+            .unwrap();
+        }
+        let harness = Harness::with_db(db).await;
+        let first: serde_json::Value = harness
+            .get(&format!("/v1/transcriptions/list?limit={limit}"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(first["data"].as_array().unwrap().len(), limit);
+        assert_eq!(first["has_more"], expected_more);
+        if expected_more {
+            let first_rows = first["data"].as_array().unwrap();
+            let cursor = first["next_cursor"].as_i64().expect("a cursor");
+            assert_eq!(first_rows.last().unwrap()["id"], cursor);
+            if limit == 500 {
+                let remaining: serde_json::Value = harness
+                    .get(&format!("/v1/transcriptions/list?limit=500&after={cursor}"))
+                    .await
+                    .json()
+                    .await
+                    .unwrap();
+                assert_eq!(remaining["data"].as_array().unwrap().len(), 1);
+                assert_ne!(remaining["data"][0]["id"], first_rows[0]["id"]);
+                assert_eq!(remaining["has_more"], false);
+                assert_eq!(remaining["next_cursor"], serde_json::Value::Null);
+            }
+        } else {
+            assert_eq!(first["next_cursor"], serde_json::Value::Null);
+        }
+        harness.stop().await;
+    }
 }
 
 #[tokio::test]

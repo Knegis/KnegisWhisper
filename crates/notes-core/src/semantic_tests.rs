@@ -1,18 +1,28 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use super::*;
+use crate::transcript::Segment;
 
 const MODEL: &str = "bge-m3-q8_0";
+
+async fn pending(pool: &SqlitePool, model: &str, limit: usize) -> Result<Vec<PendingRow>, String> {
+    PendingPass::new(model).next(pool, limit).await
+}
 
 async fn db() -> kw_storage::Db {
     kw_storage::Db::open_in_memory().await.unwrap()
 }
 
 async fn note(pool: &SqlitePool, title: &str, rows: &[&str]) -> i64 {
-    let transcript: Vec<serde_json::Value> = rows
+    let transcript: Vec<Segment> = rows
         .iter()
         .enumerate()
-        .map(|(i, text)| serde_json::json!({ "start": i as f64 * 5.0, "end": i as f64 * 5.0 + 4.0, "text": text }))
+        .map(|(i, text)| Segment {
+            text: (*text).to_owned(),
+            timestamp: Some(i as f64 * 5.0),
+            end_timestamp: Some(i as f64 * 5.0 + 4.0),
+            ..Default::default()
+        })
         .collect();
     sqlx::query_scalar(
         "INSERT INTO notes(title, note_type, transcript) VALUES (?, 'meeting', ?) RETURNING id",
@@ -53,15 +63,182 @@ fn embedded(rows: Vec<PendingRow>) -> Vec<(PendingRow, Vec<f32>)> {
 
 async fn index_all(pool: &SqlitePool) {
     let at = generation(pool).await.unwrap();
-    let rows = pending(pool, MODEL, 1000).await.unwrap();
-    let made: Vec<_> = rows
-        .into_iter()
-        .map(|row| {
-            let v = embed(&row.text);
-            (row, v)
-        })
-        .collect();
-    store(pool, MODEL, at, &made).await.unwrap();
+    let mut pass = PendingPass::new(MODEL);
+    loop {
+        let rows = pass.next(pool, 32).await.unwrap();
+        if rows.is_empty() {
+            break;
+        }
+        store(pool, MODEL, at, &embedded(rows)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_pass_parses_each_note_once_across_2048_rows_in_every_layout() {
+    for (note_count, rows_per_note) in [(1, 2048), (64, 32), (2048, 1)] {
+        let db = db().await;
+        let p = db.pool();
+        let mut expected = Vec::new();
+        for n in 0..note_count {
+            let texts: Vec<_> = (0..rows_per_note)
+                .map(|row| format!("Release {n}, row {row}."))
+                .collect();
+            let refs: Vec<_> = texts.iter().map(String::as_str).collect();
+            let id = note(p, "Meeting", &refs).await;
+            expected.extend((0..rows_per_note).map(|row| (id, row)));
+        }
+        expected.sort_unstable();
+        let at = generation(p).await.unwrap();
+        let mut pass = PendingPass::new(MODEL);
+        PARSED_TRANSCRIPTS.with(|count| count.set(0));
+        let mut seen = Vec::new();
+        let mut batches = 0;
+        loop {
+            let batch = pass.next(p, 32).await.unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            assert_eq!(batch.len(), 32);
+            batches += 1;
+            seen.extend(batch.iter().map(|row| (row.note_id, row.row_index)));
+            assert_eq!(store(p, MODEL, at, &embedded(batch)).await.unwrap(), 32);
+        }
+        assert_eq!(batches, 64);
+        assert_eq!(
+            seen, expected,
+            "each row exactly once, in note and row order"
+        );
+        assert!(pass.next(p, 32).await.unwrap().is_empty());
+        // KNEG-589: the old code parsed every note 65 times (64 batches plus
+        // the empty check): 65 / 4,160 / 133,120 parses. Now: 1 / 64 / 2,048.
+        assert_eq!(PARSED_TRANSCRIPTS.with(std::cell::Cell::get), note_count);
+    }
+}
+
+#[tokio::test]
+async fn a_new_pass_returns_only_the_edited_row_in_each_note() {
+    let db = db().await;
+    let p = db.pool();
+    let a = note(p, "A", &["Release", "Budget", "Coffee"]).await;
+    let b = note(p, "B", &["Installer", "Thursday", "Approved"]).await;
+    index_all(p).await;
+
+    for (id, row) in [(a, 1), (b, 2)] {
+        let raw: String = sqlx::query_scalar("SELECT transcript FROM notes WHERE id = ?")
+            .bind(id)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let mut segments = transcript::parse_stored(Some(&raw)).unwrap();
+        segments[row].set_text("Edited release");
+        sqlx::query("UPDATE notes SET transcript = ? WHERE id = ?")
+            .bind(serde_json::to_string(&segments).unwrap())
+            .bind(id)
+            .execute(p)
+            .await
+            .unwrap();
+    }
+    let mut pass = PendingPass::new(MODEL);
+    let changed = pass.next(p, 32).await.unwrap();
+    assert_eq!(
+        changed
+            .iter()
+            .map(|row| (row.note_id, row.row_index))
+            .collect::<Vec<_>>(),
+        vec![(a, 1), (b, 2)]
+    );
+    assert!(pass.next(p, 32).await.unwrap().is_empty());
+    let at = generation(p).await.unwrap();
+    assert_eq!(store(p, MODEL, at, &embedded(changed)).await.unwrap(), 2);
+    assert!(PendingPass::new(MODEL)
+        .next(p, 32)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn meaning_hits_use_the_production_transcript_clock() {
+    // KNEG-590: serialising Segment writes timestamp, never the old fixture's start.
+    for (timestamps, expected) in [
+        ([Some(12.5), None], [Some(12.5), None]),
+        (
+            [Some(1_700_000_000_000.0), Some(1_700_000_007_000.0)],
+            [Some(0.0), Some(7.0)],
+        ),
+    ] {
+        let db = db().await;
+        let p = db.pool();
+        let segments: Vec<_> = timestamps
+            .into_iter()
+            .map(|timestamp| Segment {
+                text: "  Release Thursday.  ".to_owned(),
+                timestamp,
+                ..Default::default()
+            })
+            .collect();
+        let created_at = "2026-12-08 10:00:00";
+        sqlx::query("INSERT INTO notes(title, note_type, transcript, created_at) VALUES ('Meeting', 'meeting', ?, ?)")
+            .bind(serde_json::to_string(&segments).unwrap())
+            .bind(created_at)
+            .execute(p)
+            .await
+            .unwrap();
+        index_all(p).await;
+        let hits = search(p, MODEL, &embed("Release Thursday"), 10, 0.3)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        let playable = transcript::rows(
+            &segments,
+            &NoteMeta {
+                created_at: Some(created_at.to_owned()),
+                ..Default::default()
+            },
+            &Default::default(),
+            &Default::default(),
+        );
+        for hit in hits {
+            assert_eq!(hit.start_seconds, expected[hit.row_index]);
+            assert_eq!(hit.start_seconds, playable[hit.row_index].start_seconds);
+            assert_eq!(
+                hit.text, segments[hit.row_index].text,
+                "stored text is not trimmed"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unreadable_transcripts_have_no_pending_rows_counts_or_hits() {
+    let db = db().await;
+    let p = db.pool();
+    let id = note(p, "Meeting", &["Release Thursday"]).await;
+    index_all(p).await;
+    // Valid JSON that the former Value reader accepted, but Segment cannot open.
+    for raw in [
+        r#"[{"text":"Release Thursday","timestamp":"invalid"}]"#,
+        "not json",
+    ] {
+        sqlx::query("UPDATE notes SET transcript = ? WHERE id = ?")
+            .bind(raw)
+            .bind(id)
+            .execute(p)
+            .await
+            .unwrap();
+        assert!(pending(p, MODEL, 32).await.unwrap().is_empty());
+        assert_eq!(
+            counts(p, MODEL).await.unwrap(),
+            IndexCounts {
+                indexed: 0,
+                total: 0
+            }
+        );
+        assert!(search(p, MODEL, &embed("Release Thursday"), 10, 0.3)
+            .await
+            .unwrap()
+            .is_empty());
+    }
 }
 
 #[test]
@@ -113,7 +290,7 @@ async fn rows_are_pending_until_embedded_and_again_when_their_text_changes() {
         }
     );
 
-    let edited = serde_json::json!([{ "start": 0.0, "text": "Release moves to Friday." }, { "text": "" }, { "start": 10.0, "text": "The budget is approved." }]);
+    let edited = serde_json::json!([{ "timestamp": 0.0, "text": "Release moves to Friday." }, { "text": "" }, { "timestamp": 10.0, "text": "The budget is approved." }]);
     sqlx::query("UPDATE notes SET transcript = ? WHERE id = ?")
         .bind(edited.to_string())
         .bind(id)
@@ -306,7 +483,9 @@ async fn a_batch_that_finishes_after_a_clear_or_a_switch_off_stores_nothing() {
     .await;
     for teardown in ["clear", "invalidate"] {
         let at = generation(p).await.unwrap();
-        let made = embedded(pending(p, MODEL, 10).await.unwrap());
+        let mut pass = PendingPass::new(MODEL);
+        let made = embedded(pass.next(p, 10).await.unwrap());
+        assert_eq!(made.len(), 2);
         if teardown == "clear" {
             clear(p).await.unwrap();
         } else {

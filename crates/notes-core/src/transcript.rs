@@ -340,7 +340,24 @@ pub fn normalise_timestamps(segments: &[Segment], note: &NoteMeta) -> Vec<Segmen
 #[must_use]
 pub fn row_start_seconds(segments: &[Segment], note: &NoteMeta, index: usize) -> Option<f64> {
     let timestamp = segments.get(index)?.timestamp?;
+    start_seconds(timestamp, recording_start_ms(segments, note))
+}
+
+/// Every row's start on exactly the clock used by [`rows`], computed once per transcript.
+#[must_use]
+pub fn row_starts_seconds(segments: &[Segment], note: &NoteMeta) -> Vec<Option<f64>> {
     let start = recording_start_ms(segments, note);
+    segments
+        .iter()
+        .map(|segment| {
+            segment
+                .timestamp
+                .and_then(|timestamp| start_seconds(timestamp, start))
+        })
+        .collect()
+}
+
+fn start_seconds(timestamp: f64, start: Option<f64>) -> Option<f64> {
     let timestamp = match start.filter(|start| *start > EPOCH_THRESHOLD) {
         Some(start) => (timestamp - start) / 1000.0,
         None => timestamp,
@@ -813,6 +830,40 @@ mod tests {
     }
 
     /* ------------------------------------------------------- playable rows */
+
+    #[test]
+    fn all_row_starts_equal_individual_starts_and_the_transcript_clock() {
+        for timestamps in [
+            vec![Some(12.5), Some(17.0)],
+            vec![Some(1_700_000_007_000.0), Some(1_700_000_000_000.0)],
+            vec![None, Some(12.5), None],
+            vec![
+                Some(f64::NAN),
+                Some(f64::INFINITY),
+                Some(f64::NEG_INFINITY),
+                Some(12.5),
+            ],
+            vec![Some(f64::NAN), None],
+            Vec::new(),
+        ] {
+            let segments: Vec<_> = timestamps
+                .into_iter()
+                .map(|timestamp| Segment {
+                    text: "row".to_owned(),
+                    timestamp,
+                    ..Default::default()
+                })
+                .collect();
+            let starts = row_starts_seconds(&segments, &note());
+            let playable = rows(&segments, &note(), &no_mappings(), &labels());
+            assert_eq!(starts.len(), segments.len());
+            for (i, start) in starts.into_iter().enumerate() {
+                assert_eq!(start, row_start_seconds(&segments, &note(), i));
+                assert_eq!(start, playable[i].start_seconds);
+            }
+            assert_eq!(row_start_seconds(&segments, &note(), segments.len()), None);
+        }
+    }
 
     #[test]
     fn missing_row_ends_use_the_next_finite_start_across_untimed_rows() {

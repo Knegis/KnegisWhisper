@@ -5,9 +5,9 @@
 //!
 //! A thread rather than a task because `cpal::Stream` is not `Send` — the same
 //! reason `dictation::MicRecorder` is one. It drains on a tick, converts each
-//! source to mono at 16 kHz, appends the mix to a [`kw_audio_core::WavWriter`]
-//! and forwards both streams. A meeting can run longer than memory, so nothing
-//! here holds the recording.
+//! source to mono at 16 kHz, fills missing drains with silence (KNEG-586), appends
+//! the mix to a [`kw_audio_core::WavWriter`] and forwards both streams. A meeting
+//! can run longer than memory, so nothing here holds the recording.
 //!
 //! Two things in this file exist because of defects rather than design.
 //! [`Delivered`] folds only towards *having heard something*, because an idle
@@ -375,15 +375,9 @@ fn record(
         *mic_delivered = mic_delivered.plus(&mic_mono);
         *system_delivered = system_delivered.plus(&system_mono);
 
-        mixer.push_a(&mic_mono);
-        mixer.push_b(&system_mono);
-        // With no system capture there is nothing to wait for, so the microphone
-        // goes straight through rather than sitting in the mixer forever.
-        let mixed = if system.is_some() {
-            mixer.take()
-        } else {
-            mixer.flush()
-        };
+        // An idle loopback delivers no blocks, so missing audio is silence for
+        // this drain rather than a reason to hold the microphone (KNEG-586).
+        let mixed = mixer.push_tick(&mic_mono, &system_mono);
         if let Err(err) = writer.append(&mixed) {
             tracing::error!(error = %err, "could not append to the meeting recording");
         }
