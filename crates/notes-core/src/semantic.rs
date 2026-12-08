@@ -19,12 +19,19 @@
 //! time the query's own embedding takes; an approximate index would be a large
 //! dependency for nothing a person would notice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use ts_rs::TS;
+
+use crate::transcript::{self, NoteMeta};
+
+#[cfg(test)]
+thread_local! {
+    static PARSED_TRANSCRIPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// A row waiting for its vector.
 #[derive(Clone)]
@@ -127,29 +134,44 @@ pub fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
     Some((dot / (aa.sqrt() * bb.sqrt())) as f32)
 }
 
+/// A note's rows on the Transcript tab's clock (KNEG-590). An unreadable
+/// transcript has no rows: the tab could not open a hit on it either.
+fn note_rows(
+    note_id: i64,
+    transcript: &str,
+    created_at: Option<String>,
+) -> Vec<(i64, usize, String, Option<f64>)> {
+    #[cfg(test)]
+    PARSED_TRANSCRIPTS.with(|count| count.set(count.get() + 1));
+    let Ok(segments) = transcript::parse_stored(Some(transcript)) else {
+        return Vec::new();
+    };
+    let note = NoteMeta {
+        created_at,
+        ..Default::default()
+    };
+    let starts = transcript::row_starts_seconds(&segments, &note);
+    segments
+        .into_iter()
+        .zip(starts)
+        .enumerate()
+        .filter_map(|(row_index, (segment, start))| {
+            (!segment.text.trim().is_empty()).then_some((note_id, row_index, segment.text, start))
+        })
+        .collect()
+}
+
 /// Every row with text in every note not in Trash: `(note, row, text, start)`.
 async fn rows(pool: &SqlitePool) -> Result<Vec<(i64, usize, String, Option<f64>)>, String> {
-    let notes: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, transcript FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL",
+    let notes: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, transcript, created_at FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (note_id, transcript) in notes {
-        let Ok(serde_json::Value::Array(segments)) = serde_json::from_str(&transcript) else {
-            continue;
-        };
-        for (row_index, segment) in segments.iter().enumerate() {
-            let Some(text) = segment.get("text").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            if text.trim().is_empty() {
-                continue;
-            }
-            let start = segment.get("start").and_then(serde_json::Value::as_f64);
-            out.push((note_id, row_index, text.to_owned(), start));
-        }
+    for (note_id, transcript, created_at) in notes {
+        out.extend(note_rows(note_id, &transcript, created_at));
     }
     Ok(out)
 }
@@ -169,27 +191,108 @@ async fn hashes(pool: &SqlitePool, model: &str) -> Result<HashMap<(i64, usize), 
         .collect())
 }
 
-/// Up to `limit` rows that have no current vector for `model`.
-pub async fn pending(
-    pool: &SqlitePool,
-    model: &str,
-    limit: usize,
-) -> Result<Vec<PendingRow>, String> {
-    let stored = hashes(pool, model).await?;
-    Ok(rows(pool)
-        .await?
-        .into_iter()
-        .filter_map(|(note_id, row_index, text, _)| {
-            let hash = text_hash(&text);
-            (stored.get(&(note_id, row_index)) != Some(&hash)).then_some(PendingRow {
-                note_id,
-                row_index,
-                text,
-                hash,
-            })
-        })
-        .take(limit)
-        .collect())
+/// One indexing pass over the rows waiting for a vector (KNEG-589): notes are
+/// read in id order a few at a time, each parsed once, and their pending rows
+/// handed out in batches. The queue holds a page's rows, or one long meeting,
+/// rather than the library.
+///
+/// Queued rows need no re-check: after an edit, a row is stored with its old
+/// text's hash, so the edited row is pending next pass and search skips that
+/// mismatch. Store skips deleted notes; search filters trashed notes, and the
+/// next pass's prune removes their vectors.
+#[derive(Debug)]
+pub struct PendingPass {
+    model: String,
+    last_note_id: Option<i64>,
+    queued: VecDeque<PendingRow>,
+    exhausted: bool,
+}
+
+const NOTE_PAGE_SIZE: i64 = 16;
+
+impl PendingPass {
+    #[must_use]
+    pub fn new(model: &str) -> Self {
+        Self {
+            model: model.to_owned(),
+            last_note_id: None,
+            queued: VecDeque::new(),
+            exhausted: false,
+        }
+    }
+
+    /// Up to `limit` more pending rows, in (note_id, row_index) order. Reads
+    /// further notes only when the rows already read are used up. Empty once
+    /// the pass has reached the last note.
+    pub async fn next(
+        &mut self,
+        pool: &SqlitePool,
+        limit: usize,
+    ) -> Result<Vec<PendingRow>, String> {
+        let mut out = Vec::new();
+        while out.len() < limit {
+            if self.queued.is_empty() {
+                if self.exhausted {
+                    break;
+                }
+                self.refill(pool).await?;
+            }
+            let take = (limit - out.len()).min(self.queued.len());
+            out.extend(self.queued.drain(..take));
+        }
+        Ok(out)
+    }
+
+    async fn refill(&mut self, pool: &SqlitePool) -> Result<(), String> {
+        let query = match self.last_note_id {
+            Some(_) => "SELECT id, transcript, created_at FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
+            None => "SELECT id, transcript, created_at FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL ORDER BY id LIMIT ?",
+        };
+        let mut query = sqlx::query_as::<_, (i64, String, Option<String>)>(query);
+        if let Some(last) = self.last_note_id {
+            query = query.bind(last);
+        }
+        let notes = query
+            .bind(NOTE_PAGE_SIZE)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (Some(first), Some(last)) = (notes.first(), notes.last()) else {
+            self.exhausted = true;
+            return Ok(());
+        };
+        let last_id = last.0;
+        let stored: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT note_id, row_index, text_hash FROM note_row_vectors WHERE model = ? AND note_id BETWEEN ? AND ?",
+        )
+        .bind(&self.model)
+        .bind(first.0)
+        .bind(last_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let stored: HashMap<_, _> = stored
+            .into_iter()
+            .filter_map(|(note, row, hash)| Some(((note, usize::try_from(row).ok()?), hash)))
+            .collect();
+        for (note_id, transcript, created_at) in notes {
+            self.queued.extend(
+                note_rows(note_id, &transcript, created_at)
+                    .into_iter()
+                    .filter_map(|(note_id, row_index, text, _)| {
+                        let hash = text_hash(&text);
+                        (stored.get(&(note_id, row_index)) != Some(&hash)).then_some(PendingRow {
+                            note_id,
+                            row_index,
+                            text,
+                            hash,
+                        })
+                    }),
+            );
+        }
+        self.last_note_id = Some(last_id);
+        Ok(())
+    }
 }
 
 /// How many rows have a current vector for `model`, of how many could.

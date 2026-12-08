@@ -345,14 +345,19 @@ async fn judged<T>(
 /// from `embed`, stored -- all of it judged by the generation once it ends.
 /// `Some(true)` if a batch was stored, `Some(false)` if nothing was pending,
 /// `None` if search by meaning was turned off or removed meanwhile.
-async fn run_batch<F, Fut>(db: &Db, at: i64, embed: F) -> Result<Option<bool>, String>
+async fn run_batch<F, Fut>(
+    db: &Db,
+    at: i64,
+    pass: &mut semantic::PendingPass,
+    embed: F,
+) -> Result<Option<bool>, String>
 where
     F: FnOnce(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<Vec<f32>>, String>>,
 {
     let model = &pin().id;
     let batch = async {
-        let rows = semantic::pending(db.pool(), model, BATCH).await?;
+        let rows = pass.next(db.pool(), BATCH).await?;
         if rows.is_empty() {
             return Ok(false);
         }
@@ -398,6 +403,7 @@ async fn index_pending(
     if judged(db, began, pruned).await?.is_none() {
         return Ok(false);
     }
+    let mut pass = semantic::PendingPass::new(model);
     let mut any = false;
     loop {
         // Read before the switch: a switch-off after this point moves the
@@ -408,7 +414,7 @@ async fn index_pending(
             return Ok(any);
         }
         let embed = |texts: Vec<String>| async move { semantic.embed(db, at, &texts).await };
-        match run_batch(db, at, embed).await? {
+        match run_batch(db, at, &mut pass, embed).await? {
             Some(true) => {
                 any = true;
                 let _ = app.emit(EVENT, ());
@@ -637,7 +643,7 @@ mod tests {
     async fn one_note() -> Db {
         let db = Db::open_in_memory().await.unwrap();
         sqlx::query("INSERT INTO notes(title, note_type, transcript) VALUES ('Weekly', 'meeting', ?)")
-            .bind(r#"[{"start":0,"text":"Release moves to Thursday."},{"start":5,"text":"The budget is approved."}]"#)
+            .bind(r#"[{"timestamp":0,"text":"Release moves to Thursday."},{"timestamp":5,"text":"The budget is approved."}]"#)
             .execute(db.pool())
             .await
             .unwrap();
@@ -661,15 +667,17 @@ mod tests {
 
         // As usual: stored, and then nothing is pending.
         let db = one_note().await;
+        let mut pass = semantic::PendingPass::new(&pin().id);
         let at = semantic::generation(db.pool()).await.unwrap();
         let fine = |texts: Vec<String>| async move { Ok(made(texts)) };
-        assert_eq!(run_batch(&db, at, fine).await, Ok(Some(true)));
+        assert_eq!(run_batch(&db, at, &mut pass, fine).await, Ok(Some(true)));
         assert_eq!(vectors(&db).await, 2);
         let none = |_: Vec<String>| async { Ok(Vec::new()) };
-        assert_eq!(run_batch(&db, at, none).await, Ok(Some(false)));
+        assert_eq!(run_batch(&db, at, &mut pass, none).await, Ok(Some(false)));
 
         // The same failure with no switch-off: reported.
         let db = one_note().await;
+        let mut pass = semantic::PendingPass::new(&pin().id);
         let pool = db.pool().clone();
         let at = semantic::generation(&pool).await.unwrap();
         let breaks = |texts: Vec<String>| async move {
@@ -679,7 +687,7 @@ mod tests {
                 .map_err(|e| e.to_string())?;
             Ok(made(texts))
         };
-        let failed = run_batch(&db, at, breaks).await;
+        let failed = run_batch(&db, at, &mut pass, breaks).await;
         assert!(
             failed
                 .as_ref()
@@ -689,6 +697,7 @@ mod tests {
 
         // Switched off while it embedded, and on again before it ended: cancelled.
         let db = one_note().await;
+        let mut pass = semantic::PendingPass::new(&pin().id);
         let pool = db.pool().clone();
         let at = semantic::generation(&pool).await.unwrap();
         let off_then_breaks = |texts: Vec<String>| async move {
@@ -699,7 +708,10 @@ mod tests {
                 .map_err(|e| e.to_string())?;
             Ok(made(texts))
         };
-        assert_eq!(run_batch(&db, at, off_then_breaks).await, Ok(None));
+        assert_eq!(
+            run_batch(&db, at, &mut pass, off_then_breaks).await,
+            Ok(None)
+        );
     }
 
     #[test]
