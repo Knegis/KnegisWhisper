@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { SettingsDraftRegistry } from "../lib/settingsDrafts";
+import { SettingsDraftRegistry, type SettingsDraft } from "../lib/settingsDrafts";
 
 type DraftContext = { registry: SettingsDraftRegistry; request: (action: () => void) => Promise<boolean> };
 const Context = createContext<DraftContext | null>(null);
@@ -49,7 +49,7 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
   };
   return <Context.Provider value={{ registry, request }}>{children}
     {pending && <dialog ref={dialog} className="settings-drafts-dialog" aria-labelledby="settings-drafts-title" onCancel={event => { event.preventDefault(); if (!busy) finish(false); }}>
-      <h2 id="settings-drafts-title" className="confirm-dialog-title">Unsaved settings</h2>
+      <h2 id="settings-drafts-title" className="confirm-dialog-title">Unsaved changes</h2>
       <p className="confirm-dialog-detail">Save your changes before leaving, or discard the changes that haven't been saved.</p>
       <ul>{registry.dirty().map(entry => <li key={entry.label}>{entry.label}</li>)}</ul>
       {error && <p role="alert" className="error">{error}</p>}
@@ -60,6 +60,19 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
       </div>
     </dialog>}
   </Context.Provider>;
+}
+
+/** Register unsaved work that a page switch must save or discard first (KNEG-587). */
+export function useUnsavedWork(entry: SettingsDraft, refresh: readonly unknown[]): void {
+  const registry = useContext(Context)?.registry;
+  const id = useId();
+  const latest = useRef(entry); latest.current = entry;
+  useLayoutEffect(() => registry?.register(id, {
+    get label() { return latest.current.label; }, get order() { return latest.current.order ?? 0; },
+    dirty: () => latest.current.dirty(), settle: () => latest.current.settle(),
+    save: () => latest.current.save(), discard: () => latest.current.discard(),
+  }), [registry, id]);
+  useLayoutEffect(() => { registry?.notify(); }, [registry, ...refresh]);
 }
 
 /** Serialize writes, expose their failures and register the current form operations. */

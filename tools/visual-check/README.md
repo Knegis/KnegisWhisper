@@ -7,7 +7,7 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 41 fixture checks one after another with the arguments
+the page once to warm it, runs the 42 fixture checks one after another with the arguments
 each takes, and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
@@ -36,6 +36,8 @@ and after a change to a screen. A new script is added to `CHECKS` or `NOT_RUN` i
 A pass is measured in headless Edge against dev fixtures, not in the Tauri window.
 
 ## Settings return and task loading
+
+`note-draft-navigation.mjs` checks saved and debounced note navigation, failed drafts with Stay and Save, and Discard without a write, using invented browser fixtures.
 
 `settings-return.mjs` checks Settings dismissal, saved-note return, unsaved drafts
 and title-bar click-through. `task-loading.mjs` checks delayed and failed reads,
