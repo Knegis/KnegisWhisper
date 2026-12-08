@@ -182,13 +182,15 @@ impl WindowFeed {
 
 /// Sums two mono streams as they arrive, for writing to disk during the meeting.
 ///
-/// Both streams start at sample zero — see [`crate::mix`] on why alignment is at
-/// the start — so mixing only the prefix both have, and keeping each remainder,
-/// stays exactly aligned however unevenly the two callbacks deliver.
+/// Delivering streams stay aligned by keeping each remainder. [`Self::push_tick`]
+/// fills a stream's missing drain with silence so an idle capture cannot hold
+/// the other stream in memory or pull later audio back to sample zero (KNEG-586).
 #[derive(Debug, Default)]
 pub struct MixFeed {
     a: Vec<f32>,
     b: Vec<f32>,
+    a_silent: bool,
+    b_silent: bool,
     clipped: u64,
     written: u64,
 }
@@ -205,6 +207,40 @@ impl MixFeed {
 
     pub fn push_b(&mut self, samples: &[f32]) {
         self.b.extend_from_slice(samples);
+    }
+
+    /// One drain's worth from each stream, mixed as far as both are known (KNEG-586).
+    ///
+    /// An idle WASAPI loopback delivers no callbacks (KNEG-38). When only one
+    /// stream delivers, pad the other's pending samples with silence to match.
+    /// When it resumes, pad before its new samples so they end at the other
+    /// stream's pending length, if shorter. Both targets include this tick's
+    /// samples before either is padded; two empty blocks leave everything alone.
+    /// Streams delivering every tick keep their remainders without padding.
+    ///
+    /// A resumed stream is placed within its device buffer (tens of milliseconds)
+    /// while the other kept delivering. If neither delivered for a whole tick,
+    /// there is no reference and the error is bounded by one drain interval.
+    pub fn push_tick(&mut self, a: &[f32], b: &[f32]) -> Vec<f32> {
+        let a_end = self.a.len() + a.len();
+        let b_end = self.b.len() + b.len();
+
+        if (a.is_empty() && !b.is_empty()) || (!a.is_empty() && self.a_silent) {
+            self.a
+                .resize(self.a.len().max(b_end.saturating_sub(a.len())), 0.0);
+        }
+        if (b.is_empty() && !a.is_empty()) || (!b.is_empty() && self.b_silent) {
+            self.b
+                .resize(self.b.len().max(a_end.saturating_sub(b.len())), 0.0);
+        }
+
+        self.push_a(a);
+        self.push_b(b);
+        if !a.is_empty() || !b.is_empty() {
+            self.a_silent = a.is_empty();
+            self.b_silent = b.is_empty();
+        }
+        self.take()
     }
 
     /// Mix the part both streams have, leaving each remainder for next time.
@@ -445,6 +481,217 @@ mod tests {
     }
 
     /* ------------------------------------------------------------- the mix */
+
+    #[test]
+    fn ticks_with_both_streams_delivering_match_the_prefix_mixer_exactly() {
+        let mut ticks = MixFeed::new();
+        let mut prefixes = MixFeed::new();
+        let mut a_start = 0;
+        let mut b_start = 0;
+        for (a_len, b_len) in [
+            (RATE, RATE / 2),
+            (RATE / 2, RATE + 7),
+            (RATE + 3, RATE / 2),
+            (RATE / 4, RATE),
+        ] {
+            let a = ramp(a_len, a_start);
+            let b: Vec<f32> = ramp(b_len, b_start).iter().map(|s| -s * 0.25).collect();
+            a_start += a_len;
+            b_start += b_len;
+            prefixes.push_a(&a);
+            prefixes.push_b(&b);
+            assert_eq!(ticks.push_tick(&a, &b), prefixes.take());
+            assert_eq!(ticks.written(), prefixes.written());
+            assert_eq!(ticks.clipped(), prefixes.clipped());
+        }
+        assert_eq!(ticks.flush(), prefixes.flush());
+    }
+
+    fn idle_stream_does_not_hold_an_interrupted_recording(a_idle: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrupted.wav");
+        let mut writer = wav::WavWriter::create(&path, wav::TARGET_SAMPLE_RATE).unwrap();
+        let mut feed = MixFeed::new();
+        let mut expected = Vec::new();
+        let speech: Vec<f32> = (0..RATE).map(|i| ((i as f32) / 50.0).sin() * 0.4).collect();
+        for tick in 0..60 {
+            let mixed = if a_idle {
+                feed.push_tick(&[], &speech)
+            } else {
+                feed.push_tick(&speech, &[])
+            };
+            assert_eq!(mixed, speech, "tick {tick} must reach disk before Stop");
+            writer.append(&mixed).unwrap();
+            expected.extend_from_slice(&speech);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().len(),
+                44 + expected.len() as u64 * 2,
+                "the samples have already left the mixer and writer"
+            );
+        }
+        assert_eq!(feed.written(), (60 * RATE) as u64);
+        assert_eq!(feed.clipped(), 0);
+        drop(writer); // An abrupt exit does not flush the mixer or finish the WAV.
+        assert_eq!(wav::recover_interrupted(&path).unwrap(), 60.0);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            wav::encode_wav(&expected, wav::TARGET_SAMPLE_RATE)
+        );
+    }
+
+    #[test]
+    fn an_idle_loopback_leaves_sixty_seconds_of_microphone_recoverable() {
+        idle_stream_does_not_hold_an_interrupted_recording(false);
+    }
+
+    #[test]
+    fn an_idle_microphone_leaves_sixty_seconds_of_system_audio_recoverable() {
+        idle_stream_does_not_hold_an_interrupted_recording(true);
+    }
+
+    fn resumed_stream_lands_at_the_end_of_its_tick(a_resumes: bool, marker_len: usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resumed.wav");
+        let mut writer = wav::WavWriter::create(&path, wav::TARGET_SAMPLE_RATE).unwrap();
+        let mut feed = MixFeed::new();
+        let steady = vec![0.125; RATE];
+        for _ in 0..60 {
+            let mixed = if a_resumes {
+                feed.push_tick(&[], &steady)
+            } else {
+                feed.push_tick(&steady, &[])
+            };
+            writer.append(&mixed).unwrap();
+        }
+        let marker = vec![0.5; marker_len];
+        let mixed = if a_resumes {
+            feed.push_tick(&marker, &steady)
+        } else {
+            feed.push_tick(&steady, &marker)
+        };
+        writer.append(&mixed).unwrap();
+        writer.append(&feed.flush()).unwrap();
+        assert_eq!(writer.finish().unwrap(), (61 * RATE) as u64);
+
+        let bytes = std::fs::read(&path).unwrap();
+        let samples: Vec<i16> = bytes[44..]
+            .chunks_exact(2)
+            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .collect();
+        let baseline = (0.125_f32 * 32_767.0) as i16;
+        let marker_start = 60 * RATE + (RATE - marker_len);
+        assert_eq!(
+            samples.iter().position(|sample| *sample != baseline),
+            Some(marker_start),
+            "the first marker sample belongs to the resumed tick"
+        );
+        let mut expected = vec![0.125; 61 * RATE];
+        expected[marker_start..].fill(0.625);
+        assert_eq!(bytes, wav::encode_wav(&expected, wav::TARGET_SAMPLE_RATE));
+    }
+
+    #[test]
+    fn system_audio_starting_a_minute_late_starts_at_sample_sixty_seconds() {
+        resumed_stream_lands_at_the_end_of_its_tick(false, RATE);
+    }
+
+    #[test]
+    fn system_audio_starting_mid_tick_ends_where_the_microphone_tick_ends() {
+        resumed_stream_lands_at_the_end_of_its_tick(false, RATE / 2);
+    }
+
+    #[test]
+    fn a_microphone_starting_late_has_the_same_full_and_partial_tick_alignment() {
+        resumed_stream_lands_at_the_end_of_its_tick(true, RATE);
+        resumed_stream_lands_at_the_end_of_its_tick(true, RATE / 2);
+    }
+
+    #[test]
+    fn stopping_after_active_ticks_keeps_every_sample_once() {
+        // Check a tail on either side, with distinct samples to expose duplication.
+        for a_longer in [false, true] {
+            let mut feed = MixFeed::new();
+            let mut a_all = Vec::new();
+            let mut b_all = Vec::new();
+            let mut out = Vec::new();
+            for (short, long) in [(RATE / 2, RATE), (RATE, RATE + 3)] {
+                let (a_len, b_len) = if a_longer {
+                    (long, short)
+                } else {
+                    (short, long)
+                };
+                let a = ramp(a_len, a_all.len());
+                let b: Vec<f32> = ramp(b_len, b_all.len()).iter().map(|s| -s * 0.25).collect();
+                out.extend(feed.push_tick(&a, &b));
+                a_all.extend(a);
+                b_all.extend(b);
+            }
+            out.extend(feed.flush());
+            let expected: Vec<f32> = (0..a_all.len().max(b_all.len()))
+                .map(|i| {
+                    a_all.get(i).copied().unwrap_or(0.0) + b_all.get(i).copied().unwrap_or(0.0)
+                })
+                .collect();
+            assert_eq!(out, expected);
+            assert_eq!(feed.written(), expected.len() as u64);
+            assert!(feed.flush().is_empty(), "the tail is handed out only once");
+        }
+    }
+
+    #[test]
+    fn an_empty_tick_keeps_pending_samples_and_silence_flags_unchanged() {
+        for a_idle in [false, true] {
+            let mut feed = MixFeed::new();
+            assert!(!feed.a_silent && !feed.b_silent);
+            assert!(feed.push_tick(&[], &[]).is_empty());
+            assert!(!feed.a_silent && !feed.b_silent);
+            if a_idle {
+                feed.push_tick(&[], &[0.25]);
+                feed.push_b(&[0.5]);
+            } else {
+                feed.push_tick(&[0.25], &[]);
+                feed.push_a(&[0.5]);
+            }
+            let pending = (feed.a.clone(), feed.b.clone());
+            let flags = (feed.a_silent, feed.b_silent);
+            let counts = (feed.written(), feed.clipped());
+            assert!(feed.push_tick(&[], &[]).is_empty());
+            assert_eq!((feed.a.clone(), feed.b.clone()), pending);
+            assert_eq!((feed.a_silent, feed.b_silent), flags);
+            assert_eq!(flags, (a_idle, !a_idle));
+            assert_eq!((feed.written(), feed.clipped()), counts);
+        }
+    }
+
+    #[test]
+    fn silence_and_resumption_include_pending_samples_on_either_side() {
+        for a_idle in [false, true] {
+            let mut feed = MixFeed::new();
+            let mut tick = |active: &[f32], idle: &[f32]| {
+                if a_idle {
+                    feed.push_tick(idle, active)
+                } else {
+                    feed.push_tick(active, idle)
+                }
+            };
+            assert_eq!(tick(&[0.1, 0.2, 0.3], &[0.5]), vec![0.6]);
+            assert_eq!(tick(&[0.4], &[]), vec![0.2, 0.3, 0.4]);
+            assert_eq!(tick(&[0.1, 0.2, 0.3], &[0.5]), vec![0.1, 0.2, 0.8]);
+            // A longer resumed block must survive without being truncated.
+            assert_eq!(tick(&[0.1], &[]), vec![0.1]);
+            assert_eq!(tick(&[0.1], &[0.5, 0.6]), vec![0.6]);
+            assert_eq!(feed.flush(), vec![0.6]);
+        }
+    }
+
+    #[test]
+    fn tick_output_counts_clipping_including_the_solo_stream() {
+        let mut feed = MixFeed::new();
+        assert_eq!(feed.push_tick(&[2.0, 0.25], &[]), vec![2.0, 0.25]);
+        assert_eq!(feed.push_tick(&[0.75], &[0.5]), vec![1.25]);
+        assert_eq!(feed.clipped(), 2);
+        assert_eq!(feed.written(), 3);
+    }
 
     #[test]
     fn only_the_part_both_streams_have_is_mixed() {
