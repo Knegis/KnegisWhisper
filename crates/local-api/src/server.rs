@@ -702,19 +702,15 @@ async fn list_notes(
         ));
     }
 
-    // One more than asked for, so `has_more` is a fact rather than a guess.
-    let probe = i64::from(request.limit.saturating_add(1));
-    let mut rows = notes::list(
+    // Storage fetches one extra row before its memory cap, so `has_more` is a fact.
+    let (rows, has_more) = notes::list_page(
         &state.pool,
         request.note_type.as_deref(),
         request.folder_id,
-        probe,
+        i64::from(request.limit),
     )
     .await
-    .map_err(|err| storage_failed("notes::list", &err))?;
-
-    let has_more = rows.len() > request.limit as usize;
-    rows.truncate(request.limit as usize);
+    .map_err(|err| storage_failed("notes::list_page", &err))?;
 
     Ok(Json(Page {
         data: rows,
@@ -853,13 +849,11 @@ async fn list_transcriptions(
 ) -> Result<Json<Page<transcriptions::Transcription>>, ApiError> {
     let request = params.validate()?;
 
-    let probe = request.limit.saturating_add(1);
-    let mut rows = transcriptions::recent(&state.pool, i64::from(probe), request.after)
-        .await
-        .map_err(|err| storage_failed("transcriptions::recent", &err))?;
+    let (rows, has_more) =
+        transcriptions::recent_page(&state.pool, i64::from(request.limit), request.after)
+            .await
+            .map_err(|err| storage_failed("transcriptions::recent_page", &err))?;
 
-    let has_more = rows.len() > request.limit as usize;
-    rows.truncate(request.limit as usize);
     let next_cursor = if has_more {
         rows.last().map(|row| row.id)
     } else {
