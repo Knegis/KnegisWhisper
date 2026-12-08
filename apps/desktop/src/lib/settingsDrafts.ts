@@ -23,7 +23,7 @@ export class SettingsDraftRegistry {
     await this.settle();
     for (const entry of this.dirty()) await entry.save();
     await this.settle();
-    if (this.dirty().length) throw new Error("Some settings still have unsaved changes. Review them before leaving.");
+    if (this.dirty().length) throw new Error("Some changes are still unsaved. Review them before leaving.");
   }
   async discard() { await this.settle(); for (const entry of this.dirty()) entry.discard(); }
 }

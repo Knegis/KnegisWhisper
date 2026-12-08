@@ -20,7 +20,7 @@ test("partial Save preserves failed drafts without resubmitting committed groups
 test("a new edit during Save keeps navigation blocked", async () => {
   const registry = new SettingsDraftRegistry(); let dirty = true;
   registry.register("form", { label: "Summary", dirty: () => dirty, settle: async () => {}, save: async () => { dirty = true; }, discard: () => { dirty = false; } });
-  await assert.rejects(registry.save(), /still have unsaved/);
+  await assert.rejects(registry.save(), /still unsaved/);
   await registry.discard(); assert.equal(registry.dirty().length, 0);
 });
 test("discard waits for writes and only discards remaining drafts; unmounted forms unregister", async () => {
@@ -38,4 +38,12 @@ test("Save follows screen order even when child effects register first", async (
     save: async () => { events.push(label); dirty.delete(label); }, discard: () => { dirty.delete(label); },
   });
   await registry.save(); assert.deepEqual(events, ["summary", "cleanup", "company"]);
+});
+
+test("a failed note draft survives settle and Save, and Discard clears it without a write", async () => {
+  const registry = new SettingsDraftRegistry(); let pending = true, attempts = 0;
+  registry.register("note", { label: "Note “Fixture”", dirty: () => pending, settle: async () => {}, save: async () => { attempts++; throw new Error("note write failed"); }, discard: () => { pending = false; } });
+  await registry.settle(); assert.equal(registry.dirty().length, 1); assert.equal(attempts, 0);
+  await assert.rejects(registry.save(), /note write failed/); assert.equal(registry.dirty().length, 1); assert.equal(attempts, 1);
+  await registry.discard(); assert.equal(registry.dirty().length, 0); assert.equal(attempts, 1);
 });

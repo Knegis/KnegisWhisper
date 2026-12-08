@@ -6,7 +6,7 @@ import { summaryProgressText } from "../lib/summaryProgress";
 import { summaryModelName } from "../lib/meetingView";
 import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
 
-export type SummaryPaneHandle = { flush: () => Promise<void>; draft: () => string; discardDraft: () => void };
+export type SummaryPaneHandle = { flush: () => Promise<void>; draft: () => string; discardDraft: () => void; unsaved: () => boolean; settle: () => Promise<void> };
 /**
  * `onSaveStatus` hears this pane's autosave status as it changes, so the note
  * toolbar's "Saved" can cover the summary too (KNEG-398). Pass a stable
@@ -62,7 +62,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
   const autosave = useAutosave<{ content: string }>({ save, paused: readOnly });
   useEffect(() => { onSaveStatus?.(autosave.status); }, [autosave.status, onSaveStatus]);
   const flush = useCallback(async () => { await autosave.flush(); if (saveFailure.current) throw new Error(saveFailure.current); }, [autosave.flush]);
-  useImperativeHandle(ref, () => ({ flush, draft: () => summaryDraft.current, discardDraft: () => { autosave.discard(); dirty.current = false; saveFailure.current = null; } }), [flush, autosave.discard]);
+  useImperativeHandle(ref, () => ({ flush, draft: () => summaryDraft.current, discardDraft: () => { autosave.discard(); dirty.current = false; saveFailure.current = null; }, unsaved: autosave.hasPending, settle: autosave.settle }), [flush, autosave.discard, autosave.hasPending, autosave.settle]);
   useEffect(() => {
     let active = true;
     const load = async () => {

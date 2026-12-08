@@ -15,6 +15,8 @@ type Autosave<T extends object> = {
   flush: () => Promise<void>;
   retry: () => Promise<void>;
   discard: () => void;
+  hasPending: () => boolean;
+  settle: () => Promise<void>;
 };
 
 function message(error: unknown): string {
@@ -118,6 +120,13 @@ export function useAutosave<T extends object>({
     await flush();
   }, [flush]);
 
+  const hasPending = useCallback(() => pendingRef.current !== null, []);
+  const settle = useCallback(async () => {
+    // Only new debounced edits save on navigation; failed drafts await a decision (KNEG-587).
+    try { if (timerRef.current !== null) await flush(); else await activeSaveRef.current; }
+    catch { /* The draft and its failure remain available to Save, Discard or Stay. */ }
+  }, [flush]);
+
   useEffect(() => {
     return () => {
       // React cleanup cannot await this; the pending edit still starts saving.
@@ -126,5 +135,5 @@ export function useAutosave<T extends object>({
   }, [flush]);
 
   const discard = useCallback(() => { clearTimer(); pendingRef.current = null; failureRef.current = null; setError(null); setStatus("idle"); }, [clearTimer]);
-  return { status, error, schedule, flush, retry, discard };
+  return { status, error, schedule, flush, retry, discard, hasPending, settle };
 }
