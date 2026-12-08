@@ -385,6 +385,29 @@ pub async fn list(
     // The WHERE clause is assembled from fixed fragments and every value is
     // bound, so nothing a caller sends reaches the SQL text. A note in Trash
     // is never listed (KNEG-401).
+    list_rows(pool, note_type, folder_id, limit).await
+}
+
+/// A page of [`list`], and whether at least one more note follows it.
+pub async fn list_page(
+    pool: &SqlitePool,
+    note_type: Option<&str>,
+    folder_id: Option<i64>,
+    limit: i64,
+) -> Result<(Vec<Note>, bool), StorageError> {
+    let limit = limit.clamp(1, 500);
+    let mut rows = list_rows(pool, note_type, folder_id, limit + 1).await?;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    Ok((rows, has_more))
+}
+
+async fn list_rows(
+    pool: &SqlitePool,
+    note_type: Option<&str>,
+    folder_id: Option<i64>,
+    row_limit: i64,
+) -> Result<Vec<Note>, StorageError> {
     let mut sql = format!("SELECT {COLUMNS} FROM notes");
     let mut clauses: Vec<&str> = vec!["trashed_at IS NULL"];
     if note_type.is_some() {
@@ -405,7 +428,7 @@ pub async fn list(
         query = query.bind(folder_id);
     }
 
-    Ok(query.bind(limit).fetch_all(pool).await?)
+    Ok(query.bind(row_limit).fetch_all(pool).await?)
 }
 
 /// The fields a caller wants to change. `None` means leave it alone.
@@ -879,6 +902,27 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn list_page_probes_at_the_storage_limit() {
+        for count in [500usize, 501] {
+            let db = db().await;
+            for index in 0..count {
+                add(db.pool(), &format!("note {index}"), "").await;
+            }
+            let (rows, has_more) = list_page(db.pool(), None, None, 500).await.unwrap();
+            assert_eq!(rows.len(), 500);
+            assert_eq!(has_more, count == 501);
+        }
+
+        let db = db().await;
+        for index in 0..501 {
+            add(db.pool(), &format!("note {index}"), "").await;
+        }
+        let (rows, has_more) = list_page(db.pool(), None, None, i64::MAX).await.unwrap();
+        assert_eq!(rows.len(), 500);
+        assert!(has_more);
     }
 
     #[tokio::test]

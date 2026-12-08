@@ -157,6 +157,27 @@ pub async fn recent(
 ) -> Result<Vec<Transcription>, StorageError> {
     let limit = limit.clamp(1, MAX_LIMIT);
 
+    recent_rows(pool, limit, after).await
+}
+
+/// A page of [`recent`], and whether at least one more entry follows it.
+pub async fn recent_page(
+    pool: &SqlitePool,
+    limit: i64,
+    after: Option<i64>,
+) -> Result<(Vec<Transcription>, bool), StorageError> {
+    let limit = limit.clamp(1, MAX_LIMIT);
+    let mut rows = recent_rows(pool, limit + 1, after).await?;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    Ok((rows, has_more))
+}
+
+async fn recent_rows(
+    pool: &SqlitePool,
+    row_limit: i64,
+    after: Option<i64>,
+) -> Result<Vec<Transcription>, StorageError> {
     let rows = match after {
         Some(after) => {
             let sql = format!(
@@ -164,14 +185,14 @@ pub async fn recent(
             );
             sqlx::query_as::<_, Transcription>(&sql)
                 .bind(after)
-                .bind(limit)
+                .bind(row_limit)
                 .fetch_all(pool)
                 .await?
         }
         None => {
             let sql = format!("SELECT {COLUMNS} FROM transcriptions ORDER BY id DESC LIMIT ?");
             sqlx::query_as::<_, Transcription>(&sql)
-                .bind(limit)
+                .bind(row_limit)
                 .fetch_all(pool)
                 .await?
         }
@@ -419,6 +440,48 @@ mod tests {
         assert_eq!(recent(db.pool(), i64::MAX, None).await.unwrap().len(), 5);
         assert_eq!(recent(db.pool(), 0, None).await.unwrap().len(), 1);
         assert_eq!(recent(db.pool(), -10, None).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn recent_page_probes_at_the_storage_limit() {
+        for count in [MAX_LIMIT as usize, MAX_LIMIT as usize + 1] {
+            let db = db().await;
+            for i in 0..count {
+                record(db.pool(), &entry(&format!("n{i}")), Status::Completed)
+                    .await
+                    .unwrap();
+            }
+            let (rows, has_more) = recent_page(db.pool(), MAX_LIMIT, None).await.unwrap();
+            assert_eq!(rows.len(), MAX_LIMIT as usize);
+            assert_eq!(has_more, count > MAX_LIMIT as usize);
+        }
+
+        let db = db().await;
+        for i in 0..=MAX_LIMIT {
+            record(db.pool(), &entry(&format!("n{i}")), Status::Completed)
+                .await
+                .unwrap();
+        }
+        let (rows, has_more) = recent_page(db.pool(), i64::MAX, None).await.unwrap();
+        assert_eq!(rows.len(), MAX_LIMIT as usize);
+        assert!(has_more);
+    }
+
+    #[tokio::test]
+    async fn recent_page_continues_after_its_cursor() {
+        let db = db().await;
+        for i in 0..3 {
+            record(db.pool(), &entry(&format!("n{i}")), Status::Completed)
+                .await
+                .unwrap();
+        }
+        let (first, has_more) = recent_page(db.pool(), 2, None).await.unwrap();
+        assert!(has_more);
+        let cursor = first.last().map(|row| row.id).unwrap();
+        let (second, has_more) = recent_page(db.pool(), 2, Some(cursor)).await.unwrap();
+        assert!(!has_more);
+        assert_eq!(second.len(), 1);
+        assert!(second[0].id < cursor);
     }
 
     #[tokio::test]
