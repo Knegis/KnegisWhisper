@@ -16,6 +16,9 @@
 //! clock the two callbacks do not have, and would be wrong by the buffer latency
 //! of each device anyway. Starting both and lining up sample zero is accurate to
 //! within one buffer, which is tens of milliseconds — inaudible in a transcript.
+//! A stream that delivers nothing is the exception: [`crate::meeting::MixFeed`]
+//! fills missing drains with silence and places resumed audio at the end of its
+//! drain, so an idle loopback cannot move later audio to sample zero (KNEG-586).
 //!
 //! **The shorter track is padded, never the longer truncated.** The two streams
 //! stop a few milliseconds apart, and the last words of a sentence are usually
