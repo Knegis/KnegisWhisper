@@ -8,6 +8,18 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- A meeting recorded with system audio on while nothing plays through the speakers writes the
+  microphone to disk as it goes. Before, all of it waited in memory until Stop, so a crash left
+  an empty recording, and sound that started later in the meeting was placed at its beginning.
+  Now a crash loses at most the last second, and later sound lands when it started (KNEG-586).
+- A note edit that failed to save is no longer lost when you switch page. The switch asks
+  whether to save it again, discard it, or stay. The dialog Settings already used for this is
+  now titled **Unsaved changes** (KNEG-587).
+- The local API's notes and transcriptions lists say whether more records follow at the largest
+  page, 500. A client asking for 500 at a time could stop one record short, and the
+  transcriptions list now gives the cursor to the rest (KNEG-588).
+- Search by meaning shows the time of the line it found. It builds its index reading each
+  transcript once, not once for every 32 lines (KNEG-589, KNEG-590).
 - Search by meaning: with it turned on under Settings > Local text models, the title bar's search
   also lists the transcript lines closest in meaning to what you type, in Swedish, English and other
   languages. Off by default; it needs a 635 MB model you install, runs on this computer and sends

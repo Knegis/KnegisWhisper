@@ -490,3 +490,17 @@ current summary draft. Restore keeps editing paused until **Save retained draft*
 is chosen. **Discard unsaved draft** permits navigation without silently replacing
 retained text. Read failures are not treated as proof that the note was deleted.
 Trash duration falls back to the saved meeting duration when audio was removed.
+
+## Unsaved edits and page switches (KNEG-587)
+
+A note edit that has not been saved does not leave with the page. Switching page
+saves an edit still waiting on autosave and goes, with nothing asked. If a save
+has failed, the switch opens **Unsaved changes**, the dialog Settings drafts use.
+**Save changes** tries again and leaves only if that works. **Discard changes**
+drops the edit without writing it. **Stay** keeps it on screen with its error. A
+failed edit is never retried by itself on the way out, nor when the title field
+loses focus. The summary draft is covered by the same entry. Notes typed in the
+meeting window use the same autosave and are not covered. Page switches do not
+unmount that window, and what a failed save costs there has not been checked.
+`tools/visual-check/note-draft-navigation.mjs` covers the page switch; on the
+code before this change it fails at the first failed save.

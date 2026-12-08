@@ -41,6 +41,11 @@ fixture tests and a new installer build do not establish that result.
   asks before ending a meeting that is being recorded or saved. None of this has been tried by
   ending the real application mid-meeting; see
   [interrupted meeting recovery](KNEG_316_MEETING_RECOVERY.md).
+- With system audio on, a meeting's recording counts a second in which the speakers delivered
+  nothing as silence, and places sound that starts later where it started (KNEG-586). If
+  Windows stops delivering system audio for a second or more while something *is* playing (a
+  stall, not silence), the rest of that sound is recorded up to a second late. This is tested
+  on synthetic audio only; neither case has been recorded on real hardware.
 - Google Calendar and Outlook offer app-owned one-click Connect or an Advanced custom client
   and bounded snapshot sync. On 2026-11-13 a development build carrying the app-owned values
   connected a personal Google account and a personal Outlook.com account and synced them; no

@@ -996,6 +996,15 @@ says "seen to match". Everything else about chunk E is green tests.
     whole-file pass. What that proves and nothing else does: the announcement
     fires from inside the pump's own task, and `announce_transcript_ended` takes
     an `AppHandle`, so nothing outside a running application can reach it.
+14. **A meeting with system audio on and nothing playing (KNEG-586).** Start a meeting with
+    system audio on and nothing playing, speak for a minute, then end the application from Task
+    Manager. On the next launch, **Recover** it: the minute of microphone audio must be in the
+    recording, short by at most the last second. Before 2026-12-08 it came back as a 44-byte
+    file. Then a second meeting: speak for a minute, start a video at a noted time, stop
+    normally, and play the recording. The video's sound must start where it started, within
+    about a second; before, it was placed at the beginning. Both are tested on synthetic
+    blocks only (`crates/audio-core/src/meeting.rs`). A real idle loopback, and a real stall
+    of a playing one, have not been recorded.
 
 ### Still unchecked, and needs a person at the machine
 

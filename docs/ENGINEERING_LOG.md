@@ -13,6 +13,103 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-08 — Five findings from a Codex review, checked, then fixed by Codex workers
+
+A Codex review filed KNEG-586 to KNEG-590. The owner asked for each to be checked against the code
+first, and fixed by Codex workers if real. All five held on `a5f52f7`, as read in the code before
+any brief was written. Four workers took one write surface each (run `20261208-review5`). Each
+patch was reviewed and its tests rerun outside the sandbox before it was merged into `dev`.
+
+**The microphone waited for system audio (KNEG-586).** `MixFeed::take` mixes only the samples
+both streams have, and an idle WASAPI loopback delivers nothing (KNEG-38). So with system audio
+on and nothing playing, every microphone sample stayed in memory until Stop. A crash left the
+44-byte header, and sound that started later was mixed in from sample zero.
+`MixFeed::push_tick` now takes one drain of each stream. A stream that delivered nothing while
+the other did is silence for that drain. When it delivers again, its block ends where the
+other's does. The recorder calls it on every drain.
+
+- *The trade.* Alignment stays stream-relative, with the microphone as the clock. A loopback
+  that *stalls* for a whole drain while playing is indistinguishable from an idle one, so its
+  backlog lands a drain late for the rest of the meeting. Waiting a second drain before
+  deciding would narrow that, at the cost of a second more lost to a crash. It was not done:
+  the cpal capture thread is event-driven at about 10 ms, and a one-second stall is a guess,
+  not a measurement. Recorded in `KNOWN_LIMITATIONS.md`.
+- *Not changed.* The live pump still gets the raw per-source blocks. Whether the live
+  transcript's system-audio times carry the same offset after an idle start was not examined.
+- *Not verified.* The tests use synthetic blocks only: 60 s recovered with
+  `recover_interrupted`, a late start at a whole drain and at half a drain, the streams
+  swapped, and equivalence with the old mixer when both deliver. The real case is
+  `BENCH_CHECK.md` item 14.
+
+**A failed note save was lost on a page switch (KNEG-587).** The guard every top-level
+navigation goes through knew only Settings drafts. The note workspace now registers with it
+(`useUnsavedWork`), so the existing dialog, retitled **Unsaved changes**, asks to save, discard
+or stay. `useAutosave.settle` saves an edit still waiting on the debounce but never retries a
+failed one by itself, because the registry settles before it discards.
+
+- *Found in review, twice.* The first brief had `settle` normalise the title. The title field
+  keeps the raw text and schedules the trimmed text, so a title with stray spaces re-scheduled
+  a save, and **Discard changes** wrote. Removed in a repair round. The browser check, extended
+  to that case, then caught a second path: `showModal` moves focus into the dialog, the title
+  field's blur normalised it, and an autosave of the failed draft fired while the dialog was
+  open. `normalizeTitle` now schedules only when nothing is pending, since the pending patch
+  already holds the trimmed title. That was a third, narrower brief, because the one repair
+  round had been used.
+- *Evidence.* `note-draft-navigation.mjs` passes. On `a5f52f7` it passes both controls and
+  fails at the first failed-save dialog. The worker's sandbox could not start the fixture
+  server and Edge, so every browser run was the orchestrator's.
+- *Not covered.* The meeting window's notes use the same autosave. Page switches do not
+  unmount that window, and what a failed save costs there was not checked.
+
+**The largest API page hid the last record (KNEG-588).** The handlers asked storage for one row
+more than the page, and storage clamps every request to 500, so at `limit=500` the probe came
+back as 500. The probe moved into storage: `transcriptions::recent_page` and `notes::list_page`
+clamp, fetch one more themselves, and say whether a row was cut off. `recent` and `list` keep
+their signatures for the app's callers.
+
+**Indexing reread the library for every batch (KNEG-589).** `pending` parsed every transcript
+and loaded every stored hash to choose 32 rows. `PendingPass` walks notes in id order, sixteen
+at a time with only their hashes, and parses each once per pass. The 2,048-row check parses 1,
+64 or 2,048 transcripts, for one note of 2,048 rows, 64 of 32, or 2,048 of one. Before, it was
+65, 4,160 or 133,120. Edits, deletions and Trash during a pass need no new rule: the stored
+hash, `store`'s `EXISTS`, `search`'s filters and the next prune already cover them, and
+`run_batch` keeps its generation check.
+
+- *Not changed.* `counts` still reads every transcript whenever the status is read, and the
+  Settings screen reads it after each batch while open. Each wake also starts a pass from the
+  first note, so an index that is already current is still read once per wake, as before.
+
+**Meaning hits had no time (KNEG-590).** The indexer read a segment's `"start"`, but `Segment`
+is saved as `"timestamp"`, and the test fixture wrote `"start"`, which hid it. Rows are now read
+with `parse_stored` and timed by `transcript::row_starts_seconds`, which shares its conversion
+with `row_start_seconds` and so with the Transcript tab. One behaviour changed: a transcript the
+tab cannot open is no longer indexed, since a hit on it could not be opened either.
+
+**Process.** luna/medium did KNEG-588, and sol/high did the rest. Only KNEG-587 needed more than
+one round. The workers linted with the local default toolchain, 1.90. CI lints with the latest
+stable, 1.99.0, and its `chunks_exact_to_as_chunks` failed a KNEG-586 test, so a fifth run
+(luna) changed it to `as_chunks` in `761eae7`. That was 1.99.0's only finding in the four library
+crates this run changed. Worker briefs now need to name `cargo +1.99.0 clippy`. Mid-run the owner
+asked for a silent machine for two hours. That showed `transcript-search.mjs` launches Edge
+without `--mute-audio` and calls the real `play()`, so a run can sound the fixture tone. Most of
+the checks that play pass the flag themselves.
+
+**Verified on the merged tree** (`78992fc`, plus `8345378` for 1.99.0 Clippy):
+
+- every contract audit and both generator checks; the tool tests (209); `tsc`; the frontend tests
+  (653); the build; `fmt`;
+- Clippy on 1.90 for the workspace;
+- Clippy on 1.99.0 for the app with `tauri-test`, and for the four library crates;
+- each slice's own crate tests, rerun outside the sandbox;
+- the three dialog browser checks.
+
+**Not run yet:** the workspace tests, the app's `tauri-test` tests, 1.99.0 Clippy on the whole
+workspace, the licence notices and the full browser suite. Claude Code stopped the gate run
+because the machine ran low on memory, and it is restarted only at the owner's word.
+
+---
+
+
 ## 2026-12-05 — The owner's eight decisions, and the batch that needed none
 
 The owner answered eight open design questions in one message and asked for the batch that needed
