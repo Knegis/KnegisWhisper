@@ -575,8 +575,10 @@ mod tests {
 
         let bytes = std::fs::read(&path).unwrap();
         let samples: Vec<i16> = bytes[44..]
-            .chunks_exact(2)
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample))
             .collect();
         let baseline = (0.125_f32 * 32_767.0) as i16;
         let marker_start = 60 * RATE + (RATE - marker_len);
