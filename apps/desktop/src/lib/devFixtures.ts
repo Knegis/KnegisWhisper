@@ -815,6 +815,7 @@ function fixtureStop(): MeetingOutcome {
     recordingRemoval: plan.deleteRecording ? "deleted" : null,
     recordingRemovalError: null,
     speakerLabelsPending: false,
+    unwrittenSeconds: 0,
   };
 }
 
@@ -2771,6 +2772,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       recordingRemoval: null,
       recordingRemovalError: null,
       speakerLabelsPending: false,
+      unwrittenSeconds: 0,
     } satisfies MeetingOutcome;
   },
   // The plan comes back on `meeting_status` while the meeting runs, tidied,

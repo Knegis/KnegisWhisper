@@ -1077,6 +1077,15 @@ export function meetingOutcomeLabel(outcome: MeetingOutcome): { text: string; mo
           `${outcome.gaps} stretch(es) of audio were never transcribed — the transcriber could not keep up.`,
         );
       }
+      // A failed disk write lost audio from the recording (KNEG-603). Nothing
+      // can rebuild it; the note says what the write failed with.
+      if (outcome.unwrittenSeconds > 0) {
+        const seconds = Math.max(1, Math.round(outcome.unwrittenSeconds));
+        parts.push(
+          `About ${seconds} second${seconds === 1 ? "" : "s"} of audio couldn't be written to disk, ` +
+            "so the recording is missing them. The note says more.",
+        );
+      }
       // This meeting was started with deletion requested once the transcript
       // was saved (KNEG-409), and this is what became of it. A deleted one
       // has no path to give; one that couldn't be deleted says why behind

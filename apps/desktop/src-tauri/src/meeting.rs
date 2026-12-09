@@ -121,7 +121,9 @@ use notes::{
     SavedTranscript, WholePass,
 };
 pub use recorder::Delivered;
-use recorder::{spawn_recorder, Drained, Finished, Recorder, RecorderCommand, RecorderEnd};
+use recorder::{
+    spawn_recorder, Drained, Finished, Recorder, RecorderCommand, RecorderEnd, Unwritten,
+};
 pub use removal::RecordingRemoval;
 use watcher::{Transition, WatchState};
 
@@ -537,6 +539,10 @@ pub enum MeetingOutcome {
         /// Speaker labels are being added to the saved note. A recording
         /// that was to be deleted is deleted once they are done.
         speaker_labels_pending: bool,
+        /// Seconds of audio that could not be written to the recording file,
+        /// so the recording is that much shorter than the meeting (KNEG-603).
+        /// Zero when every block was written.
+        unwritten_seconds: f64,
     },
     /// Nothing was transcribed, and what the two captures delivered.
     ///
@@ -2024,6 +2030,13 @@ impl MeetingRuntime {
         let path = finished.path.display().to_string();
         let notes = save.notes.as_str();
 
+        if let Some(unwritten) = &finished.unwritten {
+            tracing::error!(
+                seconds = unwritten.seconds,
+                first_error = %unwritten.first_error,
+                "the meeting recording is missing audio it could not write"
+            );
+        }
         if finished.clipped > 0 {
             // Counted rather than corrected -- see `MixFeed`. A number here is
             // what would justify building a limiter.
@@ -2151,6 +2164,7 @@ impl MeetingRuntime {
                 folder_missing: stopped.folder_missing,
                 recording_removal: stopped.recording_removal,
                 recording_removal_error: stopped.recording_removal_error,
+                unwritten_seconds: finished.unwritten.as_ref().map_or(0.0, |lost| lost.seconds),
             },
             Err(err) => {
                 tracing::error!(error = %err, provider = provider_id, "could not save the meeting note");
@@ -2321,32 +2335,6 @@ fn pump_result(
         // A panic in the pump, or the task being aborted. Neither should happen;
         // both used to leave the screen stuck on "Recording" for ever.
         Err(err) => Err(format!("the transcription task failed: {err}.")),
-    }
-}
-
-/// Attachment is best effort after saving the transcript. Never remove the
-/// note or recording on failure; expose the result to the meeting screen.
-async fn attach_meeting_recording(
-    db: &Db,
-    note_id: i64,
-    path: &std::path::Path,
-    duration_seconds: f64,
-) -> bool {
-    let Some(key) = crate::recordings::storage_key_for(path) else {
-        tracing::error!(
-            note_id,
-            "could not attach the meeting recording: invalid storage key"
-        );
-        return false;
-    };
-    match kw_notes_core::recordings::attach(db.pool(), note_id, &key, Some(duration_seconds), None)
-        .await
-    {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::error!(note_id, error = %error, "could not attach the meeting recording");
-            false
-        }
     }
 }
 
@@ -3174,9 +3162,11 @@ mod tests {
             recording_removal: Some(RecordingRemoval::DeleteFailed),
             recording_removal_error: Some("could not delete C:/x.wav".to_owned()),
             speaker_labels_pending: true,
+            unwritten_seconds: 2.5,
         };
         let json = serde_json::to_value(&outcome).unwrap();
         assert_eq!(json["speakerLabelsPending"], true);
+        assert_eq!(json["unwrittenSeconds"], 2.5);
         assert_eq!(json["outcome"], "saved");
         assert_eq!(json["noteId"], 7);
         assert_eq!(json["recordingAttached"], false);
@@ -4020,6 +4010,56 @@ mod tests {
         assert!(!draft::plan_path(&finished.path).exists());
     }
 
+    /// KNEG-599. Stop completed the note, dropping its claim on the recording,
+    /// and attached the recording in a second write. A failed attachment, or
+    /// the application ending between the two, left a note and a recording
+    /// that nothing linked, and Recover made a second note from it. Both now
+    /// happen in one transaction: when the attachment fails, the claim stays
+    /// and Recover completes the same note.
+    #[tokio::test]
+    async fn a_stopped_note_is_completed_and_attached_together_or_not_at_all() {
+        let db = Db::open_in_memory().await.unwrap();
+        summaries_on(&db).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (save, finished, provisional) =
+            provisional_fixture(&db, directory.path(), "typed").await;
+        let before = kw_notes_core::notes::get(db.pool(), provisional.note_id)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER reject_attachment BEFORE INSERT ON note_recordings BEGIN SELECT RAISE(FAIL, 'injected attachment failure'); END")
+            .execute(db.pool()).await.unwrap();
+        let (note, removal) =
+            compose_stopped(&save, &finished, &chosen(true, false, false), 0, None, None).unwrap();
+
+        let error = complete_stopped(&db, &provisional, &note, &finished, removal, true)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("injected attachment failure"),
+            "{error}"
+        );
+        assert_eq!(
+            kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap(),
+            before,
+            "the note still holds what was saved at Stop"
+        );
+        assert_eq!(
+            kw_notes_core::provisional::note_for(db.pool(), &provisional.storage_key)
+                .await
+                .unwrap(),
+            Some(provisional.note_id),
+            "the claim still points Recover at this note"
+        );
+        let offered = recovery::scan(&db, directory.path()).await.unwrap();
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].note_id, Some(provisional.note_id));
+        assert!(draft::sidecar_path(&finished.path).exists());
+        assert_eq!(summary_jobs(&db).await, 0);
+        assert_eq!(speaker_job(&db, provisional.note_id).await, None);
+    }
+
     #[tokio::test]
     async fn completion_summarises_the_whole_transcript_once_when_labels_are_not_wanted() {
         let db = Db::open_in_memory().await.unwrap();
@@ -4699,7 +4739,89 @@ mod tests {
             clipped: 0,
             mic_delivered: Delivered::Audio,
             system_delivered: Delivered::Nothing,
+            unwritten: None,
         }
+    }
+
+    /// A recording that lost `seconds` of audio to failed disk writes.
+    fn finished_with_a_gap(seconds: f64) -> Finished {
+        Finished {
+            unwritten: Some(recorder::Unwritten {
+                seconds,
+                first_error: "There is not enough space on the disk.".to_owned(),
+            }),
+            ..finished()
+        }
+    }
+
+    /// KNEG-603: a recording that lost audio to a failed write was saved as
+    /// though it were whole. The note says what is missing, from the moment
+    /// it is first saved.
+    #[test]
+    fn a_note_says_when_its_recording_lost_audio_to_a_failed_write() {
+        // The whole-recording pass ran over the shorter file.
+        let (note, _) = compose_stopped(
+            &save_as(false, ""),
+            &finished_with_a_gap(2.4),
+            &chosen(true, false, false),
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        let details = note.recording_details.unwrap();
+        assert!(
+            details
+                .contains("(About 2 seconds of audio could not be written to the recording file"),
+            "{details}"
+        );
+        assert!(details.contains("so it is missing them too"), "{details}");
+        assert!(
+            details
+                .contains("The first failed write said: There is not enough space on the disk.)"),
+            "{details}"
+        );
+
+        // The running transcript was sent the audio the file lost.
+        let (note, _) = compose_stopped(
+            &save_as(false, ""),
+            &finished_with_a_gap(0.2),
+            &chosen(true, true, false),
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        let details = note.recording_details.unwrap();
+        assert!(details.contains("About 1 second of audio"), "{details}");
+        assert!(!details.contains("missing them too"), "{details}");
+
+        let provisional = compose_provisional(
+            &save_as(false, "typed"),
+            &finished_with_a_gap(3.0),
+            &MeetingTranscript::default(),
+            "local",
+        )
+        .unwrap();
+        assert!(provisional
+            .recording_details
+            .unwrap()
+            .contains("About 3 seconds of audio could not be written"));
+
+        // A whole recording says nothing of the kind.
+        let (note, _) = compose_stopped(
+            &save_as(false, ""),
+            &finished(),
+            &chosen(true, false, false),
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!note
+            .recording_details
+            .unwrap()
+            .contains("could not be written"));
     }
 
     /// The transcript `select_transcript` chose: the whole-recording pass, a
@@ -4990,55 +5112,6 @@ mod tests {
         );
         assert!(draft::sidecar_path(&wav).exists());
         assert!(!draft::plan_path(&wav).exists());
-    }
-
-    #[tokio::test]
-    async fn recording_attachment_failure_preserves_note_and_wav_and_allows_retry() {
-        let db = kw_storage::Db::open_in_memory().await.unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("meeting.wav");
-        let original = b"recording contents must survive attachment failure";
-        std::fs::write(&path, original).unwrap();
-        let id = kw_notes_core::notes::create(
-            db.pool(),
-            &kw_notes_core::notes::NewNote {
-                title: "Saved meeting".into(),
-                content: "Keep the transcript".into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let before = kw_notes_core::notes::get(db.pool(), id).await.unwrap();
-        sqlx::query("CREATE TRIGGER reject_attachment BEFORE INSERT ON note_recordings BEGIN SELECT RAISE(FAIL, 'injected attachment failure'); END")
-            .execute(db.pool()).await.unwrap();
-
-        assert!(!attach_meeting_recording(&db, id, &path, 12.0).await);
-        assert_eq!(
-            kw_notes_core::notes::get(db.pool(), id).await.unwrap(),
-            before
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert!(kw_notes_core::recordings::get(db.pool(), id)
-            .await
-            .unwrap()
-            .is_none());
-
-        sqlx::query("DROP TRIGGER reject_attachment")
-            .execute(db.pool())
-            .await
-            .unwrap();
-        assert!(attach_meeting_recording(&db, id, &path, 12.0).await);
-        assert!(kw_notes_core::recordings::get(db.pool(), id)
-            .await
-            .unwrap()
-            .is_some());
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert!(!attach_meeting_recording(&db, id, std::path::Path::new("/"), 12.0).await);
-        assert_eq!(
-            kw_notes_core::notes::get(db.pool(), id).await.unwrap(),
-            before
-        );
     }
 
     #[test]

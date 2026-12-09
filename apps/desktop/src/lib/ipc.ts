@@ -33,6 +33,7 @@ export const folderShareCancel = (operationId: string) => invoke<void>("folder_s
 export const folderShareDismiss = (operationId: string) => invoke<void>("folder_share_dismiss", { operationId });
 export const folderShareShowExport = (operationId: string) => invoke<void>("folder_share_show_export", { operationId });
 import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { QuitAnswer } from "./settingsDrafts.js";
 
 import type {
   Accelerator,
@@ -521,6 +522,15 @@ export async function onMeetingNotesFlush(handler: (requestId: string) => void):
 
 export async function confirmMeetingNotesFlush(requestId: string, error: string | null): Promise<void> {
   return emitTo("main", "meeting-notes-flushed", { requestId, error } satisfies MeetingNotesFlush);
+}
+
+/** Quit from the tray asks the main window about its unsaved work first (KNEG-597, `quit.rs`). */
+export async function onQuitAsksAboutUnsavedWork(handler: (requestId: string) => void): Promise<UnlistenFn> {
+  return listen<{ requestId: string }>("unsaved-work-quit", event => handler(event.payload.requestId));
+}
+
+export async function answerQuitAboutUnsavedWork(requestId: string, answer: QuitAnswer): Promise<void> {
+  return emitTo("main", "unsaved-work-quit-answer", { requestId, answer });
 }
 
 /**

@@ -26,6 +26,7 @@ const saved = {
   recordingRemoval: null,
   recordingRemovalError: null,
   speakerLabelsPending: false,
+  unwrittenSeconds: 0,
 } as const;
 
 test("a saved meeting says so plainly, with the note id and path behind Learn more", () => {
@@ -87,6 +88,17 @@ test("a recording that couldn't be deleted says it is still attached, with why b
   );
   assert.equal(label.more, `Note 42. The recording is at ${PATH}. Deleting it failed: ${error}`);
   assert.doesNotMatch(label.text, /Access is denied/);
+});
+
+// KNEG-603: a failed disk write lost audio from the recording, and Stop said
+// it was saved as though whole.
+test("a recording that lost audio to a failed write says how much", () => {
+  const label = meetingOutcomeLabel({ ...saved, unwrittenSeconds: 12.4 });
+  assert.equal(
+    label.text,
+    "Saved as a note (5 min). About 12 seconds of audio couldn't be written to disk, so the recording is missing them. The note says more.",
+  );
+  assert.match(meetingOutcomeLabel({ ...saved, unwrittenSeconds: 0.3 }).text, /About 1 second of audio couldn't/);
 });
 
 test("a recording nobody asked to delete is not mentioned", () => {

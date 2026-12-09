@@ -629,14 +629,40 @@ pub async fn search(
     query: &str,
     limit: i64,
 ) -> Result<Vec<SearchHit>, StorageError> {
+    search_hits(pool, query, limit.clamp(1, SEARCH_MAX_HITS)).await
+}
+
+/// The most hits [`search`] returns, whatever the caller asks for.
+pub const SEARCH_MAX_HITS: i64 = 200;
+
+/// A page of [`search`], and whether at least one more hit follows it
+/// (KNEG-600). One hit past the limit is fetched to find out, as
+/// [`list_page`] does, so a limit above [`SEARCH_MAX_HITS`] that the cap cut
+/// says so too.
+pub async fn search_page(
+    pool: &SqlitePool,
+    query: &str,
+    limit: i64,
+) -> Result<(Vec<SearchHit>, bool), StorageError> {
+    let limit = limit.clamp(1, SEARCH_MAX_HITS);
+    let mut hits = search_hits(pool, query, limit + 1).await?;
+    let has_more = hits.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+    hits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok((hits, has_more))
+}
+
+/// [`search`] with `limit` as given: the callers clamp it.
+async fn search_hits(
+    pool: &SqlitePool,
+    query: &str,
+    limit: i64,
+) -> Result<Vec<SearchHit>, StorageError> {
     let tokens = query_tokens(query);
     if tokens.is_empty() {
         return Ok(Vec::new());
     }
     let escaped = tokens.join(" AND ");
     let by_speaker = speaker_query(&tokens);
-
-    let limit = limit.clamp(1, 200);
 
     // One read transaction, so the note index and the row index are read as
     // of the same moment.

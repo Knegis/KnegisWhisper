@@ -13,6 +13,88 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-09 — Six findings from the 2026-12-08 reviews, fixed test-first in one branch
+
+The owner chose six of the issues filed on 2026-12-08: KNEG-597, 599, 600, 603, 605 and 606, the
+ones whose issue already named the fix. Each was implemented directly, not by Codex workers, on
+`feat/batch-2026-12-09` from `ed31e14`. For each, the test was written first and seen to fail
+for the reason the issue gave. Nothing had landed on `dev` since the issues were checked.
+
+**Search said nothing was cut off (KNEG-600).** `notes::search_page` fetches one hit past the
+limit, as `list_page` does since KNEG-588. Search keeps at most 200 hits whatever the API's
+limit allows, so a request for 500 over 201 matches now says more remain.
+
+**Exports dropped stored end times (KNEG-606).** A merged row ends where the latest of its parts
+ends: a part's stored end when it is after its start, else its start. Only the last cue reads its
+own end. It keeps the 3 s tail only when its last part has no stored end, since then nothing says
+when the words stopped. Other cues still end where the next one starts.
+
+**A failed write lost audio silently (KNEG-603).** `WavWriter` counts the samples it could not
+write. Before the next write it cuts off any part of a failed block that landed, so a disk that
+fills partway can't shift every later sample by a byte. The recorder keeps the first error.
+The note's recording details and the Stop outcome say how much is missing. The note also says
+when the transcript, made from the recording, is missing it too.
+
+- *Not changed.* Recording goes on after a failed write. That keeps the live transcript, and a
+  full disk fails every later write too, so it is a decision for later, not part of this fix.
+- *Not verified.* The partial write is tested through an injected write that lands three bytes.
+  No disk was filled.
+
+**Stop could leave a recording to be saved twice (KNEG-599).** The note saved at Stop is now
+completed, and its recording attached, in one transaction, as Recover already did.
+
+- *The trade.* An attachment that fails now rolls back the whole-recording transcript too. The
+  meeting ends as failed, with Recover to finish the same note. Before, the transcript was kept
+  in a note nothing linked to its recording, and Recover made a second note. Recover reruns the
+  whole-recording pass, which takes minutes on a long meeting; a second note took the person's
+  time instead. Chosen because the first is honest and the second is silent.
+- A meeting saved with no note at Stop (a clean local stream, or a first save that failed) is
+  created with its recording in one transaction too. When that fails, the note is saved alone,
+  so a failed attachment never costs the note. That fallback, which needs a database error, is
+  the one way left to get two notes.
+
+**Renamed speakers left summaries current (KNEG-605).** Migration 0023 keeps the note's speaker
+names, as one JSON object, with each summary job and finished summary. A job takes them when it
+starts, as KNEG-362 made it take the people, and generation uses those names. A result is
+accepted only while they are still the note's. A finished summary is out of date when they
+differ.
+
+- *Why beside the hash, not in it.* Putting the names in `source_hash` would mark every existing
+  summary of a note with names out of date the moment the database moved to 23. Summaries made
+  before this keep no names (`NULL`) and are judged as before. A restored shared folder doesn't
+  carry them either.
+- *Checked.* `json_group_object(... ORDER BY speaker_id)` needs SQLite 3.44. The bundled one is
+  newer, and a test that names, removes and restores a speaker shows the comparison is stable.
+
+**Tray Quit skipped the main window (KNEG-597).** Every way out of Quit now first asks the main
+window, on a handshake shaped like the meeting window's notes flush. The window settles its
+drafts as a page switch does. A failed save answers `asking`; Quit brings the window forward and
+waits for **Unsaved changes**. **Quit now** asks too: it was chosen about the meeting, not about
+a note.
+
+- *Deadlines.* The window has five seconds to answer at all, and no answer goes on with the exit:
+  a window that can't answer can't save, and a Quit that never quits is the worse fault. Once it
+  says it is asking there is no deadline, as the meeting questions have none.
+- *Not run.* Pressing Quit in the application. The tests cover the window's answer over the real
+  drafts registry and how Quit reads each reply, with the channel standing in for the events.
+
+**Verified** on `ed155ac`:
+
+- every contract audit and both generator checks, exit 0; four of the tool test files (72);
+  `tsc`; the frontend tests (655); the build and the bundle audit; `fmt`;
+- Clippy on 1.90 and on 1.99.0, for the whole workspace and for the app with `tauri-test`.
+  1.99.0 found one thing, a six-field tuple in `summary::enqueue`, which is now a named row;
+- the workspace tests, in the `ci` profile. The first run had one failure in 67 targets: the
+  migration count test, which 0023 moves to 23. It passed after that. The app's `tauri-test`
+  tests: 708 passed, 19 ignored;
+- the browser checks `note-draft-navigation` and `settings-return`, for the drafts provider that
+  now answers Quit. The other 40 were not run.
+
+Not run: the licence notices, since no dependency changed. Nothing was tried in the application.
+
+---
+
+
 ## 2026-12-08 — Five findings from a Codex review, checked, then fixed by Codex workers
 
 A Codex review filed KNEG-586 to KNEG-590. The owner asked for each to be checked against the code

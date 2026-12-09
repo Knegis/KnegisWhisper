@@ -173,9 +173,10 @@ found among every note, not picked from the library's newest hundred, and listed
 library is, at most a hundred and the most recently edited first; past that, a line says
 how many of their notes are shown. Like the search, that is the panel's
 state: a note opened from it keeps it, and back and forward don't return to it. A note's
-people are part of what its summary was made from, so changing them marks a finished
-summary out of date and stops one being made; a summary still waiting to start uses the
-people on the note when it starts ([meeting summaries](MEETING_SUMMARIES.md)).
+people are part of what its summary was made from, and so are its speakers' names
+(KNEG-605), so changing either marks a finished summary out of date and stops one being
+made; a summary still waiting to start uses the people and names on the note when it
+starts ([meeting summaries](MEETING_SUMMARIES.md)).
 
 **Trash** (KNEG-401). **Move to Trash**, in a note's menu, does that without asking (the item
 read "Delete" until 2026-12-05, KNEG-577), and so does dragging the note onto **Trash** at
@@ -504,3 +505,14 @@ meeting window use the same autosave and are not covered. Page switches do not
 unmount that window, and what a failed save costs there has not been checked (KNEG-592).
 `tools/visual-check/note-draft-navigation.mjs` covers the page switch; on the
 code before this change it fails at the first failed save.
+
+Quit from the tray asks the same way (KNEG-597). Until 2026-12-09, with no
+meeting running it exited at once, and an edit whose save had failed was lost.
+Now it first asks the main window, hidden or not: an edit still waiting on
+autosave is saved and Quit goes on. A failed one brings the window forward with
+**Unsaved changes**: **Save changes** and **Discard changes** quit, **Stay**
+keeps the application open. A main window that doesn't answer within five
+seconds can't save either, and Quit goes on. Each way out of Quit's meeting
+questions asks the same, **Quit now** too. Checked by unit tests of the
+window's answer and of how Quit reads it; not yet by pressing Quit in the
+application.

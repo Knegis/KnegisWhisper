@@ -8,6 +8,22 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- A meeting recording that lost audio because a write to disk failed, a full disk for instance,
+  says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
+  it was saved as though whole (KNEG-603).
+- A meeting no longer gets a second note when the application closes just as Stop attaches its
+  recording. When the recording can't be attached, the note keeps what was saved when the meeting
+  stopped, and **Recover** finishes that same note. A meeting with nothing to save before its
+  whole recording is transcribed can still get two, on a database error (KNEG-599).
+- Renaming a speaker marks the note's summary out of date, as changing its people does. A summary
+  could keep the old name and read as current. The database moves to version 23, which older
+  builds cannot open (KNEG-605).
+- **Quit** in the tray saves a note edit still waiting to save. If saving it failed, it asks, as
+  switching page does, whether to save it again, discard it, or stay. Before, it quit and the edit
+  was lost (KNEG-597).
+- Transcript exports keep when each line ends: the last subtitle no longer stops after 3 seconds,
+  and JSON durations are no longer short (KNEG-606).
+- The local API's note search says whether more notes matched than it returned (KNEG-600).
 - A meeting recorded with system audio on while nothing plays through the speakers writes the
   microphone to disk as it goes. Before, all of it waited in memory until Stop, so a crash left
   an empty recording, and sound that started later in the meeting was placed at its beginning.

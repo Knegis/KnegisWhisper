@@ -27,3 +27,22 @@ export class SettingsDraftRegistry {
   }
   async discard() { await this.settle(); for (const entry of this.dirty()) entry.discard(); }
 }
+
+/** What the main window answers when Quit asks about its unsaved work (KNEG-597, `quit.rs`). */
+export type QuitAnswer = "quit" | "stay" | "asking";
+
+/**
+ * Quit from the tray asks the main window before it exits (KNEG-597). An edit
+ * still waiting to save is saved, as a page switch saves it; one whose save
+ * failed gets the same Unsaved changes question, which `ask` shows and answers.
+ * `asking` goes first, so Quit shows the window and waits for the person.
+ */
+export async function answerQuit(
+  registry: SettingsDraftRegistry,
+  ask: () => Promise<boolean>,
+  reply: (answer: QuitAnswer) => Promise<void>,
+): Promise<void> {
+  await registry.settle();
+  if (registry.dirty().length) await reply("asking");
+  await reply((await ask()) ? "quit" : "stay");
+}

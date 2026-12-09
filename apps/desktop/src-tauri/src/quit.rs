@@ -17,6 +17,10 @@
 //! for an edit it had not yet sent, which the window's own Stop does. It exited
 //! once the meeting was over whether or not that had produced a note. And a
 //! wait that was cancelled while it was looking could still exit.
+//!
+//! A fourth, found by an outside review (KNEG-597): with no meeting it exited
+//! without asking the main window either, so a note edit whose save had failed
+//! was lost. Every exit from here now asks it first ([`exit_when_settled`]).
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +49,15 @@ const FLUSH_NOTES: &str = "meeting-notes-flush";
 const NOTES_FLUSHED: &str = "meeting-notes-flushed";
 /// As long as the Meetings page gives the window to answer.
 const FLUSH_WITHIN: Duration = Duration::from_secs(5);
+
+/// The main window's unsaved-work handshake, as `answerQuit` in
+/// `lib/settingsDrafts.ts` speaks it: asked on the first, answered on the
+/// second (KNEG-597).
+const UNSAVED_WORK: &str = "unsaved-work-quit";
+const UNSAVED_ANSWER: &str = "unsaved-work-quit-answer";
+/// How long the main window has to answer at all. Once it says it is asking,
+/// Quit waits for the person.
+const UNSAVED_WITHIN: Duration = Duration::from_secs(5);
 
 /// How many meetings have been stopped without becoming a note.
 ///
@@ -271,6 +284,107 @@ pub async fn flush_typed_notes(app: &AppHandle, within: Duration) -> Result<(), 
     reply
 }
 
+/// What the main window says about its unsaved work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsaved {
+    /// Nothing is left unsaved, or the person chose Save or Discard.
+    Quit,
+    /// The person chose Stay, or a question was already open there.
+    Stay,
+    /// A save failed, and the window is asking the person what to do.
+    Asking,
+}
+
+/// What one reply on the unsaved-work handshake says about the request `id`:
+/// `None` if it answers some other request or cannot be read.
+fn unsaved_reply(payload: &str, id: &str) -> Option<Unsaved> {
+    let reply: serde_json::Value = serde_json::from_str(payload).ok()?;
+    if reply.get("requestId")?.as_str()? != id {
+        return None;
+    }
+    match reply.get("answer")?.as_str()? {
+        "quit" => Some(Unsaved::Quit),
+        "stay" => Some(Unsaved::Stay),
+        "asking" => Some(Unsaved::Asking),
+        _ => None,
+    }
+}
+
+/// Whether Quit goes on, from the main window's answers. `show` brings the
+/// window forward when it asks the person, who is then waited for without a
+/// deadline, as the meeting questions wait. No answer within `within` goes
+/// on: a window that cannot answer cannot save either, and a Quit that never
+/// quits is the worse fault.
+async fn decide(
+    answers: &mut tokio::sync::mpsc::UnboundedReceiver<Unsaved>,
+    show: impl FnOnce(),
+    within: Duration,
+) -> bool {
+    match tokio::time::timeout(within, answers.recv()).await {
+        Ok(Some(Unsaved::Quit)) => true,
+        Ok(Some(Unsaved::Stay)) => false,
+        Ok(Some(Unsaved::Asking)) => {
+            show();
+            loop {
+                match answers.recv().await {
+                    Some(Unsaved::Quit) | None => return true,
+                    Some(Unsaved::Stay) => return false,
+                    Some(Unsaved::Asking) => {}
+                }
+            }
+        }
+        Ok(None) | Err(_) => {
+            tracing::warn!("the main window didn't answer about unsaved work; quitting");
+            true
+        }
+    }
+}
+
+/// Ask the main window to save what is unsaved in it, as a page switch does,
+/// and to ask the person about an edit whose save failed (KNEG-597). `true`
+/// when Quit may go on.
+async fn settle_unsaved_work(app: &AppHandle) -> bool {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = format!("quit-unsaved-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+
+    let (sender, mut answers) = tokio::sync::mpsc::unbounded_channel();
+    let wanted = id.clone();
+    let listener = app.listen_any(UNSAVED_ANSWER, move |event| {
+        if let Some(answer) = unsaved_reply(event.payload(), &wanted) {
+            let _ = sender.send(answer);
+        }
+    });
+    let go_on = match app.emit_to("main", UNSAVED_WORK, serde_json::json!({ "requestId": id })) {
+        Err(error) => {
+            tracing::warn!(%error, "the main window could not be asked about unsaved work");
+            true
+        }
+        Ok(()) => {
+            decide(
+                &mut answers,
+                || crate::tray::show_dashboard(app),
+                UNSAVED_WITHIN,
+            )
+            .await
+        }
+    };
+    app.unlisten(listener);
+    go_on
+}
+
+/// Exit once the main window has saved or settled its unsaved work; stay
+/// open, and say so in the tray, when the person chose Stay there.
+async fn exit_when_settled(app: &AppHandle) {
+    requests().leave();
+    if settle_unsaved_work(app).await {
+        exit(app);
+    } else {
+        tracing::info!("quit was given up for unsaved work");
+        requests().stay();
+        crate::tray::quit_waiting(app, false);
+    }
+}
+
 /// Quit was chosen from the tray.
 pub fn request(app: &AppHandle) {
     if !requests().begin() {
@@ -284,7 +398,7 @@ pub fn request(app: &AppHandle) {
         // while it is open is not missed.
         let before = ended_without_note();
         match step(meetings.state().await) {
-            Step::Exit => exit(&app),
+            Step::Exit => exit_when_settled(&app).await,
             Step::AskRecording => ask(
                 &app,
                 before,
@@ -330,7 +444,10 @@ fn act(app: &AppHandle, answer: Answer, before: u64) {
             requests().stay();
             crate::tray::quit_waiting(app, false);
         }
-        Answer::Now => exit(app),
+        Answer::Now => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { exit_when_settled(&app).await });
+        }
         Answer::StopAndSave | Answer::WhenSaved => {
             let wait = requests().wait();
             crate::tray::quit_waiting(app, true);
@@ -381,7 +498,7 @@ fn act(app: &AppHandle, answer: Answer, before: u64) {
                     return;
                 }
                 if requests().claim(wait) {
-                    exit(&app);
+                    exit_when_settled(&app).await;
                 }
             });
         }
@@ -569,6 +686,71 @@ mod tests {
         );
         assert_eq!(flush_reply("not json", "quit-3"), None);
         assert_eq!(flush_reply(r#"{"error":null}"#, "quit-3"), None);
+    }
+
+    #[test]
+    fn an_unsaved_work_reply_is_read_for_its_own_request_only() {
+        let reply =
+            |answer: &str| format!(r#"{{"requestId":"quit-unsaved-2","answer":"{answer}"}}"#);
+        assert_eq!(
+            unsaved_reply(&reply("quit"), "quit-unsaved-2"),
+            Some(Unsaved::Quit)
+        );
+        assert_eq!(
+            unsaved_reply(&reply("stay"), "quit-unsaved-2"),
+            Some(Unsaved::Stay)
+        );
+        assert_eq!(
+            unsaved_reply(&reply("asking"), "quit-unsaved-2"),
+            Some(Unsaved::Asking)
+        );
+        assert_eq!(unsaved_reply(&reply("quit"), "quit-unsaved-3"), None);
+        assert_eq!(unsaved_reply(&reply("maybe"), "quit-unsaved-2"), None);
+        assert_eq!(unsaved_reply("not json", "quit-unsaved-2"), None);
+    }
+
+    /// KNEG-597. Quit with no meeting exited at once, and an edit in the main
+    /// window whose save had failed was lost. The window now answers first.
+    #[tokio::test]
+    async fn quit_goes_on_only_when_the_main_window_says_so() {
+        let answered = |answers: &[Unsaved]| {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            for answer in answers {
+                sender.send(*answer).unwrap();
+            }
+            (sender, receiver)
+        };
+        let shown = AtomicUsize::new(0);
+        let show = || {
+            shown.fetch_add(1, Ordering::SeqCst);
+        };
+        let within = Duration::from_millis(20);
+
+        // Nothing unsaved: it says so at once, and the window stays hidden.
+        let (_sender, mut answers) = answered(&[Unsaved::Quit]);
+        assert!(decide(&mut answers, show, within).await);
+        assert_eq!(shown.load(Ordering::SeqCst), 0);
+
+        // A failed save: the window is shown for the question, and Quit
+        // waits for the person, however long they take.
+        let (_sender, mut answers) = answered(&[Unsaved::Asking, Unsaved::Stay]);
+        assert!(!decide(&mut answers, show, within).await);
+        assert_eq!(shown.load(Ordering::SeqCst), 1);
+        let (sender, mut answers) = answered(&[Unsaved::Asking]);
+        let later = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            sender.send(Unsaved::Quit).unwrap();
+        });
+        assert!(decide(&mut answers, show, within).await);
+        later.await.unwrap();
+
+        // Stay without being asked: a question was already open there.
+        let (_sender, mut answers) = answered(&[Unsaved::Stay]);
+        assert!(!decide(&mut answers, show, within).await);
+
+        // A window that can't answer can't save either: Quit goes on.
+        let (_sender, mut answers) = answered(&[]);
+        assert!(decide(&mut answers, show, within).await);
     }
 
     #[tokio::test]
