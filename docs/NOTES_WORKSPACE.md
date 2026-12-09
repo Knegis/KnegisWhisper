@@ -505,3 +505,14 @@ meeting window use the same autosave and are not covered. Page switches do not
 unmount that window, and what a failed save costs there has not been checked (KNEG-592).
 `tools/visual-check/note-draft-navigation.mjs` covers the page switch; on the
 code before this change it fails at the first failed save.
+
+Quit from the tray asks the same way (KNEG-597). Until 2026-12-09, with no
+meeting running it exited at once, and an edit whose save had failed was lost.
+Now it first asks the main window, hidden or not: an edit still waiting on
+autosave is saved and Quit goes on. A failed one brings the window forward with
+**Unsaved changes**: **Save changes** and **Discard changes** quit, **Stay**
+keeps the application open. A main window that doesn't answer within five
+seconds can't save either, and Quit goes on. Each way out of Quit's meeting
+questions asks the same, **Quit now** too. Checked by unit tests of the
+window's answer and of how Quit reads it; not yet by pressing Quit in the
+application.
