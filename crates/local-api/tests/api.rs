@@ -338,6 +338,74 @@ async fn has_more_is_computed_rather_than_guessed() {
 }
 
 #[tokio::test]
+async fn search_reports_whether_the_limit_cut_the_results() {
+    // KNEG-600: search answered has_more: false whatever the limit left out.
+    let db = Db::open_in_memory().await.unwrap();
+    for index in 0..3 {
+        notes::create(
+            db.pool(),
+            &notes::NewNote {
+                title: format!("note {index}"),
+                content: "the quarterly figures".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let harness = Harness::with_db(db).await;
+
+    for (limit, rows, expected_more) in [(1usize, 1usize, true), (2, 2, true), (3, 3, false)] {
+        let body: serde_json::Value = harness
+            .get(&format!("/v1/notes/search?q=quarterly&limit={limit}"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            body["data"].as_array().unwrap().len(),
+            rows,
+            "limit {limit}"
+        );
+        assert_eq!(body["has_more"], expected_more, "limit {limit}");
+        assert_eq!(body["next_cursor"], serde_json::Value::Null);
+    }
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn search_past_its_own_cap_says_more_remain() {
+    // Search keeps at most 200 hits whatever the API's limit allows, so a
+    // request for 500 over 201 matches is cut, and must say so.
+    let db = Db::open_in_memory().await.unwrap();
+    for index in 0..201 {
+        notes::create(
+            db.pool(),
+            &notes::NewNote {
+                title: format!("note {index}"),
+                content: "the quarterly figures".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let harness = Harness::with_db(db).await;
+
+    let body: serde_json::Value = harness
+        .get("/v1/notes/search?q=quarterly&limit=500")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["data"].as_array().unwrap().len(), 200);
+    assert_eq!(body["has_more"], true);
+
+    harness.stop().await;
+}
+
+#[tokio::test]
 async fn notes_maximum_page_reports_remaining_records() {
     for (count, expected_more, limit) in [
         (500usize, false, 500usize),
