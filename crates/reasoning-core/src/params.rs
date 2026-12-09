@@ -359,6 +359,28 @@ mod tests {
     }
 
     #[test]
+    fn openais_replacements_for_its_shut_down_models_are_asked_not_to_reason() {
+        // gpt-6.1-terra and gpt-6-luna reason at `medium` unless told
+        // otherwise, and cleanup's token limit is sized for the text alone.
+        // Their model pages list `none`, so cleanup and summaries send it.
+        for model in ["gpt-6.1-terra", "gpt-6-luna"] {
+            let body = build_body(
+                &shape_for(registry(), "openai", model),
+                model,
+                message(),
+                &RequestOptions {
+                    disable_thinking: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(body["reasoning_effort"], json!("none"), "{model}");
+            assert!(body.get("max_completion_tokens").is_some(), "{model}");
+            assert!(body.get("max_tokens").is_none(), "{model}");
+            assert!(body.get("temperature").is_none(), "{model}");
+        }
+    }
+
+    #[test]
     fn thinking_is_left_alone_unless_explicitly_disabled() {
         let thinker = ModelShape {
             supports_thinking: true,

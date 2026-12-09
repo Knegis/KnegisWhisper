@@ -273,6 +273,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .context("could not prepare the local text-generation server")?,
     );
     tauri::async_runtime::block_on(llm.reap_stale());
+    // Before summaries and cleanup read their settings: a model its provider
+    // has shut down only fails, and cleanup hides the failure.
+    tauri::async_runtime::block_on(reasoning::retire_saved_models(&db));
     summaries::start(handle.clone(), state.clone(), std::sync::Arc::clone(&llm));
     // Speaker labels on saved meeting notes. A job the last run left
     // unfinished is marked interrupted here, never started again.

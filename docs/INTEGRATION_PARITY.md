@@ -240,6 +240,16 @@ streaming model exists.
 readers upstream and is recorded under `registry.droppedFromBaseline` with the reason
 `removed-vendor-service`.
 
+**A model its provider has shut down is withdrawn from the registry, not from the baseline**
+(2026-12-09). The baseline records what upstream offered, so it and the manifest keep every id.
+`RETIRED_REASONING_MODELS` in `generate-provider-registry.mjs` withdraws a shut-down model, puts
+its replacement in its place, and lists the pair under the provider's `retiredModels`. At startup
+the application moves a saved cleanup or summary setting from one to the other
+(`reasoning::retire_saved_models`). The first three rows are OpenAI's: `gpt-5-mini` becomes
+`gpt-6.1-terra` and `gpt-5-nano` becomes `gpt-6-luna`, both shut down on 2026-12-11, and
+`gpt-4.1-nano`, shut down on 2026-10-23, becomes `gpt-5.6-luna`. Source: OpenAI's deprecations
+page, read on 2026-12-09.
+
 **The seventh meeting provider is measured, not ported.** `meeting-stream:local-streaming`
 (2026-09-01) has no upstream counterpart that could be read: `parakeetWsServer.js` is not in this
 checkout and sherpa-onnx's WebSocket protocol is undocumented, so the wire format came from a probe

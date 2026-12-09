@@ -8,6 +8,11 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- OpenAI shuts down GPT-5 Mini and GPT-5 Nano on 11 December 2026, and shut down GPT-4.1 Nano on
+  23 October. They are no longer offered for cleanup and summaries. GPT-6.1 Terra and GPT-6 Luna,
+  the replacements OpenAI names, are offered instead. A cleanup or summary setting saved with one
+  of the three moves to its replacement the next time the application starts. Before, cleanup
+  set to one of them would type every dictation as transcribed without saying why.
 - A meeting recording that lost audio because a write to disk failed, a full disk for instance,
   says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
   it was saved as though whole (KNEG-603).

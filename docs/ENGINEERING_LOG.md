@@ -13,6 +13,61 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-09 — OpenAI's shut-down models leave the registry, and saved settings follow them
+
+A note arrived, written outside this project, saying `main` (`992a5e2`, after #76) still offered
+`gpt-5-mini` and `gpt-5-nano`, which OpenAI shuts down on Friday 2026-12-11. It was checked
+before anything was changed. The note was right about the registry, about `build_body` sending
+`reasoning_effort: "none"` only when the registry sets `supportsThinking`, and about cleanup's
+raw-text fallback hiding a failed call. It missed three things:
+- the replacements OpenAI names, `gpt-6.1-terra` and `gpt-6-luna`, are not the `gpt-5.6-terra`
+  and `gpt-5.6-luna` already listed;
+- `gpt-4.1-nano` had been shut down since 2026-10-23;
+- nothing moved a saved model, so its smoke test would have failed against the current code.
+
+The owner asked for the fix without a Linear issue.
+
+**Where the change goes.** `config/provider-registry.json` is generated from the upstream
+baseline, and the baseline is a record that must not be edited. So the change is a third
+normalisation in `generate-provider-registry.mjs`. `RETIRED_REASONING_MODELS` withdraws a model
+its provider shut down and puts the replacement in its place. The registry lists each pair under
+`retiredModels`. The manifest keeps all ten ids, because the parity gate holds it to the
+baseline, and its note says which three are withdrawn.
+
+**Saved settings.** `reasoning::retire_saved_models` runs at startup, before summaries or cleanup
+read their settings. It rewrites only `model`, and only for a cloud provider's own list: a
+self-hosted URL and a company account are left alone. The other choice was to swap the id each
+time a setting is read. That would have left the settings page showing an id the model menu no
+longer has.
+
+**Thinking.** Both new models declare `supportsThinking`, so cleanup and summaries send
+`reasoning_effort: "none"`. Their OpenAI model pages list `none` among the efforts, with `medium`
+as the default. Cleanup's token limit is sized for the text alone, so a model left at `medium`
+could plausibly spend it all on reasoning and return nothing, which cleanup hides. That risk is
+believed, not measured. The older `gpt-5.x` entries still declare no thinking; nothing about them
+was checked here.
+
+- *Documented, not tried.* No request has been sent to `gpt-6.1-terra` or `gpt-6-luna`. Whether
+  the live API accepts `reasoning_effort: "none"`, `max_completion_tokens` and image input as the
+  model pages say is unverified.
+- *Not done by hand.* The note's smoke test: start the app with cleanup and summaries saved on
+  `gpt-5-mini`, then check that the settings show GPT-6.1 Terra, that a deliberately messy
+  dictation comes back changed, and that a summary comes back. Raw text in the editor is not
+  evidence that cleanup ran.
+- *Not reached by this.* A copy already installed keeps its own registry. After Friday, cleanup
+  there types every dictation as transcribed until its user picks another model.
+- *Next.* OpenAI shuts down `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14 and names `gpt-6-luna` for
+  both. They are still offered and need two more rows in the same table before then.
+
+Gates, run on the branch:
+- the contract audits: parity, settings (and its 26 self-tests), binaries, commands, domains,
+  registry `--check`, TypeScript types `--check`, features, capabilities;
+- `fmt`, and Clippy on 1.99.0 and on 1.90, for the workspace and for `tauri-test`;
+- workspace tests, 2,551 passed across 67 targets, and `tauri-test`, 710 passed;
+- `tsc`, 655 frontend tests, the build and the bundle audit.
+
+Not run: anything in the app.
+
 ## 2026-12-09 — Six findings from the 2026-12-08 reviews, fixed test-first in one branch
 
 The owner chose six of the issues filed on 2026-12-08: KNEG-597, 599, 600, 603, 605 and 606, the

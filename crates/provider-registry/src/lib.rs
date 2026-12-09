@@ -97,6 +97,31 @@ pub struct ReasoningProvider {
     pub credential_slot: String,
     pub allow_custom_model_id: bool,
     pub models: Vec<ReasoningModel>,
+    /// Models this provider has shut down, each with the offered model that
+    /// replaces it. A setting saved with one of these ids is moved to its
+    /// replacement at startup, because a request to a shut-down model only
+    /// fails, and cleanup hides the failure.
+    pub retired_models: Vec<RetiredModel>,
+}
+
+impl ReasoningProvider {
+    /// The model that replaces `model`, if the provider has shut `model` down.
+    #[must_use]
+    pub fn replacement_for(&self, model: &str) -> Option<&str> {
+        self.retired_models
+            .iter()
+            .find(|retired| retired.id == model)
+            .map(|retired| retired.replacement.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredModel {
+    pub id: String,
+    /// The provider's shutdown date, `YYYY-MM-DD`.
+    pub shutdown: String,
+    pub replacement: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -527,7 +552,41 @@ mod tests {
             + r.reasoning.iter().map(|p| p.models.len()).sum::<usize>()
             + r.enterprise.iter().map(|p| p.models.len()).sum::<usize>()
             + r.local_llm.iter().map(|p| p.models.len()).sum::<usize>();
-        assert_eq!(models, 96, "total provider-array models");
+        // 96 at the audit. OpenAI's gpt-4.1-nano was withdrawn on 2026-12-09
+        // with no new entry: its replacement was already offered.
+        assert_eq!(models, 95, "total provider-array models");
+    }
+
+    #[test]
+    fn a_retired_model_is_not_offered_and_its_replacement_is() {
+        let openai = reg().reasoning_provider("openai").unwrap();
+        for (old, new) in [
+            ("gpt-5-mini", "gpt-6.1-terra"),
+            ("gpt-5-nano", "gpt-6-luna"),
+            ("gpt-4.1-nano", "gpt-5.6-luna"),
+        ] {
+            assert_eq!(openai.replacement_for(old), Some(new), "{old}");
+        }
+        assert_eq!(openai.replacement_for("gpt-5.6-sol"), None);
+
+        for provider in &reg().reasoning {
+            for retired in &provider.retired_models {
+                let offered = |id: &str| provider.models.iter().any(|m| m.id == id);
+                assert!(
+                    !offered(&retired.id),
+                    "{} still offers {}",
+                    provider.id,
+                    retired.id
+                );
+                assert!(
+                    offered(&retired.replacement),
+                    "{} replaces {} with {}, which it does not offer",
+                    provider.id,
+                    retired.id,
+                    retired.replacement
+                );
+            }
+        }
     }
 
     #[test]

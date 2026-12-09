@@ -113,6 +113,14 @@ export interface ReasoningModel {
   readonly supportsVision: boolean;
 }
 
+/** A model the provider has shut down, and the offered model that replaces it. */
+export interface RetiredReasoningModel {
+  readonly id: string;
+  /** The provider's shutdown date, YYYY-MM-DD. */
+  readonly shutdown: string;
+  readonly replacement: string;
+}
+
 export interface ReasoningProvider {
   readonly id: ReasoningProviderId;
   readonly name: string;
@@ -120,6 +128,7 @@ export interface ReasoningProvider {
   readonly credentialSlot: CredentialSlot;
   readonly allowCustomModelId: boolean;
   readonly models: readonly ReasoningModel[];
+  readonly retiredModels: readonly RetiredReasoningModel[];
 }
 
 export interface EnterpriseProvider {
@@ -676,19 +685,19 @@ export const PROVIDER_REGISTRY = {
           "supportsVision": true
         },
         {
-          "id": "gpt-5-mini",
-          "name": "GPT-5 Mini",
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
           "tokenParam": "max_completion_tokens",
           "supportsTemperature": false,
-          "supportsThinking": false,
+          "supportsThinking": true,
           "supportsVision": true
         },
         {
-          "id": "gpt-5-nano",
-          "name": "GPT-5 Nano",
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
           "tokenParam": "max_completion_tokens",
           "supportsTemperature": false,
-          "supportsThinking": false,
+          "supportsThinking": true,
           "supportsVision": true
         },
         {
@@ -706,14 +715,23 @@ export const PROVIDER_REGISTRY = {
           "supportsTemperature": true,
           "supportsThinking": false,
           "supportsVision": true
+        }
+      ],
+      "retiredModels": [
+        {
+          "id": "gpt-5-mini",
+          "shutdown": "2026-12-11",
+          "replacement": "gpt-6.1-terra"
+        },
+        {
+          "id": "gpt-5-nano",
+          "shutdown": "2026-12-11",
+          "replacement": "gpt-6-luna"
         },
         {
           "id": "gpt-4.1-nano",
-          "name": "GPT-4.1 Nano",
-          "tokenParam": "max_completion_tokens",
-          "supportsTemperature": true,
-          "supportsThinking": false,
-          "supportsVision": true
+          "shutdown": "2026-10-23",
+          "replacement": "gpt-5.6-luna"
         }
       ]
     },
@@ -804,7 +822,8 @@ export const PROVIDER_REGISTRY = {
           "supportsThinking": false,
           "supportsVision": true
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "gemini",
@@ -877,7 +896,8 @@ export const PROVIDER_REGISTRY = {
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "groq",
@@ -918,7 +938,8 @@ export const PROVIDER_REGISTRY = {
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "tinfoil",
@@ -951,7 +972,8 @@ export const PROVIDER_REGISTRY = {
           "supportsThinking": true,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "berget",
@@ -968,7 +990,8 @@ export const PROVIDER_REGISTRY = {
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "corti",
@@ -1009,7 +1032,8 @@ export const PROVIDER_REGISTRY = {
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     }
   ],
   "enterprise": [
