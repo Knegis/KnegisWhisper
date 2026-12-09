@@ -130,6 +130,14 @@ export interface ReasoningModel {
   readonly supportsVision: boolean;
 }
 
+/** A model the provider has shut down, and the offered model that replaces it. */
+export interface RetiredReasoningModel {
+  readonly id: string;
+  /** The provider's shutdown date, YYYY-MM-DD. */
+  readonly shutdown: string;
+  readonly replacement: string;
+}
+
 export interface ReasoningProvider {
   readonly id: ReasoningProviderId;
   readonly name: string;
@@ -137,6 +145,7 @@ export interface ReasoningProvider {
   readonly credentialSlot: CredentialSlot;
   readonly allowCustomModelId: boolean;
   readonly models: readonly ReasoningModel[];
+  readonly retiredModels: readonly RetiredReasoningModel[];
 }
 
 export interface EnterpriseProvider {
