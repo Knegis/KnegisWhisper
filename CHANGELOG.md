@@ -8,6 +8,11 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- Local transcription and speaker labels use more of the processor. Whisper and Parakeet get one
+  thread per core, up to eight, where they used four and two. Speaker labels get up to four, where
+  they used one; more measured no faster. On an 8-core laptop, whisper was about 1.2 to 1.5 times
+  faster, Parakeet about 1.6 times and speaker labels twice as fast, with the same text and
+  speaker turns.
 - OpenAI shuts down GPT-5 Mini and GPT-5 Nano on 11 December 2026, and shut down GPT-4.1 Nano on
   23 October. They are no longer offered for cleanup and summaries. GPT-6.1 Terra and GPT-6 Luna,
   the replacements OpenAI names, are offered instead. A cleanup or summary setting saved with one
