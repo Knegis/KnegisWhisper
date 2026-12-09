@@ -234,7 +234,7 @@ anything to save:
   on as it did before. Such a meeting's note is saved with its recording in one
   transaction too (KNEG-599); when that fails, the note is saved alone and its
   recording is offered under Interrupted, where Recover makes a second note.
-  That is the one way left to get two, and it needs a database error.
+  That is the one way left to get two, and it needs a database error (KNEG-625).
 
 The alternative was a job on the note with its own worker, as speaker labels
 have. It was not built: the pass would then run beside a new meeting on the one

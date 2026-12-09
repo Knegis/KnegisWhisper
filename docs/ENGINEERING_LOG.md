@@ -36,7 +36,8 @@ The note's recording details and the Stop outcome say how much is missing. The n
 when the transcript, made from the recording, is missing it too.
 
 - *Not changed.* Recording goes on after a failed write. That keeps the live transcript, and a
-  full disk fails every later write too, so it is a decision for later, not part of this fix.
+  full disk fails every later write too, so it is a decision for later, not part of this fix:
+  KNEG-626.
 - *Not verified.* The partial write is tested through an injected write that lands three bytes.
   No disk was filled.
 
@@ -51,7 +52,7 @@ completed, and its recording attached, in one transaction, as Recover already di
 - A meeting saved with no note at Stop (a clean local stream, or a first save that failed) is
   created with its recording in one transaction too. When that fails, the note is saved alone,
   so a failed attachment never costs the note. That fallback, which needs a database error, is
-  the one way left to get two notes.
+  the one way left to get two notes: KNEG-625.
 
 **Renamed speakers left summaries current (KNEG-605).** Migration 0023 keeps the note's speaker
 names, as one JSON object, with each summary job and finished summary. A job takes them when it
@@ -90,7 +91,8 @@ a note.
 - the browser checks `note-draft-navigation` and `settings-return`, for the drafts provider that
   now answers Quit. The other 40 were not run.
 
-Not run: the licence notices, since no dependency changed. Nothing was tried in the application.
+Not run: the licence notices, since no dependency changed. Nothing was tried in the application;
+the by-hand checks are KNEG-624. Merged into `dev` as `e01f5da`.
 
 ---
 
