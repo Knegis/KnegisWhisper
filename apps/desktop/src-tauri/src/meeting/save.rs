@@ -23,8 +23,8 @@ pub(super) struct SaveAs {
 /// step later, so the insert is tried once more with no folder.
 ///
 /// `recording` saves the note and attaches its WAV in one transaction, as
-/// recovery needs (`create_meeting_with_recording`). Stop attaches after the
-/// note is saved instead, so a failed attachment never costs the note.
+/// recovery needs, and as Stop tries first (KNEG-599); Stop falls back to the
+/// note alone, so a failed attachment never costs the note.
 pub(super) async fn create_meeting_note(
     db: &Db,
     note: kw_notes_core::notes::NewNote,
@@ -133,6 +133,8 @@ pub(super) fn compose_provisional(
     } else {
         "(Saved when the meeting was stopped, before the whole recording had been transcribed. The transcript is the running one from during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to transcribe the whole recording into this note.)"
     }.to_owned();
+    // The running transcript was sent the audio the file lost.
+    append_unwritten(&mut details, finished.unwritten.as_ref(), false);
     append_delivery_facts(
         &mut details,
         finished.mic_delivered,
@@ -183,6 +185,12 @@ fn completion(note: &kw_notes_core::notes::NewNote) -> kw_notes_core::provisiona
     }
 }
 
+/// Complete the note saved at Stop, and attach its recording, in one
+/// transaction (KNEG-599). The claim on the recording goes only with the
+/// attachment: a note completed and then left unattached, by an error or by
+/// the application ending, was a recording nothing linked to its note, and
+/// Recover made a second note from it. When this fails, nothing is written,
+/// and the claim points Recover at the same note.
 pub(super) async fn complete_stopped(
     db: &Db,
     provisional: &Provisional,
@@ -197,24 +205,25 @@ pub(super) async fn complete_stopped(
         &provisional.storage_key,
         provisional.note_id,
         &completion(note),
-        None,
+        Some((&provisional.storage_key, finished.duration_seconds)),
         speakers,
     )
     .await?
     {
         return Ok(None);
     }
-    finish_stopped(
-        db,
-        provisional.note_id,
-        provisional.folder_missing,
-        &finished.path,
-        finished.duration_seconds,
-        removal,
-        speakers.is_some(),
-    )
-    .await
-    .map(Some)
+    Ok(Some(
+        settle_stopped(
+            db,
+            provisional.note_id,
+            provisional.folder_missing,
+            &finished.path,
+            true,
+            removal,
+            speakers.is_some(),
+        )
+        .await,
+    ))
 }
 
 fn stopped_speakers(
@@ -285,6 +294,11 @@ pub(super) fn compose_stopped(
              much transcript one session keeps.)"
         ));
     }
+    append_unwritten(
+        &mut recording_details,
+        finished.unwritten.as_ref(),
+        !segments.is_empty() && !from_partials,
+    );
     append_delivery_facts(
         &mut recording_details,
         finished.mic_delivered,
@@ -361,32 +375,57 @@ pub(super) async fn save_stopped_labelling(
     label_speakers: bool,
 ) -> Result<Stopped, kw_storage::StorageError> {
     let speakers = stopped_speakers(label_speakers, removal);
-    let (note_id, folder_missing) =
-        create_meeting_note_labelling(db, note, plan, None, speakers).await?;
-    finish_stopped(
+    // The note and its recording together, so nothing can end between them
+    // (KNEG-599). When that fails, the note alone: a failed attachment never
+    // costs the note, and its recording is offered under Interrupted.
+    let together = match crate::recordings::storage_key_for(recording) {
+        Some(key) => create_meeting_note_labelling(
+            db,
+            note.clone(),
+            plan,
+            Some((&key, duration_seconds)),
+            speakers,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "could not save the meeting note with its recording");
+        })
+        .ok(),
+        None => {
+            tracing::error!("could not attach the meeting recording: invalid storage key");
+            None
+        }
+    };
+    let (note_id, folder_missing, recording_attached) = match together {
+        Some((note_id, folder_missing)) => (note_id, folder_missing, true),
+        None => {
+            let (note_id, folder_missing) =
+                create_meeting_note_labelling(db, note, plan, None, speakers).await?;
+            (note_id, folder_missing, false)
+        }
+    };
+    Ok(settle_stopped(
         db,
         note_id,
         folder_missing,
         recording,
-        duration_seconds,
+        recording_attached,
         removal,
         speakers.is_some(),
     )
-    .await
+    .await)
 }
 
-// Attachment and sidecar cleanup follow either way of saving the note.
-async fn finish_stopped(
+// Sidecar cleanup and deletion follow either way of saving the note.
+async fn settle_stopped(
     db: &Db,
     note_id: i64,
     folder_missing: bool,
     recording: &std::path::Path,
-    duration_seconds: f64,
+    recording_attached: bool,
     removal: Option<RecordingRemoval>,
     speakers: bool,
-) -> Result<Stopped, kw_storage::StorageError> {
-    let recording_attached =
-        attach_meeting_recording(db, note_id, recording, duration_seconds).await;
+) -> Stopped {
     let (recording_removal, recording_removal_error) = if recording_attached {
         draft::remove_sidecars(recording);
         if speakers {
@@ -408,14 +447,14 @@ async fn finish_stopped(
         }
         (None, None)
     };
-    Ok(Stopped {
+    Stopped {
         note_id,
         folder_missing,
         recording_attached,
         recording_removal,
         recording_removal_error,
         speaker_labels_pending: speakers && recording_attached,
-    })
+    }
 }
 
 /// Keep what was typed in a discarded meeting as a note of its own, named as
@@ -581,6 +620,9 @@ pub(super) async fn save_recovered_labelling(
         folder_missing,
         recording_removal,
         recording_removal_error,
+        // The file on disk is all there is to recover, so nothing is known
+        // of audio a failed write lost from it.
+        unwritten_seconds: 0.0,
     })
 }
 
@@ -629,6 +671,38 @@ pub(super) fn compose_note(
             .filter(|_| transcribed)
             .and_then(kw_notes_core::TranscribedBy::to_json),
     })
+}
+
+/// Say in the note that its recording lost audio to a failed write
+/// (KNEG-603), and, when the transcript was made from that recording, that
+/// the transcript lost it too.
+pub(super) fn append_unwritten(
+    content: &mut String,
+    unwritten: Option<&Unwritten>,
+    transcript_from_recording: bool,
+) {
+    let Some(unwritten) = unwritten else {
+        return;
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let seconds = unwritten.seconds.round().max(1.0) as u64;
+    let amount = if seconds == 1 {
+        "About 1 second".to_owned()
+    } else {
+        format!("About {seconds} seconds")
+    };
+    content.push_str(&format!(
+        "\n\n({amount} of audio could not be written to the recording file, so the recording is missing them and is that much shorter than the meeting."
+    ));
+    if transcript_from_recording {
+        content.push_str(
+            " The transcript was made from the recording, so it is missing them too, and its times after them are early.",
+        );
+    }
+    content.push_str(&format!(
+        " The first failed write said: {})",
+        unwritten.first_error
+    ));
 }
 
 /// Preserve what each capture delivered in the note that outlives the session.

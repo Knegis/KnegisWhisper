@@ -145,6 +145,39 @@ pub(super) struct Finished {
     pub(super) mic_delivered: Delivered,
     /// What the system-audio capture actually delivered. See [`Delivered`].
     pub(super) system_delivered: Delivered,
+    /// Audio that could not be written to the file; `None` when every block
+    /// was (KNEG-603).
+    pub(super) unwritten: Option<Unwritten>,
+}
+
+/// Audio a meeting recorded and could not write to its file: a failed disk
+/// write, such as a full disk (KNEG-603). Nothing can rebuild it, and the file
+/// is that much shorter than the meeting, so the note and the outcome say so.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Unwritten {
+    pub(super) seconds: f64,
+    /// The first write's error. A disk that is full fails every later write
+    /// the same way.
+    pub(super) first_error: String,
+}
+
+impl Unwritten {
+    /// What `writer` failed to write, if anything, and the first error.
+    fn from_writer(writer: &WavWriter, first_error: Option<String>) -> Option<Self> {
+        let lost = writer.lost_samples();
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = lost as f64 / f64::from(wav::TARGET_SAMPLE_RATE);
+        (lost > 0).then(|| Self {
+            seconds,
+            first_error: first_error.unwrap_or_else(|| "unknown".to_owned()),
+        })
+    }
+}
+
+/// Log a failed write to the recording, and keep the first one's error.
+fn keep_first_error(error: &std::io::Error, first: &mut Option<String>) {
+    tracing::error!(%error, "could not append to the meeting recording");
+    first.get_or_insert_with(|| error.to_string());
 }
 
 /// How the recorder thread ended, written by the thread itself on its way out.
@@ -344,11 +377,15 @@ fn record(
         Delivered::NotCaptured
     };
 
+    // The first failed write, for the note: the writer counts what was lost.
+    let mut write_error: Option<String> = None;
+
     // A closure so the tick and the final drain cannot diverge.
     let drain_once = |writer: &mut WavWriter,
                       mixer: &mut MixFeed,
                       mic_delivered: &mut Delivered,
-                      system_delivered: &mut Delivered| {
+                      system_delivered: &mut Delivered,
+                      write_error: &mut Option<String>| {
         // Downmixed and brought to one rate here, because the two devices need
         // not agree: a 44.1 kHz microphone and a 48 kHz output endpoint is an
         // ordinary pairing, and mixing them without a common rate would drift.
@@ -378,8 +415,8 @@ fn record(
         // An idle loopback delivers no blocks, so missing audio is silence for
         // this drain rather than a reason to hold the microphone (KNEG-586).
         let mixed = mixer.push_tick(&mic_mono, &system_mono);
-        if let Err(err) = writer.append(&mixed) {
-            tracing::error!(error = %err, "could not append to the meeting recording");
+        if let Err(error) = writer.append(&mixed) {
+            keep_first_error(&error, write_error);
         }
 
         audio.send(Drained {
@@ -397,13 +434,15 @@ fn record(
                     &mut mixer,
                     &mut mic_delivered,
                     &mut system_delivered,
+                    &mut write_error,
                 );
                 let tail = mixer.flush();
-                if let Err(err) = writer.append(&tail) {
-                    tracing::error!(error = %err, "could not append the last of the recording");
+                if let Err(error) = writer.append(&tail) {
+                    keep_first_error(&error, &mut write_error);
                 }
 
                 let clipped = mixer.clipped();
+                let unwritten = Unwritten::from_writer(&writer, write_error.take());
                 let result = writer
                     .finish()
                     .map_err(|e| format!("could not close the recording: {e}"))
@@ -417,6 +456,7 @@ fn record(
                         clipped,
                         mic_delivered,
                         system_delivered,
+                        unwritten,
                     });
                 let _ = reply.send(result);
                 return;
@@ -433,6 +473,7 @@ fn record(
                     &mut mixer,
                     &mut mic_delivered,
                     &mut system_delivered,
+                    &mut write_error,
                 )
                 .is_err()
                 {

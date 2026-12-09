@@ -1015,7 +1015,13 @@ recordingRemovalError: string | null,
  * Speaker labels are being added to the saved note. A recording
  * that was to be deleted is deleted once they are done.
  */
-speakerLabelsPending: boolean, } | { "outcome": "nothing-transcribed", recordingPath: string, mic: Delivered, system: Delivered,
+speakerLabelsPending: boolean,
+/**
+ * Seconds of audio that could not be written to the recording file,
+ * so the recording is that much shorter than the meeting (KNEG-603).
+ * Zero when every block was written.
+ */
+unwrittenSeconds: number, } | { "outcome": "nothing-transcribed", recordingPath: string, mic: Delivered, system: Delivered,
 /**
  * Scheduled live-session reconnects still happened even when no words
  * were produced. Keeping the count makes this successful provider work

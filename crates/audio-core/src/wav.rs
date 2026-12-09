@@ -210,11 +210,19 @@ pub fn wrap_pcm(pcm: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
 ///
 /// Mono, 16-bit, at whatever rate it is given — the same format everything
 /// downstream accepts, so a caller downmixes and resamples before appending.
+///
+/// A block that fails to write is counted in [`WavWriter::lost_samples`], and
+/// whatever part of it landed is cut off again before the next write, so the
+/// samples after a failure stay whole (KNEG-603).
 #[derive(Debug)]
 pub struct WavWriter {
     file: fs::File,
     sample_rate: u32,
     samples: u64,
+    /// Samples given to `append` that did not reach the file.
+    lost: u64,
+    /// A write failed, and the file may hold bytes past the counted samples.
+    uncounted: bool,
 }
 
 impl WavWriter {
@@ -241,20 +249,70 @@ impl WavWriter {
             file,
             sample_rate,
             samples: 0,
+            lost: 0,
+            uncounted: false,
         })
     }
 
     /// Append mono samples.
+    ///
+    /// On an error the block is lost: it is counted in
+    /// [`WavWriter::lost_samples`], and the file is not left holding part of
+    /// it.
     pub fn append(&mut self, samples: &[f32]) -> io::Result<()> {
+        self.append_with(samples, |file, pcm| file.write_all(pcm))
+    }
+
+    /// [`WavWriter::append`], writing through `write`: a test can make one
+    /// write fail partway.
+    fn append_with(
+        &mut self,
+        samples: &[f32],
+        write: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         if samples.is_empty() {
             return Ok(());
         }
 
-        let mut pcm = Vec::with_capacity(samples.len() * 2);
-        pcm_bytes(samples, &mut pcm);
-        self.file.write_all(&pcm)?;
+        let written = if self.uncounted {
+            self.cut_to_counted()
+        } else {
+            Ok(())
+        }
+        .and_then(|()| {
+            let mut pcm = Vec::with_capacity(samples.len() * 2);
+            pcm_bytes(samples, &mut pcm);
+            write(&mut self.file, &pcm)
+        });
+        if let Err(error) = written {
+            self.lost = self.lost.saturating_add(samples.len() as u64);
+            // A write that failed partway may have left some of the block on
+            // disk, uncounted. Cut it off now, or before the next write if
+            // that fails too, so the next sample starts where the header says.
+            self.uncounted = true;
+            if self.cut_to_counted().is_ok() {
+                self.uncounted = false;
+            }
+            return Err(error);
+        }
         self.samples = self.samples.saturating_add(samples.len() as u64);
         Ok(())
+    }
+
+    /// Cut the file back to the header and the samples counted, and write on
+    /// from there.
+    fn cut_to_counted(&mut self) -> io::Result<()> {
+        let counted = (HEADER_LEN as u64).saturating_add(self.samples.saturating_mul(2));
+        self.file.set_len(counted)?;
+        self.file.seek(SeekFrom::Start(counted))?;
+        Ok(())
+    }
+
+    /// How many samples [`WavWriter::append`] was given and could not write.
+    /// The file is that much shorter than what was recorded.
+    #[must_use]
+    pub const fn lost_samples(&self) -> u64 {
+        self.lost
     }
 
     /// How many samples have been written.
@@ -277,6 +335,11 @@ impl WavWriter {
     /// Returns the sample count, so a caller does not have to ask the filesystem
     /// how long the recording it just made was.
     pub fn finish(mut self) -> io::Result<u64> {
+        if self.uncounted {
+            // Best effort: the header below says how long the data is, so a
+            // decoder stops there whatever follows it.
+            self.cut_to_counted().ok();
+        }
         let data_len = u32::try_from(self.samples.saturating_mul(2)).unwrap_or(u32::MAX);
 
         self.file.seek(SeekFrom::Start(RIFF_SIZE_OFFSET))?;
@@ -624,6 +687,39 @@ mod tests {
         assert_eq!(
             std::fs::read(&path).unwrap(),
             encode_wav(&samples, TARGET_SAMPLE_RATE)
+        );
+    }
+
+    #[test]
+    fn a_failed_append_is_counted_and_later_samples_stay_aligned() {
+        // KNEG-603. A disk that fills partway through a block can land some of
+        // its bytes without them being counted; three bytes would shift every
+        // later sample by one byte, and the rest would play as noise.
+        let first = vec![0.25_f32; 16_000];
+        let lost = vec![-0.5_f32; 16_000];
+        let third = vec![0.75_f32; 16_000];
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gap.wav");
+        let mut writer = WavWriter::create(&path, TARGET_SAMPLE_RATE).unwrap();
+        writer.append(&first).unwrap();
+        let error = writer
+            .append_with(&lost, |file, pcm| {
+                file.write_all(&pcm[..3])?;
+                Err(io::Error::other("the disk is full"))
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the disk is full");
+        assert_eq!(writer.lost_samples(), 16_000);
+        writer.append(&third).unwrap();
+        let written = writer.finish().unwrap();
+
+        assert_eq!(written, 32_000);
+        let whole: Vec<f32> = first.iter().chain(&third).copied().collect();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            encode_wav(&whole, TARGET_SAMPLE_RATE),
+            "the two blocks that were written, and nothing of the one that wasn't"
         );
     }
 
