@@ -163,10 +163,9 @@ pub fn build_args(
         format!("--joiner={}", files.joiner.display()),
     ];
 
-    // Omitted rather than defaulted, the same reasoning as
-    // `local::build_args`'s `threads` field: sherpa-onnx-offline's own
-    // default (2) is a choice about the machine that this build is not
-    // better placed to make than the CLI itself.
+    // `None` leaves the CLI's own default of 2 threads, a fixed number rather
+    // than one read from the machine. The application passes one per physical
+    // core (`kw_sidecar::cpu`), as it does for whisper-server.
     if let Some(threads) = num_threads {
         args.push(format!("--num-threads={threads}"));
     }

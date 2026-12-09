@@ -366,7 +366,9 @@ fn resolve_id(id: &str) -> Result<SherpaOffline, String> {
         files,
         Some(model.id),
         kw_storage::paths::audio_temp_dir().map_err(|e| e.to_string())?,
-        None,
+        // One per physical core rather than the CLI's default of 2. See
+        // `kw_sidecar::cpu`.
+        Some(kw_sidecar::cpu::inference_threads()),
     ))
 }
 

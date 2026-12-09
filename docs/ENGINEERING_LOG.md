@@ -13,6 +13,87 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-09 — The CPU sidecars get one thread per core, and what that was measured to buy
+
+Another agent's speed review said no sidecar is ever told how many cores the machine has. Checked
+against the `--help` of the sidecars installed on the owner's machine before anything changed:
+
+| Sidecar | Its own default | What the app passed |
+|---|---|---|
+| `whisper-server` | `--threads 4` | nothing (`threads: None`) |
+| `sherpa-onnx-offline` (Parakeet and the other transducers) | `--num-threads 2` | nothing |
+| `sherpa-onnx-offline-speaker-diarization` | 1 thread for segmentation, 1 for embedding | nothing |
+| `llama-server` | `-t -1`, chosen automatically | nothing |
+
+The review was right about the first three and wrong about llama.cpp, which is left alone. Two
+comments in the code said the sidecars' defaults were "better informed about the machine" than
+this build; they are fixed numbers, and those comments are corrected.
+
+**Decision.** `kw_sidecar::cpu::inference_threads()` gives one thread per physical core, from
+`sysinfo` (already a dependency of `kw_sidecar`), at most 8. Without a physical count it takes half
+the logical one; with neither, whisper's own 4. whisper-server and `sherpa-onnx-offline` get that
+count. The diarizer gets it capped at `kw_meeting_core::diarization::USEFUL_THREADS`, 4.
+
+**Alternatives rejected.**
+- **Logical cores.** Whisper on 16 threads of this 8-core machine was slower than on 8.
+- **No cap.** 8 is the largest count measured. Whether a bigger machine gains from more threads
+  is unknown, so the count stops where the evidence does.
+- **Diarization at 8.** It measured no faster than 4, and holds four more cores at the moment a
+  meeting ends and the user is likely still working.
+
+**Measurements.** The installed sidecars, started with the arguments the app's own builders
+produce, with only the thread count varied. Audio is the repository fixture
+`speech-16k-mono.wav` (6.33 s, one voice) repeated to 60 and 300 seconds, as
+`PARAKEET_BENCHMARK.md` did. The machine is an AMD Ryzen AI 7 PRO 350: 8 cores, 16 threads,
+23.6 GB. No app sidecar was running, but the machine was otherwise in use (28% load before the
+first run); this was not a controlled lab. Wall time, in seconds:
+
+| | 1 | 2 | 4 | 6 | 8 | 16 |
+|---|---|---|---|---|---|---|
+| whisper `ggml-base`, 60 s (mean of 3) | | | 5.65 | 4.21 | **3.75** | 4.37 |
+| whisper `ggml-base`, 300 s (1 run) | | | 18.45 | | **15.16** | |
+| Parakeet TDT 0.6B v3 int8, 60 s (mean of 2) | | 11.0 | 7.96 | | **6.59** | |
+| Parakeet TDT 0.6B v3 int8, 300 s (1 run) | | 48.1 | 34.7 | | **31.0** | |
+| Diarization, 300 s (1 run) | 35.2 | 23.1 | **17.8** | | 18.0 | |
+
+Against each sidecar's old default, the new counts are:
+- whisper: 1.51× faster on 60 s and 1.22× on 300 s;
+- Parakeet: 1.67× and 1.55×;
+- diarization: 1.98×.
+
+At each length, every thread count returned the same output: the same transcript text (by
+hash), and the same 95 diarization turns (by hash).
+
+**Verified.**
+- The speedups above, on these binaries and fixtures.
+- The same output at every thread count, on this fixture.
+- The arguments each builder produces, by unit test.
+- The installed diarization CLI accepts the shipped arguments. This is `diarization_cli`'s
+  ignored test, run against it with 4 threads.
+
+**Not verified.**
+- **The built application, end to end.** No dictation or meeting was run on a build with this
+  change.
+- **Multi-speaker audio.** Repeated single-voice audio is not natural speech. Whether a real
+  multi-speaker meeting gets the same speaker turns at 4 threads as at 1 is not measured; ONNX
+  Runtime can sum in a different order with more threads.
+- **A live call.** Whisper now uses 8 cores while it transcribes. During a call this happens on
+  dictation, or in the windowed live meeting mode. The `local-streaming` mode doesn't use whisper
+  live; the owner's settings showed that mode in `BENCH_CHECK.md`'s 2026-09-26 entry. Whether that degrades the call is not measured.
+- **Other models and machines.** Only whisper `base` was measured, not the larger models a
+  meeting's whole-recording pass may use. Machines with more than 8 cores weren't tested.
+- **Why whisper gained less on 300 s** (1.22×) than on 60 s (1.51×). That is one run.
+  Sequential token decoding, which more threads don't speed up, would fit, but it isn't shown.
+
+**Not changed.**
+- `llama-server`, which already chooses automatically.
+- The sherpa streaming server: `--num-work-threads=5`, real-time work.
+- Known voices' embedding extraction, at `threads: 1` in `known_voices_native.rs`: small, and not
+  measured.
+
+The benchmark script and its raw results were scratch, not committed.
+
+
 ## 2026-12-09 — OpenAI's shut-down models leave the registry, and saved settings follow them
 
 A note arrived, written outside this project, saying `main` (`992a5e2`, after #76) still offered

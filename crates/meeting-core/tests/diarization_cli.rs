@@ -83,11 +83,22 @@ fn run(args: &[String]) -> Result<Vec<kw_meeting_core::diarization::Turn>, Diari
     )
 }
 
+/// The arguments the application builds, thread count included.
+fn shipped_args() -> Vec<String> {
+    build_args(
+        &models(),
+        &control_wav(),
+        &Tuning::default(),
+        Some(
+            kw_sidecar::cpu::inference_threads().min(kw_meeting_core::diarization::USEFUL_THREADS),
+        ),
+    )
+}
+
 #[test]
 #[ignore = "needs the sherpa diarization CLI and both models on disk"]
 fn the_shipped_arguments_are_ones_the_cli_accepts() {
-    let turns = run(&build_args(&models(), &control_wav(), &Tuning::default()))
-        .expect("a clean run over a one-speaker recording");
+    let turns = run(&shipped_args()).expect("a clean run over a one-speaker recording");
 
     assert_eq!(turns.len(), 1, "{turns:#?}");
     // The renumbering, against the process that made it necessary: sherpa
@@ -105,7 +116,7 @@ fn a_wav_that_is_not_there_reaches_the_caller_as_a_failure() {
     // failure is byte-identical to stdout for a recording nobody spoke in. If
     // the status is ever dropped, this comes back as `Ok(vec![])` and a broken
     // diarization becomes a meeting with no speakers in it.
-    let mut args = build_args(&models(), &control_wav(), &Tuning::default());
+    let mut args = shipped_args();
     let last = args.len().saturating_sub(1);
     args[last] = "./no-such-recording.wav".to_owned();
 
