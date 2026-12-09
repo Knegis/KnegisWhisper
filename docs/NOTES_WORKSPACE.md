@@ -173,9 +173,10 @@ found among every note, not picked from the library's newest hundred, and listed
 library is, at most a hundred and the most recently edited first; past that, a line says
 how many of their notes are shown. Like the search, that is the panel's
 state: a note opened from it keeps it, and back and forward don't return to it. A note's
-people are part of what its summary was made from, so changing them marks a finished
-summary out of date and stops one being made; a summary still waiting to start uses the
-people on the note when it starts ([meeting summaries](MEETING_SUMMARIES.md)).
+people are part of what its summary was made from, and so are its speakers' names
+(KNEG-605), so changing either marks a finished summary out of date and stops one being
+made; a summary still waiting to start uses the people and names on the note when it
+starts ([meeting summaries](MEETING_SUMMARIES.md)).
 
 **Trash** (KNEG-401). **Move to Trash**, in a note's menu, does that without asking (the item
 read "Delete" until 2026-12-05, KNEG-577), and so does dragging the note onto **Trash** at
