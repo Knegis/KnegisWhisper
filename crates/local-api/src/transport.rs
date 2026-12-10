@@ -18,6 +18,11 @@ impl std::fmt::Debug for SessionIdentity {
 }
 
 /// Trust only the desktop identity published for this session.
+///
+/// The one client built outside `crates/network-policy` (docs/NETWORK_BOUNDARY.md).
+/// It reaches only this machine's own local API: HTTPS to the certificate the
+/// desktop published for this session, no built-in roots, no proxy, no redirects.
+#[allow(clippy::disallowed_methods)]
 pub fn client(certificate: &[u8]) -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .no_proxy()

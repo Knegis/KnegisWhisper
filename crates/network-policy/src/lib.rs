@@ -4,25 +4,17 @@
 //! unlabelled path: a call site that cannot name why it is reaching the network
 //! does not compile.
 //!
-//! This crate constructs the [`reqwest::Client`] instances used by the desktop
-//! application for outbound requests. That claim is narrower than "no
-//! other crate declares `reqwest`" — several do (`calendar-core`,
-//! `local-api`, `reasoning-core`, `sidecar`, `transcription-core`,
-//! `provider-probe`, and both `tools/knegiswhisper*` binaries), but only to
-//! chain onto the [`reqwest::RequestBuilder`] that [`NetworkPolicy::post`],
+//! This crate builds the [`reqwest::Client`] the desktop application uses for
+//! outbound requests. Other crates declare `reqwest` too, but only to chain
+//! onto the [`reqwest::RequestBuilder`] that [`NetworkPolicy::post`],
 //! [`NetworkPolicy::get`] and [`NetworkPolicy::loopback`] hand back (headers,
-//! multipart bodies, methods, response and error types) — none of them
-//! construct a `Client` of their own to reach the network with. Corrected by
-//! Task 19: this doc comment previously claimed no other crate declared the
-//! dependency at all, which was already false before this run and stayed
-//! false afterwards. Two real exceptions exist and both are outside this
-//! egress path rather than gaps in it: `crates/calendar-core/tests/oauth_flow.rs`
-//! and `crates/local-api/tests/api.rs` each build a bare client as a test
-//! double confined to their own test binary, and `tools/knegiswhisper`, a
-//! separate CLI process, builds one to talk to the local API over loopback —
-//! which `docs/NETWORK_BOUNDARY.md`'s "Loopback is not egress" section holds
-//! is not one of the seven purposes in the first place, because nothing
-//! leaves the machine.
+//! multipart bodies, methods, response and error types). Building a client
+//! anywhere else is a Clippy error: `clippy.toml` disallows reqwest's client
+//! constructors. The exceptions are marked with
+//! `#[allow(clippy::disallowed_methods)]`: the local API's own HTTPS client in
+//! `kw_local_api::transport`, which reaches only this machine (see
+//! `docs/NETWORK_BOUNDARY.md`, "Loopback is not egress"), and test clients
+//! pointed at loopback stubs.
 //!
 //! No React component has any HTTP capability at all — the frontend asks
 //! Rust, and Rust decides.
@@ -641,6 +633,9 @@ impl NetworkPolicy {
     /// provider correlate requests across sessions, and silent redirects are how
     /// an allowed host becomes a disallowed one.
     pub fn new() -> Result<Self, PolicyError> {
+        // The one place in the workspace allowed to build a client: clippy.toml
+        // forbids it everywhere else (docs/NETWORK_BOUNDARY.md).
+        #[allow(clippy::disallowed_methods)]
         let builder = || {
             reqwest::Client::builder()
                 .user_agent(concat!("KnegisWhisper/", env!("CARGO_PKG_VERSION")))
@@ -1634,7 +1629,10 @@ mod tests {
         let mut policy = NetworkPolicy::new().unwrap();
         let proxy = respond_once("HTTP/1.1 200 OK", b"proxied").await;
         let proxy_url = format!("http://{proxy}");
-        policy.client = reqwest::Client::builder()
+        // A test client pointed at a local stand-in proxy.
+        #[allow(clippy::disallowed_methods)]
+        let proxied = reqwest::Client::builder();
+        policy.client = proxied
             .proxy(reqwest::Proxy::all(proxy_url).unwrap())
             .timeout(Duration::from_secs(1))
             .build()

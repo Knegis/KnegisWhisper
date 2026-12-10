@@ -13,6 +13,37 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-10 — The network boundary is enforced by Clippy (KNEG-609)
+
+`NETWORK_BOUNDARY.md` said the boundary held "structurally, not by review", and the root
+`Cargo.toml` said only `network-policy` depends on `reqwest`. Neither was checked by anything.
+Nine crates and binaries depend on `reqwest`, and `kw_local_api::transport::client` builds a
+second client.
+
+**Decision.** A root `clippy.toml` lists reqwest's client constructors under
+`disallowed-methods`. CI already runs Clippy with `-D warnings` on every target, so a new
+client outside `network-policy` fails the Rust job. The exceptions carry
+`#[allow(clippy::disallowed_methods)]` and a comment: the two in `network-policy` itself, the local
+API's own client, and three test clients pointed at loopback stubs.
+
+**Rejected.** An audit script under `tools/`, run in the Contracts job. It would have to parse Rust
+to tell a construction from a mention. Clippy resolves paths, so a re-export or an alias can't
+hide a construction from it.
+
+**Measured with Clippy 1.99:**
+
+* Before the exceptions were marked, Clippy failed on both `network-policy` sites.
+* With them marked, `cargo +1.99.0 clippy --profile ci --workspace --all-targets -- -D warnings`
+  passes.
+* A deliberate `reqwest::Client::new()` in `kw-sidecar` failed it.
+* `reqwest::Client::default()` and `ClientBuilder::default()` in the same probe passed. Adding
+  them to `clippy.toml` produced "does not refer to a reachable function". This gap is written
+  into `clippy.toml` and `NETWORK_BOUNDARY.md`. No code uses either today.
+
+**Not changed.** Which crates depend on `reqwest`. They need it to name the request builder that
+`NetworkPolicy` hands back.
+
+
 ## 2026-12-09 — The CPU sidecars get one thread per core, and what that was measured to buy
 
 Another agent's speed review said no sidecar is ever told how many cores the machine has. Checked

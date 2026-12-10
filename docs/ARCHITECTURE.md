@@ -112,7 +112,8 @@ warning state.
 
 ## Network policy
 
-`network-policy` owns the only `reqwest::Client` in the workspace. Constructing a request
+`network-policy` builds the application's outbound `reqwest::Client`, and `clippy.toml` makes
+building one anywhere else a Clippy error, apart from marked exceptions. Constructing a request
 requires a `RequestPurpose`, so a call site that cannot name its purpose does not compile. See
 `NETWORK_BOUNDARY.md`.
 
