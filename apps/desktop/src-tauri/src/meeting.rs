@@ -712,6 +712,24 @@ impl SessionLifecycle {
     const fn may_poll(&self) -> bool {
         matches!(self.phase, SessionPhase::Idle)
     }
+
+    /// Detection may survey now: the generation to hand back to
+    /// [`Self::still_may_poll`] once the survey is in (KNEG-613).
+    const fn poll_ticket(&self) -> Option<u64> {
+        if self.may_poll() {
+            Some(self.generation)
+        } else {
+            None
+        }
+    }
+
+    /// Detection may still use a survey begun with `ticket`: polling is
+    /// allowed, and no session started or was recovered meanwhile. The phase
+    /// alone can't say so, because a Start that failed or a meeting already
+    /// stopped leaves it Idle again.
+    const fn still_may_poll(&self, ticket: u64) -> bool {
+        self.may_poll() && self.generation == ticket
+    }
 }
 
 /// A meeting in progress.
@@ -908,14 +926,26 @@ impl MeetingRuntime {
     /// notification window, and there is deliberately no path from here to
     /// [`Self::start`].
     pub async fn poll_for_meetings(&self) {
-        // Hold the transition lock until the offer is delivered. A start cannot
-        // slip between `consider` and the window operation, and finishing is not
-        // mistaken for idle merely because it already took `Live` out.
-        let lifecycle = self.lifecycle.lock().await;
-        if !lifecycle.may_poll() {
+        // Nothing to look for while a meeting is being recorded or finished. A
+        // Start after this check may overlap one survey; its result is then
+        // discarded by the check under the lock below.
+        let Some(ticket) = self.lifecycle.lock().await.poll_ticket() else {
             return;
-        }
+        };
 
+        // Both readings from one process table, so the capture list and the
+        // process list are the same instant. The survey reads every process and
+        // every audio session on every capture device, synchronously, so it runs
+        // on a blocking thread and before the lifecycle lock is taken: a Start or
+        // Stop pressed meanwhile doesn't wait for it (KNEG-613; about 6 ms on an
+        // 8-core laptop with 318 processes, measured 2026-12-10).
+        let survey = match tokio::task::spawn_blocking(meeting_detect::survey).await {
+            Ok(survey) => survey,
+            Err(err) => {
+                tracing::warn!(error = %err, "the meeting detection survey failed");
+                return;
+            }
+        };
         let lists: Lists =
             kw_storage::settings::get_or(self.db.pool(), LISTS_KEY, Lists::default())
                 .await
@@ -924,9 +954,16 @@ impl MeetingRuntime {
             .await
             .unwrap_or(PROMPT_BY_DEFAULT);
 
-        // Both readings from one process table, so the capture list and the
-        // process list are the same instant.
-        let survey = meeting_detect::survey();
+        // Hold the transition lock until the offer is delivered. A start cannot
+        // slip between `consider` and the window operation, and finishing is not
+        // mistaken for idle merely because it already took `Live` out. Asked
+        // again here, because a meeting may have started during the survey, or
+        // started and ended; the decision is made under the lock, from a
+        // reading a few milliseconds old.
+        let lifecycle = self.lifecycle.lock().await;
+        if !lifecycle.still_may_poll(ticket) {
+            return;
+        }
         let detected = meeting_detect::detect(&survey.running, &survey.capturing, &lists);
 
         let transition = {
@@ -3134,6 +3171,38 @@ mod tests {
         assert!(!lifecycle.start_failed(first));
         assert_eq!(lifecycle.phase, SessionPhase::Starting);
         assert!(lifecycle.start_failed(second));
+    }
+
+    #[test]
+    fn a_survey_taken_while_a_session_came_and_went_is_not_used() {
+        // KNEG-613: the poll surveys outside the lock, so a Start can begin and
+        // end while it runs. The phase alone is Idle again afterwards; the
+        // ticket taken before the survey is what tells the reading is stale.
+        let mut lifecycle = SessionLifecycle::default();
+        let unchanged = lifecycle.poll_ticket().unwrap();
+        assert!(lifecycle.still_may_poll(unchanged));
+
+        let failed = lifecycle.poll_ticket().unwrap();
+        let start = lifecycle.begin_start().unwrap();
+        assert!(lifecycle.start_failed(start));
+        assert!(lifecycle.may_poll());
+        assert!(!lifecycle.still_may_poll(failed));
+
+        let stopped = lifecycle.poll_ticket().unwrap();
+        let start = lifecycle.begin_start().unwrap();
+        assert!(lifecycle.started(start));
+        assert_eq!(lifecycle.begin_finish().unwrap(), start);
+        assert!(lifecycle.finished(start));
+        assert!(!lifecycle.still_may_poll(stopped));
+
+        let recovered = lifecycle.poll_ticket().unwrap();
+        let recovery = lifecycle.begin_recovery().unwrap();
+        assert!(lifecycle.finished(recovery));
+        assert!(!lifecycle.still_may_poll(recovered));
+
+        let recording = lifecycle.begin_start().unwrap();
+        assert!(lifecycle.started(recording));
+        assert_eq!(lifecycle.poll_ticket(), None);
     }
 
     /* --------------------------------------- the transcript ending mid-meeting */

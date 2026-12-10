@@ -13,6 +13,36 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-10 — Meeting detection surveys outside the lifecycle lock (KNEG-613)
+
+Every five seconds, `poll_for_meetings` took the lifecycle lock and, still holding it, ran
+`meeting_detect::survey()` on a Tokio worker. The survey is synchronous. It reads the process
+table, then enumerates every audio session on every capture device through COM.
+
+**Measured first.** The issue said to time the survey before changing anything. A throwaway test,
+not committed, ran it 20 times after a warm-up on this 8-core laptop, with 318 processes and
+nothing capturing: 5.8 ms minimum, 6.1 ms median, 9.3 ms maximum. That is small here. It is still
+synchronous work on an async worker under a lock that Start and Stop need, and it grows with
+processes and capture devices.
+
+**Decision.** Run the survey in `spawn_blocking` before taking the lock. Then take the lock, ask
+`may_poll()` again in case a meeting started meanwhile, and decide and deliver the offer under it
+as before. The lock's guarantee holds: no Start can slip between the decision and the window
+operation. The decision now uses a reading a few milliseconds old. A quick `may_poll()` first
+keeps a survey from starting while a meeting is already being recorded or finished.
+
+One survey can still overlap a Start. That happens when the Start comes after the quick check, or
+while the survey waits for a blocking thread. Its result is then discarded by the check under the
+lock. That check compares the lifecycle's generation with the one seen before the survey, not only
+the phase. A Start that failed, or a meeting started and already stopped, leaves the phase Idle
+again. The second Codex review found that a phase-only check would have used the stale reading
+then. The Codex review of this change suggested checking again inside the blocking task. It was
+not done: that would need the async lock from a blocking thread, to save one survey of a few
+milliseconds.
+
+**Not measured:** a machine with meeting applications capturing, or a slower one.
+
+
 ## 2026-12-10 — The network boundary is enforced by Clippy (KNEG-609)
 
 `NETWORK_BOUNDARY.md` said the boundary held "structurally, not by review", and the root
