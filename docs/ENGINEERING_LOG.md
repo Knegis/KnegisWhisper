@@ -33,7 +33,10 @@ keeps a survey from starting while a meeting is already being recorded or finish
 
 One survey can still overlap a Start. That happens when the Start comes after the quick check, or
 while the survey waits for a blocking thread. Its result is then discarded by the check under the
-lock. The Codex review of this change suggested checking again inside the blocking task. It was
+lock. That check compares the lifecycle's generation with the one seen before the survey, not only
+the phase. A Start that failed, or a meeting started and already stopped, leaves the phase Idle
+again. The second Codex review found that a phase-only check would have used the stale reading
+then. The Codex review of this change suggested checking again inside the blocking task. It was
 not done: that would need the async lock from a blocking thread, to save one survey of a few
 milliseconds.
 
