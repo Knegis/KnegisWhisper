@@ -44,6 +44,18 @@ name. Reading is harmless and allowed.
 **Corrected in place:** `ARCHITECTURE.md`, the manifest entry (backend, UI and a note) and
 `config/ui-surfaces.json`'s Shortcuts note. The phase 1 line is now true and stays as it is.
 
+**After the Codex review:**
+
+* The switch is read again whenever the dashboard regains focus. Closing the dashboard only hides
+  it, so the screen can stay mounted while Task Manager turns the entry off. Each read or change
+  takes a number, and only the latest may set the switch.
+* The text no longer promises that the app starts in the tray. A sign-in launch is the same as
+  any other launch, and the dashboard opens. A start hidden in the tray would need a launch
+  argument and is not built.
+
+Seen in headless Edge against dev fixtures: the entry was changed behind the screen's back, the
+switch showed the old state until the window got focus, and then showed the new one.
+
 **Not verified:** a real sign-in, and the entry in an installed build. A development build can't
 make one, by design. That check is for the owner.
 

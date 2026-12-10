@@ -1,33 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getStartAtSignIn, setStartAtSignIn } from "../lib/ipc";
 import { FailureLine } from "./FailureLine";
 
 /**
  * Start KnegisWhisper when you sign in (KNEG-630).
  *
- * The switch shows the system's own entry, read when the screen opens and read
- * back after each change: Task Manager's Startup apps can turn it off too, and
- * the screen should say what will actually happen. Off until turned on.
+ * The switch shows the system's own entry. It is read when the screen opens,
+ * read back after each change, and read again whenever the dashboard comes back
+ * into focus. Task Manager's Startup apps can turn it off too, and closing the
+ * dashboard only hides it, so this screen can stay mounted for days.
+ * Off until turned on.
  */
 export function StartAtSignIn() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // Each read or change takes a number; only the latest may set the switch, so
+  // a read that started before a change can't put the old state back.
+  const latest = useRef(0);
 
   useEffect(() => {
     let disposed = false;
-    void getStartAtSignIn()
-      .then((value) => { if (!disposed) setEnabled(value); })
-      .catch((cause: unknown) => { if (!disposed) setProblem(String(cause)); });
-    return () => { disposed = true; };
+    const read = () => {
+      const ticket = ++latest.current;
+      void getStartAtSignIn()
+        .then((value) => { if (!disposed && ticket === latest.current) setEnabled(value); })
+        .catch((cause: unknown) => { if (!disposed && ticket === latest.current) setProblem(String(cause)); });
+    };
+    read();
+    window.addEventListener("focus", read);
+    return () => { disposed = true; window.removeEventListener("focus", read); };
   }, []);
 
   const change = (next: boolean) => {
+    const ticket = ++latest.current;
     setBusy(true);
     setProblem(null);
     void setStartAtSignIn(next)
-      .then(setEnabled)
-      .catch((cause: unknown) => setProblem(String(cause)))
+      .then((value) => { if (ticket === latest.current) setEnabled(value); })
+      .catch((cause: unknown) => { if (ticket === latest.current) setProblem(String(cause)); })
       .finally(() => setBusy(false));
   };
 
@@ -45,8 +56,8 @@ export function StartAtSignIn() {
         />
       </label>
       <p className="muted">
-        The shortcuts work only while KnegisWhisper is running. With this on, it starts in the tray
-        when you sign in to this computer.
+        The shortcuts work only while KnegisWhisper is running. With this on, it opens when you
+        sign in to this computer, as it does when you start it yourself.
       </p>
       {problem ? (
         <FailureLine
