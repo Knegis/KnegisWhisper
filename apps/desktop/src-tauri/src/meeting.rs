@@ -908,14 +908,24 @@ impl MeetingRuntime {
     /// notification window, and there is deliberately no path from here to
     /// [`Self::start`].
     pub async fn poll_for_meetings(&self) {
-        // Hold the transition lock until the offer is delivered. A start cannot
-        // slip between `consider` and the window operation, and finishing is not
-        // mistaken for idle merely because it already took `Live` out.
-        let lifecycle = self.lifecycle.lock().await;
-        if !lifecycle.may_poll() {
+        // Nothing to look for while a meeting is being recorded or finished.
+        if !self.lifecycle.lock().await.may_poll() {
             return;
         }
 
+        // Both readings from one process table, so the capture list and the
+        // process list are the same instant. The survey reads every process and
+        // every audio session on every capture device, synchronously, so it runs
+        // on a blocking thread and before the lifecycle lock is taken: a Start or
+        // Stop pressed meanwhile doesn't wait for it (KNEG-613; about 6 ms on an
+        // 8-core laptop with 318 processes, measured 2026-12-10).
+        let survey = match tokio::task::spawn_blocking(meeting_detect::survey).await {
+            Ok(survey) => survey,
+            Err(err) => {
+                tracing::warn!(error = %err, "the meeting detection survey failed");
+                return;
+            }
+        };
         let lists: Lists =
             kw_storage::settings::get_or(self.db.pool(), LISTS_KEY, Lists::default())
                 .await
@@ -924,9 +934,15 @@ impl MeetingRuntime {
             .await
             .unwrap_or(PROMPT_BY_DEFAULT);
 
-        // Both readings from one process table, so the capture list and the
-        // process list are the same instant.
-        let survey = meeting_detect::survey();
+        // Hold the transition lock until the offer is delivered. A start cannot
+        // slip between `consider` and the window operation, and finishing is not
+        // mistaken for idle merely because it already took `Live` out. Asked
+        // again here, because a meeting may have started during the survey; the
+        // decision is made under the lock, from a reading a few milliseconds old.
+        let lifecycle = self.lifecycle.lock().await;
+        if !lifecycle.may_poll() {
+            return;
+        }
         let detected = meeting_detect::detect(&survey.running, &survey.capturing, &lists);
 
         let transition = {
