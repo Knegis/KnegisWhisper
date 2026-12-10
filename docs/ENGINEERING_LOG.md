@@ -28,10 +28,12 @@ Stop, the window closing, and the meeting ending while a save is failing.
 * When the meeting ends, the window unmounts. The hook's cleanup tries one more save, which Rust
   refuses once no meeting is open, and then the edit is gone. That is the behaviour before
   KNEG-587.
-* The window has no close button, but Alt+F4 isn't stopped for it. A native close unmounts the
-  page the same way, while the meeting goes on recording. Stop on the Meetings page then gets no
-  answer within five seconds and offers Stop recording anyway. Not tried natively. The fixtures
-  can't close a window, and they don't measure whether the crash copy survives.
+* The window has no close button, but Alt+F4 isn't stopped for it. Destroying a webview doesn't
+  unmount its React root, so a native close makes no last save at all. Only what Rust had already
+  received is kept, while the meeting goes on recording. Stop on the Meetings page then gets no
+  answer within five seconds and offers Stop recording anyway. The second Codex review corrected an
+  earlier version of this line, which said a native close unmounts the page. Not tried natively.
+  The fixtures can't close a window, and they don't measure whether the crash copy survives.
 
 **Measured** in headless Edge against dev fixtures (`tools/visual-check/meeting-window-save.mjs`),
 with `meeting_notes_update` refused:

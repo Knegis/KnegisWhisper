@@ -89,15 +89,17 @@ export async function runMeetingWindowSave(options) {
           && state.alerts.some(a => a.includes("most recent edit may be missing")) };
     });
 
-    await run({ id: "3", claim: "Stop recording anyway stops the meeting.",
-      expectation: "One meeting_stop call after the press.",
+    await run({ id: "3", claim: "Stop recording anyway stops the meeting without trying the failed save first.",
+      expectation: "One meeting_stop call after the press, and no meeting_notes_update before it. A save after it, from the window's unmount, is expected and refused by Rust.",
       note: "Same page; Stop recording anyway pressed." }, async () => {
       await cdp.evaluate(snippets.clearStubCalls());
       await cdp.evaluate(`(${ANYWAY}).click(); true`);
       await waitFor(cdp, `${snippets.stubCalls("meeting_stop")}.length > 0`, "the stop", 5000);
       await delay(300);
       const stops = await cdp.evaluate(snippets.stubCalls("meeting_stop"));
-      return { measured: { stops: stops.length }, matches: stops.length === 1 };
+      const order = await cdp.evaluate("window.__chipStub.log.map(c => c.cmd).filter(c => c === 'meeting_stop' || c === 'meeting_notes_update')");
+      const savedFirst = order.indexOf("meeting_notes_update") !== -1 && order.indexOf("meeting_notes_update") < order.indexOf("meeting_stop");
+      return { measured: { stops: stops.length, order }, matches: stops.length === 1 && !savedFirst };
     });
 
     await run({ id: "4", claim: "A retry that succeeds takes the Stop recording anyway offer away again.",
