@@ -908,7 +908,9 @@ impl MeetingRuntime {
     /// notification window, and there is deliberately no path from here to
     /// [`Self::start`].
     pub async fn poll_for_meetings(&self) {
-        // Nothing to look for while a meeting is being recorded or finished.
+        // Nothing to look for while a meeting is being recorded or finished. A
+        // Start after this check may overlap one survey; its result is then
+        // discarded by the check under the lock below.
         if !self.lifecycle.lock().await.may_poll() {
             return;
         }

@@ -29,7 +29,13 @@ processes and capture devices.
 `may_poll()` again in case a meeting started meanwhile, and decide and deliver the offer under it
 as before. The lock's guarantee holds: no Start can slip between the decision and the window
 operation. The decision now uses a reading a few milliseconds old. A quick `may_poll()` first
-keeps the survey from running at all during a meeting, as before.
+keeps a survey from starting while a meeting is already being recorded or finished.
+
+One survey can still overlap a Start. That happens when the Start comes after the quick check, or
+while the survey waits for a blocking thread. Its result is then discarded by the check under the
+lock. The Codex review of this change suggested checking again inside the blocking task. It was
+not done: that would need the async lock from a blocking thread, to save one survey of a few
+milliseconds.
 
 **Not measured:** a machine with meeting applications capturing, or a slower one.
 
