@@ -8,6 +8,10 @@
 //! that captures audio on a hotkey should be obvious about still running. What
 //! Quit does while a meeting is being recorded or saved is `quit.rs`.
 //!
+//! The first time Close hides the dashboard, a message says so, once
+//! ([`closed_to_tray`], KNEG-629). A window's Close that quietly does something
+//! else is the kind of thing a person only finds out about later.
+//!
 //! And it says what it is doing. The tooltip and the first menu line report
 //! whether the microphone is open, because the tray is the one part of this
 //! application that is always on screen. `meeting.rs` claimed this was true
@@ -17,6 +21,55 @@
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager as _};
+use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+
+/// Whether the closed-to-the-tray message has been shown (KNEG-629).
+const CLOSE_NOTICE_KEY: &str = "tray.closeNoticeShown";
+
+/// The dashboard was closed, and so hidden: the first time, say so (KNEG-629).
+///
+/// Not a dialog on every close: a person who has been told once knows, and
+/// closing the window is how the dashboard is put away many times a day.
+pub fn closed_to_tray(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<crate::state::AppState>();
+        if !first_close(state.db()).await {
+            return;
+        }
+        app.dialog()
+            .message(
+                "KnegisWhisper is still running in the tray, so your shortcuts keep working. \
+                 To quit, use Quit in the tray menu.",
+            )
+            .title("KnegisWhisper is still running")
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::Ok)
+            .show(|_| {});
+    });
+}
+
+/// True the first time it is asked, and never again: the message is shown once.
+///
+/// A flag that can't be read is taken as shown, so a broken settings table
+/// doesn't put the message up on every close. One that can't be written means
+/// it may be shown again, which is the lesser fault.
+async fn first_close(db: &kw_storage::Db) -> bool {
+    let pool = db.pool();
+    match kw_storage::settings::get_or(pool, CLOSE_NOTICE_KEY, false).await {
+        Ok(true) => false,
+        Ok(false) => {
+            if let Err(error) = kw_storage::settings::set(pool, CLOSE_NOTICE_KEY, &true).await {
+                tracing::warn!(%error, "could not record that the tray message was shown");
+            }
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not read whether the tray message was shown");
+            false
+        }
+    }
+}
 
 /// Menu item ids. Matched exhaustively, so a new item cannot be forgotten.
 const SHOW: &str = "show";
@@ -271,5 +324,15 @@ mod tests {
     fn switching_something_off_that_was_never_on_stays_idle() {
         assert_eq!(Activity::Idle.with_dictating(false), Activity::Idle);
         assert_eq!(Activity::Idle.with_meeting(false), Activity::Idle);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn closing_to_the_tray_is_explained_on_the_first_close_only() {
+        // KNEG-629: Close hides the window; the first time, it says so.
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        assert!(first_close(&db).await);
+        assert!(!first_close(&db).await);
+        assert!(!first_close(&db).await);
     }
 }

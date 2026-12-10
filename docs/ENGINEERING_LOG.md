@@ -13,6 +13,29 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Close says, once, that KnegisWhisper is still running in the tray (KNEG-629)
+
+The title bar's Close is labelled "Close window". Pressing it hides the dashboard, which is
+deliberate, because the hotkeys need the application running. But nothing on screen said so, and
+the only Quit is in the tray menu. An outside UX review raised it on 2026-12-10.
+
+**Decision.** Keep close-to-tray. The first time Close hides the dashboard, a native message says:
+"KnegisWhisper is still running in the tray, so your shortcuts keep working. To quit, use Quit in
+the tray menu." It is shown once. The internal key `tray.closeNoticeShown` records it. A flag that
+can't be read counts as shown, so a broken settings table doesn't bring the message up on every
+close. One that can't be written may show it again.
+
+**Rejected:**
+
+* Relabelling the button "Close to tray": the window's own Close is where people look for it.
+* A setting to choose between close and quit: another decision, not needed to tell someone what
+  happened.
+
+**Tested:** `closing_to_the_tray_is_explained_on_the_first_close_only`, against an in-memory
+database. **Not verified:** the message in the real application. The fixtures have no native
+dialogs, and the dashboard's Close is the window's.
+
+
 ## 2026-12-11 — Late system audio is timed from the meeting's start in the live transcript (KNEG-591)
 
 KNEG-586 fixed this for the recording on disk, not for the live transcript. An idle output device
