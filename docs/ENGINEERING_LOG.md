@@ -31,8 +31,13 @@ close. One that can't be written may show it again.
 * A setting to choose between close and quit: another decision, not needed to tell someone what
   happened.
 
-**Tested:** `closing_to_the_tray_is_explained_on_the_first_close_only`, against an in-memory
-database. **Not verified:** the message in the real application. The fixtures have no native
+**After the Codex review:** the question is claimed once a run, in process memory, before any work
+is spawned. Two closes in quick succession can't both show the message, a later close in the same
+run reads nothing, and a flag that can't be written shows it at most once more, on a later run.
+
+**Tested,** against an in-memory database: shown on the first close only; a flag that can't be read
+brings nothing up (the settings table dropped); a flag that can't be written still shows it this
+once (triggers refuse the write). **Not verified:** the message in the real application. The fixtures have no native
 dialogs, and the dashboard's Close is the window's.
 
 

@@ -26,11 +26,20 @@ use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKin
 /// Whether the closed-to-the-tray message has been shown (KNEG-629).
 const CLOSE_NOTICE_KEY: &str = "tray.closeNoticeShown";
 
+/// Set by the first Close of this run, before anything is read (KNEG-629).
+static ASKED_THIS_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The dashboard was closed, and so hidden: the first time, say so (KNEG-629).
 ///
 /// Not a dialog on every close: a person who has been told once knows, and
 /// closing the window is how the dashboard is put away many times a day.
 pub fn closed_to_tray(app: &AppHandle) {
+    // Claimed here, before any work is spawned, so two closes in quick
+    // succession can't both show it, and a later close in this run doesn't
+    // read the settings again.
+    if ASKED_THIS_RUN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<crate::state::AppState>();
@@ -49,11 +58,12 @@ pub fn closed_to_tray(app: &AppHandle) {
     });
 }
 
-/// True the first time it is asked, and never again: the message is shown once.
+/// True unless the message was shown before, on this or an earlier run.
 ///
-/// A flag that can't be read is taken as shown, so a broken settings table
-/// doesn't put the message up on every close. One that can't be written means
-/// it may be shown again, which is the lesser fault.
+/// Asked at most once a run ([`closed_to_tray`] claims that first). A flag that
+/// can't be read is taken as shown, so a broken settings table doesn't put the
+/// message up at all. One that can't be written means it may be shown again on
+/// a later run, once, which is the lesser fault.
 async fn first_close(db: &kw_storage::Db) -> bool {
     let pool = db.pool();
     match kw_storage::settings::get_or(pool, CLOSE_NOTICE_KEY, false).await {
@@ -334,5 +344,34 @@ mod tests {
         assert!(first_close(&db).await);
         assert!(!first_close(&db).await);
         assert!(!first_close(&db).await);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_flag_that_cannot_be_read_does_not_bring_the_message_up() {
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        sqlx::query("DROP TABLE settings")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(!first_close(&db).await);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_flag_that_cannot_be_written_still_shows_the_message_this_once() {
+        // The next run may show it again; this run won't, because
+        // `closed_to_tray` claims the question before asking it.
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        for event in ["INSERT", "UPDATE"] {
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse_{event} BEFORE {event} ON settings \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        assert!(first_close(&db).await);
     }
 }
