@@ -1269,6 +1269,8 @@ mod tests {
                 .into(),
         ))
         .unwrap();
+        // A test client for a loopback stub (clippy.toml allows clients only in network-policy).
+        #[allow(clippy::disallowed_methods)]
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         send_speech_authentication(http.post(url), &client)
             .await

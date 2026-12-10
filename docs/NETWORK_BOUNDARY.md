@@ -25,9 +25,27 @@ The list is mirrored in `config/forbidden-domains.json` under `allowedEgressPurp
 
 ## How it is enforced
 
-**Structurally, not by review.** `crates/network-policy` owns the only `reqwest::Client` in the
-workspace, and constructing a request requires a `RequestPurpose`. A call site that cannot name
-its purpose does not compile.
+**By Clippy, not by review.** `crates/network-policy` builds the application's outbound
+`reqwest::Client`, and constructing a request through it requires a `RequestPurpose`. A call
+site that cannot name its purpose does not compile.
+
+Building a client anywhere else is a Clippy error. `clippy.toml` lists `reqwest::Client::new`,
+`reqwest::Client::builder`, `reqwest::ClientBuilder::new` and `reqwest::get` under
+`disallowed-methods`, and CI runs Clippy with `-D warnings`. Other crates still depend on
+`reqwest`, because `NetworkPolicy` hands back a `reqwest::RequestBuilder` and callers name
+reqwest's form, header and response types. Depending on it is allowed; building a client is not.
+
+The exceptions carry `#[allow(clippy::disallowed_methods)]` and a comment:
+
+* `kw_local_api::transport::client`, used by the CLI, the MCP server and tests to reach this
+  machine's own local API. It is HTTPS-only, trusts only the certificate the desktop published
+  for the session, ignores proxies and follows no redirects.
+* Test clients pointed at loopback stubs, in `network-policy`, `calendar-core`'s OAuth flow test,
+  `provider-probe` and the desktop's calendar tests.
+
+**Not caught:** `reqwest::Client::default()` and `ClientBuilder::default()`. Clippy cannot name a
+method of a trait impl in `disallowed-methods` (measured with Clippy 1.99 on 2026-12-10). No
+code uses either today.
 
 **The frontend gets no network capability at all.** No `http:` permission in any Tauri
 capability file, and a strict CSP. React components cannot make outbound requests; they ask Rust,
