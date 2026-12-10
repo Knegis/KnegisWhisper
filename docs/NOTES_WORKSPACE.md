@@ -516,7 +516,14 @@ unmount that window. What a failed save costs there (KNEG-592), read from the co
   and the window offers **Stop recording anyway**, as the Meetings page does
   (KNEG-418). The window says the most recent edit may be missing.
 * **When the meeting ends**, the window tries the save once more and then drops the
-  edit, as before KNEG-587.
+  edit, as before KNEG-587. Rust refuses that save, because the meeting's draft is
+  already closed, so it changes nothing. That includes a meeting ended with Stop
+  recording anyway.
+* **If the window itself is closed**, read from the code and not tried: it has no close
+  button, but Alt+F4 isn't stopped for it as it is for the main window. Its page
+  unmounts the same way: one more save, then the edit is gone. The meeting goes on
+  recording. Stop on the Meetings page then gets no answer from the window within five
+  seconds and offers Stop recording anyway.
 
 `tools/visual-check/meeting-window-save.mjs` covers the window's Stop. Stop pressed
 on the Meetings page asks the window over an event, which the fixtures can't carry

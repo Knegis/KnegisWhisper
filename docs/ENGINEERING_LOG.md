@@ -28,6 +28,10 @@ Stop, the window closing, and the meeting ending while a save is failing.
 * When the meeting ends, the window unmounts. The hook's cleanup tries one more save, which Rust
   refuses once no meeting is open, and then the edit is gone. That is the behaviour before
   KNEG-587.
+* The window has no close button, but Alt+F4 isn't stopped for it. A native close unmounts the
+  page the same way, while the meeting goes on recording. Stop on the Meetings page then gets no
+  answer within five seconds and offers Stop recording anyway. Not tried natively. The fixtures
+  can't close a window, and they don't measure whether the crash copy survives.
 
 **Measured** in headless Edge against dev fixtures (`tools/visual-check/meeting-window-save.mjs`),
 with `meeting_notes_update` refused:
@@ -39,7 +43,13 @@ with `meeting_notes_update` refused:
 
 **Decision.** The window's Stop offers **Stop recording anyway** after a failed save, with the
 Meetings page's wording: the most recent edit may be missing. A Retry that succeeds takes the offer
-away again. All four checks pass.
+away again. After the Codex review, a Stop that fails while the save is failing also shows its
+error, which a condition had hidden in exactly that state. All five checks pass.
+
+**Reviewed and kept.** After Stop recording anyway, the window's unmount still sends one more save.
+Rust refuses it, because `NotesDraft::update` returns "No meeting is open" once Stop has taken the
+draft. A new meeting can't open a draft before this one has finished. So the save can't write
+anything, and suppressing it would only add a way for a stop that fails to lose the draft.
 
 **Not changed, by decision:**
 

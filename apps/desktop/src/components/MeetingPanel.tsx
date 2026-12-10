@@ -147,7 +147,7 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
       if (element && tab === "transcript") nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;
     }}>
       {autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
-      {stopProblem && autosave.status !== "failed" && <p className="save-status error" role="alert">{stopProblem}</p>}
+      {stopProblem && <p className="save-status error" role="alert">{stopProblem}</p>}
       {stopHeldBySave && autosave.status === "failed" && <p className="save-status caveat" role="status">The meeting is still recording, because your latest notes couldn't be saved. Stop recording anyway saves the meeting with the notes the app already has; your most recent edit may be missing. <button type="button" onClick={() => { void stopNow(); }}>Stop recording anyway</button></p>}
       <section id={`meeting-${session}-panel-notes`} role="tabpanel" aria-labelledby={`meeting-${session}-tab-notes`} hidden={tab !== "notes"}>
         {!showDetails ? <div>
