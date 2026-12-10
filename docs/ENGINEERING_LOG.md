@@ -13,6 +13,40 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — One guard for backend event listeners, and the three that leaked (KNEG-608, KNEG-607)
+
+Tauri's `listen` resolves after the effect that called it has returned. An effect whose cleanup
+only calls the `unlisten` it was handed does nothing if it runs first, and the listener then stays
+registered. The frontend guarded against this with a `disposed` flag written by hand in 22
+effects. Three listeners had no guard: Shortcuts' hotkey and dictation-outcome listeners, and
+Local text models' progress listener.
+
+**Measured before and after**, in headless Edge against dev fixtures. Vite's dev server runs React
+in StrictMode, which mounts every effect twice. The probe counted the mock's live event callbacks
+(`__TAURI_INTERNALS__.callbacks.size`) after each of five visits to a screen and back to Dictation:
+
+| | Shortcuts | Local text models | Transcription |
+| --- | --- | --- | --- |
+| before (baseline 6) | 7, 8, 9, 10, 11 | 12, 13, 14, 15, 16 | 16, 16, 16, 16, 16 |
+| after (baseline 6) | 6, 6, 6, 6, 6 | 6, 6, 6, 6, 6 | 6, 6, 6, 6, 6 |
+
+Before, each visit to either unguarded screen left one more listener behind. Transcription was
+already guarded, and stayed flat. A release build leaks only if a screen closes within one IPC round
+trip. In development it leaked on every visit.
+
+**Decision.** `lib/tauriEvents.ts` has `listenUntilDisposed`, a plain function with no React,
+tested with `node --test` like the rest of `src/lib`. `lib/useTauriEvent.ts` wraps it as a hook.
+The hook subscribes once and reads the handler through `useLatest`, so a handler can use current
+props and state without the listener being removed and added again. Six effects that only listen
+now use it: the three that leaked, Notes > Import's progress, and Transcription's two. Their
+"a ref, so a reload does not resubscribe" workarounds go with them.
+
+**Not changed.** The other effects still write the flag by hand, in `App.tsx`, `Meetings.tsx`,
+`Diagnostics.tsx` and others. The same flag also guards those effects' other async reads, so it
+can't be taken out with the listener. Those effects are correct. KNEG-607's hooks lint and its
+`useAutosave` reducer tests are not part of this.
+
+
 ## 2026-12-10 — The network boundary is enforced by Clippy (KNEG-609)
 
 `NETWORK_BOUNDARY.md` said the boundary held "structurally, not by review", and the root

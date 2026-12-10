@@ -62,6 +62,7 @@ import {
   sidecarUnavailableReason,
 } from "../lib/labels";
 import { message, useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }) {
   const mounted = useRef(true);
@@ -80,16 +81,9 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
   const { data, error, guard } = useRefresh(load);
 
   const [progress, setProgress] = useState<string | null>(null);
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    void onMediaImportProgress((p) => {
-      setProgress(mediaImportProgressLabel(p));
-    }).then((fn) => {
-      if (disposed) fn(); else unlisten = fn;
-    });
-    return () => { disposed = true; unlisten?.(); };
-  }, []);
+  useTauriEvent(onMediaImportProgress, (p) => {
+    setProgress(mediaImportProgressLabel(p));
+  });
 
   // Audio/video import.
   const [localPick, setLocalPick] = useState<

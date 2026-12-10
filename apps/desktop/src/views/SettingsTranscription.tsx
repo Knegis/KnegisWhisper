@@ -25,7 +25,7 @@ import { LocalLanguagePicker } from "../components/LocalLanguagePicker";
  * others.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { FailureLine } from "../components/FailureLine";
 import { LearnMore } from "../components/LearnMore";
@@ -74,6 +74,7 @@ import {
 } from "../lib/localModels";
 import { chooseParakeetRoute, chooseWhisperRoute } from "../lib/routeChoice";
 import { useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /**
  * Whether dictation could actually use this provider, said plainly.
@@ -261,48 +262,27 @@ export function SettingsTranscription({
   };
 
   // The progress event carries a model's id; the line names it, from the model
-  // lists as they were last read. A ref, so a reload does not resubscribe the
-  // listener and drop an event in between.
-  const latest = useRef(data);
-  latest.current = data;
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
+  // lists as they were last read. Subscribed once: the handler reads this
+  // render's lists, so a reload does not resubscribe the listener and drop an
+  // event in between.
+  useTauriEvent(onInstallProgress, (progress) => {
     const nameOf = (id: string) =>
-      latest.current?.local.models.find((m) => m.id === id)?.name ??
-      latest.current?.sherpa.models.find((m) => m.id === id)?.name ??
+      data?.local.models.find((m) => m.id === id)?.name ??
+      data?.sherpa.models.find((m) => m.id === id)?.name ??
       id;
-    void onInstallProgress((progress) => {
-      if (disposed) return;
-      setInstalling(progressLabel(progress, nameOf));
-      if (progress.stage === "done") {
-        setInstallingId(null);
-        void reload();
-      }
-    }).then((fn) => {
-      if (disposed) fn(); else unlisten = fn;
-    });
-    return () => { disposed = true; unlisten?.(); };
-  }, [reload]);
+    setInstalling(progressLabel(progress, nameOf));
+    if (progress.stage === "done") {
+      setInstallingId(null);
+      void reload();
+    }
+  });
 
   // The languages are chosen on Dictation and from the floating microphone
   // too. On their announcement the page re-reads, the route with them, so the
   // note under the picker says what is sent now (KNEG-370).
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void onLocalDictationLanguages(() => {
-      if (!disposed) void reload();
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [reload]);
+  useTauriEvent(onLocalDictationLanguages, () => {
+    void reload();
+  });
 
   if (!data) {
     return (

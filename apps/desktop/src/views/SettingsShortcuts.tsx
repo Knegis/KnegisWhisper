@@ -53,6 +53,7 @@ import {
   registrationFor,
 } from "../lib/labels";
 import { useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** The parser quotes what it could not read in backticks: those parts are code. */
 function ticked(text: string) {
@@ -96,30 +97,18 @@ export function SettingsShortcuts({
 
   // Proves the hotkey path end to end: the shortcut fires in Rust and the event
   // arrives here.
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void onHotkey((fired) => {
-      setLastHotkey(
-        `${fired.action} (${fired.accelerator}) at ${new Date().toLocaleTimeString()}`,
-      );
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten?.();
-  }, []);
+  useTauriEvent(onHotkey, (fired) => {
+    setLastHotkey(
+      `${fired.action} (${fired.accelerator}) at ${new Date().toLocaleTimeString()}`,
+    );
+  });
 
   // The other half of the loop: what the dictation that key started came to.
   // No re-read after it, unlike Dictation's copy of this listener -- nothing
   // this screen loads changes when a dictation ends.
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void onDictationOutcome((outcome) => {
-      setLastOutcome(outcomeLabel(outcome));
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten?.();
-  }, []);
+  useTauriEvent(onDictationOutcome, (outcome) => {
+    setLastOutcome(outcomeLabel(outcome));
+  });
 
   /**
    * Save one action's accelerator and say what happened.
