@@ -20,7 +20,8 @@ crates/
   storage/                 sqlx, migrations, the OpenWhispr importer
   provider-registry/       data-driven registry; generates Rust and TS types
   provider-probe/          live connection tests; the only thing that may call a provider "connected"
-  platform/                tray, autostart, shortcuts, text insertion, clipboard, process detection
+  platform/                shortcuts and key hooks, text insertion, meeting and microphone detection
+                           (the tray and start at sign-in are in apps/desktop/src-tauri)
   overlay/                 privacy overlay + capture-exclusion diagnostics
   local-api/               axum, loopback only, bearer auth
   security/                OS credential store, redaction, path and URL validation

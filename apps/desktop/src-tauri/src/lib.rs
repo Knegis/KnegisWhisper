@@ -14,6 +14,7 @@
 
 mod audio_level;
 mod automation;
+mod autostart;
 mod binary_locator;
 mod calendar;
 mod calendar_clients;
@@ -558,6 +559,8 @@ pub fn run() -> anyhow::Result<()> {
             commands::hotkey_set_mode,
             shortcuts::hotkey_capture_start,
             shortcuts::hotkey_capture_end,
+            autostart::autostart_get,
+            autostart::autostart_set,
             commands::setup_guide_pending,
             commands::setup_guide_dismiss,
             commands::history,

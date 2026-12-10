@@ -1319,7 +1319,9 @@
         "src/helpers/linuxAutostart.js",
         "src/helpers/menuManager.js"
       ],
-      "backend": "crates/platform"
+      "backend": "apps/desktop/src-tauri/src/tray.rs, apps/desktop/src-tauri/src/autostart.rs",
+      "ui": "Settings > Shortcuts",
+      "note": "Start at sign-in through tauri-plugin-autostart. Until KNEG-630 (2026-12-11) the plugin was registered and nothing called it, while this entry named crates/platform, which has neither the tray nor autostart; the parity gate did not catch it because platform entries need no UI."
     },
     "vendor:openwhispr-cloud-transcription": {
       "status": "removed-vendor-service",

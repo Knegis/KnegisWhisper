@@ -13,6 +13,56 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Start at sign-in, which four documents said existed (KNEG-630)
+
+`tauri-plugin-autostart` was registered in `lib.rs` from the first port, and nothing called it.
+The application never started at sign-in, and couldn't show or remove an entry made some other
+way. Four places said otherwise:
+
+* the integration manifest (`platform:tray-autostart`, backend `crates/platform`, which has
+  neither the tray nor autostart);
+* the phase 1 line in `PHASES_0_6_COMPLETION_PLAN.md` ("all real");
+* `ARCHITECTURE.md`'s crate layout;
+* this log's own deviation note, true of the dependency only.
+
+The parity gate didn't catch it, because `platform:` entries need no UI.
+
+**Decision.**
+
+* Two commands in `autostart.rs`: `autostart_get` reads the plugin's real state, and
+  `autostart_set` changes it and reads it back.
+* A switch on Settings > Shortcuts, "Start KnegisWhisper when you sign in", off until turned on.
+* Shortcuts because the shortcuts are what need the application running. Settings has no general
+  screen.
+* The state is the operating system's, on Windows the `HKCU` Run key that Task Manager's Startup
+  apps can also turn off. So it's read each time and never stored as a setting.
+
+**A development build refuses to change it.** Turning it on there would register the development
+executable. Turning it off would remove the installed application's entry, which has the same
+name. Reading is harmless and allowed.
+
+**Corrected in place:** `ARCHITECTURE.md`, the manifest entry (backend, UI and a note) and
+`config/ui-surfaces.json`'s Shortcuts note. The phase 1 line is now true and stays as it is.
+
+**After the Codex review:**
+
+* The switch is read again whenever the dashboard regains focus. Closing the dashboard only hides
+  it, so the screen can stay mounted while Task Manager turns the entry off.
+* After a second review, the ordering lives in `lib/startAtSignIn.ts` and is tested with
+  deferred promises. Only the latest read or change may set the switch. No read runs while a
+  change is in flight, so a change's failure can't be hidden by one. A read that works clears a
+  read that failed. A change that failed stays shown, and is labelled as a change.
+* The text no longer promises that the app starts in the tray. A sign-in launch is the same as
+  any other launch, and the dashboard opens. A start hidden in the tray would need a launch
+  argument and is not built.
+
+Seen in headless Edge against dev fixtures: the entry was changed behind the screen's back, the
+switch showed the old state until the window got focus, and then showed the new one.
+
+**Not verified:** a real sign-in, and the entry in an installed build. A development build can't
+make one, by design. That check is for the owner.
+
+
 ## 2026-12-11 — What a failed save costs in the meeting window, and Stop recording anyway there (KNEG-592)
 
 KNEG-587 guarded a page switch in the main window against losing a note edit whose save had

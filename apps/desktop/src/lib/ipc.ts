@@ -857,6 +857,18 @@ export async function dismissSetupGuide(): Promise<void> {
   return invoke("setup_guide_dismiss");
 }
 
+/* --------------------------------------------------------- start at sign-in */
+
+/** Whether KnegisWhisper starts when you sign in: the system's own entry, read each time (KNEG-630). */
+export async function getStartAtSignIn(): Promise<boolean> {
+  return invoke<boolean>("autostart_get");
+}
+
+/** Start, or stop starting, at sign-in. Resolves to the state read back. Refused in a development build. */
+export async function setStartAtSignIn(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("autostart_set", { enabled });
+}
+
 /* ------------------------------------------------------------------ history */
 
 export async function getHistory(

@@ -854,6 +854,8 @@ let overlayPreferences: OverlayPreferences = {
 
 /** The meeting panel's typed-notes draft, read back after a webview reload. */
 let meetingNotes = "";
+/** Start at sign-in (KNEG-630): the system entry, off as a new install has it. */
+let startAtSignIn = false;
 
 /*
  * Whether the meeting window answers when Stop or Discard asks it to save its
@@ -2193,6 +2195,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   /* history */
   // The first-run guide (KNEG-329): off, as on a profile that has dictated,
   // unless the page is opened with `?setup`.
+  autostart_get: () => startAtSignIn,
+  autostart_set: (a) => {
+    startAtSignIn = arg<boolean>(a, "enabled") ?? startAtSignIn;
+    return startAtSignIn;
+  },
   setup_guide_pending: () => setupGuidePending,
   setup_guide_dismiss: () => {
     setupGuidePending = false;
