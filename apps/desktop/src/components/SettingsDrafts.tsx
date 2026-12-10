@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { answerQuitAboutUnsavedWork, onQuitAsksAboutUnsavedWork } from "../lib/ipc";
 import { SettingsDraftRegistry, answerQuit, type SettingsDraft } from "../lib/settingsDrafts";
+import { listenUntilDisposed } from "../lib/tauriEvents";
 
 type DraftContext = { registry: SettingsDraftRegistry; request: (action: () => void) => Promise<boolean> };
 const Context = createContext<DraftContext | null>(null);
@@ -30,11 +31,12 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
   // Quit from the tray asks here before it exits: the same question a page switch gets (KNEG-597).
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    const registered = onQuitAsksAboutUnsavedWork(requestId => {
+    // Not the hook: only inside Tauri. The cleanup also stops a quit request
+    // that arrives after it but before the subscription has resolved (KNEG-608).
+    return listenUntilDisposed(onQuitAsksAboutUnsavedWork, requestId => {
       void answerQuit(registry, () => request(() => undefined), answer => answerQuitAboutUnsavedWork(requestId, answer))
         .catch(() => undefined);
     });
-    return () => { void registered.then(stop => stop()); };
   }, [registry, request]);
   useEffect(() => {
     if (pending && dialog.current && !dialog.current.open) {

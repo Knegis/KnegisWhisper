@@ -46,6 +46,10 @@ now use it, 13 subscriptions in all:
 * after the Codex review of the first commit, Settings > Meetings' one, Dictation's three and the
   Meetings page's four.
 
+The tray's quit question in `SettingsDrafts.tsx` subscribes only inside Tauri, so it can't use the
+hook. It returns `listenUntilDisposed` from its effect instead. Its old cleanup waited for the
+subscription and then removed it, so a quit request that arrived in between was still answered.
+
 Their "a ref, so a reload does not resubscribe" workarounds go with them. Before, Dictation's and
 Meetings' listeners were removed and added again whenever `reload` changed.
 
