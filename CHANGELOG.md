@@ -8,6 +8,9 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- KnegisWhisper can start when you sign in. The switch is under Settings > Shortcuts, off until you
+  turn it on, and shows what the system will actually do. The ability was built in from the start,
+  but nothing turned it on.
 - Local transcription and speaker labels use more of the processor. Whisper and Parakeet get one
   thread per core, up to eight, where they used four and two. Speaker labels get up to four, where
   they used one; more measured no faster. On an 8-core laptop, whisper was about 1.2 to 1.5 times

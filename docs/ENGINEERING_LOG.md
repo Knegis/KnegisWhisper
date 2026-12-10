@@ -13,6 +13,41 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Start at sign-in, which four documents said existed (KNEG-630)
+
+`tauri-plugin-autostart` was registered in `lib.rs` from the first port, and nothing called it.
+The application never started at sign-in, and couldn't show or remove an entry made some other
+way. Four places said otherwise:
+
+* the integration manifest (`platform:tray-autostart`, backend `crates/platform`, which has
+  neither the tray nor autostart);
+* the phase 1 line in `PHASES_0_6_COMPLETION_PLAN.md` ("all real");
+* `ARCHITECTURE.md`'s crate layout;
+* this log's own deviation note, true of the dependency only.
+
+The parity gate didn't catch it, because `platform:` entries need no UI.
+
+**Decision.**
+
+* Two commands in `autostart.rs`: `autostart_get` reads the plugin's real state, and
+  `autostart_set` changes it and reads it back.
+* A switch on Settings > Shortcuts, "Start KnegisWhisper when you sign in", off until turned on.
+* Shortcuts because the shortcuts are what need the application running. Settings has no general
+  screen.
+* The state is the operating system's, on Windows the `HKCU` Run key that Task Manager's Startup
+  apps can also turn off. So it's read each time and never stored as a setting.
+
+**A development build refuses to change it.** Turning it on there would register the development
+executable. Turning it off would remove the installed application's entry, which has the same
+name. Reading is harmless and allowed.
+
+**Corrected in place:** `ARCHITECTURE.md`, the manifest entry (backend, UI and a note) and
+`config/ui-surfaces.json`'s Shortcuts note. The phase 1 line is now true and stays as it is.
+
+**Not verified:** a real sign-in, and the entry in an installed build. A development build can't
+make one, by design. That check is for the owner.
+
+
 ## 2026-12-11 — One guard for backend event listeners, and the three that leaked (KNEG-608, KNEG-607)
 
 Tauri's `listen` resolves after the effect that called it has returned. An effect whose cleanup

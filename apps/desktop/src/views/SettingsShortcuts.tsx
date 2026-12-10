@@ -30,6 +30,7 @@ import { Keycaps } from "../components/Keycaps";
 import { LearnMore } from "../components/LearnMore";
 import { Row, StatusDot } from "../components/Row";
 import { ShortcutRecorder } from "../components/ShortcutRecorder";
+import { StartAtSignIn } from "../components/StartAtSignIn";
 import {
   getHotkeys,
   getSetting,
@@ -418,6 +419,7 @@ export function SettingsShortcuts({
           </p>
         </LearnMore>
       </section>
+      <StartAtSignIn />
     </div>
   );
 }
