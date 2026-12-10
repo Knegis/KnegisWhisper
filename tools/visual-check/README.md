@@ -29,7 +29,7 @@ to read.
 On 2026-12-03 the 35 took about 17 minutes on the development machine, `transcript-column`
 4.5 of them. Since 2026-12-05 the [Browser checks](../../.github/workflows/visual-checks.yml)
 workflow runs it weekly on a hosted Windows runner and on demand, keeping `target/visual-check/`
-as an artifact; it had not yet run on GitHub when written. Run it locally too, before a release
+as an artifact. Its first run, on `main` on 2026-12-09, failed 11 of 42 checks (KNEG-584). Run it locally too, before a release
 and after a change to a screen. A new script is added to `CHECKS` or `NOT_RUN` in `run-all.mjs`;
 `run-all.test.mjs`, which CI runs, fails until it is.
 

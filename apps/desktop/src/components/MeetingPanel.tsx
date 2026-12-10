@@ -66,6 +66,8 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
   const draft = useRef<{ session: number; content: string } | null>(null);
   const content = draft.current?.session === session ? draft.current.content : initialNotes;
   const [stopProblem, setStopProblem] = useState<string | null>(null);
+  /** Stop was pressed while the latest edit could not be saved (KNEG-592). */
+  const [stopHeldBySave, setStopHeldBySave] = useState(false);
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const body = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
@@ -107,16 +109,30 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
     setTab(next);
     if (focus) tabs.current[next]?.focus();
   };
-  const stop = async () => {
+  // Stop saves what was typed first, so the note has the last edit. When that
+  // save fails, the meeting goes on recording and the window says so, with
+  // Stop recording anyway, as the Meetings page offers it (KNEG-418, KNEG-592):
+  // otherwise this window could not end a meeting while its notes can't save.
+  const stopNow = async () => {
     try {
-      await autosave.flush();
       await stopMeeting();
       setStopProblem(null);
+      setStopHeldBySave(false);
     } catch (err) {
       const message = String(err);
       setStopProblem(message);
       onProblem(message);
     }
+  };
+  const stop = async () => {
+    try {
+      await autosave.flush();
+    } catch (err) {
+      setStopHeldBySave(true);
+      onProblem(String(err));
+      return;
+    }
+    await stopNow();
   };
 
   return <div className="notify notify-recording notify-panel" data-tauri-drag-region="deep">
@@ -132,6 +148,7 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
     }}>
       {autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
       {stopProblem && autosave.status !== "failed" && <p className="save-status error" role="alert">{stopProblem}</p>}
+      {stopHeldBySave && autosave.status === "failed" && <p className="save-status caveat" role="status">The meeting is still recording, because your latest notes couldn't be saved. Stop recording anyway saves the meeting with the notes the app already has; your most recent edit may be missing. <button type="button" onClick={() => { void stopNow(); }}>Stop recording anyway</button></p>}
       <section id={`meeting-${session}-panel-notes`} role="tabpanel" aria-labelledby={`meeting-${session}-tab-notes`} hidden={tab !== "notes"}>
         {!showDetails ? <div>
           <p>This window may appear in screen shares. Your notes and calendar details are hidden.</p>

@@ -500,11 +500,27 @@ has failed, the switch opens **Unsaved changes**, the dialog Settings drafts use
 **Save changes** tries again and leaves only if that works. **Discard changes**
 drops the edit without writing it. **Stay** keeps it on screen with its error. A
 failed edit is never retried by itself on the way out, nor when the title field
-loses focus. The summary draft is covered by the same entry. Notes typed in the
-meeting window use the same autosave and are not covered. Page switches do not
-unmount that window, and what a failed save costs there has not been checked (KNEG-592).
+loses focus. The summary draft is covered by the same entry.
 `tools/visual-check/note-draft-navigation.mjs` covers the page switch; on the
 code before this change it fails at the first failed save.
+
+Notes typed in the meeting window use the same autosave, and page switches don't
+unmount that window. What a failed save costs there (KNEG-592), read from the code:
+
+* **The edit stays on screen**, with the failure and **Retry save**.
+* **Where it failed decides what the note gets.** Rust stores the text in memory
+  before it writes the copy that survives a crash (`NotesDraft::update`). So a failed
+  disk write still puts the latest text in the note that Stop saves; only the crash
+  copy is behind. A save that never reached Rust leaves the edit only in the window.
+* **The window's own Stop** saves first. If that fails, the meeting goes on recording
+  and the window offers **Stop recording anyway**, as the Meetings page does
+  (KNEG-418). The window says the most recent edit may be missing.
+* **When the meeting ends**, the window tries the save once more and then drops the
+  edit, as before KNEG-587.
+
+`tools/visual-check/meeting-window-save.mjs` covers the window's Stop. Stop pressed
+on the Meetings page asks the window over an event, which the fixtures can't carry
+between pages. That path is the Meetings page's own.
 
 Quit from the tray asks the same way (KNEG-597). Until 2026-12-09, with no
 meeting running it exited at once, and an edit whose save had failed was lost.

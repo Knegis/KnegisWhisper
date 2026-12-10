@@ -13,6 +13,43 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — What a failed save costs in the meeting window, and Stop recording anyway there (KNEG-592)
+
+KNEG-587 guarded a page switch in the main window against losing a note edit whose save had
+failed. The meeting window uses the same autosave, but its own ways out had not been examined:
+Stop, the window closing, and the meeting ending while a save is failing.
+
+**Read from the code:**
+
+* `NotesDraft::update` stores the text in memory before it writes the crash copy (the sidecar). A
+  failed disk write therefore still puts the latest text in the note that Stop saves, through
+  `notes.take()`. Only the crash copy is behind.
+* A save that never reached Rust, an IPC failure, leaves the edit only in the window.
+* When the meeting ends, the window unmounts. The hook's cleanup tries one more save, which Rust
+  refuses once no meeting is open, and then the edit is gone. That is the behaviour before
+  KNEG-587.
+
+**Measured** in headless Edge against dev fixtures (`tools/visual-check/meeting-window-save.mjs`),
+with `meeting_notes_update` refused:
+
+* The edit stays on screen, with the failure and Retry save. This was already true.
+* Before this change, the window's own Stop refused to stop and offered nothing else. The meeting
+  window had no way to end a meeting while its notes couldn't save, unlike the Meetings page,
+  which has offered **Stop recording anyway** since KNEG-418. Checks 2 to 4 failed.
+
+**Decision.** The window's Stop offers **Stop recording anyway** after a failed save, with the
+Meetings page's wording: the most recent edit may be missing. A Retry that succeeds takes the offer
+away again. All four checks pass.
+
+**Not changed, by decision:**
+
+* The draft is still dropped when the meeting ends with a failed save. In the likely case, a disk
+  failure, the note already has the text. The IPC case would need the window to hand its draft over
+  after the meeting has gone.
+* Stop pressed on the Meetings page asks the window over an event. The fixtures run each window as
+  its own page, so that path is not measured here.
+
+
 ## 2026-12-11 — One guard for backend event listeners, and the three that leaked (KNEG-608, KNEG-607)
 
 Tauri's `listen` resolves after the effect that called it has returned. An effect whose cleanup
