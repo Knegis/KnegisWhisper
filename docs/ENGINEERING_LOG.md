@@ -40,6 +40,11 @@ hide a construction from it.
   them to `clippy.toml` produced "does not refer to a reachable function". This gap is written
   into `clippy.toml` and `NETWORK_BOUNDARY.md`. No code uses either today.
 
+**The `Default` gap is accepted, not closed.** The Codex review of this change rated it P2.
+Catching it would take a custom lint or an audit that parses Rust, because a grep finds only the
+explicit forms and misses an inferred one, such as `#[derive(Default)]` on a struct holding a
+`Client`. No code takes that route. The gap is written wherever the rule is described.
+
 **Not changed.** Which crates depend on `reqwest`. They need it to name the request builder that
 `NetworkPolicy` hands back.
 

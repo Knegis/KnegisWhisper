@@ -9,8 +9,9 @@
 //! onto the [`reqwest::RequestBuilder`] that [`NetworkPolicy::post`],
 //! [`NetworkPolicy::get`] and [`NetworkPolicy::loopback`] hand back (headers,
 //! multipart bodies, methods, response and error types). Building a client
-//! anywhere else is a Clippy error: `clippy.toml` disallows reqwest's client
-//! constructors. The exceptions are marked with
+//! anywhere else with `Client::new`, `Client::builder`, `ClientBuilder::new` or
+//! `reqwest::get` is a Clippy error (`clippy.toml`); building one through
+//! `Default` is not caught. The exceptions are marked with
 //! `#[allow(clippy::disallowed_methods)]`: the local API's own HTTPS client in
 //! `kw_local_api::transport`, which reaches only this machine (see
 //! `docs/NETWORK_BOUNDARY.md`, "Loopback is not egress"), and test clients

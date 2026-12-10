@@ -105,7 +105,9 @@ keyring = { version = "3", features = [
 
 # HTTP. Several crates depend on reqwest to name its request and response
 # types, but only crates/network-policy may build a client. clippy.toml's
-# disallowed-methods enforces that (docs/NETWORK_BOUNDARY.md).
+# disallowed-methods rejects reqwest's client constructors elsewhere, apart
+# from marked exceptions (the local API's own client, loopback test clients);
+# a client built through Default is not caught (docs/NETWORK_BOUNDARY.md).
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 # Meeting audio streams over a WebSocket. `rustls-tls-webpki-roots` rather than
