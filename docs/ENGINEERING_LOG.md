@@ -38,12 +38,20 @@ trip. In development it leaked on every visit.
 tested with `node --test` like the rest of `src/lib`. `lib/useTauriEvent.ts` wraps it as a hook.
 The hook subscribes once and reads the handler through `useLatest`, so a handler can use current
 props and state without the listener being removed and added again. Six effects that only listen
-now use it: the three that leaked, Notes > Import's progress, and Transcription's two. Their
-"a ref, so a reload does not resubscribe" workarounds go with them.
+now use it, 13 subscriptions in all:
 
-**Not changed.** The other effects still write the flag by hand, in `App.tsx`, `Meetings.tsx`,
-`Diagnostics.tsx` and others. The same flag also guards those effects' other async reads, so it
-can't be taken out with the listener. Those effects are correct. KNEG-607's hooks lint and its
+* the three that leaked;
+* Notes > Import's progress;
+* Transcription's two;
+* after the Codex review of the first commit, Settings > Meetings' one, Dictation's three and the
+  Meetings page's four.
+
+Their "a ref, so a reload does not resubscribe" workarounds go with them. Before, Dictation's and
+Meetings' listeners were removed and added again whenever `reload` changed.
+
+**Not changed.** The other effects still write the flag by hand, in `App.tsx`, `Diagnostics.tsx`
+and others. The same flag also guards those effects' other async reads, so it can't be taken out
+with the listener. Those effects are correct. KNEG-607's hooks lint and its
 `useAutosave` reducer tests are not part of this.
 
 

@@ -114,6 +114,7 @@ import { dictationReadiness } from "../lib/readiness";
 import { chooseRoute } from "../lib/routeChoice";
 import { guideShown } from "../lib/setupGuide";
 import { useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /**
  * The sentence that was this page's `PageHeader` intro (`lib/pages.ts`), now
@@ -238,45 +239,29 @@ export function DictationView({
   /** The Tidy up write in flight; Start waits on it as on a switch. */
   const [tidying, setTidying] = useState(false);
 
-  // `disposed` because `listen` resolves after the effect returns: a page left
-  // before it did would otherwise keep its listeners for the rest of the
-  // session -- the same guard Settings > Meetings uses for its one listener.
-  useEffect(() => {
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    const keep = (unlisten: () => void) => {
-      if (disposed) unlisten();
-      else unlisteners.push(unlisten);
-    };
-    void onDictationState((next) => {
-      if (!disposed) setSession(next);
-    }).then(keep);
-    void onDictationOutcome((outcome: DictationOutcome) => {
-      if (disposed) return;
-      const at = new Date();
-      setLastOutcome({
-        label: outcomeLabel(outcome),
-        failed: outcome.outcome === "failed",
-        historyId:
-          outcome.outcome === "inserted" || outcome.outcome === "failed" ? outcome.historyId : null,
-        at,
+  // Subscribed once each, and removed when the page closes even before
+  // `listen` has resolved (`useTauriEvent`).
+  useTauriEvent(onDictationState, setSession);
+  useTauriEvent(onDictationOutcome, (outcome: DictationOutcome) => {
+    const at = new Date();
+    setLastOutcome({
+      label: outcomeLabel(outcome),
+      failed: outcome.outcome === "failed",
+      historyId:
+        outcome.outcome === "inserted" || outcome.outcome === "failed" ? outcome.historyId : null,
+      at,
       });
       if (outcome.outcome === "inserted") {
         setLastInserted({ text: outcome.text, historyId: outcome.historyId, at });
       }
       // History and the session both moved, so re-read rather than guessing.
       void reload();
-    }).then(keep);
-    // The floating microphone's language menu changes this too, while the
-    // page is open; the chip re-reads rather than going stale.
-    void onLocalDictationLanguages(() => {
-      if (!disposed) void reload();
-    }).then(keep);
-    return () => {
-      disposed = true;
-      unlisteners.forEach((fn) => fn());
-    };
-  }, [reload]);
+  });
+  // The floating microphone's language menu changes this too, while the
+  // page is open; the chip re-reads rather than going stale.
+  useTauriEvent(onLocalDictationLanguages, () => {
+    void reload();
+  });
 
   const liveState = session ?? data?.session ?? null;
   const recordingNow = liveState === "recording";

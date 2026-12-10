@@ -198,6 +198,7 @@ import { localProviderProblem, meetingReadiness } from "../lib/readiness";
 import { summaryConfigured } from "../lib/summaryConfigured";
 import { useMeetingReviewFor } from "../lib/useMeetingReview";
 import { message, useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** How often detection is read again while no meeting is running. */
 const DETECTION_POLL_MS = 5000;
@@ -390,70 +391,53 @@ export function Meetings({
   useEffect(() => () => { checkGeneration.current++; }, []);
 
 
-  // `disposed` because `listen` resolves after the effect returns: a page left
-  // before it did would otherwise keep its listeners for the rest of the
-  // session -- the same guard Settings > Meetings uses for its one listener.
-  useEffect(() => {
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    const keep = (unlisten: () => void) => {
-      if (disposed) unlisten();
-      else unlisteners.push(unlisten);
-    };
-    void onMeetingPlanChanged(() => { if (!disposed) void reload(); }).then(keep)
-      .catch(cause => { if (!disposed) setPollError(message(cause)); });
-    void onMeetingState((next) => {
-      if (disposed) return;
-      setState(next);
-      if (next === "idle") { setSources(null); setNotesFlushFailed(false); }
-      // A new meeting's own outcome has not happened yet, so the last one's
-      // "Saved as note ..." must not sit under it. Start clears it too, but a
-      // meeting started from the notification window never passes through
-      // this page's Start. The same for what the last microphone check heard;
-      // a result still in flight is invalidated.
-      if (next === "recording") {
-        setOutcome(null);
-        checkGeneration.current++; setCheck(null);
-      }
-      // The state event carries the state and nothing else, and the sentence
-      // explaining it lives on `MeetingStatus`. Reloading is how it gets here
-      // -- the same thing the outcome listener below does, for the same reason.
-      // Both failure states, because both put a sentence on screen and a state
-      // that arrived without one would render the caveat empty. And
-      // `recording`, because a meeting started from the notification window
-      // while this page is open brings its provider, its sources and its
-      // running time only on `MeetingStatus` too -- without the read, the
-      // live view would name this page's provider rather than the one
-      // actually in use, and that is where it says whether the audio leaves
-      // this computer.
-      if (
-        next === "recording" ||
-        next === "recording-without-transcript" ||
-        next === "stalled"
-      ) {
-        void reload();
-      }
-    }).then(keep);
-    // Folded rather than replaced: `foldTranscriptEvent` keeps a line open
-    // while each partial extends it and closes it when one does not, so the
-    // live view reads as lines of a conversation rather than as the latest
-    // few seconds per source.
-    void onMeetingTranscript((event) => {
-      if (disposed) return;
-      setTranscript((prev) => foldTranscriptEvent(prev, event));
-    }).then(keep);
-    void onMeetingOutcome((result) => {
-      if (disposed) return;
-      setOutcome(result);
-      setSavedRows(result.outcome === "saved" ? liveRowsNow.current : []);
-      setTranscript(emptyLiveTranscript());
-      void reloadAll();
-    }).then(keep);
-    return () => {
-      disposed = true;
-      unlisteners.forEach((fn) => fn());
-    };
-  }, [reload, reloadAll]);
+  // Subscribed once each, and removed when the page closes even before
+  // `listen` has resolved (`useTauriEvent`).
+  useTauriEvent<void>(onMeetingPlanChanged, () => { void reload(); }, cause => setPollError(message(cause)));
+  useTauriEvent(onMeetingState, (next) => {
+    setState(next);
+    if (next === "idle") { setSources(null); setNotesFlushFailed(false); }
+    // A new meeting's own outcome has not happened yet, so the last one's
+    // "Saved as note ..." must not sit under it. Start clears it too, but a
+    // meeting started from the notification window never passes through
+    // this page's Start. The same for what the last microphone check heard;
+    // a result still in flight is invalidated.
+    if (next === "recording") {
+      setOutcome(null);
+      checkGeneration.current++; setCheck(null);
+    }
+    // The state event carries the state and nothing else, and the sentence
+    // explaining it lives on `MeetingStatus`. Reloading is how it gets here
+    // -- the same thing the outcome listener below does, for the same reason.
+    // Both failure states, because both put a sentence on screen and a state
+    // that arrived without one would render the caveat empty. And
+    // `recording`, because a meeting started from the notification window
+    // while this page is open brings its provider, its sources and its
+    // running time only on `MeetingStatus` too -- without the read, the
+    // live view would name this page's provider rather than the one
+    // actually in use, and that is where it says whether the audio leaves
+    // this computer.
+    if (
+      next === "recording" ||
+      next === "recording-without-transcript" ||
+      next === "stalled"
+    ) {
+      void reload();
+    }
+  });
+  // Folded rather than replaced: `foldTranscriptEvent` keeps a line open
+  // while each partial extends it and closes it when one does not, so the
+  // live view reads as lines of a conversation rather than as the latest
+  // few seconds per source.
+  useTauriEvent(onMeetingTranscript, (event) => {
+    setTranscript((prev) => foldTranscriptEvent(prev, event));
+  });
+  useTauriEvent(onMeetingOutcome, (result) => {
+    setOutcome(result);
+    setSavedRows(result.outcome === "saved" ? liveRowsNow.current : []);
+    setTranscript(emptyLiveTranscript());
+    void reloadAll();
+  });
 
   // Every read of the status resets what is counted from it: detection, and
   // when the meeting started, which the clock below is read against. Only a

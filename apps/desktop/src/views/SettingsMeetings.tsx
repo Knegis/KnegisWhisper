@@ -50,7 +50,7 @@ import { useSettingsDraft } from "../components/SettingsDrafts";
  * the screen.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { LearnMore } from "../components/LearnMore";
 import { ProviderKeyForm } from "../components/ProviderKeyForm";
@@ -94,6 +94,7 @@ import { AUTOMATIC_MODEL, meetingModelDetail, meetingModelOptions } from "../lib
 import { selectProvider } from "../lib/meetingProvider";
 import { onePerLine, useMeetingReview } from "../lib/useMeetingReview";
 import { useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** "2 of 4 used": the count in the pixel face, as the numbers on these screens are. */
 function pixelCount(value: string) {
@@ -155,23 +156,8 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   // Only the state, and only so the provider and the language can be
   // disabled while a meeting is live. The meeting's own events -- the
   // transcript, the outcome -- are the Meetings page's; nothing on this screen
-  // changes when a meeting ends. `disposed` because `listen` resolves after
-  // the effect returns, and a screen left before it did would otherwise keep
-  // its listener for the rest of the session.
-  useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    void onMeetingState((next) => {
-      if (!disposed) setState(next);
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else stop = unlisten;
-    });
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, []);
+  // changes when a meeting ends.
+  useTauriEvent(onMeetingState, setState);
 
   // Computed defensively before `data` is known to have loaded, and reused
   // below once it has, so the review hook can sit above the loading guard
