@@ -214,6 +214,21 @@ pub trait MeetingTranscriptionProvider: Send + Sync {
     /// Send audio. Chunks must be at the sample rate agreed in `connect`.
     async fn send_audio(&mut self, chunk: AudioChunk) -> Result<(), MeetingError>;
 
+    /// `source` delivered nothing for a while, and its next chunk starts
+    /// `at_seconds` into the session (KNEG-591).
+    ///
+    /// An idle output device delivers no audio at all rather than silence
+    /// (KNEG-38). A client that times its transcript by the audio it has been
+    /// handed needs telling. The cloud clients and the local streaming client
+    /// time theirs by the session's own clock, so by default this does nothing.
+    async fn source_resumes(
+        &mut self,
+        _source: AudioSource,
+        _at_seconds: f64,
+    ) -> Result<(), MeetingError> {
+        Ok(())
+    }
+
     /// Stop sending without closing the session.
     async fn pause(&mut self) -> Result<(), MeetingError>;
 
