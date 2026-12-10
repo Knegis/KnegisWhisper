@@ -97,7 +97,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kw_audio_core::meeting::WindowFeed;
+use kw_audio_core::meeting::{Resume, WindowFeed};
 use kw_audio_core::wav;
 use kw_transcription_core::local::{Inference, LocalTranscriber};
 use kw_transcription_core::speech::{FindSpeech, Span};
@@ -569,6 +569,29 @@ impl MeetingTranscriptionProvider for LocalWindowProvider {
         self.drain_windows(chunk.source).await
     }
 
+    async fn source_resumes(
+        &mut self,
+        source: AudioSource,
+        at_seconds: f64,
+    ) -> Result<(), MeetingError> {
+        if self.state != State::Running {
+            return Ok(());
+        }
+        // Back to a sample count: the feed counts samples at the target rate.
+        let sample = (at_seconds * f64::from(wav::TARGET_SAMPLE_RATE)).round() as u64;
+        let Resume::Moved { tail } = self.feed(source).resume_at(sample, MINIMUM_TAIL) else {
+            return Ok(());
+        };
+        // What was held from before the silence is its own window, and the
+        // words held back from it end that stretch, as at the end of a session.
+        if let Some(window) = tail {
+            self.transcribe(&window.samples, window.start_seconds, source, true)
+                .await?;
+        }
+        self.nothing_heard(source);
+        Ok(())
+    }
+
     async fn pause(&mut self) -> Result<(), MeetingError> {
         if self.state == State::Running {
             self.state = State::Paused;
@@ -801,6 +824,79 @@ mod tests {
         assert_eq!(transcript.events.len(), 1);
         assert_eq!(transcript.events[0].text, "hello there");
         assert_eq!(transcript.events[0].source, AudioSource::Mic);
+    }
+
+    #[tokio::test]
+    async fn system_audio_that_starts_late_is_timed_from_the_meetings_start() {
+        // KNEG-591. Nothing played for the first minute, so the loopback
+        // delivered nothing; the far end's first words are at 1:00, not 0:00.
+        let scripted = Scripted::saying(vec![Inference::Text("hello from the far end".to_owned())]);
+        let mut provider = LocalWindowProvider::new(Arc::clone(&scripted) as Arc<_>);
+        provider.connect(config()).await.unwrap();
+        provider
+            .source_resumes(AudioSource::System, 60.0)
+            .await
+            .unwrap();
+        provider
+            .send_audio(pcm(5, AudioSource::System))
+            .await
+            .unwrap();
+
+        let transcript = provider.finish().await.unwrap();
+        let system: Vec<(&str, f64)> = transcript
+            .events
+            .iter()
+            .filter(|event| event.source == AudioSource::System)
+            .map(|event| (event.text.as_str(), event.timestamp))
+            .collect();
+        assert_eq!(system, [("hello from the far end", 60.0)]);
+    }
+
+    #[tokio::test]
+    async fn what_a_source_said_before_it_went_quiet_keeps_its_own_time() {
+        // The four seconds held when the far end stopped are transcribed
+        // where they were, not joined to what it says ten seconds later.
+        let scripted = Scripted::saying(vec![
+            Inference::Text("see you all".to_owned()),
+            Inference::Text("one more thing".to_owned()),
+        ]);
+        let mut provider = LocalWindowProvider::new(Arc::clone(&scripted) as Arc<_>);
+        provider.connect(config()).await.unwrap();
+        provider
+            .send_audio(pcm(4, AudioSource::System))
+            .await
+            .unwrap();
+        provider
+            .source_resumes(AudioSource::System, 14.0)
+            .await
+            .unwrap();
+        assert_eq!(scripted.seen.lock().unwrap().as_slice(), [RATE * 4]);
+        provider
+            .send_audio(pcm(5, AudioSource::System))
+            .await
+            .unwrap();
+
+        let transcript = provider.finish().await.unwrap();
+        let rows: Vec<(&str, f64)> = transcript
+            .events
+            .iter()
+            .map(|event| (event.text.as_str(), event.timestamp))
+            .collect();
+        assert_eq!(rows, [("see you all", 0.0), ("one more thing", 14.0)]);
+    }
+
+    #[tokio::test]
+    async fn a_source_that_was_not_behind_is_left_alone() {
+        let scripted = Scripted::saying(vec![Inference::Text("still talking here".to_owned())]);
+        let mut provider = LocalWindowProvider::new(Arc::clone(&scripted) as Arc<_>);
+        provider.connect(config()).await.unwrap();
+        provider.send_audio(pcm(3, AudioSource::Mic)).await.unwrap();
+        provider
+            .source_resumes(AudioSource::Mic, 3.0)
+            .await
+            .unwrap();
+        provider.send_audio(pcm(2, AudioSource::Mic)).await.unwrap();
+        assert_eq!(scripted.seen.lock().unwrap().as_slice(), [RATE * 5]);
     }
 
     #[tokio::test]

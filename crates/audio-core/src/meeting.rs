@@ -178,6 +178,103 @@ impl WindowFeed {
             start_seconds: seconds(start),
         })
     }
+
+    /// The source was silent, and its next sample sits at `sample` of the
+    /// session (KNEG-591).
+    ///
+    /// An idle capture delivers nothing rather than silence (KNEG-38), so
+    /// without this the next window would be timed as if it followed straight
+    /// on from the last. What was held from before the silence comes back as a
+    /// window of its own, as [`Self::flush`] returns it, so it is not joined to
+    /// what comes next. No silence is held: a long idle stretch costs nothing.
+    /// A `sample` at or before where this feed's audio already reaches changes
+    /// nothing.
+    pub fn resume_at(&mut self, sample: u64, minimum: Duration) -> Resume {
+        let reached = self.consumed.saturating_add(self.held.len() as u64);
+        if sample <= reached {
+            return Resume::Unchanged;
+        }
+        let tail = self.flush(minimum);
+        self.held.clear();
+        self.consumed = sample;
+        self.appended = sample;
+        Resume::Moved { tail }
+    }
+}
+
+/// What [`WindowFeed::resume_at`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resume {
+    /// The feed's audio already reached that point.
+    Unchanged,
+    /// The feed's clock moved forward. `tail` is what it held from before the
+    /// silence, if long enough to transcribe.
+    Moved { tail: Option<Window> },
+}
+
+/// Where each of two streams' audio sits in the session, for a live
+/// transcriber that times its windows by the samples it is handed (KNEG-591).
+///
+/// The rule is [`MixFeed::push_tick`]'s, applied to positions rather than
+/// audio, so the live transcript and the recording on disk agree. A stream that
+/// delivers nothing while the other delivers is silent for that stretch. When it
+/// delivers again, its block is placed to end where the other's does. Nothing is
+/// held and no silence is produced: [`Self::tick`] only says where a block
+/// starts, when that is later than where the stream's own audio had reached.
+#[derive(Debug, Default)]
+pub struct LiveClock {
+    a: Placement,
+    b: Placement,
+}
+
+#[derive(Debug, Default)]
+struct Placement {
+    /// Where the stream's next sample sits in the session, silence included.
+    position: u64,
+    /// Where the audio actually handed over has reached, gaps included.
+    delivered: u64,
+    silent: bool,
+}
+
+impl Placement {
+    /// Move to `end - len` if that is later, as `MixFeed` pads, and return the
+    /// block's start if the stream had not delivered up to it.
+    fn place(&mut self, pad: bool, end: u64, len: usize) -> Option<u64> {
+        let len = len as u64;
+        if pad {
+            self.position = self.position.max(end.saturating_sub(len));
+        }
+        let start = self.position;
+        self.position = self.position.saturating_add(len);
+        if len == 0 {
+            return None;
+        }
+        let moved = (start > self.delivered).then_some(start);
+        self.delivered = start.saturating_add(len);
+        moved
+    }
+}
+
+impl LiveClock {
+    /// One drain: `a` and `b` samples from each stream.
+    ///
+    /// Returns, for each stream that delivered, the sample its block starts at,
+    /// if that is later than where its own audio had reached. The silence in
+    /// between was never delivered.
+    pub fn tick(&mut self, a: usize, b: usize) -> (Option<u64>, Option<u64>) {
+        // Both targets include this tick's samples before either moves, as in
+        // `MixFeed::push_tick`.
+        let a_end = self.a.position.saturating_add(a as u64);
+        let b_end = self.b.position.saturating_add(b as u64);
+        let pad_a = (a == 0 && b > 0) || (a > 0 && self.a.silent);
+        let pad_b = (b == 0 && a > 0) || (b > 0 && self.b.silent);
+        let moved = (self.a.place(pad_a, b_end, a), self.b.place(pad_b, a_end, b));
+        if a > 0 || b > 0 {
+            self.a.silent = a == 0;
+            self.b.silent = b == 0;
+        }
+        moved
+    }
 }
 
 /// Sums two mono streams as they arrive, for writing to disk during the meeting.
@@ -779,6 +876,171 @@ mod tests {
             "the sum is handed on for the encoder to clamp"
         );
         assert_eq!(feed.written(), 3);
+    }
+
+    /* ------------------------------------------------ a live clock (KNEG-591) */
+
+    #[test]
+    fn streams_delivering_every_tick_are_never_moved() {
+        let mut clock = LiveClock::default();
+        for _ in 0..5 {
+            assert_eq!(clock.tick(1_600, 1_600), (None, None));
+        }
+        assert_eq!(clock.tick(1_600, 1_560), (None, None));
+        assert_eq!(clock.tick(1_640, 1_600), (None, None));
+    }
+
+    #[test]
+    fn system_audio_that_starts_late_starts_where_the_microphone_is() {
+        // An idle output device delivers nothing (KNEG-38). Three ticks of the
+        // microphone alone, then the far end speaks: its first block ends where
+        // this tick's microphone block ends, as `MixFeed` places it on disk.
+        let mut clock = LiveClock::default();
+        for _ in 0..3 {
+            assert_eq!(clock.tick(1_600, 0), (None, None));
+        }
+        assert_eq!(clock.tick(1_600, 1_600), (None, Some(4_800)));
+        assert_eq!(clock.tick(1_600, 1_600), (None, None), "then it runs on");
+    }
+
+    #[test]
+    fn a_short_first_block_is_placed_to_end_with_the_other_stream() {
+        let mut clock = LiveClock::default();
+        assert_eq!(clock.tick(1_600, 0), (None, None));
+        assert_eq!(clock.tick(1_600, 800), (None, Some(2_400)));
+    }
+
+    #[test]
+    fn a_stream_that_stops_and_starts_again_is_moved_each_time() {
+        let mut clock = LiveClock::default();
+        assert_eq!(clock.tick(1_600, 1_600), (None, None));
+        assert_eq!(clock.tick(1_600, 0), (None, None));
+        assert_eq!(clock.tick(1_600, 0), (None, None));
+        // Its block ends where this tick's microphone block ends, at 6400.
+        assert_eq!(clock.tick(1_600, 1_600), (None, Some(4_800)));
+    }
+
+    #[test]
+    fn the_microphone_is_moved_the_same_way_when_it_is_the_one_that_stalls() {
+        let mut clock = LiveClock::default();
+        assert_eq!(clock.tick(1_600, 1_600), (None, None));
+        assert_eq!(clock.tick(0, 1_600), (None, None));
+        assert_eq!(clock.tick(1_600, 1_600), (Some(3_200), None));
+    }
+
+    #[test]
+    fn a_tick_where_neither_delivers_moves_nothing() {
+        // No reference, as for `MixFeed`: the error is bounded by one drain.
+        let mut clock = LiveClock::default();
+        assert_eq!(clock.tick(1_600, 0), (None, None));
+        assert_eq!(clock.tick(0, 0), (None, None));
+        assert_eq!(clock.tick(1_600, 1_600), (None, Some(1_600)));
+    }
+
+    #[test]
+    fn the_live_clock_places_a_resumed_stream_where_the_recording_does() {
+        // The live transcript and the file on disk must agree on when the far
+        // end spoke. A silent microphone stream and system blocks of ones: in
+        // the mix, the ones land exactly where the clock says they start.
+        let ticks: [(usize, usize); 9] = [
+            (1_600, 0),
+            (1_600, 0),
+            (1_600, 800),
+            (1_600, 1_600),
+            (1_600, 0),
+            (1_520, 0),
+            (1_680, 1_200),
+            (0, 1_600),
+            (1_600, 1_600),
+        ];
+        let mut clock = LiveClock::default();
+        let mut mix = MixFeed::new();
+        let mut on_disk = Vec::new();
+        let mut placed = Vec::new();
+        let mut system_end = 0_u64;
+        for (mic, system) in ticks {
+            let (_, moved) = clock.tick(mic, system);
+            if system > 0 {
+                let start = moved.unwrap_or(system_end);
+                placed.push((start, system));
+                system_end = start + system as u64;
+            }
+            on_disk.extend(mix.push_tick(&vec![0.0; mic], &vec![1.0; system]));
+        }
+        on_disk.extend(mix.flush());
+        let mut expected = vec![0.0; on_disk.len()];
+        for (start, len) in placed {
+            let start = usize::try_from(start).unwrap();
+            expected[start..start + len].fill(1.0);
+        }
+        assert_eq!(on_disk, expected);
+    }
+
+    /* -------------------------------------- a window feed resuming (KNEG-591) */
+
+    #[test]
+    fn a_feed_resumed_later_times_its_next_window_from_there() {
+        let mut feed = WindowFeed::standard();
+        assert_eq!(
+            feed.resume_at(16_000 * 60, Duration::from_millis(500)),
+            Resume::Moved { tail: None }
+        );
+        feed.push(&vec![0.0; 16_000 * 5]);
+        let window = feed.next_window().unwrap();
+        assert!((window.start_seconds - 60.0).abs() < 1e-9);
+        assert_eq!(
+            feed.lag(),
+            Duration::from_secs(2),
+            "the overlap, as for any window"
+        );
+    }
+
+    #[test]
+    fn what_a_feed_held_before_the_silence_comes_back_as_its_own_window() {
+        let mut feed = WindowFeed::standard();
+        feed.push(&ramp(16_000 * 4, 0));
+        let Resume::Moved { tail: Some(tail) } =
+            feed.resume_at(16_000 * 60, Duration::from_millis(500))
+        else {
+            panic!("the held audio comes back");
+        };
+        assert_eq!(tail.samples, ramp(16_000 * 4, 0));
+        assert!(tail.start_seconds.abs() < 1e-9);
+        assert_eq!(feed.lag(), Duration::ZERO);
+
+        feed.push(&vec![0.0; 16_000 * 5]);
+        let window = feed.next_window().unwrap();
+        assert!((window.start_seconds - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tail_too_short_to_transcribe_is_dropped_and_the_clock_still_moves() {
+        let mut feed = WindowFeed::standard();
+        feed.push(&vec![0.0; 1_600]);
+        assert_eq!(
+            feed.resume_at(16_000 * 10, Duration::from_millis(500)),
+            Resume::Moved { tail: None }
+        );
+        feed.push(&vec![0.0; 16_000 * 5]);
+        assert!((feed.next_window().unwrap().start_seconds - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_feed_already_at_or_past_the_point_is_left_alone() {
+        let mut feed = WindowFeed::standard();
+        feed.push(&ramp(16_000 * 4, 0));
+        assert_eq!(
+            feed.resume_at(16_000 * 4, Duration::from_millis(500)),
+            Resume::Unchanged
+        );
+        assert_eq!(
+            feed.resume_at(16_000, Duration::from_millis(500)),
+            Resume::Unchanged
+        );
+        feed.push(&ramp(16_000, 16_000 * 4));
+        let window = feed.next_window().unwrap();
+        assert!(window.start_seconds.abs() < 1e-9);
+        assert_eq!(window.samples, ramp(16_000 * 5, 0));
     }
 
     #[test]

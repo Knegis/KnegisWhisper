@@ -132,7 +132,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::audio_level::{LevelSession, LevelSource};
-use kw_audio_core::{wav, SystemAudioSupport};
+use kw_audio_core::{wav, LiveClock, SystemAudioSupport};
 use kw_meeting_core::local::LocalWindowProvider;
 use kw_meeting_core::{
     AudioChunk, AudioSource, Client, MeetingError, MeetingTranscript, MeetingTranscriptionProvider,
@@ -2554,13 +2554,24 @@ async fn pump_audio(
     mut events: mpsc::UnboundedReceiver<TranscriptEvent>,
     app: AppHandle,
 ) -> Result<MeetingTranscript, MeetingError> {
+    // Where each source's audio sits in the session. An idle output device
+    // delivers nothing at all (KNEG-38), so a client that times its transcript
+    // by the audio it was handed is told when a source starts again after a
+    // quiet stretch, by the rule the recording on disk uses (KNEG-591).
+    let mut clock = LiveClock::default();
     while let Some(drained) = audio.recv().await {
-        for (samples, source) in [
-            (drained.mic, AudioSource::Mic),
-            (drained.system, AudioSource::System),
+        let (mic_moved, system_moved) = clock.tick(drained.mic.len(), drained.system.len());
+        for (samples, source, moved) in [
+            (drained.mic, AudioSource::Mic, mic_moved),
+            (drained.system, AudioSource::System, system_moved),
         ] {
             if samples.is_empty() {
                 continue;
+            }
+            if let Some(start) = moved {
+                #[allow(clippy::cast_precision_loss)]
+                let at_seconds = start as f64 / f64::from(drained.sample_rate);
+                provider.source_resumes(source, at_seconds).await?;
             }
             // The last conversion, and the only place that knows both rates.
             // Sending 16 kHz audio to a provider expecting 24 would transcribe a

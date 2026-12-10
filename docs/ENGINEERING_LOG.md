@@ -13,6 +13,54 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Late system audio is timed from the meeting's start in the live transcript (KNEG-591)
+
+KNEG-586 fixed this for the recording on disk, not for the live transcript. An idle output device
+delivers no system audio at all (KNEG-38). The local windowed provider timed each source's windows
+by the samples that source had delivered. So in a meeting where nothing played for the first
+minute, the far end's first words showed at 0:00, not at about 1:00. The same rows go into a note
+whose whole-recording pass fails.
+
+**Which clients have it.** Read in the code: only the local windowed provider. The OpenAI,
+AssemblyAI and Deepgram clients and the local streaming client stamp each event with the time since
+their session opened (`started.elapsed()`), so they are timed from the meeting's start already.
+
+**Decision.** Place each source the way the recording does, without holding or sending silence:
+
+* `kw_audio_core::LiveClock` applies `MixFeed::push_tick`'s rule to positions. A source that
+  delivers nothing while the other does is silent for that stretch. When it delivers again, its
+  block ends where the other's does. It reports a block's start only when that is later than where
+  the source's own audio had reached.
+* The pump runs every drain through it. When a source resumes later, it calls the new
+  `MeetingTranscriptionProvider::source_resumes`.
+* That method does nothing by default, so the cloud clients are untouched and nothing paid per
+  second is sent.
+* The local provider's version transcribes what the feed held from before the silence as a window
+  of its own. It shows the words held back from that, then moves the feed's clock forward
+  (`WindowFeed::resume_at`).
+
+**Rejected.** Filling the gap with silence in the pump, which the issue raised. It would send silence
+to providers that charge by the second. Even for the local provider it would make an hour of idle
+loopback into an hour of samples to window. The speech finder would skip them, but they would be
+held and counted all the same.
+
+**Tested:**
+
+* `LiveClock`: delivery every tick, a late start, a short first block, stop and start again, the
+  microphone stalling, and a tick where neither delivers.
+* A test that the live clock places every system block exactly where `MixFeed` puts it in the mix
+  written to disk.
+* `WindowFeed::resume_at`: a feed with nothing held, the tail returned, a tail too short to
+  transcribe, and a feed already past the point.
+* The local provider: late system audio is timed at 60 s; what was said before a quiet stretch keeps
+  its own time; a source that wasn't behind is left alone.
+
+Workspace tests: 2572 passed, 0 failed.
+
+**Not verified:** a real meeting with nothing playing at first. That is still KNEG-596 and
+`BENCH_CHECK.md` item 14.
+
+
 ## 2026-12-10 — The network boundary is enforced by Clippy (KNEG-609)
 
 `NETWORK_BOUNDARY.md` said the boundary held "structurally, not by review", and the root

@@ -28,7 +28,7 @@ pub mod wav;
 pub use capture::{input_devices, Capture, CaptureError, InputDevice, Recording};
 pub use gate::{GateDecision, GateReason, SpeechGate};
 pub use level::{level_from_rms, LevelMeter, LevelReader};
-pub use meeting::{MixFeed, Window, WindowFeed};
+pub use meeting::{LiveClock, MixFeed, Resume, Window, WindowFeed};
 pub use mix::{mix, mix_to_wav, Mixed, Track};
 pub use system_audio::{SystemAudioSupport, SystemCapture};
 pub use vad::{silero_enabled_for, Context, SileroPreferences, VadConfig};
