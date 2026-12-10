@@ -47,8 +47,11 @@ name. Reading is harmless and allowed.
 **After the Codex review:**
 
 * The switch is read again whenever the dashboard regains focus. Closing the dashboard only hides
-  it, so the screen can stay mounted while Task Manager turns the entry off. Each read or change
-  takes a number, and only the latest may set the switch.
+  it, so the screen can stay mounted while Task Manager turns the entry off.
+* After a second review, the ordering lives in `lib/startAtSignIn.ts` and is tested with
+  deferred promises. Only the latest read or change may set the switch. No read runs while a
+  change is in flight, so a change's failure can't be hidden by one. A read that works clears a
+  read that failed. A change that failed stays shown, and is labelled as a change.
 * The text no longer promises that the app starts in the tray. A sign-in launch is the same as
   any other launch, and the dashboard opens. A start hidden in the tray would need a launch
   argument and is not built.

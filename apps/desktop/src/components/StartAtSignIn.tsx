@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { getStartAtSignIn, setStartAtSignIn } from "../lib/ipc";
+import { SignInSwitch, type SignInState } from "../lib/startAtSignIn";
 import { FailureLine } from "./FailureLine";
 
 /**
@@ -9,39 +10,23 @@ import { FailureLine } from "./FailureLine";
  * read back after each change, and read again whenever the dashboard comes back
  * into focus. Task Manager's Startup apps can turn it off too, and closing the
  * dashboard only hides it, so this screen can stay mounted for days.
- * Off until turned on.
+ * Off until turned on. The ordering rules are `lib/startAtSignIn.ts`'s.
  */
 export function StartAtSignIn() {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  // Each read or change takes a number; only the latest may set the switch, so
-  // a read that started before a change can't put the old state back.
-  const latest = useRef(0);
+  const [state, setState] = useState<SignInState>({ enabled: null, busy: false, problem: null });
+  const [control, setControl] = useState<SignInSwitch | null>(null);
 
   useEffect(() => {
     let disposed = false;
-    const read = () => {
-      const ticket = ++latest.current;
-      void getStartAtSignIn()
-        .then((value) => { if (!disposed && ticket === latest.current) setEnabled(value); })
-        .catch((cause: unknown) => { if (!disposed && ticket === latest.current) setProblem(String(cause)); });
-    };
+    const created = new SignInSwitch({ get: getStartAtSignIn, set: setStartAtSignIn }, (next) => { if (!disposed) setState(next); });
+    setControl(created);
+    const read = () => { void created.read(); };
     read();
     window.addEventListener("focus", read);
     return () => { disposed = true; window.removeEventListener("focus", read); };
   }, []);
 
-  const change = (next: boolean) => {
-    const ticket = ++latest.current;
-    setBusy(true);
-    setProblem(null);
-    void setStartAtSignIn(next)
-      .then((value) => { if (ticket === latest.current) setEnabled(value); })
-      .catch((cause: unknown) => { if (ticket === latest.current) setProblem(String(cause)); })
-      .finally(() => setBusy(false));
-  };
-
+  const { enabled, busy, problem } = state;
   return (
     <section data-start-at-sign-in>
       <h2>start at sign-in</h2>
@@ -51,8 +36,8 @@ export function StartAtSignIn() {
           type="checkbox"
           role="switch"
           checked={enabled ?? false}
-          disabled={enabled === null || busy}
-          onChange={(event) => change(event.currentTarget.checked)}
+          disabled={enabled === null || busy || control === null}
+          onChange={(event) => { void control?.change(event.currentTarget.checked); }}
         />
       </label>
       <p className="muted">
@@ -61,8 +46,8 @@ export function StartAtSignIn() {
       </p>
       {problem ? (
         <FailureLine
-          text={enabled === null ? "Couldn't read whether KnegisWhisper starts at sign-in." : "Couldn't change whether KnegisWhisper starts at sign-in."}
-          detail={problem}
+          text={problem.kind === "read" ? "Couldn't read whether KnegisWhisper starts at sign-in." : "Couldn't change whether KnegisWhisper starts at sign-in."}
+          detail={problem.detail}
         />
       ) : null}
     </section>
