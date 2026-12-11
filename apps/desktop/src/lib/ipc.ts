@@ -33,6 +33,7 @@ export const folderShareCancel = (operationId: string) => invoke<void>("folder_s
 export const folderShareDismiss = (operationId: string) => invoke<void>("folder_share_dismiss", { operationId });
 export const folderShareShowExport = (operationId: string) => invoke<void>("folder_share_show_export", { operationId });
 import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { QuitAnswer } from "./settingsDrafts.js";
 
 import type {
   Accelerator,
@@ -523,6 +524,15 @@ export async function confirmMeetingNotesFlush(requestId: string, error: string 
   return emitTo("main", "meeting-notes-flushed", { requestId, error } satisfies MeetingNotesFlush);
 }
 
+/** Quit from the tray asks the main window about its unsaved work first (KNEG-597, `quit.rs`). */
+export async function onQuitAsksAboutUnsavedWork(handler: (requestId: string) => void): Promise<UnlistenFn> {
+  return listen<{ requestId: string }>("unsaved-work-quit", event => handler(event.payload.requestId));
+}
+
+export async function answerQuitAboutUnsavedWork(requestId: string, answer: QuitAnswer): Promise<void> {
+  return emitTo("main", "unsaved-work-quit-answer", { requestId, answer });
+}
+
 /**
  * Take notes, from the main window (KNEG-369): bring the meeting window forward
  * on its notes. Refused unless a meeting is being recorded.
@@ -847,6 +857,18 @@ export async function dismissSetupGuide(): Promise<void> {
   return invoke("setup_guide_dismiss");
 }
 
+/* --------------------------------------------------------- start at sign-in */
+
+/** Whether KnegisWhisper starts when you sign in: the system's own entry, read each time (KNEG-630). */
+export async function getStartAtSignIn(): Promise<boolean> {
+  return invoke<boolean>("autostart_get");
+}
+
+/** Start, or stop starting, at sign-in. Resolves to the state read back. Refused in a development build. */
+export async function setStartAtSignIn(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("autostart_set", { enabled });
+}
+
 /* ------------------------------------------------------------------ history */
 
 export async function getHistory(
@@ -932,12 +954,15 @@ export async function getNotes(options?: {
 }
 
 /** Lightweight desktop lists; full `getNotes` remains available to existing callers. */
-export async function getNoteSummaries(options?: { noteType?: string; folderId?: number; person?: string; limit?: number }): Promise<NoteListItem[]> {
+export async function getNoteSummaries(options?: { noteType?: string; folderId?: number; person?: string; limit?: number; unfiled?: boolean }): Promise<NoteListItem[]> {
   return invoke<NoteListItem[]>("notes_list_summaries", {
     noteType: options?.noteType ?? null, folderId: options?.folderId ?? null,
     person: options?.person ?? null, limit: options?.limit ?? null,
+    unfiled: options?.unfiled ?? null,
   });
 }
+/** How many notes there are outside Trash: in all, in no folder and per folder (KNEG-601). */
+export const getNoteCounts = () => invoke<import("../generated/ipc-types.js").NoteCounts>("notes_counts");
 export const getNoteSummaryMetadata = (id: number) => invoke<NoteListItem | null>("notes_get_summary", { id });
 
 /**
@@ -981,6 +1006,13 @@ export async function createNote(request: NewNote): Promise<number> {
 }
 
 /** Returns whether the note existed. */
+/**
+ * The sentence `notes_update` refuses an editor's save with when the note was changed elsewhere
+ * since the editor read it, as `CHANGED_ELSEWHERE` in `commands.rs` writes it (KNEG-598).
+ */
+export const NOTE_CHANGED_ELSEWHERE = "This note was changed outside this window since you opened it.";
+export const changedElsewhere = (error: unknown) => (error instanceof Error ? error.message : String(error)).includes(NOTE_CHANGED_ELSEWHERE);
+
 export async function updateNote(
   id: number,
   request: NoteUpdate,
@@ -1298,6 +1330,11 @@ export async function onDictationOutcome(
 
 export async function onOverlayDictationError(handler: (message: string) => void): Promise<UnlistenFn> {
   return onWindowMessage("overlay-dictation-error", handler);
+}
+
+/** A dictation was typed but cut short: the minutes kept, never its text (KNEG-602). */
+export async function onOverlayDictationNotice(handler: (keptMinutes: number) => void): Promise<UnlistenFn> {
+  return onWindowMessage("overlay-dictation-notice", handler);
 }
 
 export const toggleOverlayDictation = (): Promise<void> => invoke("overlay_toggle");

@@ -71,6 +71,9 @@ pub enum Outcome {
         /// Whether the user's clipboard came back as it was.
         clipboard_restored: bool,
         history_id: Option<i64>,
+        /// When the recording reached the most a dictation keeps, the minutes
+        /// that were kept and transcribed; the rest was not kept (KNEG-602).
+        kept_minutes: Option<u32>,
     },
     /// The recording held no speech, so nothing was sent anywhere.
     NothingToTranscribe { reason: GateReason },
@@ -128,7 +131,23 @@ pub struct Capture {
     pub wav: Vec<u8>,
     pub duration_ms: u64,
     pub gate: GateDecision,
+    /// The recording reached the most a dictation keeps, and what came after
+    /// was not kept. `duration_ms` is then the length that was.
     pub truncated: bool,
+}
+
+impl Capture {
+    /// The minutes kept, when the recording was cut short (KNEG-602).
+    fn kept_minutes(&self) -> Option<u32> {
+        self.truncated
+            .then(|| u32::try_from(self.duration_ms / 60_000).unwrap_or(u32::MAX))
+    }
+}
+
+/// What a history row says of a dictation that was cut short (KNEG-602).
+#[must_use]
+pub fn kept_note(minutes: u32) -> String {
+    format!("Only the first {minutes} minutes were kept.")
 }
 
 /// Turns audio into text.
@@ -210,6 +229,8 @@ pub struct HistoryEntry {
     pub duration_ms: Option<i64>,
     pub error: Option<String>,
     pub failed: bool,
+    /// Set when the recording was cut short: the minutes that were kept.
+    pub kept_minutes: Option<u32>,
 }
 
 /// Reports state changes so the overlay can follow them.
@@ -410,9 +431,11 @@ impl Dictation {
             Err(err) => return self.fail(err.to_string(), None, None).await,
         };
 
+        // Not an error -- the audio up to the cap is still transcribed -- but
+        // the user should know their recording was cut short, so the result
+        // and the history row say so (KNEG-602).
+        let kept_minutes = capture.kept_minutes();
         if capture.truncated {
-            // Not an error -- the audio up to the cap is still transcribed --
-            // but the user should know their recording was cut short.
             tracing::warn!(
                 duration_ms = capture.duration_ms,
                 "the recording reached the maximum length and was truncated"
@@ -483,6 +506,7 @@ impl Dictation {
                 duration_ms: Some(duration),
                 error: None,
                 failed: false,
+                kept_minutes,
             })
             .await;
 
@@ -490,6 +514,7 @@ impl Dictation {
             text: cleaned,
             clipboard_restored: insertion.clipboard_restored,
             history_id,
+            kept_minutes,
         }
     }
 
@@ -536,6 +561,9 @@ impl Dictation {
                 duration_ms,
                 error: Some(message.clone()),
                 failed: true,
+                // A failure's row says why it failed; that it was also cut
+                // short is in the log.
+                kept_minutes: None,
             })
             .await;
 
@@ -913,10 +941,12 @@ mod tests {
                 text,
                 clipboard_restored,
                 history_id,
+                kept_minutes,
             } => {
                 assert_eq!(text, "hello there");
                 assert!(clipboard_restored);
                 assert_eq!(history_id, Some(1));
+                assert_eq!(kept_minutes, None);
             }
             other => panic!("expected Inserted, got {other:?}"),
         }
@@ -926,6 +956,36 @@ mod tests {
             vec!["hello there"]
         );
         assert_eq!(h.dictation.state(), SessionState::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_dictation_cut_short_says_how_much_was_kept_in_its_result_and_history() {
+        // KNEG-602: the cut was written only to the log.
+        let recorder = FakeRecorder::with(speech());
+        {
+            let mut held = recorder.capture.lock().unwrap();
+            let capture = held.as_mut().unwrap();
+            capture.truncated = true;
+            capture.duration_ms = 30 * 60 * 1000;
+        }
+        let h = harness(
+            recorder,
+            FakeTranscriber::saying("the first half hour"),
+            FakeInserter::default(),
+            FakeHistory::enabled(),
+            FakeCleanup::default(),
+            false,
+        );
+        h.dictation.start().await.unwrap();
+        match h.dictation.finish(&route()).await {
+            Outcome::Inserted { kept_minutes, .. } => assert_eq!(kept_minutes, Some(30)),
+            other => panic!("expected Inserted, got {other:?}"),
+        }
+        let rows = h.history.rows.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kept_minutes, Some(30));
+        assert!(!rows[0].failed);
+        assert_eq!(kept_note(30), "Only the first 30 minutes were kept.");
     }
 
     #[tokio::test]

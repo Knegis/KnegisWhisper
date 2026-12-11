@@ -694,7 +694,9 @@ sherpa-onnx-offline \
 
 which is what both probe runs actually invoked (`--num-threads` only, since
 `kw_transcription_core::sherpa::build_args` omits it -- like whisper's own
-`threads` field -- unless a caller chooses a value). A clean run prints one
+`threads` field -- unless a caller chooses a value). Since 2026-12-09 the
+application always chooses one: a thread per physical core, at most eight
+(`kw_sidecar::cpu`), against the CLI's own default of two. A clean run prints one
 line of JSON to stdout per input file, `{"text": "...", ...}`.
 `sherpa::interpret` parses that shape the same way `local::interpret` parses
 whisper-server's JSON. `timestamps` and `tokens` are read as of 2026-08-31 --

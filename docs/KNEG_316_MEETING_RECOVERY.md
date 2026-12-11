@@ -203,9 +203,15 @@ anything to save:
 - **Completed in place.** When the pass finishes, the same note gets its
   transcript, recording details, where it was transcribed and its length. Its
   body, title and folder are not written, so an edit made while the pass ran is
-  kept. Then the recording is attached and the sidecars are removed, as before.
-  A pass that fails completes the note with the running transcript and says so;
-  a pass that hears nothing completes it with what was typed.
+  kept. The recording is attached in the same transaction, so the claim goes
+  only with the attachment (KNEG-599). Until 2026-12-09 it was attached in a
+  second write: a failed attachment, or the application ending between the
+  two, left a completed note that nothing linked to its recording, and Recover
+  made a second note. When the transaction fails, nothing is written, the
+  meeting ends as failed, and Recover completes the same note. Then the
+  sidecars are removed, as before. A pass that fails completes the note with
+  the running transcript and says so; a pass that hears nothing completes it
+  with what was typed.
 - **Nothing in it.** If the pass hears nothing and nothing was typed, the note
   is deleted and the meeting ends as nothing transcribed, as before. If somebody
   wrote in the note meanwhile it is kept, and its recording stays listed.
@@ -225,7 +231,10 @@ anything to save:
   as before. A meeting with nothing typed and no running transcript has nothing
   to save first, so if the application closes during its pass it is recovered
   as a new note, as above. A first save that fails is logged and Stop carries
-  on as it did before.
+  on as it did before. Such a meeting's note is saved with its recording in one
+  transaction too (KNEG-599); when that fails, the note is saved alone and its
+  recording is offered under Interrupted, where Recover makes a second note.
+  That is the one way left to get two, and it needs a database error (KNEG-625).
 
 The alternative was a job on the note with its own worker, as speaker labels
 have. It was not built: the pass would then run beside a new meeting on the one

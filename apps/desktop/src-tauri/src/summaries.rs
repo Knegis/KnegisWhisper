@@ -543,9 +543,9 @@ async fn generate(
     let segments: Vec<kw_notes_core::transcript::Segment> =
         serde_json::from_str(&job.source_transcript)
             .map_err(|_| "The saved transcript format is invalid.")?;
-    let mappings = kw_notes_core::speakers::mappings(state.db().pool(), job.note_id)
-        .await
-        .map_err(|_| "Could not read the note's speaker names.")?;
+    // The names the job started with, which are the ones `finish` checks are
+    // still the note's (KNEG-605), not the note's now.
+    let mappings = summary::job_speakers(job)?;
     let rows = prompt_rows(&segments, &mappings);
     if rows.is_empty() {
         return Err("The saved transcript has no speech to summarise.".into());

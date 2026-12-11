@@ -107,8 +107,35 @@ pub struct Job {
     pub settings_json: String,
     pub source_transcript: String,
     pub source_participants: Option<String>,
+    /// The note's speaker names when the job started, as
+    /// [`speakers_sql`] writes them (KNEG-605).
+    pub source_speakers: Option<String>,
     pub expected_revision: i64,
     pub chunks_json: String,
+}
+
+/// SQL for a note's speaker names as one JSON object, keyed by speaker label
+/// in order, and `{}` for a note with none (KNEG-605). A summary names the
+/// speakers, so their names are part of what it is made from, beside its
+/// transcript and people: kept with a job and a finished summary, and
+/// compared like them. `note` is the SQL for the note's id. Fixed fragments
+/// only; nothing a caller sends reaches the SQL text.
+fn speakers_sql(note: &str) -> String {
+    format!(
+        "(SELECT json_group_object(speaker_id,display_name ORDER BY speaker_id) FROM speaker_mappings WHERE note_id={note})"
+    )
+}
+
+/// The speaker names `job` is made with, keyed by speaker label: the ones
+/// the note had when it started, not the note's now (KNEG-605).
+pub fn job_speakers(job: &Job) -> Result<std::collections::BTreeMap<String, String>, String> {
+    job.source_speakers
+        .as_deref()
+        .map_or_else(
+            || Ok(std::collections::BTreeMap::new()),
+            serde_json::from_str,
+        )
+        .map_err(|_| "Could not read the note's speaker names.".to_owned())
 }
 
 pub fn source_hash(transcript: &str, participants: Option<&str>) -> String {
@@ -126,12 +153,12 @@ pub async fn enqueue_automatic(
     connection: &mut SqliteConnection,
     id: i64,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT OR IGNORE INTO note_summary_jobs(note_id,status,automatic,settings_json,source_transcript,source_participants,expected_revision)
-        SELECT n.id,'queued',1,s.value,n.transcript,n.participants,0 FROM notes n JOIN settings s ON s.key='reasoning.summaries'
+    let sql = format!("INSERT OR IGNORE INTO note_summary_jobs(note_id,status,automatic,settings_json,source_transcript,source_participants,source_speakers,expected_revision)
+        SELECT n.id,'queued',1,s.value,n.transcript,n.participants,{},0 FROM notes n JOIN settings s ON s.key='reasoning.summaries'
         WHERE n.id=? AND n.trashed_at IS NULL AND n.note_type IN ('meeting','import') AND n.transcript IS NOT NULL AND length(trim(n.transcript))>2
         AND n.enhanced_content IS NULL AND CASE WHEN json_valid(s.value)
-        THEN json_type(s.value,'$.enabled')='true' ELSE 0 END")
-        .bind(id).execute(connection).await?;
+        THEN json_type(s.value,'$.enabled')='true' ELSE 0 END", speakers_sql("n.id"));
+    sqlx::query(&sql).bind(id).execute(connection).await?;
     Ok(())
 }
 
@@ -149,11 +176,27 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
         Option<String>,
         Option<String>,
         String,
+        Option<String>,
     );
-    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json,source_speakers FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
     let legacy = note.enhanced_content.is_some() && meta.as_ref().is_none_or(|m| m.2.is_none());
-    let (revision, edited, hash, refs, language, generated_at, model, topics) =
-        meta.unwrap_or((0, legacy, None, "[]".into(), None, None, None, "[]".into()));
+    let (revision, edited, hash, refs, language, generated_at, model, topics, speakers) = meta
+        .unwrap_or((
+            0,
+            legacy,
+            None,
+            "[]".into(),
+            None,
+            None,
+            None,
+            "[]".into(),
+            None,
+        ));
+    let current_speakers: String = sqlx::query_scalar(&format!("SELECT {}", speakers_sql("?")))
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     let job: Option<(String, i64, i64, Option<String>)> = sqlx::query_as(
         "SELECT status,completed,total,error FROM note_summary_jobs WHERE note_id=?",
     )
@@ -163,11 +206,14 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
     .map_err(|e| e.to_string())?;
     let (status, completed, total, error) =
         job.map_or((None, 0, 0, None), |(s, c, t, e)| (Some(s), c, t, e));
+    // The names are compared beside the hash rather than in it, so a summary
+    // made before they were kept is judged by what it was made from, and
+    // not by names it says nothing about (KNEG-605).
     let outdated = hash.is_some_and(|h| {
         h != source_hash(
             note.transcript.as_deref().unwrap_or_default(),
             note.participants.as_deref(),
-        )
+        ) || speakers.is_some_and(|made_with| made_with != current_speakers)
     });
     Ok(SummaryState {
         note_id: id,
@@ -188,6 +234,18 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
     })
 }
 
+/// A note's last summary job, read as a new one is queued over it: its saved
+/// progress is kept for a retry made from the same source and settings.
+#[derive(FromRow)]
+struct PreviousJob {
+    status: String,
+    source_transcript: String,
+    source_participants: Option<String>,
+    source_speakers: Option<String>,
+    settings_json: String,
+    chunks_json: String,
+}
+
 pub async fn enqueue(
     pool: &SqlitePool,
     id: i64,
@@ -200,7 +258,7 @@ pub async fn enqueue(
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     // Acquire the writer lock before reading revisions.
     sqlx::query("INSERT OR IGNORE INTO note_summary_meta(note_id,edited) SELECT id,enhanced_content IS NOT NULL FROM notes WHERE id=?").bind(id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    let (source,participants,revision,edited,trashed): (Option<String>,Option<String>,i64,bool,bool)=sqlx::query_as("SELECT n.transcript,n.participants,m.revision,m.edited,n.trashed_at IS NOT NULL FROM notes n JOIN note_summary_meta m ON n.id=m.note_id WHERE n.id=?").bind(id).fetch_one(&mut *tx).await.map_err(|_|"This note no longer exists.")?;
+    let (source,participants,speakers,revision,edited,trashed): (Option<String>,Option<String>,String,i64,bool,bool)=sqlx::query_as(&format!("SELECT n.transcript,n.participants,{},m.revision,m.edited,n.trashed_at IS NOT NULL FROM notes n JOIN note_summary_meta m ON n.id=m.note_id WHERE n.id=?", speakers_sql("n.id"))).bind(id).fetch_one(&mut *tx).await.map_err(|_|"This note no longer exists.")?;
     // Nothing works on a note in Trash (KNEG-401). Dropping the transaction
     // takes back the meta row inserted above.
     if trashed {
@@ -216,18 +274,24 @@ pub async fn enqueue(
         .filter(|s| !s.trim().is_empty() && s.trim() != "[]")
         .ok_or("This note has no transcript to summarise.")?;
     let config = serde_json::to_string(settings).map_err(|e| e.to_string())?;
-    let previous:Option<(String,String,Option<String>,String,String)>=sqlx::query_as("SELECT status,source_transcript,source_participants,settings_json,chunks_json FROM note_summary_jobs WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let previous: Option<PreviousJob> = sqlx::query_as("SELECT status,source_transcript,source_participants,source_speakers,settings_json,chunks_json FROM note_summary_jobs WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     if previous
         .as_ref()
-        .is_some_and(|p| matches!(p.0.as_str(), "queued" | "processing"))
+        .is_some_and(|p| matches!(p.status.as_str(), "queued" | "processing"))
     {
         return Err("A summary is already queued or processing.".into());
     }
     let chunks = previous
-        .filter(|p| retry && p.1 == source && p.2 == participants && p.3 == config)
-        .map_or_else(|| "{}".into(), |p| p.4);
-    sqlx::query("INSERT INTO note_summary_jobs(note_id,status,settings_json,source_transcript,source_participants,expected_revision,chunks_json) VALUES (?,'queued',?,?,?,?,?) ON CONFLICT(note_id) DO UPDATE SET generation=generation+1,status='queued',automatic=0,settings_json=excluded.settings_json,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,expected_revision=excluded.expected_revision,chunks_json=excluded.chunks_json,error=NULL,completed=0,total=0,created_at=CURRENT_TIMESTAMP")
-      .bind(id).bind(config).bind(source).bind(participants).bind(revision).bind(chunks).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        .filter(|p| {
+            retry
+                && p.source_transcript == source
+                && p.source_participants == participants
+                && p.source_speakers.as_deref() == Some(speakers.as_str())
+                && p.settings_json == config
+        })
+        .map_or_else(|| "{}".into(), |p| p.chunks_json);
+    sqlx::query("INSERT INTO note_summary_jobs(note_id,status,settings_json,source_transcript,source_participants,source_speakers,expected_revision,chunks_json) VALUES (?,'queued',?,?,?,?,?,?) ON CONFLICT(note_id) DO UPDATE SET generation=generation+1,status='queued',automatic=0,settings_json=excluded.settings_json,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,source_speakers=excluded.source_speakers,expected_revision=excluded.expected_revision,chunks_json=excluded.chunks_json,error=NULL,completed=0,total=0,created_at=CURRENT_TIMESTAMP")
+      .bind(id).bind(config).bind(source).bind(participants).bind(speakers).bind(revision).bind(chunks).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())
 }
 
@@ -341,25 +405,34 @@ pub async fn recover(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 /// waiting has nothing to lose by starting from them. Its saved progress is
 /// kept only when they are the ones it was made with. `SET` expressions read
 /// the row as it was, so the `CASE` compares the old copy, and `RETURNING`
-/// gives the new one to `finish` and `source_hash`.
+/// gives the new one to `finish` and `source_hash`. The speakers' names are
+/// taken the same way (KNEG-605): the automatic summary is queued when a
+/// meeting's labels settle, usually before anyone names a speaker.
 pub async fn claim(pool: &SqlitePool) -> Result<Option<Job>, sqlx::Error> {
-    sqlx::query_as(
+    let speakers = speakers_sql("note_summary_jobs.note_id");
+    let sql = format!(
         "UPDATE note_summary_jobs
          SET status='processing', error=NULL,
              source_participants=(SELECT participants FROM notes WHERE id=note_summary_jobs.note_id),
-             chunks_json=CASE WHEN source_participants IS (SELECT participants FROM notes WHERE id=note_summary_jobs.note_id) THEN chunks_json ELSE '{}' END
+             source_speakers={speakers},
+             chunks_json=CASE WHEN source_participants IS (SELECT participants FROM notes WHERE id=note_summary_jobs.note_id)
+                 AND source_speakers IS {speakers} THEN chunks_json ELSE '{{}}' END
          WHERE note_id=(SELECT j.note_id FROM note_summary_jobs j JOIN notes n ON n.id=j.note_id
             WHERE j.status='queued' AND n.trashed_at IS NULL AND (j.automatic=0 OR EXISTS (
                 SELECT 1 FROM settings WHERE key='reasoning.summaries' AND CASE WHEN json_valid(value)
                 THEN json_type(value,'$.enabled')='true' ELSE 0 END))
             ORDER BY j.created_at,j.note_id LIMIT 1)
-         RETURNING note_id,generation,settings_json,source_transcript,source_participants,expected_revision,chunks_json",
-    )
-    .fetch_optional(pool)
-    .await
+         RETURNING note_id,generation,settings_json,source_transcript,source_participants,source_speakers,expected_revision,chunks_json"
+    );
+    sqlx::query_as(&sql).fetch_optional(pool).await
 }
 pub async fn active(pool: &SqlitePool, job: &Job) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM note_summary_jobs j JOIN notes n ON n.id=j.note_id LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE j.note_id=? AND j.generation=? AND j.status='processing' AND n.trashed_at IS NULL AND n.transcript=j.source_transcript AND n.participants IS j.source_participants AND COALESCE(m.revision,0)=j.expected_revision AND (j.automatic=0 OR EXISTS (SELECT 1 FROM settings WHERE key='reasoning.summaries' AND CASE WHEN json_valid(value) THEN json_type(value,'$.enabled')='true' ELSE 0 END)))").bind(job.note_id).bind(job.generation).fetch_one(pool).await
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM note_summary_jobs j JOIN notes n ON n.id=j.note_id LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE j.note_id=? AND j.generation=? AND j.status='processing' AND n.trashed_at IS NULL AND n.transcript=j.source_transcript AND n.participants IS j.source_participants AND {} IS j.source_speakers AND COALESCE(m.revision,0)=j.expected_revision AND (j.automatic=0 OR EXISTS (SELECT 1 FROM settings WHERE key='reasoning.summaries' AND CASE WHEN json_valid(value) THEN json_type(value,'$.enabled')='true' ELSE 0 END)))", speakers_sql("n.id"));
+    sqlx::query_scalar(&sql)
+        .bind(job.note_id)
+        .bind(job.generation)
+        .fetch_one(pool)
+        .await
 }
 pub async fn progress(
     pool: &SqlitePool,
@@ -386,15 +459,22 @@ pub async fn finish(
     let settings: SummarySettings =
         serde_json::from_str(&job.settings_json).map_err(|e| e.to_string())?;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let changed=sqlx::query("UPDATE note_summary_jobs SET status='succeeded',chunks_json='{}',completed=total WHERE note_id=? AND generation=? AND status='processing' AND EXISTS(SELECT 1 FROM notes n LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE n.id=note_summary_jobs.note_id AND n.transcript=note_summary_jobs.source_transcript AND n.participants IS note_summary_jobs.source_participants AND COALESCE(m.revision,0)=note_summary_jobs.expected_revision)").bind(job.note_id).bind(job.generation).execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected();
+    let accept = format!("UPDATE note_summary_jobs SET status='succeeded',chunks_json='{{}}',completed=total WHERE note_id=? AND generation=? AND status='processing' AND EXISTS(SELECT 1 FROM notes n LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE n.id=note_summary_jobs.note_id AND n.transcript=note_summary_jobs.source_transcript AND n.participants IS note_summary_jobs.source_participants AND {} IS note_summary_jobs.source_speakers AND COALESCE(m.revision,0)=note_summary_jobs.expected_revision)", speakers_sql("n.id"));
+    let changed = sqlx::query(&accept)
+        .bind(job.note_id)
+        .bind(job.generation)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
     if changed != 1 {
         return Err("The source or summary changed; this result was not saved.".into());
     }
     let refs = serde_json::to_string(refs).map_err(|e| e.to_string())?;
     let topics = serde_json::to_string(topics).map_err(|e| e.to_string())?;
     // prompt_version 3: the prompt asks for topics (KNEG-449).
-    sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,references_json,topics_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,?,3,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,references_json=excluded.references_json,topics_json=excluded.topics_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=excluded.prompt_version,generated_at=CURRENT_TIMESTAMP")
-      .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(refs).bind(topics).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,source_speakers,references_json,topics_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,3,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,source_speakers=excluded.source_speakers,references_json=excluded.references_json,topics_json=excluded.topics_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=excluded.prompt_version,generated_at=CURRENT_TIMESTAMP")
+      .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(&job.source_speakers).bind(refs).bind(topics).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("UPDATE notes SET enhanced_content=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(content)
         .bind(job.note_id)
@@ -762,6 +842,131 @@ mod tests {
             .await
             .unwrap();
         crate::people::set_participants(db.pool(), id, &anna())
+            .await
+            .unwrap();
+        let retry = claim(db.pool()).await.unwrap().unwrap();
+        assert_eq!(retry.chunks_json, "{}");
+        assert!(active(db.pool(), &retry).await.unwrap());
+    }
+
+    /// KNEG-605. A summary names the speakers as they were named when it was
+    /// made, so the names are part of what it is made from. Renaming one
+    /// stops a summary being made from the old name, and marks a finished one
+    /// out of date, as changing the people does.
+    #[tokio::test]
+    async fn renaming_a_speaker_stops_a_summary_being_made_and_outdates_a_finished_one() {
+        let (db, settings, id) = fixture(true).await;
+        crate::speakers::rename(db.pool(), id, "speaker_0", "Alice")
+            .await
+            .unwrap();
+        let running = claim(db.pool()).await.unwrap().unwrap();
+        assert_eq!(
+            job_speakers(&running).unwrap(),
+            [("speaker_0".to_owned(), "Alice".to_owned())].into()
+        );
+        crate::speakers::rename(db.pool(), id, "speaker_0", "Bea")
+            .await
+            .unwrap();
+        assert!(!active(db.pool(), &running).await.unwrap());
+        assert!(finish(
+            db.pool(),
+            &running,
+            "Alice will send the quote",
+            &[],
+            &[],
+            "en"
+        )
+        .await
+        .is_err());
+        fail(db.pool(), &running, "stopped").await.unwrap();
+
+        enqueue(db.pool(), id, &settings, 0, false, true)
+            .await
+            .unwrap();
+        let job = claim(db.pool()).await.unwrap().unwrap();
+        assert_eq!(
+            job_speakers(&job).unwrap(),
+            [("speaker_0".to_owned(), "Bea".to_owned())].into()
+        );
+        finish(db.pool(), &job, "Bea will send the quote", &[], &[], "en")
+            .await
+            .unwrap();
+        assert!(!state(db.pool(), id).await.unwrap().outdated);
+
+        crate::speakers::rename(db.pool(), id, "speaker_1", "Carl")
+            .await
+            .unwrap();
+        assert!(state(db.pool(), id).await.unwrap().outdated, "a new name");
+        crate::speakers::rename(db.pool(), id, "speaker_1", "")
+            .await
+            .unwrap();
+        assert!(
+            !state(db.pool(), id).await.unwrap().outdated,
+            "back as it was"
+        );
+        crate::speakers::rename(db.pool(), id, "speaker_0", "")
+            .await
+            .unwrap();
+        assert!(
+            state(db.pool(), id).await.unwrap().outdated,
+            "a name removed"
+        );
+    }
+
+    /// The automatic summary is queued when a meeting's speaker labels
+    /// settle, usually before anyone renames a speaker; it starts from the
+    /// names the note has when it starts.
+    #[tokio::test]
+    async fn a_queued_summary_starts_from_the_names_on_the_note_when_it_starts() {
+        let (db, _, id) = fixture(true).await;
+        crate::speakers::rename(db.pool(), id, "speaker_0", "Bea")
+            .await
+            .unwrap();
+        let job = claim(db.pool()).await.unwrap().unwrap();
+        assert_eq!(
+            job_speakers(&job).unwrap(),
+            [("speaker_0".to_owned(), "Bea".to_owned())].into()
+        );
+        assert!(active(db.pool(), &job).await.unwrap());
+        finish(db.pool(), &job, "Generated", &[], &[], "en")
+            .await
+            .unwrap();
+        assert!(!state(db.pool(), id).await.unwrap().outdated);
+    }
+
+    /// A summary made before the names were kept with it says nothing about
+    /// them, so it isn't marked out of date by them.
+    #[tokio::test]
+    async fn a_summary_made_before_names_were_kept_is_not_judged_by_them() {
+        let (db, _, id) = fixture(true).await;
+        let job = claim(db.pool()).await.unwrap().unwrap();
+        finish(db.pool(), &job, "Generated", &[], &[], "en")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE note_summary_meta SET source_speakers=NULL WHERE note_id=?")
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        crate::speakers::rename(db.pool(), id, "speaker_0", "Bea")
+            .await
+            .unwrap();
+        assert!(!state(db.pool(), id).await.unwrap().outdated);
+    }
+
+    /// Saved progress was made with the names the job had, as with people.
+    #[tokio::test]
+    async fn a_retry_s_saved_progress_is_dropped_when_a_name_changed_while_it_waited() {
+        let (db, settings, id) = fixture(true).await;
+        let job = claim(db.pool()).await.unwrap().unwrap();
+        progress(db.pool(), &job, 1, 3, r#"{"extract-0":{}}"#)
+            .await
+            .unwrap();
+        recover(db.pool()).await.unwrap();
+        enqueue(db.pool(), id, &settings, 0, false, true)
+            .await
+            .unwrap();
+        crate::speakers::rename(db.pool(), id, "speaker_0", "Bea")
             .await
             .unwrap();
         let retry = claim(db.pool()).await.unwrap().unwrap();

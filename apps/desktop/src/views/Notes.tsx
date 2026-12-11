@@ -78,6 +78,7 @@ import {
   exportNoteToFile,
   EXPORT_FORMATS,
   getFolders,
+  getNoteCounts,
   getNoteSummaries,
   getNote,
   getNoteSummaryMetadata,
@@ -96,14 +97,14 @@ import {
 } from "../lib/ipc";
 import { parseStoredTime } from "../lib/dayGroups";
 import { recentMeta } from "../lib/meetingView";
-import { groupNotesByFolder } from "../lib/noteGroups";
+import { groupCount, groupNotesByFolder, groupsToComplete, mergeNoteLists } from "../lib/noteGroups";
 import { noteCount, personLabel, readParticipants } from "../lib/people";
 import { hitMeta } from "../lib/searchHit";
 import { deleteForeverQuestion, emptyTrashQuestion, movedToTrash, trashedMeta, trashSpaceLine } from "../lib/trash";
 import { carriesNote, draggedNoteId, folderChange, NOTE_DRAG_TYPE } from "../lib/noteDrag";
 import { useNotesLibrary } from "../lib/useNotesLibrary";
 import type { SummarySetupTarget } from "../lib/ipc";
-import { acknowledgeNote, noteHasPerson } from "../lib/noteList";
+import { acknowledgeInGroups, acknowledgeNote, noteHasPerson } from "../lib/noteList";
 import { fromOpenList } from "../lib/openList";
 
 function noteDate(value: string | null) {
@@ -199,11 +200,63 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const [peopleLoading, setPeopleLoading] = useState(false);
   const selectionGeneration = useRef(0);
   const load = useCallback(async () => {
-    const [notes, folders, people, trash] = await Promise.all([getNoteSummaries(), getFolders(), getPeoplePage(), getTrash()]);
-    return { notes, folders, people, trash };
+    // The counts are read over every note: the list is only the newest hundred (KNEG-601). A
+    // failed count is not a failed library; the folders then count what was loaded.
+    const [notes, folders, people, trash, counts] = await Promise.all([getNoteSummaries(), getFolders(), getPeoplePage(), getTrash(), getNoteCounts().catch(() => null)]);
+    return { notes, folders, people, trash, counts };
   }, []);
 
   const { data, error, guard, reload, fail, revision, beginUpdate, apply, isCurrent, clearError } = useNotesLibrary(load);
+
+  // KNEG-601. An open folder, or the notes in none, holding more notes than the newest hundred
+  // brought is read on its own, up to the list command's 500. Kept for one library revision:
+  // a reload reads them again.
+  // Each group's read stands alone: one that fails is shown with Retry and keeps nothing else back.
+  type Completed = { revision: number; lists: Map<number | null, readonly NoteListItem[]>; failed: Set<number | null> };
+  const [completed, setCompleted] = useState<Completed>(() => ({ revision: -1, lists: new Map(), failed: new Set() }));
+  const current = completed.revision === revision ? completed : { revision, lists: new Map<number | null, readonly NoteListItem[]>(), failed: new Set<number | null>() };
+  // Reads in flight, by revision and group: a folder toggled meanwhile doesn't start them again or
+  // throw their answers away. An answer for a revision that has passed is dropped.
+  const pendingReads = useRef(new Set<string>());
+  const liveRevision = useRef(revision);
+  liveRevision.current = revision;
+  useEffect(() => {
+    if (!data) return;
+    const short = groupsToComplete(groupNotesByFolder(data.notes, data.folders), data.counts, collapsed)
+      .filter(key => !current.lists.has(key) && !current.failed.has(key) && !pendingReads.current.has(`${revision}:${key}`));
+    for (const key of short) {
+      const tag = `${revision}:${key}`;
+      pendingReads.current.add(tag);
+      void getNoteSummaries(key === null ? { unfiled: true, limit: 500 } : { folderId: key, limit: 500 })
+        .then(list => ({ ok: true as const, list }), () => ({ ok: false as const }))
+        .then(result => {
+          pendingReads.current.delete(tag);
+          if (!alive.current || liveRevision.current !== revision) return;
+          setCompleted(prev => {
+            const base = prev.revision === revision ? prev : { revision, lists: new Map(), failed: new Set() } as Completed;
+            const lists = new Map(base.lists);
+            const failed = new Set(base.failed);
+            // A save made while this read was out is applied to its answer too.
+            if (result.ok) {
+              let list: readonly NoteListItem[] = result.list;
+              for (const [savedId, saved] of acknowledged.current) list = acknowledgeInGroups(new Map([[key, list]]), saved, savedId, 500).get(key) ?? list;
+              lists.set(key, list);
+            } else failed.add(key);
+            return { revision, lists, failed };
+          });
+        });
+    }
+  }, [data, revision, collapsed, completed]);
+  const retryGroup = (key: number | null) => setCompleted(prev => {
+    const failed = new Set(prev.failed);
+    failed.delete(key);
+    return { ...prev, failed };
+  });
+  // The library as the page shows it: the newest notes, and what the groups read besides.
+  const libraryNotes = useMemo(
+    () => (data ? mergeNoteLists(data.notes, ...current.lists.values()) : []),
+    [data, current],
+  );
   useEffect(() => { setPeopleShown(50); }, [revision]);
 
   // The person the library is narrowed to (KNEG-362), by email, and their notes as Rust lists them:
@@ -259,6 +312,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const [openNoteId, setOpenNoteId] = useState<number | null>(initialNoteId);
   const workspaceRef = useRef<NoteWorkspaceHandle>(null);
   const [requestedNote, setRequestedNote] = useState<WorkspaceNote | null>(null);
+  /** Bumped by Reload note, so the workspace starts over from the stored version (KNEG-598). */
+  const [reopened, setReopened] = useState(0);
   const initialSelectionDone = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -374,6 +429,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
       const saved = await getNoteSummaryMetadata(id);
       if (!alive.current || !isCurrent(token)) return;
       apply(token, current => ({ ...current, notes: acknowledgeNote(current.notes, saved, id, 100) }));
+      // A group's own read holds the note too, and must not bring back what was there before.
+      setCompleted(prev => ({ ...prev, lists: acknowledgeInGroups(prev.lists, saved, id, 500) }));
       setRequestedNote(current => current?.id === id && saved ? { ...current, ...saved, ...patch } : current);
       acknowledged.current.set(id, saved);
       setPersonNotes(current => current ? {
@@ -565,7 +622,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
       event.preventDefault();
       setDropTarget(undefined);
       setDrag(null);
-      const note = data?.notes.find(item => item.id === id);
+      const note = libraryNotes.find(item => item.id === id);
       if (note && folderChange(note.folderId, target)) moveNote(note, target);
     },
   });
@@ -589,7 +646,13 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     );
   }
 
-  const { notes, folders, people: peopleRead, trash } = data;
+  const { folders, people: peopleRead, trash, counts } = data;
+  const notes = libraryNotes;
+  // The 500 a single read returns, when a group holds more (KNEG-601).
+  const cutOff = (folderId: number | null, shown: number) => {
+    const total = groupCount(counts, folderId, shown);
+    return total > shown ? <p className="panel-note">{`Showing the ${shown} most recently edited of ${total} notes. Search finds the rest.`}</p> : null;
+  };
   const people = peopleRead.slice(0, peopleShown);
   const morePeople = peopleRead.length > peopleShown;
   const openNote = requestedNote?.id === openNoteId ? requestedNote : null;
@@ -811,11 +874,13 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                           <span className="notes-folder-chevron"><Icon name={open ? "chevronDown" : "chevronRight"} size={24} /></span>
                           <Icon name="folder" size={16} />
                           <span className="notes-folder-name" title={folder.name}>{folder.name}</span>
-                          <span className="notes-folder-count"><span className="sr-only">, </span>{filed.length}<span className="sr-only">{filed.length === 1 ? " note" : " notes"}</span></span>
+                          <span className="notes-folder-count"><span className="sr-only">, </span>{groupCount(counts, folder.id, filed.length)}<span className="sr-only">{groupCount(counts, folder.id, filed.length) === 1 ? " note" : " notes"}</span></span>
                         </button>
                         <button type="button" className="notes-folder-more" aria-label={`Actions for folder ${folder.name}`} aria-haspopup="dialog" onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); setContext({ kind: "folder", folder, x: rect.left, y: rect.bottom, anchor: event.currentTarget }); }}><Icon name="more" /></button></div>
                         <div id={`notes-folder-${folder.id}`} className="notes-folder-notes" hidden={!open}>
-                          {filed.length ? filed.map(renderEntry) : <p className="notes-folder-empty">No notes in this folder.</p>}
+                          {filed.length ? filed.map(renderEntry) : groupCount(counts, folder.id, 0) > 0 && !current.lists.has(folder.id) ? (current.failed.has(folder.id) ? null : <p className="notes-folder-empty">Loading this folder's notes…</p>) : <p className="notes-folder-empty">No notes in this folder.</p>}
+                          {current.failed.has(folder.id) ? <p className="notes-folder-empty">Couldn't read this folder's notes. <button type="button" onClick={() => retryGroup(folder.id)}>Retry</button></p> : null}
+                          {filed.length ? cutOff(folder.id, filed.length) : null}
                         </div>
                       </section>
                     );
@@ -828,7 +893,12 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                 </div>
               )}
             </div>
-            {groups.unfiled.length > 0 && <PanelSection label="not in a folder">{groups.unfiled.map(renderEntry)}</PanelSection>}
+            {(groups.unfiled.length > 0 || groupCount(counts, null, 0) > 0) && <PanelSection label="not in a folder">
+              {groups.unfiled.map(renderEntry)}
+              {current.failed.has(null)
+                ? <p className="panel-note">Couldn't read the rest of the notes in no folder. <button type="button" onClick={() => retryGroup(null)}>Retry</button></p>
+                : groupCount(counts, null, groups.unfiled.length) > groups.unfiled.length && !current.lists.has(null) ? <p className="panel-note">Loading the rest…</p> : cutOff(null, groups.unfiled.length)}
+            </PanelSection>}
             {/* Under the whole tree, so the folders and the notes in none stay together (ruling, KNEG-362). */}
             {peopleSection}
             {trashEntry}
@@ -868,11 +938,23 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
           <NoteWorkspace
             focusSummary={openRequest?.id === openNote.id && openRequest.summaryFocus === true}
             onSummarySetup={async target => { await workspaceRef.current?.flush(); onSummarySetup(openNote.id, target); }}
-            key={openNote.id}
+            key={`${openNote.id}:${reopened}`}
             ref={workspaceRef}
             note={openNote}
             revealRow={revealRow?.noteId === openNote.id ? revealRow : null}
             reload={reload}
+            reopen={drop => guard(async () => {
+              // KNEG-598: the stored version, read again, and a fresh workspace started from it. The
+              // draft is dropped only once that version is in hand, and only if this note is still
+              // the one open; guard reloads the library after.
+              const token = selectionGeneration.current;
+              const fresh = await getNote(openNote.id);
+              if (!alive.current || token !== selectionGeneration.current) return;
+              if (!fresh) throw new Error("This note is no longer available.");
+              drop();
+              setRequestedNote(fresh);
+              setReopened(value => value + 1);
+            })}
             onSaved={savedNote}
             onExport={() => exportNote(openNote.id)}
             onMore={anchor => toggleMoreMenu(openNote, anchor)}

@@ -61,6 +61,17 @@ words already found (KNEG-73). A model on this computer reads each line once; th
 of numbers per line and a hash of its text, never the words, and a line edited since is read again.
 Notes in Trash are neither read nor found.
 
+The popup says when search by meaning isn't part of the results:
+
+* **While it is off**, a line under the results says so and opens Settings > Local text models
+  (KNEG-634). The setting is read once each time the popup opens. The switch stays with its
+  model, which it does nothing without.
+* **If a meaning search fails**, a line says "Closest in meaning unavailable", with the reason
+  (KNEG-633). The word results stay. A failure used to read as nothing similar found.
+
+`tools/visual-check/meaning-search-notes.mjs` covers both lines, and their absence while search by
+meaning works.
+
 With a recording, pressing a line, or Enter or Space on it, selects that line alone and plays
 from it to the end; on a note without one, a press only selects. Pressing the selected line
 plays it again rather than deselecting it. With Shift, a press or Enter selects every line from
@@ -173,9 +184,10 @@ found among every note, not picked from the library's newest hundred, and listed
 library is, at most a hundred and the most recently edited first; past that, a line says
 how many of their notes are shown. Like the search, that is the panel's
 state: a note opened from it keeps it, and back and forward don't return to it. A note's
-people are part of what its summary was made from, so changing them marks a finished
-summary out of date and stops one being made; a summary still waiting to start uses the
-people on the note when it starts ([meeting summaries](MEETING_SUMMARIES.md)).
+people are part of what its summary was made from, and so are its speakers' names
+(KNEG-605), so changing either marks a finished summary out of date and stops one being
+made; a summary still waiting to start uses the people and names on the note when it
+starts ([meeting summaries](MEETING_SUMMARIES.md)).
 
 **Trash** (KNEG-401). **Move to Trash**, in a note's menu, does that without asking (the item
 read "Delete" until 2026-12-05, KNEG-577), and so does dragging the note onto **Trash** at
@@ -475,10 +487,62 @@ patched from the same metadata, with delayed reads guarded against older results
 Structural changes and participant edits still refresh authoritative backend data.
 A metadata-refresh failure is reported separately from a failed save.
 
+**Past the newest hundred (KNEG-601).** The library reads the 100 most recently
+edited notes. Its folder counts and the notes in no folder used to come from those
+alone, so a folder whose notes were all older read 0 and "No notes in this folder."
+Now:
+
+* The counts come from `notes_counts`: in all, in no folder, and per folder, outside
+  Trash.
+* An open folder that holds more notes than were loaded reads its own, up to the list
+  command's 500. So do the notes in no folder, through `notes_list_summaries` with
+  `unfiled`.
+* A closed folder shows its count until it is opened.
+* Past 500, a line under the group says how many of how many are shown, and that
+  search finds the rest.
+* These reads are kept for one library revision. A reload reads them again. A save
+  updates them as it updates the newest hundred.
+* Each group's read stands alone. One that fails says so, with **Retry**, and the
+  others still list their notes.
+* The page's list, which dragging and opening use too, is the newest hundred
+  together with what the groups read.
+
+`tools/visual-check/notes-library-counts.mjs` cuts the library's own read to its
+newest note against the fixtures. Before this change, all three of its checks fail;
+after it, they pass.
+
 Search projects timestamps from SQLite without returning transcript text or word
 arrays, validates playable segment field shapes, and computes the selected start
 on the same clock as Transcript rows. It still uses the existing FTS ranking and
 read transaction. No migration or new index is required.
+
+## A note changed elsewhere while it is open (KNEG-598)
+
+The local API's `PATCH /v1/notes/{id}` and the app's autosave both replace a note's
+title and text. Until 2026-12-11, any keystroke after an API edit saved the app's
+older copy over it, and nobody was told.
+
+**The app's save is now guarded.** It sends the title and text it last read or
+saved, and `notes_update` writes only if the note still holds them
+(`notes::update_if_unchanged`). If the note doesn't, nothing is written and the note
+says it was changed outside this window. It offers two choices:
+
+* **Reload note** reads the stored version again and drops what was typed.
+* **Keep my version** saves what was typed over the other change.
+
+A title save is checked against the title only, so an API edit to the text doesn't
+hold up a rename.
+
+**Not changed:**
+
+* The local API's own write is unconditional, as before. No API client holds a draft
+  to guard.
+* Nothing tells an open note when the API writes. The app finds out at its next save.
+* A move to a folder, through either path, is never checked. Autosave never sends one.
+
+`tools/visual-check/note-changed-elsewhere.mjs` covers the conflict and both choices.
+On the code before this change, its first check fails: the typed title replaced the
+API's.
 
 ## External Trash changes (KNEG-424)
 
@@ -499,8 +563,43 @@ has failed, the switch opens **Unsaved changes**, the dialog Settings drafts use
 **Save changes** tries again and leaves only if that works. **Discard changes**
 drops the edit without writing it. **Stay** keeps it on screen with its error. A
 failed edit is never retried by itself on the way out, nor when the title field
-loses focus. The summary draft is covered by the same entry. Notes typed in the
-meeting window use the same autosave and are not covered. Page switches do not
-unmount that window, and what a failed save costs there has not been checked (KNEG-592).
+loses focus. The summary draft is covered by the same entry.
 `tools/visual-check/note-draft-navigation.mjs` covers the page switch; on the
 code before this change it fails at the first failed save.
+
+Notes typed in the meeting window use the same autosave, and page switches don't
+unmount that window. What a failed save costs there (KNEG-592), read from the code:
+
+* **The edit stays on screen**, with the failure and **Retry save**.
+* **Where it failed decides what the note gets.** Rust stores the text in memory
+  before it writes the copy that survives a crash (`NotesDraft::update`). So a failed
+  disk write still puts the latest text in the note that Stop saves; only the crash
+  copy is behind. A save that never reached Rust leaves the edit only in the window.
+* **The window's own Stop** saves first. If that fails, the meeting goes on recording
+  and the window offers **Stop recording anyway**, as the Meetings page does
+  (KNEG-418). The window says the most recent edit may be missing.
+* **When the meeting ends**, the window tries the save once more and then drops the
+  edit, as before KNEG-587. Rust refuses that save, because the meeting's draft is
+  already closed, so it changes nothing. That includes a meeting ended with Stop
+  recording anyway.
+* **If the window itself is closed**, read from the code and not tried: it has no close
+  button, but Alt+F4 isn't stopped for it as it is for the main window. Destroying the
+  window doesn't unmount its page, so there is no last save at all. Only text Rust had
+  already received is kept. The meeting goes on recording. Stop on the Meetings page
+  then gets no answer from the window within five seconds and offers Stop recording
+  anyway.
+
+`tools/visual-check/meeting-window-save.mjs` covers the window's Stop. Stop pressed
+on the Meetings page asks the window over an event, which the fixtures can't carry
+between pages. That path is the Meetings page's own.
+
+Quit from the tray asks the same way (KNEG-597). Until 2026-12-09, with no
+meeting running it exited at once, and an edit whose save had failed was lost.
+Now it first asks the main window, hidden or not: an edit still waiting on
+autosave is saved and Quit goes on. A failed one brings the window forward with
+**Unsaved changes**: **Save changes** and **Discard changes** quit, **Stay**
+keeps the application open. A main window that doesn't answer within five
+seconds can't save either, and Quit goes on. Each way out of Quit's meeting
+questions asks the same, **Quit now** too. Checked by unit tests of the
+window's answer and of how Quit reads it; not yet by pressing Quit in the
+application.

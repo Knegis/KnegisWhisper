@@ -14,6 +14,7 @@
 
 mod audio_level;
 mod automation;
+mod autostart;
 mod binary_locator;
 mod calendar;
 mod calendar_clients;
@@ -273,6 +274,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .context("could not prepare the local text-generation server")?,
     );
     tauri::async_runtime::block_on(llm.reap_stale());
+    // Before summaries and cleanup read their settings: a model its provider
+    // has shut down only fails, and cleanup hides the failure.
+    tauri::async_runtime::block_on(reasoning::retire_saved_models(&db));
     summaries::start(handle.clone(), state.clone(), std::sync::Arc::clone(&llm));
     // Speaker labels on saved meeting notes. A job the last run left
     // unfinished is marked interrupted here, never started again.
@@ -541,6 +545,8 @@ pub fn run() -> anyhow::Result<()> {
                     if let Err(err) = window.hide() {
                         tracing::warn!(error = %err, "could not hide the dashboard");
                     }
+                    // Said once, the first time (KNEG-629).
+                    tray::closed_to_tray(window.app_handle());
                 }
             }
         })
@@ -555,6 +561,8 @@ pub fn run() -> anyhow::Result<()> {
             commands::hotkey_set_mode,
             shortcuts::hotkey_capture_start,
             shortcuts::hotkey_capture_end,
+            autostart::autostart_get,
+            autostart::autostart_set,
             commands::setup_guide_pending,
             commands::setup_guide_dismiss,
             commands::history,
@@ -588,6 +596,7 @@ pub fn run() -> anyhow::Result<()> {
             commands::pick_import_file,
             commands::notes_list,
             commands::notes_list_summaries,
+            commands::notes_counts,
             commands::notes_get_summary,
             commands::notes_search,
             commands::notes_get,

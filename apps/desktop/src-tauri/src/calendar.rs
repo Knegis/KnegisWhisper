@@ -3807,6 +3807,7 @@ mod tests {
             P::InvalidResponse
         );
         // Construct a reqwest error without performing a request.
+        #[allow(clippy::disallowed_methods)]
         let transport = reqwest::Client::new()
             .get("invalid-url")
             .build()

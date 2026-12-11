@@ -360,6 +360,10 @@
       "ui": "Settings > Diagnostics",
       "reachable": true
     },
+    "tray.closeNoticeShown": {
+      "what": "Whether the one-time message saying KnegisWhisper is still running in the tray has been shown, the first time Close hid the dashboard (KNEG-629).",
+      "internal": "Bookkeeping written by tray::closed_to_tray the first time Close hides the dashboard. Not a preference: the message is shown once, and a person who wants to quit uses the tray's Quit."
+    },
     "updates.lastAutomaticCheck": {
       "what": "RFC 3339 UTC time of the last automatic update attempt, including unsuccessful requests.",
       "internal": "Bookkeeping written by the automatic check before each request. A person editing it would be recording a check that did not happen."

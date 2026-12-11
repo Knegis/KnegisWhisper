@@ -204,47 +204,85 @@ pub async fn install(
         )
         .await?;
 
+    // Hashing and unpacking an archive of a few hundred MB is synchronous
+    // work, so it runs on a blocking thread rather than the async worker that
+    // awaited the download (KNEG-616). In two steps, so the progress callback,
+    // which is not `'static`, still hears when extraction starts.
     progress(Progress::Verifying);
-    integrity::verify(&archive, asset.size_bytes, &asset.sha256)?;
+    {
+        let (archive, size, sha256) = (archive.clone(), asset.size_bytes, asset.sha256.clone());
+        blocking(&archive.clone(), move || {
+            integrity::verify(&archive, size, &sha256).map_err(InstallError::from)
+        })
+        .await?;
+    }
 
     progress(Progress::Extracting);
-    let unpacked = staging.join("files");
-    create_dir(&unpacked)?;
-    let files = extract_with_limit(
-        &archive,
-        asset.archive,
-        asset.payload_dir(),
-        asset.executable_name(),
-        &unpacked,
-        asset.max_extracted_size_bytes,
-    )?;
-
-    let executable = unpacked.join(asset.executable_name());
-    if !executable.is_file() {
-        return Err(InstallError::ExecutableMissing {
-            expected: asset.executable_in_archive.clone(),
-        });
-    }
-    make_executable(&executable)?;
-
-    // Swap into place only now that the install is known good, so a failure
-    // never leaves a half-replaced directory where a working one used to be.
     let final_dir = spec.install_dir(root);
-    promote(spec, asset, &unpacked, &final_dir)?;
+    let files = {
+        let (spec, asset) = (spec.clone(), asset.clone());
+        let (archive, staging, root, final_dir) = (
+            archive.clone(),
+            staging.clone(),
+            root.to_path_buf(),
+            final_dir.clone(),
+        );
+        blocking(&staging.clone(), move || {
+            let unpacked = staging.join("files");
+            create_dir(&unpacked)?;
+            let files = extract_with_limit(
+                &archive,
+                asset.archive,
+                asset.payload_dir(),
+                asset.executable_name(),
+                &unpacked,
+                asset.max_extracted_size_bytes,
+            )?;
 
-    // Best effort, and deliberately not `?`. The install has succeeded: the
-    // user has the sidecar they asked for, and a staging directory that will
-    // not go away is a few tens of megabytes rather than a failure. It used to
-    // be `remove_dir(&staging)?`, which turned a file some scanner still had
-    // open into a reported install failure for an install that had already
-    // worked. `take_staging` routes around whatever is left here next time.
-    sweep_staging(root, &spec.name);
+            let executable = unpacked.join(asset.executable_name());
+            if !executable.is_file() {
+                return Err(InstallError::ExecutableMissing {
+                    expected: asset.executable_in_archive.clone(),
+                });
+            }
+            make_executable(&executable)?;
+
+            // Swap into place only now that the install is known good, so a failure
+            // never leaves a half-replaced directory where a working one used to be.
+            promote(&spec, &asset, &unpacked, &final_dir)?;
+
+            // Best effort, and deliberately not `?`. The install has succeeded: the
+            // user has the sidecar they asked for, and a staging directory that will
+            // not go away is a few tens of megabytes rather than a failure. It used to
+            // be `remove_dir(&staging)?`, which turned a file some scanner still had
+            // open into a reported install failure for an install that had already
+            // worked. `take_staging` routes around whatever is left here next time.
+            sweep_staging(&root, &spec.name);
+            Ok(files)
+        })
+        .await?
+    };
 
     Ok(Installed {
         executable: final_dir.join(asset.executable_name()),
         files,
         source_url: download.final_url,
     })
+}
+
+/// Run synchronous install work on a blocking thread (KNEG-616). A task that
+/// panics or is cancelled is reported as an I/O failure on `path`.
+async fn blocking<T: Send + 'static>(
+    path: &Path,
+    work: impl FnOnce() -> Result<T, InstallError> + Send + 'static,
+) -> Result<T, InstallError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|join| InstallError::Io {
+            action: "finish installing",
+            path: path.to_path_buf(),
+            source: io::Error::other(join.to_string()),
+        })?
 }
 
 /// How many staging directories are tried before an install gives up.

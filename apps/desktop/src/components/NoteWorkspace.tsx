@@ -2,7 +2,7 @@ import { enrollKnownVoice } from "../lib/ipc";
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { attachNoteRecording, getNoteRecording, getNoteRecordingState, getNoteMetadataForPeople, restoreNote, retryNoteRecordingDeletion, type NoteRecordingState, getNoteSpeakerLabels, retryNoteSpeakerLabels, dismissNoteSpeakerLabels, onNoteSpeakerLabelsChanged, type SpeakerLabelState, getNoteSpeakerSuggestions, getNoteTranscriptRows, renameNoteSpeaker, updateNote, type WorkspaceNote, type NoteUpdate } from "../lib/ipc";
+import { attachNoteRecording, getNoteRecording, getNoteRecordingState, getNoteMetadataForPeople, restoreNote, retryNoteRecordingDeletion, type NoteRecordingState, getNoteSpeakerLabels, retryNoteSpeakerLabels, dismissNoteSpeakerLabels, onNoteSpeakerLabelsChanged, type SpeakerLabelState, getNoteSpeakerSuggestions, getNoteTranscriptRows, renameNoteSpeaker, updateNote, changedElsewhere as isChangedElsewhere, type WorkspaceNote, type NoteUpdate } from "../lib/ipc";
 import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
 import { workspaceSaveText } from "../lib/saveStatus";
 import { transcriptToMarkdown } from "../lib/noteBody";
@@ -171,6 +171,12 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
    */
   revealRow?: { index: number } | null;
   reload: () => Promise<void>;
+  /**
+   * Read the note again and start over from it, after a save found it changed elsewhere (KNEG-598).
+   * `drop` is called only once the stored version is in hand, so a read that fails keeps the
+   * draft and both choices.
+   */
+  reopen: (drop: () => void) => Promise<void>;
   onSaved: (id: number, patch: { title?: string; content?: string }) => Promise<void>;
   onExport: () => void;
   onMore: (anchor: HTMLButtonElement) => void;
@@ -178,7 +184,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   moreOpen: boolean;
   onSummarySetup: (target: SummarySetupTarget) => Promise<void>;
   focusSummary: boolean;
-}>(function NoteWorkspace({ note, revealRow = null, reload, onSaved, onExport, onMore, moreOpen, onSummarySetup, focusSummary }, ref) {
+}>(function NoteWorkspace({ note, revealRow = null, reload, reopen, onSaved, onExport, onMore, moreOpen, onSummarySetup, focusSummary }, ref) {
   const [blocked, setBlocked] = useState<"trashed" | "deleted" | "restored" | null>(null);
   const blockedRef = useRef(blocked); blockedRef.current = blocked;
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
@@ -395,15 +401,53 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   const playerSlot = playerSlotOf(wide, tab);
   const shown: readonly Tab[] = wide ? TABS.filter(value => value !== "transcript") : TABS;
 
+  // A save says what it was made from, so a change made elsewhere since -- an edit through the
+  // local API -- is not overwritten (KNEG-598). Keep my version sends without it, once.
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const overwrite = useRef(false);
+  // The editor removes a legacy heading that repeats the title when it opens. Until something is
+  // saved, a body that differs from the stored one only by that is not an edit: a title save goes
+  // on its own, guarded by the title, and the tidied body follows as a separate guarded write that
+  // is dropped, not refused, if the text was changed elsewhere (KNEG-598 review).
+  const loadedContent = useRef(note.content);
+  const readyContent = useRef<string | null>(null);
   const save = useCallback(async (patch: Partial<Patch>) => {
     if (blockedRef.current) throw new Error("This note is read-only. Restore it before saving.");
     const request: NoteUpdate = {};
-    if (patch.content !== undefined && patch.content !== saved.current.content) request.content = patch.content;
+    const normalizedOnly = patch.content === readyContent.current && saved.current.content === loadedContent.current;
+    if (patch.content !== undefined && patch.content !== saved.current.content && !normalizedOnly) request.content = patch.content;
+    const tidied = normalizedOnly && patch.content !== undefined && patch.content !== saved.current.content ? patch.content : null;
     if (patch.title !== undefined && patch.title !== saved.current.title) request.title = patch.title;
     if (!Object.keys(request).length) return;
-    if (!await updateNote(note.id, request)) throw new Error("This note no longer exists.");
-    if (typeof request.content === "string") saved.current.content = request.content;
+    if (!overwrite.current) {
+      if (typeof request.content === "string") request.expectedContent = saved.current.content;
+      if (typeof request.title === "string") request.expectedTitle = saved.current.title;
+    }
+    try {
+      if (!await updateNote(note.id, request)) throw new Error("This note no longer exists.");
+    } catch (cause) {
+      if (isChangedElsewhere(cause)) setChangedElsewhere(true);
+      throw cause;
+    } finally {
+      overwrite.current = false;
+    }
+    setChangedElsewhere(false);
+    // What was written is the new base at once, so nothing below can leave the editor holding an
+    // old copy of its own save.
     if (typeof request.title === "string") saved.current.title = request.title;
+    if (typeof request.content === "string") saved.current.content = request.content;
+    if (tidied !== null) {
+      try {
+        if (await updateNote(note.id, { content: tidied, expectedContent: saved.current.content })) {
+          saved.current.content = tidied;
+          request.content = tidied;
+        }
+      } catch {
+        // Changed elsewhere, or the write failed: the stored text stays, with its legacy heading,
+        // until a real edit. Tidying is not worth failing the save that went through.
+      }
+    }
     await onSaved(note.id, { ...(typeof request.title === "string" ? { title: request.title } : {}), ...(typeof request.content === "string" ? { content: request.content } : {}) });
   }, [note.id, onSaved]);
   const autosave = useAutosave<Patch>({ save, paused: blocked !== null });
@@ -690,7 +734,11 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     data-column={columnMove ?? undefined} onAnimationEnd={event => { if (event.target === event.currentTarget) endColumnMove(); }}>
     <div className="note-body" ref={bodyRef}>
       <div className="note-page">
-        {autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" disabled={blocked !== null} onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
+        {autosave.status === "failed" && changedElsewhere ? <p className="save-status error" role="alert">
+        This note was changed outside this window since you opened it, so what you typed wasn't saved. Reload it to see that version, which drops what you typed here, or keep yours, which replaces it.{" "}
+        <button type="button" disabled={reloading} onClick={() => { setReloading(true); void reopen(() => { autosave.discard(); setChangedElsewhere(false); }).finally(() => setReloading(false)); }}>Reload note</button>{" "}
+        <button type="button" disabled={blocked !== null || reloading} onClick={() => { overwrite.current = true; void autosave.retry().catch(() => undefined); }}>Keep my version</button>
+      </p> : autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" disabled={blocked !== null} onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
         <header className="note-detail-header">
           {when === null && !listClosed ? null : <div className="note-when-line">
             {listClosed ? <ListToggle /> : null}
@@ -756,7 +804,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
               {ready && empty && transcript?.rows.some(row => row.text.trim()) && <button type="button" className="start-from-transcript" disabled={blocked !== null} onClick={startFromTranscript}>Start from transcript</button>}
               <NoteEditor readOnly={blocked !== null} key={seed.generation} noteId={note.id} initialContent={seed.content}
                 {...(seed.generation === 0 ? { legacyTitle: note.title } : {})}
-                onReady={content => { draft.current.content = content; setEmpty(!content.trim()); setReady(true); }}
+                // Only the first editor's body is the stored text as it opened: Start from transcript
+                // builds a new editor around a body that is an edit, and must be saved.
+                onReady={content => { draft.current.content = content; readyContent.current ??= content; setEmpty(!content.trim()); setReady(true); }}
                 onChange={content => { draft.current.content = content; setEmpty(!content.trim()); autosave.schedule({ content }); }} />
             </div>
             <h2 className="note-section-heading note-summary-heading">ai summary</h2>

@@ -41,6 +41,7 @@
 //! Process lifecycle builds on these and lands in the commit that follows.
 
 pub mod catalog;
+pub mod cpu;
 pub mod install;
 pub mod integrity;
 pub mod job;

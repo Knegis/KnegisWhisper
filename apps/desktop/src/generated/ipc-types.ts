@@ -1015,7 +1015,13 @@ recordingRemovalError: string | null,
  * Speaker labels are being added to the saved note. A recording
  * that was to be deleted is deleted once they are done.
  */
-speakerLabelsPending: boolean, } | { "outcome": "nothing-transcribed", recordingPath: string, mic: Delivered, system: Delivered,
+speakerLabelsPending: boolean,
+/**
+ * Seconds of audio that could not be written to the recording file,
+ * so the recording is that much shorter than the meeting (KNEG-603).
+ * Zero when every block was written.
+ */
+unwrittenSeconds: number, } | { "outcome": "nothing-transcribed", recordingPath: string, mic: Delivered, system: Delivered,
 /**
  * Scheduled live-session reconnects still happened even when no words
  * were produced. Keeping the count makes this successful provider work
@@ -1207,6 +1213,20 @@ export type NoteListItem = { id: number, title: string, noteType: string, folder
 hasTranscript: boolean, };
 
 /**
+ * How many notes the library holds outside Trash: in all, in no folder, and
+ * in each folder that has any (KNEG-601).
+ *
+ * The library loads only the newest notes, so a folder's count taken from
+ * what was loaded reads 0 for a folder whose notes are all older.
+ */
+export type NoteCounts = { total: number, unfiled: number, folders: Array<FolderCount>, };
+
+/**
+ * The notes outside Trash in one folder.
+ */
+export type FolderCount = { folderId: number, count: number, };
+
+/**
  * A folder.
  */
 export type Folder = { id: number, name: string, isDefault: boolean, sortOrder: number, };
@@ -1273,7 +1293,16 @@ participants?: string | null, audioDurationSeconds?: number | null, };
 /**
  * The fields of a note to change. Absent means leave it alone.
  */
-export type NoteUpdateRequest = { title?: string | null, content?: string | null, folderId?: number | null, };
+export type NoteUpdateRequest = { title?: string | null, content?: string | null, folderId?: number | null,
+/**
+ * The title the editor last read or saved. When sent, the save goes
+ * through only if the note still has it (KNEG-598).
+ */
+expectedTitle?: string | null,
+/**
+ * The text the editor last read or saved, as `expected_title` is.
+ */
+expectedContent?: string | null, };
 
 /**
  * One of a note's people, as the renderer sends them: an email, a name, or
@@ -1566,7 +1595,12 @@ export type Outcome = { "outcome": "inserted", text: string,
 /**
  * Whether the user's clipboard came back as it was.
  */
-clipboardRestored: boolean, historyId: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
+clipboardRestored: boolean, historyId: number | null,
+/**
+ * When the recording reached the most a dictation keeps, the minutes
+ * that were kept and transcribed; the rest was not kept (KNEG-602).
+ */
+keptMinutes: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
 
 /**
  * An audio input device the user can choose.

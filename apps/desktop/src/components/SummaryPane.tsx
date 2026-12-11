@@ -121,7 +121,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
     {hasTranscript === null ? <p className="muted">Loading saved transcript…</p> : !hasTranscript ? <p className="muted">This note needs a saved transcript with speech before a summary can be generated.</p> : needsSetup && readiness?.state === "needs-setup" ? <p className="muted">{readiness.reason}</p> : null}
     {readinessError && <p className="error" role="alert">Couldn’t check summary setup: {readinessError}</p>}
     {/* The people are part of what a summary was made from, and since KNEG-362 they can change after it. */}
-    {state?.outdated && <p className="warn">The transcript or the people changed since this summary was made. Regenerate it to update it and its source links.</p>}
+    {state?.outdated && <p className="warn">The transcript, the people or the speakers' names changed since this summary was made. Regenerate it to update it and its source links.</p>}
     {(error || state?.error) && <p className="error" role="alert">{error ?? state?.error}</p>}
     {notice && <p role="status">{notice}</p>}
     {autosave.status === "failed" && <p className="error" role="alert">Couldn’t save summary: {autosave.error} <button type="button" disabled={readOnly} onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}

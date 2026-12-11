@@ -185,7 +185,7 @@
       "backend": "crates/reasoning-core",
       "ui": "Settings > Intelligence",
       "reachable": true,
-      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it."
+      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it. Three of the models above are not offered (2026-12-09): OpenAI shut down gpt-4.1-nano on 2026-10-23 and shuts down gpt-5-mini and gpt-5-nano on 2026-12-11. The registry offers gpt-5.6-luna, gpt-6.1-terra and gpt-6-luna in their place, and a saved setting moves at startup. See RETIRED_REASONING_MODELS in tools/integration-audit/generate-provider-registry.mjs."
     },
     "reasoning:anthropic": {
       "status": "rewired-to-direct-byok",
@@ -1319,7 +1319,9 @@
         "src/helpers/linuxAutostart.js",
         "src/helpers/menuManager.js"
       ],
-      "backend": "crates/platform"
+      "backend": "apps/desktop/src-tauri/src/tray.rs, apps/desktop/src-tauri/src/autostart.rs",
+      "ui": "Settings > Shortcuts",
+      "note": "Start at sign-in through tauri-plugin-autostart. Until KNEG-630 (2026-12-11) the plugin was registered and nothing called it, while this entry named crates/platform, which has neither the tray nor autostart; the parity gate did not catch it because platform entries need no UI."
     },
     "vendor:openwhispr-cloud-transcription": {
       "status": "removed-vendor-service",

@@ -815,6 +815,7 @@ function fixtureStop(): MeetingOutcome {
     recordingRemoval: plan.deleteRecording ? "deleted" : null,
     recordingRemovalError: null,
     speakerLabelsPending: false,
+    unwrittenSeconds: 0,
   };
 }
 
@@ -853,6 +854,8 @@ let overlayPreferences: OverlayPreferences = {
 
 /** The meeting panel's typed-notes draft, read back after a webview reload. */
 let meetingNotes = "";
+/** Start at sign-in (KNEG-630): the system entry, off as a new install has it. */
+let startAtSignIn = false;
 
 /*
  * Whether the meeting window answers when Stop or Discard asks it to save its
@@ -2192,6 +2195,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   /* history */
   // The first-run guide (KNEG-329): off, as on a profile that has dictated,
   // unless the page is opened with `?setup`.
+  autostart_get: () => startAtSignIn,
+  autostart_set: (a) => {
+    startAtSignIn = arg<boolean>(a, "enabled") ?? startAtSignIn;
+    return startAtSignIn;
+  },
   setup_guide_pending: () => setupGuidePending,
   setup_guide_dismiss: () => {
     setupGuidePending = false;
@@ -2246,10 +2254,23 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   notes_list_summaries: (a) => {
     const limit = arg<number | null>(a, "limit") ?? 100;
-    return (HANDLERS.notes_list!({ ...a, limit: null }) as Note[])
+    const unfiled = arg<boolean | null>(a, "unfiled") === true;
+    return (HANDLERS.notes_list!({ ...a, limit: null, unfiled: null }) as Note[])
+      .filter(note => !unfiled || note.folderId === null)
       .map(noteListItem)
       .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "") || right.id - left.id)
       .slice(0, limit);
+  },
+  // KNEG-601: counted over every note outside Trash, as Rust counts them.
+  notes_counts: () => {
+    const live = liveNotes();
+    const byFolder = new Map<number, number>();
+    for (const note of live) if (note.folderId !== null) byFolder.set(note.folderId, (byFolder.get(note.folderId) ?? 0) + 1);
+    return {
+      total: live.length,
+      unfiled: live.filter(note => note.folderId === null).length,
+      folders: [...byFolder].sort(([a], [b]) => a - b).map(([folderId, count]) => ({ folderId, count })),
+    };
   },
   notes_get_summary: (a) => {
     const note = notes.find(note => note.id === arg<number>(a, "id"));
@@ -2290,6 +2311,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     const id = arg<number>(a, "id");
     const r = arg<NoteUpdateRequest>(a, "request");
     if (!editable(id)) return false;
+    // As Rust's guarded save (KNEG-598): refused when the note no longer holds what the editor read.
+    const current = notes.find((n) => n.id === id);
+    if (current && ((r?.expectedTitle != null && r.expectedTitle !== current.title) || (r?.expectedContent != null && r.expectedContent !== current.content))) {
+      throw new Error("This note was changed outside this window since you opened it.");
+    }
     notes = notes.map((n) =>
       n.id === id
         ? {
@@ -2489,7 +2515,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     "C:\\Users\\dev\\Documents\\weekly-sync-platform.md",
 
   /* settings */
-  settings_get: (a) => SETTINGS.get(arg<string>(a, "key") ?? "") ?? null,
+  // `search.semantic` is the fixture's own meaning-search switch, as Rust stores it (KNEG-634).
+  settings_get: (a) => { const key = arg<string>(a, "key") ?? ""; return key === "search.semantic" ? semantic.enabled : SETTINGS.get(key) ?? null; },
   settings_set: (a) => {
     const key = arg<string>(a, "key");
     if (key !== undefined) SETTINGS.set(key, a["value"]);
@@ -2553,6 +2580,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       text: "Dictated text from the dev fixtures.",
       clipboardRestored: true,
       historyId: 42,
+      keptMinutes: null,
     }) satisfies Outcome,
   dictation_cancel: () => ({ outcome: "cancelled" }) satisfies Outcome,
   input_devices: () => INPUT_DEVICES,
@@ -2771,6 +2799,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       recordingRemoval: null,
       recordingRemovalError: null,
       speakerLabelsPending: false,
+      unwrittenSeconds: 0,
     } satisfies MeetingOutcome;
   },
   // The plan comes back on `meeting_status` while the meeting runs, tidied,
@@ -3161,6 +3190,37 @@ const devConsole = {
   overlayFloating(enabled = true, vertical = false) {
     overlayPreferences = { ...overlayPreferences, enabled, vertical };
     void emit("overlay-preferences", overlayPreferences);
+  },
+  /**
+   * A dictation that ran past the most a dictation keeps (KNEG-602): its row
+   * goes to the top of history, as `record` writes it, and the outcome says
+   * how much was kept.
+   */
+  dictationCutShort(keptMinutes = 30) {
+    const id = Math.max(...HISTORY.map((row) => row.id)) + 1;
+    HISTORY.unshift({
+      id,
+      text: "Everything said in the first half hour of a long dictation.",
+      rawText: null,
+      createdAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+      hasAudio: false,
+      audioDurationMs: keptMinutes * 60_000,
+      provider: "local",
+      model: "ggml-base",
+      status: "completed",
+      errorMessage: `Only the first ${keptMinutes} minutes were kept.`,
+      errorCode: "truncated",
+      routeKind: "dictation",
+    });
+    windowMessage("dictation-outcome", {
+      outcome: "inserted",
+      text: "Everything said in the first half hour of a long dictation.",
+      clipboardRestored: true,
+      historyId: id,
+      keptMinutes,
+    } satisfies Outcome);
+    // As `report` tells the floating microphone: the minutes, never the text.
+    windowMessage("overlay-dictation-notice", keptMinutes);
   },
   /**
    * A failed dictation, so `.microphone-error` -- the floating microphone's

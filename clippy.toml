@@ -1,0 +1,16 @@
+# The network boundary (docs/NETWORK_BOUNDARY.md, "How it is enforced"):
+# only crates/network-policy builds a reqwest client, so every outbound
+# request names its purpose. Anywhere else, building one is a Clippy error,
+# and CI runs Clippy with -D warnings. An exception carries an
+# #[allow(clippy::disallowed_methods)] with a comment saying why.
+#
+# Not caught: `reqwest::Client::default()` and `ClientBuilder::default()`.
+# Clippy cannot name a method of a trait impl here ("does not refer to a
+# reachable function", measured with Clippy 1.99 on 2026-12-10). None is
+# used today.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "build HTTP clients only in crates/network-policy (docs/NETWORK_BOUNDARY.md)" },
+    { path = "reqwest::Client::builder", reason = "build HTTP clients only in crates/network-policy (docs/NETWORK_BOUNDARY.md)" },
+    { path = "reqwest::ClientBuilder::new", reason = "build HTTP clients only in crates/network-policy (docs/NETWORK_BOUNDARY.md)" },
+    { path = "reqwest::get", reason = "reqwest::get builds its own client; go through crates/network-policy (docs/NETWORK_BOUNDARY.md)" },
+]

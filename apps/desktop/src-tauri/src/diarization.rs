@@ -209,7 +209,14 @@ pub async fn turns(
         ));
     }
 
-    let args = diarization::build_args(&models, wav, &diarization::Tuning::default());
+    // One thread per physical core, up to the four past which it measured no
+    // faster, rather than the CLI's default of one. See `kw_sidecar::cpu`.
+    let args = diarization::build_args(
+        &models,
+        wav,
+        &diarization::Tuning::default(),
+        Some(kw_sidecar::cpu::inference_threads().min(diarization::USEFUL_THREADS)),
+    );
     let mut command = tokio::process::Command::new(&executable);
     command
         .args(&args)

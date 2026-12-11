@@ -2507,6 +2507,10 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .titlebar-search input:placeholder-shown::-webkit-search-cancel-button { display: none; }
 .titlebar-search-popup { position: absolute; top: calc(100% + 8px); left: 0; right: 0; max-height: min(420px, calc(100vh - 80px)); overflow-y: auto; padding: 8px; border-radius: var(--r-card); background: var(--panel); color: var(--text); box-shadow: var(--card-shadow); animation: kw-rise .4s var(--ease) both; }
 .titlebar-search-status { padding: 6px 10px; font-size: 12px; color: var(--muted); }
+/* KNEG-633, KNEG-634: a quiet line under the results; the hint is a button that looks like one. */
+.titlebar-search-note { margin: 6px 0 0; padding: 6px 12px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.titlebar-search-popup button.titlebar-search-hint { display: block; width: 100%; margin: 6px 0 0; padding: 6px 12px; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); border-radius: 0; font: inherit; font-size: 12px; font-weight: 400; color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.titlebar-search-popup button.titlebar-search-hint:hover, .titlebar-search-popup button.titlebar-search-hint:focus-visible { color: var(--text); background: none; }
 /* Search by meaning's lines, after the words' hits (KNEG-73): a quiet label in the machine voice. */
 .titlebar-search-group { margin: 6px 0 2px; padding: 4px 12px; border-top: 1px solid var(--rule); font: 12px/1.3 var(--font-mono); color: var(--muted); }
 .titlebar-search-popup button { display: flex; flex-direction: column; gap: 3px; width: 100%; margin: 0; padding: 9px 12px; text-align: left; border: 0; border-radius: var(--r-row); background: transparent; color: var(--text); font-size: 13px; }
@@ -3954,6 +3958,12 @@ pre.code-panel { margin: 0; max-height: none; padding: 26px 30px; border-radius:
 .content .row-value > p.caveat { max-width: none; margin: 4px 0 0; align-self: stretch; }
 
 /* The state of a thing that is running, as a small pill. */
+/* KNEG-632: the setup guide, asked for again; quiet, at the foot of the Dictation task. */
+.task-guide-again { margin: 16px 0 0; font-size: 13px; }
+.task-guide-again button { padding: 0; border: 0; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.task-guide-again button:hover, .task-guide-again button:focus-visible { color: var(--text); }
+/* KNEG-635: a running meeting application's name, put on either list with one press. */
+.detected-app-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
 .state-tag { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: var(--r-control); background: var(--control); font-size: 13px; }
 .state-tag[data-tone="on"] { background: var(--mint); color: #2f5532; }
 .state-tag[data-tone="call"] { background: rgb(255 63 97 / 12%); color: var(--warm-call, #8e1c33); }

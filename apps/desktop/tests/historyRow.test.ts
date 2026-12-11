@@ -96,3 +96,13 @@ test("an undated row has no time in its meta", () => {
   assert.equal(historyRow(row({ createdAt: null })).meta, "");
   assert.equal(historyRow(row({ createdAt: null, rawText: "x" })).meta, "Cleaned up");
 });
+
+test("a dictation cut short says so under its text; other codes on a completed row don't show (KNEG-602)", () => {
+  const cut = historyRow(row({ errorCode: "truncated", errorMessage: "Only the first 30 minutes were kept." }));
+  assert.equal(cut.title, "Send the notes to Jonas.");
+  assert.equal(cut.meta, "16:12 · Only the first 30 minutes were kept.");
+  assert.equal(cut.typed, true);
+  // Imported rows can carry a code on a completed row; only this one is shown.
+  const other = historyRow(row({ errorCode: "rate_limited", errorMessage: "retried" }));
+  assert.equal(other.meta, "16:12");
+});

@@ -209,18 +209,42 @@ impl Default for Tuning {
     }
 }
 
+/// The most threads worth giving the diarizer.
+///
+/// Measured on 2026-12-09 over five minutes of audio on an 8-core machine, one
+/// run each: 35.2 s on one thread, 23.1 s on two, 17.8 s on four and 18.0 s on
+/// eight, with the same 95 turns every time. Past four, the extra cores are
+/// held for nothing, after a meeting, while the user is likely still working.
+pub const USEFUL_THREADS: u32 = 4;
+
 /// The command line, in the order the CLI's own usage block gives it.
 ///
 /// Pure, and the WAV goes last as a positional argument — the CLI takes one or
 /// more, and this build passes exactly one.
+///
+/// `threads` goes to both networks. `None` leaves the CLI's own default of one
+/// thread each, which is what every recorded output above was produced with.
+/// The application passes one per physical core, up to [`USEFUL_THREADS`].
+/// Measured on 2026-12-09: the same turns at every count tried.
 #[must_use]
-pub fn build_args(models: &Models, wav: &Path, tuning: &Tuning) -> Vec<String> {
-    vec![
-        format!(
-            "--segmentation.pyannote-model={}",
-            models.segmentation.display()
-        ),
-        format!("--embedding.model={}", models.embedding.display()),
+pub fn build_args(
+    models: &Models,
+    wav: &Path,
+    tuning: &Tuning,
+    threads: Option<u32>,
+) -> Vec<String> {
+    let mut args = vec![format!(
+        "--segmentation.pyannote-model={}",
+        models.segmentation.display()
+    )];
+    if let Some(threads) = threads {
+        args.push(format!("--segmentation.num-threads={threads}"));
+    }
+    args.push(format!("--embedding.model={}", models.embedding.display()));
+    if let Some(threads) = threads {
+        args.push(format!("--embedding.num-threads={threads}"));
+    }
+    args.extend([
         format!(
             "--clustering.cluster-threshold={}",
             tuning.cluster_threshold
@@ -228,7 +252,8 @@ pub fn build_args(models: &Models, wav: &Path, tuning: &Tuning) -> Vec<String> {
         format!("--min-duration-on={}", tuning.min_duration_on),
         format!("--min-duration-off={}", tuning.min_duration_off),
         wav.display().to_string(),
-    ]
+    ]);
+    args
 }
 
 /// One stretch of one voice.
@@ -714,12 +739,41 @@ mod tests {
             segmentation: PathBuf::from("/m/seg/model.onnx"),
             embedding: PathBuf::from("/m/campplus.onnx"),
         };
-        let args = build_args(&models, Path::new("/rec/a.wav"), &Tuning::default());
+        let args = build_args(&models, Path::new("/rec/a.wav"), &Tuning::default(), None);
         assert_eq!(
             args,
             vec![
                 "--segmentation.pyannote-model=/m/seg/model.onnx".to_owned(),
                 "--embedding.model=/m/campplus.onnx".to_owned(),
+                "--clustering.cluster-threshold=0.5".to_owned(),
+                "--min-duration-on=0.3".to_owned(),
+                "--min-duration-off=0.5".to_owned(),
+                "/rec/a.wav".to_owned(),
+            ]
+        );
+    }
+
+    /// Both networks get the count, each beside its own model, in the order
+    /// the CLI's usage block lists them; the WAV stays last.
+    #[test]
+    fn a_thread_count_reaches_both_networks() {
+        let models = Models {
+            segmentation: PathBuf::from("/m/seg/model.onnx"),
+            embedding: PathBuf::from("/m/campplus.onnx"),
+        };
+        let args = build_args(
+            &models,
+            Path::new("/rec/a.wav"),
+            &Tuning::default(),
+            Some(8),
+        );
+        assert_eq!(
+            args,
+            vec![
+                "--segmentation.pyannote-model=/m/seg/model.onnx".to_owned(),
+                "--segmentation.num-threads=8".to_owned(),
+                "--embedding.model=/m/campplus.onnx".to_owned(),
+                "--embedding.num-threads=8".to_owned(),
                 "--clustering.cluster-threshold=0.5".to_owned(),
                 "--min-duration-on=0.3".to_owned(),
                 "--min-duration-off=0.5".to_owned(),
@@ -751,7 +805,7 @@ mod tests {
             segmentation: PathBuf::from("seg/model.onnx"),
             embedding: PathBuf::from("emb.onnx"),
         };
-        let args = build_args(&models, Path::new("a.wav"), &Tuning::default());
+        let args = build_args(&models, Path::new("a.wav"), &Tuning::default(), Some(4));
         assert!(
             args.iter()
                 .any(|a| a.starts_with("--clustering.cluster-threshold=")),

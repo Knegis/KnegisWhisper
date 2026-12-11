@@ -407,9 +407,28 @@ pub fn parse_created_at(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 
 /// Merge consecutive segments from the same speaker.
+///
+/// A merged segment ends where the latest of its parts ends: a part's stored
+/// end when it has one after its start, and its start when it doesn't
+/// (KNEG-606). Before, every merged end was its last part's start, so the
+/// stored ends never reached an export.
 #[must_use]
 pub fn merge(segments: &[Segment]) -> Vec<Segment> {
-    let mut merged: Vec<Segment> = Vec::new();
+    merge_rows(segments)
+        .into_iter()
+        .map(|row| row.segment)
+        .collect()
+}
+
+/// A merged segment, and whether its last part had a stored end. Without
+/// one, nothing says when the last words stopped.
+struct MergedRow {
+    segment: Segment,
+    end_stored: bool,
+}
+
+fn merge_rows(segments: &[Segment]) -> Vec<MergedRow> {
+    let mut merged: Vec<MergedRow> = Vec::new();
     let mut last_timestamp: Option<f64> = None;
 
     for segment in segments {
@@ -419,27 +438,40 @@ pub fn merge(segments: &[Segment]) -> Vec<Segment> {
         }
 
         let timestamp = segment.timestamp.unwrap_or(0.0);
+        // An end at or before its own start says nothing, as in `rows`.
+        let stored_end = segment
+            .end_timestamp
+            .filter(|end| end.is_finite() && *end > timestamp);
+        let end = stored_end.unwrap_or(timestamp);
 
         let can_merge = merged.last().is_some_and(|last| {
-            merge_key(last) == merge_key(segment)
+            merge_key(&last.segment) == merge_key(segment)
                 && last_timestamp.is_some_and(|previous| timestamp - previous < MERGE_GAP_SECONDS)
         });
 
         if can_merge {
             if let Some(last) = merged.last_mut() {
-                last.text.push(' ');
-                last.text.push_str(text);
-                last.end_timestamp = Some(timestamp);
+                last.segment.text.push(' ');
+                last.segment.text.push_str(text);
+                last.segment.end_timestamp = Some(
+                    last.segment
+                        .end_timestamp
+                        .map_or(end, |earlier| earlier.max(end)),
+                );
+                last.end_stored = stored_end.is_some();
             }
         } else {
-            merged.push(Segment {
-                text: text.to_owned(),
-                timestamp: Some(timestamp),
-                end_timestamp: Some(timestamp),
-                // A merged segment's text is several segments' text, so no
-                // one segment's words spell it.
-                words: Vec::new(),
-                ..segment.clone()
+            merged.push(MergedRow {
+                segment: Segment {
+                    text: text.to_owned(),
+                    timestamp: Some(timestamp),
+                    end_timestamp: Some(end),
+                    // A merged segment's text is several segments' text, so no
+                    // one segment's words spell it.
+                    words: Vec::new(),
+                    ..segment.clone()
+                },
+                end_stored: stored_end.is_some(),
             });
         }
 
@@ -612,7 +644,8 @@ pub fn rows(
         .collect()
 }
 
-/// How long an unterminated final cue lasts, in seconds.
+/// How long the final cue lasts past its end, in seconds, when nothing says
+/// when its last words stopped.
 const TRAILING_CUE_SECONDS: f64 = 3.0;
 
 /// Export a transcript.
@@ -625,7 +658,9 @@ pub fn export(
     labels: &SpeakerLabels,
 ) -> String {
     let normalised = normalise_timestamps(segments, note);
-    let merged = merge(&normalised);
+    let rows = merge_rows(&normalised);
+    let last_end_stored = rows.last().is_some_and(|row| row.end_stored);
+    let merged: Vec<Segment> = rows.into_iter().map(|row| row.segment).collect();
     let unmapped = BTreeMap::new();
     let mappings = if speaker_mappings_fit(&merged, mappings) {
         mappings
@@ -637,8 +672,8 @@ pub fn export(
         Format::Txt => export_txt(note, &merged, mappings, labels),
         Format::Md => export_md(note, &merged, mappings, labels),
         Format::Json => export_json(note, &merged, mappings, labels),
-        Format::Srt => export_cues(&merged, mappings, labels, CueStyle::Srt),
-        Format::Vtt => export_cues(&merged, mappings, labels, CueStyle::Vtt),
+        Format::Srt => export_cues(&merged, last_end_stored, mappings, labels, CueStyle::Srt),
+        Format::Vtt => export_cues(&merged, last_end_stored, mappings, labels, CueStyle::Vtt),
     }
 }
 
@@ -758,6 +793,7 @@ enum CueStyle {
 
 fn export_cues(
     merged: &[Segment],
+    last_end_stored: bool,
     mappings: &BTreeMap<String, String>,
     labels: &SpeakerLabels,
     style: CueStyle,
@@ -771,11 +807,19 @@ fn export_cues(
 
     for (index, segment) in merged.iter().enumerate() {
         let start = segment.timestamp.unwrap_or(0.0);
-        // A cue runs until the next one starts; the last gets a fixed tail.
+        // A cue runs until the next one starts. The last runs to its stored
+        // end, or gets a fixed tail when it has none.
         let end = merged
             .get(index + 1)
             .and_then(|next| next.timestamp)
-            .unwrap_or_else(|| segment.end_timestamp.unwrap_or(start) + TRAILING_CUE_SECONDS);
+            .unwrap_or_else(|| {
+                let end = segment.end_timestamp.unwrap_or(start);
+                if last_end_stored && end > start {
+                    end
+                } else {
+                    end + TRAILING_CUE_SECONDS
+                }
+            });
 
         out.push((index + 1).to_string());
         out.push(format!(
@@ -1509,6 +1553,62 @@ mod tests {
         // The last cue gets a fixed tail.
         assert!(srt.contains("00:00:10,000 --> 00:00:13,000"), "{srt}");
         assert!(srt.starts_with("1\n"));
+    }
+
+    #[test]
+    fn a_stored_end_survives_into_every_timed_format() {
+        // KNEG-606: merging set each row's end to the start of its last part,
+        // so one row from 0 to 10 s exported as a 3 s subtitle and 0 s of JSON.
+        let segments = vec![Segment {
+            end_timestamp: Some(10.0),
+            ..segment("Ten seconds of speech", 0.0, Some("speaker_0"))
+        }];
+
+        let srt = export(Format::Srt, &note(), &segments, &no_mappings(), &labels());
+        assert!(srt.contains("00:00:00,000 --> 00:00:10,000"), "{srt}");
+        let vtt = export(Format::Vtt, &note(), &segments, &no_mappings(), &labels());
+        assert!(vtt.contains("00:00:00.000 --> 00:00:10.000"), "{vtt}");
+        let json = export(Format::Json, &note(), &segments, &no_mappings(), &labels());
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["metadata"]["durationSeconds"], 10.0, "{json}");
+    }
+
+    #[test]
+    fn a_merged_row_ends_where_its_latest_part_ends() {
+        let segments = vec![
+            Segment {
+                end_timestamp: Some(1.4),
+                ..segment("Good morning", 0.0, Some("speaker_0"))
+            },
+            Segment {
+                end_timestamp: Some(4.0),
+                ..segment("everyone", 1.5, Some("speaker_0"))
+            },
+        ];
+        let merged = merge(&segments);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].end_timestamp, Some(4.0));
+
+        let srt = export(Format::Srt, &note(), &segments, &no_mappings(), &labels());
+        assert!(srt.contains("00:00:00,000 --> 00:00:04,000"), "{srt}");
+    }
+
+    #[test]
+    fn a_last_row_without_a_stored_end_keeps_the_fixed_tail() {
+        // Nothing says when the last words stopped, so the cue gets the tail
+        // from the last part's start, as before.
+        let segments = vec![
+            Segment {
+                end_timestamp: Some(1.0),
+                ..segment("Started", 0.0, Some("speaker_0"))
+            },
+            Segment {
+                end_timestamp: None,
+                ..segment("and went on", 1.5, Some("speaker_0"))
+            },
+        ];
+        let srt = export(Format::Srt, &note(), &segments, &no_mappings(), &labels());
+        assert!(srt.contains("00:00:00,000 --> 00:00:04,500"), "{srt}");
     }
 
     #[test]

@@ -113,8 +113,9 @@ succeeding at it would hide that.
 
 ### Query parameters
 
-`notes/list` accepts a `limit` (default 20), a folder id, and a note type.
-`notes/search` takes the query and a `limit`. Each hit has `id`, `title`, a
+`notes/list` accepts a `limit` (default 100), a folder id, and a note type.
+`notes/search` takes the query and a `limit` (default 100, at most 200 hits);
+`has_more` says whether more notes matched than came back. Each hit has `id`, `title`, a
 `snippet` with the match in `[` `]`, and `transcriptRow`: when every word is in
 one row of a meeting transcript, `{ index, startSeconds }` names that row and
 when it was said (seconds from the start, or `null` for an untimed row), and the

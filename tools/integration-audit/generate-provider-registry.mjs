@@ -19,6 +19,9 @@
  *    and is a hosted-tiering artifact; the manifest records it as
  *    removed-vendor-service.
  *
+ * A third came later, on 2026-12-09: a reasoning model its provider has shut
+ * down is withdrawn and replaced. See `RETIRED_REASONING_MODELS`.
+ *
  * Run: node tools/integration-audit/generate-provider-registry.mjs [--check]
  */
 
@@ -246,21 +249,111 @@ const transcription = R.transcriptionProviders.map((p) => {
 });
 
 // --- cloud reasoning ---------------------------------------------------------
-const reasoning = R.cloudProviders.map((p) => ({
-  id: p.id,
-  name: p.name,
-  authScheme: p.id === "corti" ? "bearer" : AUTH_SCHEMES[p.id] ?? "bearer",
-  credentialSlot: p.id === "corti" ? "corti-models" : p.id,
-  allowCustomModelId: p.allowCustomModelId === true,
-  models: p.models.map((m) => ({
-    id: m.id,
-    name: m.name,
-    tokenParam: m.tokenParam ?? "max_tokens",
-    supportsTemperature: m.supportsTemperature === true,
-    supportsThinking: m.supportsThinking === true,
-    supportsVision: m.supportsVision === true,
-  })),
-}));
+
+/**
+ * Reasoning models their provider has shut down, and what replaces each.
+ *
+ * The baseline records what upstream offered. It cannot know that a provider
+ * later switched a model off. A shut-down model fails every request, and
+ * cleanup hides that failure by design: it types the raw transcript. So a stale
+ * entry looks like a working setting that does nothing. Each one is withdrawn
+ * here and its replacement takes its place in the list. The registry names the
+ * pair under `retiredModels`, so the application can move a setting saved with
+ * the old id (`reasoning::retire_saved_models`). The baseline and the manifest
+ * keep every id, because they record what upstream had.
+ *
+ * `replacement` is either the id of a model the provider still offers, or a
+ * whole model entry, which is added where the retired one stood.
+ *
+ * Source: OpenAI's deprecations page and its gpt-6.1-terra and gpt-6-luna model
+ * pages, read 2026-12-09 (https://developers.openai.com/api/docs/deprecations).
+ * Both model pages list `none` among the reasoning efforts (default `medium`),
+ * which is why both declare `supportsThinking`: cleanup and summaries then send
+ * `reasoning_effort: "none"`. That is documented, and not yet tried against
+ * the live API. Neither page mentions temperature, so it is not sent.
+ */
+const RETIRED_REASONING_MODELS = {
+  openai: [
+    {
+      id: "gpt-5-mini",
+      shutdown: "2026-12-11",
+      replacement: {
+        id: "gpt-6.1-terra",
+        name: "GPT-6.1 Terra",
+        tokenParam: "max_completion_tokens",
+        supportsTemperature: false,
+        supportsThinking: true,
+        supportsVision: true,
+      },
+    },
+    {
+      id: "gpt-5-nano",
+      shutdown: "2026-12-11",
+      replacement: {
+        id: "gpt-6-luna",
+        name: "GPT-6 Luna",
+        tokenParam: "max_completion_tokens",
+        supportsTemperature: false,
+        supportsThinking: true,
+        supportsVision: true,
+      },
+    },
+    // Already shut down when this table was written. OpenAI names a model
+    // the registry already offers as its replacement.
+    { id: "gpt-4.1-nano", shutdown: "2026-10-23", replacement: "gpt-5.6-luna" },
+  ],
+};
+
+for (const id of Object.keys(RETIRED_REASONING_MODELS)) {
+  if (!R.cloudProviders.some((p) => p.id === id)) {
+    die(`RETIRED_REASONING_MODELS names "${id}", which is not a cloud reasoning provider`);
+  }
+}
+
+const reasoningModel = (m) => ({
+  id: m.id,
+  name: m.name,
+  tokenParam: m.tokenParam ?? "max_tokens",
+  supportsTemperature: m.supportsTemperature === true,
+  supportsThinking: m.supportsThinking === true,
+  supportsVision: m.supportsVision === true,
+});
+
+const reasoning = R.cloudProviders.map((p) => {
+  const retired = RETIRED_REASONING_MODELS[p.id] ?? [];
+  for (const r of retired) {
+    // A typo here would withdraw nothing and say it had.
+    if (!p.models.some((m) => m.id === r.id)) {
+      die(`retired model "${r.id}" is not a ${p.id} model in the baseline`);
+    }
+  }
+  const models = p.models.flatMap((m) => {
+    const r = retired.find((x) => x.id === m.id);
+    if (r === undefined) return [reasoningModel(m)];
+    return typeof r.replacement === "string" ? [] : [reasoningModel(r.replacement)];
+  });
+  const offered = new Set();
+  for (const m of models) {
+    if (offered.has(m.id)) die(`${p.id} would offer "${m.id}" twice`);
+    offered.add(m.id);
+  }
+  const retiredModels = retired.map((r) => {
+    const replacement = typeof r.replacement === "string" ? r.replacement : r.replacement.id;
+    if (!offered.has(replacement)) {
+      die(`"${r.id}" is replaced by "${replacement}", which ${p.id} does not offer`);
+    }
+    return { id: r.id, shutdown: r.shutdown, replacement };
+  });
+  return {
+    id: p.id,
+    name: p.name,
+    authScheme: p.id === "corti" ? "bearer" : AUTH_SCHEMES[p.id] ?? "bearer",
+    credentialSlot: p.id === "corti" ? "corti-models" : p.id,
+    allowCustomModelId: p.allowCustomModelId === true,
+    models,
+    retiredModels,
+  };
+});
 
 // --- enterprise --------------------------------------------------------------
 const enterprise = R.enterpriseProviders.map((p) => ({
@@ -1456,6 +1549,7 @@ const registry = {
       "credential slots come from secretKeys, not from the provider lists, so all fifteen are declared",
       "three enterprise slots are added on top: upstream kept those credentials in loose settings fields",
       "two meeting-provider slots are added on top: upstream minted their realtime tokens from a removed vendor service instead of asking for a key",
+      "reasoning models their provider has shut down are withdrawn, replaced in place and listed under retiredModels",
     ],
   },
   credentials,

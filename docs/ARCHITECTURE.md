@@ -20,7 +20,8 @@ crates/
   storage/                 sqlx, migrations, the OpenWhispr importer
   provider-registry/       data-driven registry; generates Rust and TS types
   provider-probe/          live connection tests; the only thing that may call a provider "connected"
-  platform/                tray, autostart, shortcuts, text insertion, clipboard, process detection
+  platform/                shortcuts and key hooks, text insertion, meeting and microphone detection
+                           (the tray and start at sign-in are in apps/desktop/src-tauri)
   overlay/                 privacy overlay + capture-exclusion diagnostics
   local-api/               axum, loopback only, bearer auth
   security/                OS credential store, redaction, path and URL validation
@@ -112,7 +113,9 @@ warning state.
 
 ## Network policy
 
-`network-policy` owns the only `reqwest::Client` in the workspace. Constructing a request
+`network-policy` builds the application's outbound `reqwest::Client`. `clippy.toml` makes reqwest's
+client constructors a Clippy error anywhere else, apart from marked exceptions; building one
+through `Default` is not caught (`NETWORK_BOUNDARY.md`, "How it is enforced"). Constructing a request
 requires a `RequestPurpose`, so a call site that cannot name its purpose does not compile. See
 `NETWORK_BOUNDARY.md`.
 

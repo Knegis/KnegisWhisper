@@ -97,6 +97,65 @@ pub async fn list_summaries(
     Ok(query.bind(limit.clamp(1, 500)).fetch_all(pool).await?)
 }
 
+/// The newest notes in no folder, for the library's "not in a folder" list
+/// when it holds more than the newest hundred overall (KNEG-601).
+pub async fn list_unfiled_summaries(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<NoteListItem>, StorageError> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {LIST_COLUMNS} FROM notes WHERE trashed_at IS NULL AND folder_id IS NULL \
+         ORDER BY updated_at DESC, id DESC LIMIT ?"
+    ))
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// How many notes the library holds outside Trash: in all, in no folder, and
+/// in each folder that has any (KNEG-601).
+///
+/// The library loads only the newest notes, so a folder's count taken from
+/// what was loaded reads 0 for a folder whose notes are all older.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteCounts {
+    pub total: i64,
+    pub unfiled: i64,
+    pub folders: Vec<FolderCount>,
+}
+
+/// The notes outside Trash in one folder.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderCount {
+    pub folder_id: i64,
+    pub count: i64,
+}
+
+/// See [`NoteCounts`].
+pub async fn counts(pool: &SqlitePool) -> Result<NoteCounts, StorageError> {
+    let rows: Vec<(Option<i64>, i64)> = sqlx::query_as(
+        "SELECT folder_id, COUNT(*) FROM notes WHERE trashed_at IS NULL \
+         GROUP BY folder_id ORDER BY folder_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut counts = NoteCounts {
+        total: 0,
+        unfiled: 0,
+        folders: Vec::new(),
+    };
+    for (folder, count) in rows {
+        counts.total += count;
+        match folder {
+            None => counts.unfiled = count,
+            Some(folder_id) => counts.folders.push(FolderCount { folder_id, count }),
+        }
+    }
+    Ok(counts)
+}
+
 /// Where a note's transcript was made, as `Note::transcribed_by` stores it.
 ///
 /// `provider` is the id the route reported (`local`, a registry id, a live
@@ -464,13 +523,67 @@ pub async fn update(pool: &SqlitePool, id: i64, change: &NoteUpdate) -> Result<b
     if change.is_empty() {
         // Nothing asked for, so nothing done -- but the caller still wants to
         // know whether the note is there.
-        let exists = sqlx::query("SELECT 1 FROM notes WHERE id = ? AND trashed_at IS NULL")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
-        return Ok(exists.is_some());
+        return exists(pool, id).await;
     }
+    Ok(apply(pool, id, change, None).await? > 0)
+}
 
+/// What an editor last read or saved of a note's title and text (KNEG-598).
+///
+/// A field that is `Some` must still hold that value for a guarded update to
+/// go through, so a save made from an old copy can't replace a change made
+/// elsewhere since, such as an edit through the local API.
+#[derive(Debug, Clone, Default)]
+pub struct Expected {
+    pub title: Option<String>,
+    pub content: Option<String>,
+}
+
+/// What [`update_if_unchanged`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guarded {
+    Updated,
+    /// The note isn't there, or is in Trash.
+    Missing,
+    /// The note is there, but a field in [`Expected`] no longer holds what was
+    /// read. Nothing was written.
+    Changed,
+}
+
+/// [`update`], only if the note still holds what `expected` says (KNEG-598).
+pub async fn update_if_unchanged(
+    pool: &SqlitePool,
+    id: i64,
+    change: &NoteUpdate,
+    expected: &Expected,
+) -> Result<Guarded, StorageError> {
+    if !change.is_empty() && apply(pool, id, change, Some(expected)).await? > 0 {
+        return Ok(Guarded::Updated);
+    }
+    Ok(if !exists(pool, id).await? {
+        Guarded::Missing
+    } else if change.is_empty() {
+        Guarded::Updated
+    } else {
+        Guarded::Changed
+    })
+}
+
+async fn exists(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
+    let found = sqlx::query("SELECT 1 FROM notes WHERE id = ? AND trashed_at IS NULL")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(found.is_some())
+}
+
+/// One UPDATE, returning the rows it changed: 0 or 1.
+async fn apply(
+    pool: &SqlitePool,
+    id: i64,
+    change: &NoteUpdate,
+    expected: Option<&Expected>,
+) -> Result<u64, StorageError> {
     let mut sets: Vec<&str> = Vec::new();
     if change.title.is_some() {
         sets.push("title = ?");
@@ -483,10 +596,18 @@ pub async fn update(pool: &SqlitePool, id: i64, change: &NoteUpdate) -> Result<b
     }
     sets.push("updated_at = CURRENT_TIMESTAMP");
 
-    let sql = format!(
+    let mut sql = format!(
         "UPDATE notes SET {} WHERE id = ? AND trashed_at IS NULL",
         sets.join(", ")
     );
+    let expected_title = expected.and_then(|e| e.title.as_ref());
+    let expected_content = expected.and_then(|e| e.content.as_ref());
+    if expected_title.is_some() {
+        sql.push_str(" AND title = ?");
+    }
+    if expected_content.is_some() {
+        sql.push_str(" AND content = ?");
+    }
     let mut query = sqlx::query(&sql);
     if let Some(title) = &change.title {
         query = query.bind(title.clone());
@@ -497,9 +618,15 @@ pub async fn update(pool: &SqlitePool, id: i64, change: &NoteUpdate) -> Result<b
     if let Some(folder_id) = change.folder_id {
         query = query.bind(folder_id);
     }
-
-    let result = query.bind(id).execute(pool).await?;
-    Ok(result.rows_affected() > 0)
+    query = query.bind(id);
+    // Borrowed: the query runs before `expected` goes out of scope.
+    if let Some(title) = expected_title {
+        query = query.bind(title.as_str());
+    }
+    if let Some(content) = expected_content {
+        query = query.bind(content.as_str());
+    }
+    Ok(query.execute(pool).await?.rows_affected())
 }
 
 /// Delete a note. Its FTS row and speaker rows go with it.
@@ -629,14 +756,40 @@ pub async fn search(
     query: &str,
     limit: i64,
 ) -> Result<Vec<SearchHit>, StorageError> {
+    search_hits(pool, query, limit.clamp(1, SEARCH_MAX_HITS)).await
+}
+
+/// The most hits [`search`] returns, whatever the caller asks for.
+pub const SEARCH_MAX_HITS: i64 = 200;
+
+/// A page of [`search`], and whether at least one more hit follows it
+/// (KNEG-600). One hit past the limit is fetched to find out, as
+/// [`list_page`] does, so a limit above [`SEARCH_MAX_HITS`] that the cap cut
+/// says so too.
+pub async fn search_page(
+    pool: &SqlitePool,
+    query: &str,
+    limit: i64,
+) -> Result<(Vec<SearchHit>, bool), StorageError> {
+    let limit = limit.clamp(1, SEARCH_MAX_HITS);
+    let mut hits = search_hits(pool, query, limit + 1).await?;
+    let has_more = hits.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+    hits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok((hits, has_more))
+}
+
+/// [`search`] with `limit` as given: the callers clamp it.
+async fn search_hits(
+    pool: &SqlitePool,
+    query: &str,
+    limit: i64,
+) -> Result<Vec<SearchHit>, StorageError> {
     let tokens = query_tokens(query);
     if tokens.is_empty() {
         return Ok(Vec::new());
     }
     let escaped = tokens.join(" AND ");
     let by_speaker = speaker_query(&tokens);
-
-    let limit = limit.clamp(1, 200);
 
     // One read transaction, so the note index and the row index are read as
     // of the same moment.
@@ -902,6 +1055,171 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn counts_cover_every_note_not_only_the_newest_hundred() {
+        // KNEG-601: the library loads the newest hundred, so its folder counts
+        // and the notes in no folder are read from here.
+        let d = db().await;
+        let p = d.pool();
+        let kept = create_folder(p, "Kept").await.unwrap();
+        let empty = create_folder(p, "Empty").await.unwrap();
+        for i in 0..3 {
+            create(
+                p,
+                &NewNote {
+                    title: format!("filed {i}"),
+                    folder_id: Some(kept),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let gone = add(p, "loose and trashed", "").await;
+        add(p, "loose", "").await;
+        crate::trash::trash(p, gone).await.unwrap();
+
+        let counts = counts(p).await.unwrap();
+        assert_eq!(counts.total, 4);
+        assert_eq!(counts.unfiled, 1);
+        assert_eq!(
+            counts.folders,
+            vec![FolderCount {
+                folder_id: kept,
+                count: 3
+            }]
+        );
+        assert!(!counts.folders.iter().any(|f| f.folder_id == empty));
+    }
+
+    #[tokio::test]
+    async fn the_notes_in_no_folder_can_be_listed_on_their_own() {
+        let d = db().await;
+        let p = d.pool();
+        let folder = create_folder(p, "A").await.unwrap();
+        let loose = add(p, "loose", "").await;
+        create(
+            p,
+            &NewNote {
+                title: "filed".to_owned(),
+                folder_id: Some(folder),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let listed = list_unfiled_summaries(p, 10).await.unwrap();
+        assert_eq!(listed.iter().map(|n| n.id).collect::<Vec<_>>(), [loose]);
+    }
+
+    #[tokio::test]
+    async fn a_guarded_save_does_not_overwrite_text_changed_elsewhere() {
+        // KNEG-598: the local API edits a note that is open in the app; the
+        // app's next save, made from what it read before, must not replace it.
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        let read = Expected {
+            title: None,
+            content: Some("first draft".to_owned()),
+        };
+        let api = NoteUpdate {
+            content: Some("edited through the API".to_owned()),
+            ..Default::default()
+        };
+        assert!(update(p, id, &api).await.unwrap());
+        let typed = NoteUpdate {
+            content: Some("first draft, typed on".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Changed
+        );
+        assert_eq!(
+            get(p, id).await.unwrap().unwrap().content,
+            "edited through the API"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guarded_save_goes_through_when_nothing_changed_and_moves_its_base() {
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        let typed = NoteUpdate {
+            content: Some("second draft".to_owned()),
+            ..Default::default()
+        };
+        let read = Expected {
+            title: None,
+            content: Some("first draft".to_owned()),
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Updated
+        );
+        assert_eq!(get(p, id).await.unwrap().unwrap().content, "second draft");
+        // The same base again is now out of date.
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Changed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_save_is_not_held_up_by_a_change_to_the_text() {
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        let api = NoteUpdate {
+            content: Some("edited elsewhere".to_owned()),
+            ..Default::default()
+        };
+        assert!(update(p, id, &api).await.unwrap());
+        let renamed = NoteUpdate {
+            title: Some("Plan B".to_owned()),
+            ..Default::default()
+        };
+        let read = Expected {
+            title: Some("Plan".to_owned()),
+            content: None,
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &renamed, &read).await.unwrap(),
+            Guarded::Updated
+        );
+        let note = get(p, id).await.unwrap().unwrap();
+        assert_eq!(
+            (note.title.as_str(), note.content.as_str()),
+            ("Plan B", "edited elsewhere")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guarded_save_to_a_note_in_trash_or_gone_says_so() {
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        crate::trash::trash(p, id).await.unwrap();
+        let typed = NoteUpdate {
+            content: Some("x".to_owned()),
+            ..Default::default()
+        };
+        let read = Expected {
+            title: None,
+            content: Some("first draft".to_owned()),
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Missing
+        );
+        assert_eq!(
+            update_if_unchanged(p, 9_999, &typed, &read).await.unwrap(),
+            Guarded::Missing
+        );
     }
 
     #[tokio::test]

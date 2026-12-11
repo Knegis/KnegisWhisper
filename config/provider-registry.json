@@ -8,7 +8,8 @@
       "openwhisprCloudModels dropped as removed-vendor-service",
       "credential slots come from secretKeys, not from the provider lists, so all fifteen are declared",
       "three enterprise slots are added on top: upstream kept those credentials in loose settings fields",
-      "two meeting-provider slots are added on top: upstream minted their realtime tokens from a removed vendor service instead of asking for a key"
+      "two meeting-provider slots are added on top: upstream minted their realtime tokens from a removed vendor service instead of asking for a key",
+      "reasoning models their provider has shut down are withdrawn, replaced in place and listed under retiredModels"
     ]
   },
   "credentials": [
@@ -390,19 +391,19 @@
           "supportsVision": true
         },
         {
-          "id": "gpt-5-mini",
-          "name": "GPT-5 Mini",
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
           "tokenParam": "max_completion_tokens",
           "supportsTemperature": false,
-          "supportsThinking": false,
+          "supportsThinking": true,
           "supportsVision": true
         },
         {
-          "id": "gpt-5-nano",
-          "name": "GPT-5 Nano",
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
           "tokenParam": "max_completion_tokens",
           "supportsTemperature": false,
-          "supportsThinking": false,
+          "supportsThinking": true,
           "supportsVision": true
         },
         {
@@ -420,14 +421,23 @@
           "supportsTemperature": true,
           "supportsThinking": false,
           "supportsVision": true
+        }
+      ],
+      "retiredModels": [
+        {
+          "id": "gpt-5-mini",
+          "shutdown": "2026-12-11",
+          "replacement": "gpt-6.1-terra"
+        },
+        {
+          "id": "gpt-5-nano",
+          "shutdown": "2026-12-11",
+          "replacement": "gpt-6-luna"
         },
         {
           "id": "gpt-4.1-nano",
-          "name": "GPT-4.1 Nano",
-          "tokenParam": "max_completion_tokens",
-          "supportsTemperature": true,
-          "supportsThinking": false,
-          "supportsVision": true
+          "shutdown": "2026-10-23",
+          "replacement": "gpt-5.6-luna"
         }
       ]
     },
@@ -518,7 +528,8 @@
           "supportsThinking": false,
           "supportsVision": true
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "gemini",
@@ -591,7 +602,8 @@
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "groq",
@@ -632,7 +644,8 @@
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "tinfoil",
@@ -665,7 +678,8 @@
           "supportsThinking": true,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "berget",
@@ -682,7 +696,8 @@
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     },
     {
       "id": "corti",
@@ -723,7 +738,8 @@
           "supportsThinking": false,
           "supportsVision": false
         }
-      ]
+      ],
+      "retiredModels": []
     }
   ],
   "enterprise": [

@@ -74,6 +74,7 @@ import {
   type LocalLlmModelStatus,
 } from "../lib/ipc";
 import { message, useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** A family id to its name, from the registry: "openai-oss" is "OpenAI" to a reader. */
 const FAMILY = new Map<string, string>(PROVIDER_REGISTRY.localLlm.map((family) => [family.id, family.name]));
@@ -103,21 +104,13 @@ export function SettingsIntelligenceLocal() {
   const [refreshed, setRefreshed] = useState<(Plain & { problem: boolean }) | null>(null);
 
   // The progress event carries a model's id; the line names it, from the list
-  // as it was last read. A ref, so a reload does not resubscribe the listener.
-  const latest = useRef(data);
-  latest.current = data;
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    const nameOf = (id: string) => latest.current?.models.find((m) => m.id === id)?.name ?? id;
-    void onLocalLlmProgress((p) => {
-      setProgress(llmProgressLabel(p, nameOf));
-      if (p.stage === "done" || p.stage === "stopped-when-idle") void reload();
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten?.();
-  }, [reload]);
+  // as it was last read. Subscribed once: the handler reads this render's list,
+  // so a reload does not resubscribe the listener (KNEG-608).
+  useTauriEvent(onLocalLlmProgress, (p) => {
+    const nameOf = (id: string) => data?.models.find((m) => m.id === id)?.name ?? id;
+    setProgress(llmProgressLabel(p, nameOf));
+    if (p.stage === "done" || p.stage === "stopped-when-idle") void reload();
+  });
 
   /** What is typed in the catalogue's search. */
   const [query, setQuery] = useState("");

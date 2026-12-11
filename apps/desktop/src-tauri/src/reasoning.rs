@@ -733,6 +733,83 @@ async fn confirm_transcript_origin<F: std::future::Future<Output = bool>>(
         .map_err(|e| e.to_string())
 }
 
+/// Move a saved cleanup or summary model off one its provider has shut down.
+///
+/// The registry lists each shut-down model with its replacement
+/// (`retiredModels`). A request to a shut-down model fails, and cleanup hides
+/// the failure by typing the raw transcript, so a setting saved with the old id
+/// would look like it works and do nothing. Awaited at startup, before anything
+/// reads either setting. Only `model` changes.
+pub async fn retire_saved_models(db: &kw_storage::Db) {
+    let Ok(registry) = kw_provider_registry::registry() else {
+        return;
+    };
+    let pool = db.pool();
+    // Each key is named rather than looped over, so the settings audit can see
+    // which keys this writes.
+    let read = kw_storage::settings::get(pool, CLEANUP_SETTINGS_KEY).await;
+    if let Some((saved, old, new)) = moved(registry, "cleanup", read) {
+        let written = kw_storage::settings::set(pool, CLEANUP_SETTINGS_KEY, &saved).await;
+        report_moved("cleanup", &old, &new, written);
+    }
+    let read = kw_storage::settings::get(pool, crate::summaries::SUMMARY_SETTINGS_KEY).await;
+    if let Some((saved, old, new)) = moved(registry, "summaries", read) {
+        let written =
+            kw_storage::settings::set(pool, crate::summaries::SUMMARY_SETTINGS_KEY, &saved).await;
+        report_moved("summaries", &old, &new, written);
+    }
+}
+
+/// A saved setting with its shut-down model replaced, and the old and new ids.
+fn moved<E: std::fmt::Display>(
+    registry: &Registry,
+    setting: &str,
+    read: Result<Option<serde_json::Value>, E>,
+) -> Option<(serde_json::Value, String, String)> {
+    let mut saved = read
+        .inspect_err(|error| {
+            tracing::warn!(%error, setting, "could not read a saved model to check it");
+        })
+        .ok()??;
+    let (old, new) = retire_model(registry, &mut saved)?;
+    Some((saved, old, new))
+}
+
+fn report_moved<E: std::fmt::Display>(setting: &str, old: &str, new: &str, written: Result<(), E>) {
+    match written {
+        Ok(()) => tracing::info!(setting, old, new, "moved a saved model off a shut-down one"),
+        Err(error) => {
+            tracing::warn!(%error, setting, old, "could not move a saved model off a shut-down one");
+        }
+    }
+}
+
+/// Replace a shut-down model in one saved setting, returning the old and new
+/// ids when it did.
+///
+/// A setting that sends to the user's own server is left alone, because that
+/// server names its own models, and so is a company account, whose models are
+/// not a cloud provider's list.
+fn retire_model(registry: &Registry, saved: &mut serde_json::Value) -> Option<(String, String)> {
+    let field = |name: &str| saved.get(name).and_then(serde_json::Value::as_str);
+    if field("selfHostedUrl").is_some_and(|url| !url.trim().is_empty())
+        || saved.get("enterprise").and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let provider = field("provider")?.trim().to_lowercase();
+    let old = field("model")?.trim().to_owned();
+    let new = registry
+        .reasoning_provider(&provider)
+        .ok()?
+        .replacement_for(&old)?
+        .to_owned();
+    saved
+        .as_object_mut()?
+        .insert("model".to_owned(), serde_json::Value::String(new.clone()));
+    Some((old, new))
+}
+
 /// Apply the stored cleanup configuration at startup.
 ///
 /// Spawned rather than awaited: the window should not wait on a settings read,
@@ -845,6 +922,74 @@ mod tests {
 
     fn reg() -> &'static Registry {
         kw_provider_registry::registry().expect("registry")
+    }
+
+    /// OpenAI shuts gpt-5-mini and gpt-5-nano down on 2026-12-11. A setting
+    /// saved with either moves to the replacement OpenAI names, and nothing
+    /// else in the setting changes.
+    #[tokio::test]
+    async fn a_saved_model_its_provider_shut_down_moves_to_its_replacement() {
+        use serde_json::json;
+        let state = crate::state::AppState::in_memory().await.unwrap();
+        let pool = state.db().pool();
+        let cleanup = json!({"enabled": true, "provider": "openai", "model": "gpt-5-mini"});
+        let summary = json!({"enabled": true, "provider": "openai", "model": "gpt-5-nano",
+            "language": "sv", "contextBudget": 16384});
+        kw_storage::settings::set(pool, CLEANUP_SETTINGS_KEY, &cleanup)
+            .await
+            .unwrap();
+        kw_storage::settings::set(pool, crate::summaries::SUMMARY_SETTINGS_KEY, &summary)
+            .await
+            .unwrap();
+
+        retire_saved_models(state.db()).await;
+
+        let cleanup: Option<serde_json::Value> =
+            kw_storage::settings::get(pool, CLEANUP_SETTINGS_KEY)
+                .await
+                .unwrap();
+        assert_eq!(
+            cleanup,
+            Some(json!({"enabled": true, "provider": "openai", "model": "gpt-6.1-terra"}))
+        );
+        let summary: Option<serde_json::Value> =
+            kw_storage::settings::get(pool, crate::summaries::SUMMARY_SETTINGS_KEY)
+                .await
+                .unwrap();
+        assert_eq!(
+            summary,
+            Some(
+                json!({"enabled": true, "provider": "openai", "model": "gpt-6-luna",
+                "language": "sv", "contextBudget": 16384})
+            )
+        );
+        // And the moved setting still resolves.
+        let moved: CleanupSettings = kw_storage::settings::get(pool, CLEANUP_SETTINGS_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(moved.resolve(reg()), Ok(Some((_, model))) if model == "gpt-6.1-terra"));
+    }
+
+    /// Only a cloud provider's own shut-down model moves. The user's server
+    /// and a company account name their own models, and a model still offered
+    /// stays where it is.
+    #[test]
+    fn a_saved_model_that_is_not_a_shut_down_one_is_left_alone() {
+        use serde_json::json;
+        for saved in [
+            json!({"provider": "openai", "model": "gpt-5.6-sol"}),
+            json!({"provider": "openai", "model": "gpt-5-mini",
+                "selfHostedUrl": "https://llm.example/v1"}),
+            json!({"provider": "groq", "model": "gpt-5-mini"}),
+            json!({"provider": "bedrock", "model": "gpt-5-mini", "enterprise": true}),
+            json!({"provider": "openai"}),
+            json!({}),
+        ] {
+            let mut checked = saved.clone();
+            assert_eq!(retire_model(reg(), &mut checked), None, "{saved}");
+            assert_eq!(checked, saved);
+        }
     }
 
     /// Off resolves to nothing, and that is not an error.

@@ -114,6 +114,7 @@ import { dictationReadiness } from "../lib/readiness";
 import { chooseRoute } from "../lib/routeChoice";
 import { guideShown } from "../lib/setupGuide";
 import { useRefresh } from "../lib/useRefresh";
+import { useTauriEvent } from "../lib/useTauriEvent";
 
 /**
  * The sentence that was this page's `PageHeader` intro (`lib/pages.ts`), now
@@ -221,6 +222,13 @@ export function DictationView({
   const [lastInserted, setLastInserted] = useState<InsertedDictation | null>(null);
   /** The setup guide was closed in this visit; the stored answer is read on the next. */
   const [guideClosed, setGuideClosed] = useState(false);
+  /** The setup guide was asked for again from the page (KNEG-632). */
+  const [guideAsked, setGuideAsked] = useState(false);
+  // The page scrolls inside its own pane, not the window, so the guide is brought into view
+  // itself once it is drawn.
+  useEffect(() => {
+    if (guideAsked) document.querySelector(".setup-guide")?.scrollIntoView({ block: "start" });
+  }, [guideAsked]);
   const [guideWasShown, setGuideWasShown] = useState(false);
   useEffect(() => {
     if (data?.setupPending) setGuideWasShown(true);
@@ -238,45 +246,32 @@ export function DictationView({
   /** The Tidy up write in flight; Start waits on it as on a switch. */
   const [tidying, setTidying] = useState(false);
 
-  // `disposed` because `listen` resolves after the effect returns: a page left
-  // before it did would otherwise keep its listeners for the rest of the
-  // session -- the same guard Settings > Meetings uses for its one listener.
-  useEffect(() => {
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    const keep = (unlisten: () => void) => {
-      if (disposed) unlisten();
-      else unlisteners.push(unlisten);
-    };
-    void onDictationState((next) => {
-      if (!disposed) setSession(next);
-    }).then(keep);
-    void onDictationOutcome((outcome: DictationOutcome) => {
-      if (disposed) return;
-      const at = new Date();
-      setLastOutcome({
-        label: outcomeLabel(outcome),
-        failed: outcome.outcome === "failed",
-        historyId:
-          outcome.outcome === "inserted" || outcome.outcome === "failed" ? outcome.historyId : null,
-        at,
+  // Subscribed once each, and removed when the page closes even before
+  // `listen` has resolved (`useTauriEvent`).
+  useTauriEvent(onDictationState, setSession);
+  useTauriEvent(onDictationOutcome, (outcome: DictationOutcome) => {
+    const at = new Date();
+    setLastOutcome({
+      label: outcomeLabel(outcome),
+      failed: outcome.outcome === "failed",
+      historyId:
+        outcome.outcome === "inserted" || outcome.outcome === "failed" ? outcome.historyId : null,
+      at,
       });
       if (outcome.outcome === "inserted") {
         setLastInserted({ text: outcome.text, historyId: outcome.historyId, at });
       }
-      // History and the session both moved, so re-read rather than guessing.
+      // History and the session both moved, so re-read rather than guessing. Always, even when
+      // this page's own button finished it and its guard re-reads too: the guard skips its re-read
+      // when another change on the page superseded it, and the history would then stay stale (the
+      // third review of KNEG-602). A second read is the cheaper mistake.
       void reload();
-    }).then(keep);
-    // The floating microphone's language menu changes this too, while the
-    // page is open; the chip re-reads rather than going stale.
-    void onLocalDictationLanguages(() => {
-      if (!disposed) void reload();
-    }).then(keep);
-    return () => {
-      disposed = true;
-      unlisteners.forEach((fn) => fn());
-    };
-  }, [reload]);
+  });
+  // The floating microphone's language menu changes this too, while the
+  // page is open; the chip re-reads rather than going stale.
+  useTauriEvent(onLocalDictationLanguages, () => {
+    void reload();
+  });
 
   const liveState = session ?? data?.session ?? null;
   const recordingNow = liveState === "recording";
@@ -394,9 +389,12 @@ export function DictationView({
   // Once shown in this visit, keep the guide until it is closed (KNEG-329):
   // the first history row ends setupPending, but its result needs to stay
   // readable here. Closing is written where the settings gate looks for it.
-  const showGuide = guideShown(data.setupPending, guideWasShown, guideClosed);
+  // Asked for again from the foot of the page (KNEG-632): the stored answer and a working
+  // dictation both keep the guide away for good, so this opens it for the visit instead.
+  const showGuide = guideAsked || guideShown(data.setupPending, guideWasShown, guideClosed);
   const closeGuide = () => {
     setGuideClosed(true);
+    setGuideAsked(false);
     void guard(dismissSetupGuide);
   };
   // Tidy up is a switch once a provider or a URL is stored; until then it is
@@ -738,6 +736,11 @@ export function DictationView({
               <LocalServerHealth plain />
             </div>
           ) : null}
+          {showGuide ? null : (
+            <p className="task-guide-again">
+              <button type="button" onClick={() => setGuideAsked(true)}>Show the setup guide</button>
+            </p>
+          )}
         </section>
 
         <DictationHistory

@@ -419,29 +419,32 @@ mod tests {
         let receiver = LoopbackReceiver::bind().await.unwrap();
         let port = receiver.port();
 
-        // Holds the connection open, sending nothing, for well longer than
-        // the receiver's deadline below.
-        let stalled_client = tokio::spawn(async move {
-            let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            drop(stream);
-        });
+        // Connected before the receiver starts, so its deadline can only be
+        // met on the read: the connection waits in the listener's backlog and
+        // is accepted at once. Held, sending nothing, until the assertions are
+        // done (KNEG-619; the review of 51a8200).
+        let stalled = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
 
         let started = std::time::Instant::now();
-        let err = receiver
-            .receive_matching(Duration::from_millis(50), "/callback", |_| true)
-            .await
-            .unwrap_err();
+        // A receiver whose read had no deadline would hang here; this fails it
+        // instead.
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            receiver.receive_matching(Duration::from_millis(50), "/callback", |_| true),
+        )
+        .await
+        .expect("the read deadline did not end a stalled connection")
+        .unwrap_err();
         assert!(matches!(err, RedirectError::TimedOut));
+        // Generous for a slow runner, and still far short of the outer limit.
         assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "the deadline must bound the stalled read, not just the wait for a connection: took {:?}",
+            started.elapsed() < Duration::from_millis(2_500),
+            "the deadline must bound the stalled read: took {:?}",
             started.elapsed()
         );
-
-        stalled_client.await.unwrap();
+        drop(stalled);
     }
 
     #[tokio::test]

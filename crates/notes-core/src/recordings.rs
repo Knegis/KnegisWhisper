@@ -993,7 +993,9 @@ mod tests {
         );
         assert!(deletion.is_err());
         assert!(writer.is_ok());
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // Promptly means well inside the 5 s busy timeout asserted below, not
+        // a fixed second a loaded runner might miss (KNEG-619).
+        assert!(started.elapsed() < std::time::Duration::from_millis(2_500));
         assert!(dir.path().join("owned.wav").exists());
         let timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
             .fetch_one(db.pool())

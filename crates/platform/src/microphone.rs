@@ -191,11 +191,11 @@ mod windows_impl {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
 
-        // Not paired with a `CoUninitialize`. This runs on the meeting
-        // detector's polling task, which is a Tokio worker shared with the rest
-        // of the application, and tearing down COM on a thread that other
-        // components may also have initialised would break them. Leaving a
-        // thread initialised is the documented, ordinary thing to do.
+        // Not paired with a `CoUninitialize`. The meeting detector runs this on
+        // a Tokio blocking thread, which the pool reuses for other blocking work,
+        // and tearing down COM on a thread that other components may also have
+        // initialised would break them. Leaving a thread initialised is the
+        // documented, ordinary thing to do.
 
         match enumerate(resolve) {
             Ok((processes, endpoints)) => Capturing {

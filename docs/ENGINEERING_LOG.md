@@ -13,6 +13,881 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — A dictation cut short at 30 minutes says so (KNEG-602)
+
+A dictation keeps at most 30 minutes of audio (`MAX_RECORDING_SECONDS`). After that the microphone
+stays open and the meter keeps moving, but the audio isn't kept. The first 30 minutes were
+transcribed and typed as usual, and only the log said the rest was gone. KNEG-602 offered two
+fixes: say so in the result and in history, or end the dictation at the cap. This takes the
+first.
+
+* **The result.** `Outcome::Inserted` carries `kept_minutes`, set only when the recording was
+  cut. It is the capture's own length in whole minutes, so the number has one source, the cap in
+  `audio-core`. Dictation's line, and Settings > Shortcuts, add: "Only the first 30 minutes were
+  kept: a dictation holds no more, and what you said after that wasn't recorded." The line is not
+  shown as an error.
+* **The history row.** `record` writes a completed row with `error_code` `truncated`
+  (`transcriptions::CUT_SHORT`) and `error_message` "Only the first 30 minutes were kept." There is
+  no new column, so no migration. The row shows the message under its text, as a failed row shows
+  its reason. Other codes on a completed row, which only imported rows have, still show nothing.
+* **A failed dictation that was also cut** keeps its failure as its message. That it was cut is
+  in the log only. One message per row, and the failure is the one to act on.
+* **Every finish is reported, whatever ended it.** The Codex review found two gaps.
+  * Finishing with a button sent no outcome event. Dictation's Stop and transcribe threw the
+    returned outcome away, and the floating microphone kept only a failure. So a dictation cut
+    short and finished by a button said so nowhere except in history.
+    * `dictation_toggle` and `overlay_toggle` now report a finish through `report`, as a hotkey
+      press does (`toggle_and_report`). The runtime's `toggle` had no other caller and is gone.
+    * This also gives every button finish the line on Dictation and on Settings > Shortcuts. Before,
+      only hotkey finishes had it.
+    * The floating microphone now gets its failure banner from the event alone, not also from the
+      command's error.
+  * A hotkey finish while another page was open, or with the dashboard hidden in the tray, showed
+    the notice nowhere in view.
+    * `report` now tells the floating microphone too, as it already did of a failure. It sends
+      `overlay-dictation-notice` with the minutes and never the text. The microphone shows the
+      sentence in its banner, as a status with a grey dot, not an alert.
+    * `overlay_message` decides what the microphone hears, and is tested.
+  * The second review found the floating microphone cleared its last message only when its own
+    button was pressed. So after a hotkey dictation, an old failure could hide the new notice, and
+    an old notice could stay through an uncut dictation. Now a new recording, however it was
+    started, clears both, and a cut-short notice replaces a stale error.
+  * The same review found that a button finish now reloaded Dictation twice: once from the event,
+    once from the button's own guard. The first answer was for the event to leave the reload to
+    the guard while this page's button ran. The third review showed that could lose both: a
+    setting changed on the page while transcribing supersedes the button's guard, which then skips
+    its reload, and the new row stays out of the history. So the event reloads every time again.
+    Two reads after a button finish are the cost, and the cheaper mistake.
+* **Not covered:** a cut dictation with the floating microphone off, history off and Dictation not
+  open says so nowhere. Nor does anything say so while recording, at the moment the cap is passed.
+  Not run: a real 30-minute dictation, or whether each provider accepts a 30-minute upload, which
+  KNEG-602 also left unchecked.
+
+**Verified.** Tests in app-core (the outcome and the history entry carry 30 for a capture cut at
+30 minutes), in the app (the row's code and message, and that a failed row keeps its reason), and
+in the frontend (the line and the row). The new browser check `dictation-cut-short.mjs` uses a
+fixture helper, `kw.dictationCutShort()`, to add the row `record` writes and send what `report`
+sends. It confirms the line on Dictation, the newest history row, the floating microphone's notice
+with no dictated text, and the floating microphone's messages across hotkey-started dictations:
+4 of 4. The last part fails with the old floating-microphone code. This is against fixtures, not a 30-minute recording. Rust
+reporting a button's finish isn't exercised there, since the fixtures don't model it.
+
+
+## 2026-12-11 — Browser checks always mute Edge, and survive one slow Edge start (KNEG-594, KNEG-595)
+
+* **Muted everywhere (KNEG-594).** `transcript-search.mjs` started Edge without `--mute-audio` and
+  called the real `play()`, so a run could sound the fixture tone. Most checks that play passed
+  the flag themselves. The Edge command line is now built by `edgeArgs` in `browser.mjs`, which
+  always passes the flag, once, and the checks' own copies are gone. `launchPrivateEdge`, the
+  design boards' Edge, is muted too. `browser.test.mjs` tests the command line without starting
+  Edge, and CI runs it beside `run-all.test.mjs`.
+* **One more start (KNEG-595).** Twice on 2026-12-08 the first check after the warm-up failed
+  because Edge showed no page within 10 seconds, then passed alone. `launchEdge` now stops an
+  Edge that misses the 10 seconds and starts it once more with 30. A second miss still fails. The
+  cause of the slow start is not known. This hides one slow start; it doesn't explain it.
+* The README no longer gives a count of the checks, which had gone stale at 42. `--list` shows
+  them.
+
+**Verified.**
+* A probe holds Edge's debugging port with a stand-in server, so no page can be read. Never
+  released, `launchEdge` fails at 41.8 s with the new message. Released after 11 s, the second
+  start succeeds at 11.6 s. Either way, at most one Edge runs at a time and none is left after.
+* The full run on this tree passed 45 of 46. `calendar-settings`, first after the warm-up, passed.
+  That is one run, which can't show the retry is what saved it.
+* `transcript-column` failed check 10 in dark. The recording's time stayed at 641 s through Find,
+  where the check needs it to advance. Run alone, it passed. Its Edge has the same flags as before
+  this change, since it already passed `--mute-audio`, so this reads as a timing flake. It is
+  recorded here and not chased.
+* **A stalled request can't hold a start (the Codex review).** The first version checked the
+  deadline only between requests. An endpoint that accepted a request and never answered held
+  `launchEdge` past both deadlines, with no retry and no cleanup.
+  * The retry now lives in `startUntilPage`, which has no browser in it. Each poll gets a signal
+    that aborts at the attempt's deadline, and is raced against it, so even a request that
+    ignores the signal can't hold the attempt. `jsonAt` passes the signal to `fetch`.
+  * Three tests with fakes: a stalled first attempt, then success; two stalled attempts, both
+    stopped, then the message; and a page that comes up first time. Without the race, the two
+    stall tests time out.
+  * With real Edge and a stand-in server that accepts and never answers, never released fails at
+    41.6 s with the message. Released at 11 s, the second start succeeds at 11.5 s. No Edge is
+    left after either.
+
+
+## 2026-12-11 — Six small backend fixes from the 2026-12-08 scans (KNEG-604, KNEG-614, KNEG-616, KNEG-593, KNEG-619, KNEG-622)
+
+* **The OpenWhispr import checks emptiness inside its own transaction (KNEG-604).** The check ran
+  before any lock, and the deferred transaction took the write lock only at its first insert. A
+  folder or note written in between took a source row's id, and a source note could end up filed
+  under a local folder. The import now begins `BEGIN IMMEDIATE` (sqlx's `begin_with`) and asks the
+  empty check again on that connection (`ensure_empty_on`). Nothing else can write from the check
+  to the commit. The early check stays, as a quick refusal before the source is opened. There is no
+  test for the interleaving itself. The import tests pass.
+* **A failed write of an import's outcome is logged (KNEG-614).** When route preparation failed or
+  was cancelled, the stage write was `let _`, so a failed write left the row at "preparing" with
+  nothing said. Both sites now log it with the job id.
+* **Sidecar install hashes and unpacks off the async worker (KNEG-616).** Verifying and extracting
+  run in `spawn_blocking`, in two steps so the progress callback still hears "Extracting". Promoting
+  the files and sweeping the staging directory run there too. A blocking task that panics is
+  reported as an I/O failure on the archive or staging path.
+* **The meaning-search status counts the index once per pass, not once per batch (KNEG-593).**
+  Counting reads and hashes every row of every note. A pass emits `semantic-changed` after each
+  batch of 32 rows, and a download four times a second. Each event had Settings re-read the
+  status, and so count again. While a pass or a download runs, the status now counts once and the
+  pass adds what each batch stored, never past the total. When nothing is running, the next status
+  counts afresh. The pass emits once more when it ends, so the screen shows that fresh count and
+  not the running sum. The saving follows from that: one count per pass instead of one per batch.
+  It is not timed. `run_batch` now returns how many rows it stored.
+  * **The first count and the stores take turns.** The Codex review found a race in the first
+    version. A count taken while a batch was being stored could already include that batch, which
+    was then added twice, or miss it, which was then never added.
+    * The second version kept a count only if no store overlapped it. The second review showed
+      that was not enough: when counting takes longer than a batch, which is the large library
+      this is for, every count overlaps a store. None was kept, and the library was recounted all
+      pass long.
+    * Now counting and storing each hold one gate. A count always sees a state between stores, and
+      every store after it is added, using the rows `store` reports.
+    * A store waits for at most one count, the first while a pass or download runs. After that the
+      status reads what is kept and doesn't touch the gate.
+    * A deterministic test holds the first count while a batch arrives. It checks the batch waits,
+      is added once, and that three later statuses don't count again. With the store's gate
+      removed, the test fails.
+  * The pass does not count for itself. It runs at least once a minute, so a count at its start
+    would cost something with Settings closed. Counting is still driven by someone looking.
+* **Not changed here: replacing an installed sidecar can leave none.** The same review found that
+  `promote` deletes the old install and then renames the new one onto it, and `remove_dir_all`
+  can also stop partway. A failure at either point leaves no working install. This was there
+  before. Fixing it needs a rollback that respects the rule against renaming a running install
+  aside, so it is filed separately as KNEG-639.
+* **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
+  stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
+  proves the 50 ms deadline cut the read off rather than waiting it out. The third review found
+  the client connected in a spawned task with no handshake. On a loaded runner the receiver could
+  time out waiting for a connection and pass without testing a stalled read. The client now
+  connects before the receiver starts, so its connection is already queued and the deadline can
+  only be met on the read. It is held until the assertions are done. An outer 10 s timeout fails a
+  receiver whose read has no deadline, where it would otherwise hang. The blocked-deletion test's bound is 2.5 s, not 1 s, well inside the 5 s busy timeout it
+  asserts. Neither had failed.
+* **Two text defects (KNEG-622).** `/// State changes.` moved from `pub mod finalisation` to
+  `STATE_EVENT`, which it describes. A log message in `local_llm.rs` lost the run of spaces a missing
+  line continuation had put inside it.
+
+
+## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
+
+The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.
+If someone typed in a note that an automation client had just edited, the app saved its older
+copy and the API's edit was gone. The API had answered 200, and the app saved normally. An
+outside review reproduced it on 2026-12-08.
+
+**Decision: compare what the editor read, not a revision number.** The issue proposed a revision
+on the note text that both writers check: a 409 from the API, and a reload prompt in the app. The
+app half is done without a revision:
+
+* Autosave sends the title and text it last read or saved.
+* `notes::update_if_unchanged` writes only if the note still holds them. It answers `Updated`,
+  `Missing` (gone, or in Trash) or `Changed`.
+* `Changed` reaches the editor as a fixed sentence (`CHANGED_ELSEWHERE`), and the editor offers
+  Reload note or Keep my version.
+
+The comparison is the data itself:
+
+* No migration and no wire change for the local API, MCP or CLI.
+* `updated_at` could not serve: it is stored to the second, so two writes within a second would
+  look the same.
+* A title save is checked against the title only, so an API edit to the text doesn't hold up a
+  rename.
+
+**Not done: the API's 409.** An API client sends a whole replacement and holds no draft, so it has
+nothing to guard. A client that wanted a guarded write would need a way to say what it read, which
+the wire doesn't have. The app's side is where text was lost.
+
+**Tested:**
+
+* `notes-core`: a save from an old copy is refused and changes nothing; an unchanged save goes
+  through and moves its base; a title save isn't held up by a text change; a note in Trash or gone
+  is `Missing`.
+* The command: refused with the sentence; then accepted from the stored copy; and an unguarded save
+  as before.
+* Browser check `note-changed-elsewhere.mjs`. On the code before this change, its first check
+  fails, because the typed title replaced the API's. After it, all three checks pass: the conflict
+  with both offers, Keep my version, and Reload note.
+
+**After the Codex review:**
+
+* Reload note drops the draft only once the stored version has been read. A read that fails used
+  to leave the old editor on screen with the draft and both choices gone.
+* A rename is no longer refused because the editor removed a legacy heading that repeats the title.
+  Until something is saved, a body that differs from the stored one only by that is left out of
+  the save. Before, Keep my version could then overwrite text the person never edited.
+* Reload note reloads the library once, not twice.
+
+Browser checks 4 and 5 cover the first two.
+
+**After the second review:**
+
+* Leaving the tidied body out of a rename broke a documented behaviour. The native notes-smoke
+  expects a rename to save the body without the legacy heading. Now the rename goes on its own,
+  guarded by the title. The tidied body follows as a separate write, guarded by the stored text,
+  and is dropped quietly if that text was changed elsewhere.
+* The editor that counts as the body "as it opened" is the first one only. *Start from transcript*
+  builds a new editor around copied text, which is an edit. Before this, a rename made before
+  autosave left that text unsaved.
+* The expected values are bound by reference, not copied.
+
+Browser checks 6 and 7 cover the first two. All seven checks pass.
+
+**After the third and last review**, fixed without a fourth review, as the run allows:
+
+* A successful rename is the new base at once, before the tidied body is tried. Tidying never
+  fails the save. Before, a tidy write that failed made Retry report the editor's own rename as a
+  change made elsewhere.
+* Reload note does nothing if another note was opened while it read. Its two buttons are disabled
+  while it reads. Before, a late answer could remount the previous note over the one now open.
+
+The seven browser checks still pass. Neither of these two has a check of its own.
+
+**Not verified:** the real local API against the running app.
+
+
+## 2026-12-11 — The search popup says when search by meaning is off, or failed (KNEG-633, KNEG-634)
+
+Two findings from the outside UX review of 2026-12-10.
+
+**Failures read as nothing found (KNEG-633).** The title bar's search caught a failed
+`searchByMeaning` and showed an empty list. If the words found nothing too, it said "No matching
+notes". The backend already told the two cases apart: an empty answer while the feature is off or
+its model is missing, and an error only when the search fails. So a rejection now puts "Closest in
+meaning unavailable", with the reason, under the results, and the word results stay.
+
+**Nothing pointed to the switch (KNEG-634).** Search by meaning is turned on only under Settings >
+Local text models, next to the model it needs. That stays. The popup now reads `search.semantic`
+once each time it opens, not on every keystroke, because the status read is the expensive one
+(KNEG-593). While the setting is off, a line under the results opens that screen. It is a link, not
+a second switch, so the settings audit's single writer holds. The fixtures' `settings_get` answers
+`search.semantic` from their own meaning-search state, so the line matches what the fixtures
+search.
+
+**Measured** in headless Edge against dev fixtures (`meaning-search-notes.mjs`, three checks):
+
+* off: the line shows and opens Local text models;
+* on with `semantic_search` refused: the unavailable line with the reason, and the word results;
+* on and answering: neither line.
+
+The existing `meaning-search` check still passes.
+
+
+## 2026-12-11 — Close says, once, that KnegisWhisper is still running in the tray (KNEG-629)
+
+The title bar's Close is labelled "Close window". Pressing it hides the dashboard, which is
+deliberate, because the hotkeys need the application running. But nothing on screen said so, and
+the only Quit is in the tray menu. An outside UX review raised it on 2026-12-10.
+
+**Decision.** Keep close-to-tray. The first time Close hides the dashboard, a native message says:
+"KnegisWhisper is still running in the tray, so your shortcuts keep working. To quit, use Quit in
+the tray menu." It is shown once. The internal key `tray.closeNoticeShown` records it. A flag that
+can't be read counts as shown, so a broken settings table doesn't bring the message up on every
+close. One that can't be written may show it again.
+
+**Rejected:**
+
+* Relabelling the button "Close to tray": the window's own Close is where people look for it.
+* A setting to choose between close and quit: another decision, not needed to tell someone what
+  happened.
+
+**After the Codex review:** the question is claimed once a run, in process memory, before any work
+is spawned. Two closes in quick succession can't both show the message, a later close in the same
+run reads nothing, and a flag that can't be written shows it at most once more, on a later run.
+
+**Tested,** against an in-memory database: shown on the first close only; a flag that can't be read
+brings nothing up (the settings table dropped); a flag that can't be written still shows it this
+once (triggers refuse the write). **Not verified:** the message in the real application. The fixtures have no native
+dialogs, and the dashboard's Close is the window's.
+
+
+## 2026-12-11 — Start at sign-in, which four documents said existed (KNEG-630)
+
+`tauri-plugin-autostart` was registered in `lib.rs` from the first port, and nothing called it.
+The application never started at sign-in, and couldn't show or remove an entry made some other
+way. Four places said otherwise:
+
+* the integration manifest (`platform:tray-autostart`, backend `crates/platform`, which has
+  neither the tray nor autostart);
+* the phase 1 line in `PHASES_0_6_COMPLETION_PLAN.md` ("all real");
+* `ARCHITECTURE.md`'s crate layout;
+* this log's own deviation note, true of the dependency only.
+
+The parity gate didn't catch it, because `platform:` entries need no UI.
+
+**Decision.**
+
+* Two commands in `autostart.rs`: `autostart_get` reads the plugin's real state, and
+  `autostart_set` changes it and reads it back.
+* A switch on Settings > Shortcuts, "Start KnegisWhisper when you sign in", off until turned on.
+* Shortcuts because the shortcuts are what need the application running. Settings has no general
+  screen.
+* The state is the operating system's, on Windows the `HKCU` Run key that Task Manager's Startup
+  apps can also turn off. So it's read each time and never stored as a setting.
+
+**A development build refuses to change it.** Turning it on there would register the development
+executable. Turning it off would remove the installed application's entry, which has the same
+name. Reading is harmless and allowed.
+
+**Corrected in place:** `ARCHITECTURE.md`, the manifest entry (backend, UI and a note) and
+`config/ui-surfaces.json`'s Shortcuts note. The phase 1 line is now true and stays as it is.
+
+**After the Codex review:**
+
+* The switch is read again whenever the dashboard regains focus. Closing the dashboard only hides
+  it, so the screen can stay mounted while Task Manager turns the entry off.
+* After a second review, the ordering lives in `lib/startAtSignIn.ts` and is tested with
+  deferred promises. Only the latest read or change may set the switch. No read runs while a
+  change is in flight, so a change's failure can't be hidden by one. A read that works clears a
+  read that failed. A change that failed stays shown, and is labelled as a change.
+* The text no longer promises that the app starts in the tray. A sign-in launch is the same as
+  any other launch, and the dashboard opens. A start hidden in the tray would need a launch
+  argument and is not built.
+
+Seen in headless Edge against dev fixtures: the entry was changed behind the screen's back, the
+switch showed the old state until the window got focus, and then showed the new one.
+
+**Not verified:** a real sign-in, and the entry in an installed build. A development build can't
+make one, by design. That check is for the owner.
+
+
+## 2026-12-11 — What a failed save costs in the meeting window, and Stop recording anyway there (KNEG-592)
+
+KNEG-587 guarded a page switch in the main window against losing a note edit whose save had
+failed. The meeting window uses the same autosave, but its own ways out had not been examined:
+Stop, the window closing, and the meeting ending while a save is failing.
+
+**Read from the code:**
+
+* `NotesDraft::update` stores the text in memory before it writes the crash copy (the sidecar). A
+  failed disk write therefore still puts the latest text in the note that Stop saves, through
+  `notes.take()`. Only the crash copy is behind.
+* A save that never reached Rust, an IPC failure, leaves the edit only in the window.
+* When the meeting ends, the window unmounts. The hook's cleanup tries one more save, which Rust
+  refuses once no meeting is open, and then the edit is gone. That is the behaviour before
+  KNEG-587.
+* The window has no close button, but Alt+F4 isn't stopped for it. Destroying a webview doesn't
+  unmount its React root, so a native close makes no last save at all. Only what Rust had already
+  received is kept, while the meeting goes on recording. Stop on the Meetings page then gets no
+  answer within five seconds and offers Stop recording anyway. The second Codex review corrected an
+  earlier version of this line, which said a native close unmounts the page. Not tried natively.
+  The fixtures can't close a window, and they don't measure whether the crash copy survives.
+
+**Measured** in headless Edge against dev fixtures (`tools/visual-check/meeting-window-save.mjs`),
+with `meeting_notes_update` refused:
+
+* The edit stays on screen, with the failure and Retry save. This was already true.
+* Before this change, the window's own Stop refused to stop and offered nothing else. The meeting
+  window had no way to end a meeting while its notes couldn't save, unlike the Meetings page,
+  which has offered **Stop recording anyway** since KNEG-418. Checks 2 to 4 failed.
+
+**Decision.** The window's Stop offers **Stop recording anyway** after a failed save, with the
+Meetings page's wording: the most recent edit may be missing. A Retry that succeeds takes the offer
+away again. After the Codex review, a Stop that fails while the save is failing also shows its
+error, which a condition had hidden in exactly that state. All five checks pass.
+
+**Reviewed and kept.** After Stop recording anyway, the window's unmount still sends one more save.
+Rust refuses it, because `NotesDraft::update` returns "No meeting is open" once Stop has taken the
+draft. A new meeting can't open a draft before this one has finished. So the save can't write
+anything, and suppressing it would only add a way for a stop that fails to lose the draft.
+
+**Not changed, by decision:**
+
+* The draft is still dropped when the meeting ends with a failed save. In the likely case, a disk
+  failure, the note already has the text. The IPC case would need the window to hand its draft over
+  after the meeting has gone.
+* Stop pressed on the Meetings page asks the window over an event. The fixtures run each window as
+  its own page, so that path is not measured here.
+
+
+## 2026-12-11 — Three small changes from the UX review: the setup guide again, Never count by one press, and what Quit does while saving (KNEG-632, KNEG-635, KNEG-631)
+
+**The setup guide can be opened again (KNEG-632).** Once closed or finished, and once any
+dictation had worked, the guide never came back. "Show the setup guide" at the foot of the
+Dictation task opens it for the visit and scrolls it into view: the page scrolls inside its own
+pane, so scrolling the window, as the first version did, left the guide out of sight.
+`GETTING_STARTED.md` no longer says Skip setup closes the guide for good. It does not clear `setup.guideDismissed`: clearing the flag
+alone would not bring the guide back for anyone with a working dictation in history. Closing it
+again writes the same answer it always did.
+
+**Silencing a running meeting application with one press (KNEG-635).** Settings > Meetings
+already listed each running meeting application with the program name the lists match. Each now
+has **Never count** in its row. A press puts the name on the second list and off the first,
+comparing without case as the matching does, and saves once through the lists' own guard.
+
+* **No "Count as a meeting" there.** The first version had one. The Codex review showed it was
+  wrong: every application in that list is already counted, either by a built-in detector or
+  because it is already on the first list. For a built-in one like Teams, adding its name made
+  it detected twice, and a dismissed offer for one identity let the other offer the same call
+  again. Programs that aren't detected are added in the text box, as before.
+* **Undoing a Never count** is done in the second text box, where the name stays. A blocked
+  application drops out of the running list, and a one-press way back would need Rust to list
+  blocked running applications too. That isn't built.
+* **A list box left without a change saves nothing.** Pressing Never count takes the focus from
+  a box, and that box's blur used to save and reload too. A blur now saves only when the lists
+  differ from the last ones saved, and the save itself returns early when they are the same. The
+  check counts one save and one reload. With the old blur it counted two reloads and failed.
+* The review that raised this said there was no saved or error line. There was, and it is
+  unchanged.
+
+**What Quit does while a meeting is saved (KNEG-631, the small part).** The Meetings page now says,
+under the progress: "Quit from the tray asks first: it can wait until the note is saved, or quit now
+and keep the recording and your notes for Recover the next time KnegisWhisper opens." That is what
+`quit.rs` asks.
+
+**Not done: an estimate of how long saving takes.** The page doesn't reliably know the recording's
+length once Stop has been pressed, and nothing in the app has measured each engine's and model's
+speed, so an estimate would be invented. KNEG-392 is the measurement it would need. "Save now with
+the live transcript" stays a separate design decision.
+
+**Measured** in headless Edge against dev fixtures (`ux-review-items.mjs`, three checks, all pass):
+
+* the guide's link opens it, and closing brings the link back;
+* Never count saves the lists once, with the name on the second and off the first;
+* the finishing view shows the Quit line.
+
+Tested: `detectLists.ts`, for placing a name, case and blank lines.
+
+
+## 2026-12-11 — The Notes library counts and lists every note, not only the newest hundred (KNEG-601)
+
+The Notes page read the 100 most recently edited notes and built its folders, their counts and the
+"not in a folder" list from those. A folder whose notes were all older read 0 and "No notes in this
+folder.". Nothing said the list stopped. Found by an outside review on 2026-12-08.
+
+**Decision.** Of the issue's options:
+
+* Folders are counted in the database. A new `notes_counts` command, backed by
+  `kw_notes_core::notes::counts`, groups the notes outside Trash by folder.
+* A folder's notes are read when it is open and holds more than were loaded, up to 500. So are the
+  notes in no folder, through a new `unfiled` filter on `notes_list_summaries`.
+* The two reads merge into one list (`mergeNoteLists`), so dragging, opening and the rest of the
+  page see the same notes the folder shows.
+* Past 500, a line says how many are shown.
+* A failed count is not a failed library: the folders then count what was loaded.
+
+Rejected: paging the whole library, which is the issue's fourth option. It would change how the
+library is navigated, which is a design question for later. Reading every folder at load wasn't
+taken either: a closed folder needs only its count.
+
+**Measured** in headless Edge against dev fixtures, with the library's own read cut to its newest
+note (`notes-library-counts.mjs`). Before, all three checks fail: the counts, every open folder
+listing all it holds, and the notes in no folder. After, all three pass.
+
+**Tested:** `notes-core` counts across folders, the notes in none and Trash, and the unfiled list.
+`noteGroups.ts` covers which groups need a read, the counts, and the merge.
+
+**After the Codex review:**
+
+* A note shown only by its folder's own read can be dragged. The drop handlers used the newest
+  hundred alone.
+* One failed group read no longer discards the others. Each stands alone, and one that fails says
+  so with Retry.
+* A save updates the cached group reads too (`acknowledgeInGroups`). Before, once a renamed note
+  left the newest hundred, its old title came back from the cached read.
+
+Checks 4 and 5 of the browser check cover the first two, and a unit test covers the third.
+
+**After the second review:**
+
+* A saved note now also joins its own folder's cached read. Without that, a note opened from
+  search, beyond its folder's 500, vanished once it left the newest hundred.
+* Group reads in flight are kept across folder toggles. They are tracked by revision and group,
+  and an answer for a revision that has passed is dropped. Before, toggling any folder threw the
+  answers away and read again.
+
+**After the third and last review**, two small fixes were made without a fourth review, as the run
+allows:
+
+* A group's answer that arrives after a save has that save applied before it is kept. This reuses
+  the acknowledgements the People list already reconciles.
+* A save no longer copies the group lists it doesn't touch.
+
+**Not verified:** a real library of more than a hundred notes in the application.
+
+
+## 2026-12-11 — Late system audio is timed from the meeting's start in the live transcript (KNEG-591)
+
+KNEG-586 fixed this for the recording on disk, not for the live transcript. An idle output device
+delivers no system audio at all (KNEG-38). The local windowed provider timed each source's windows
+by the samples that source had delivered. So in a meeting where nothing played for the first
+minute, the far end's first words showed at 0:00, not at about 1:00. The same rows go into a note
+whose whole-recording pass fails.
+
+**Which clients have it.** Read in the code: only the local windowed provider. The OpenAI,
+AssemblyAI and Deepgram clients and the local streaming client stamp each event with the time since
+their session opened (`started.elapsed()`), so they are timed from the meeting's start already.
+
+**Decision.** Place each source the way the recording does, without holding or sending silence:
+
+* `kw_audio_core::LiveClock` applies `MixFeed::push_tick`'s rule to positions. A source that
+  delivers nothing while the other does is silent for that stretch. When it delivers again, its
+  block ends where the other's does. It reports a block's start only when that is later than where
+  the source's own audio had reached.
+* The pump runs every drain through it. When a source resumes later, it calls the new
+  `MeetingTranscriptionProvider::source_resumes`.
+* That method does nothing by default, so the cloud clients are untouched and nothing paid per
+  second is sent.
+* The local provider's version transcribes what the feed held from before the silence as a window
+  of its own. It shows the words held back from that, then moves the feed's clock forward
+  (`WindowFeed::resume_at`).
+
+**Rejected.** Filling the gap with silence in the pump, which the issue raised. It would send silence
+to providers that charge by the second. Even for the local provider it would make an hour of idle
+loopback into an hour of samples to window. The speech finder would skip them, but they would be
+held and counted all the same.
+
+**Tested:**
+
+* `LiveClock`: delivery every tick, a late start, a short first block, stop and start again, the
+  microphone stalling, and a tick where neither delivers.
+* A test that the live clock places every system block exactly where `MixFeed` puts it in the mix
+  written to disk.
+* `WindowFeed::resume_at`: a feed with nothing held, the tail returned, a tail too short to
+  transcribe, and a feed already past the point.
+* The local provider: late system audio is timed at 60 s; what was said before a quiet stretch keeps
+  its own time; a source that wasn't behind is left alone.
+
+Workspace tests: 2572 passed, 0 failed.
+
+**Not verified:** a real meeting with nothing playing at first. That is still KNEG-596 and
+`BENCH_CHECK.md` item 14.
+
+
+## 2026-12-11 — One guard for backend event listeners, and the three that leaked (KNEG-608, KNEG-607)
+
+Tauri's `listen` resolves after the effect that called it has returned. An effect whose cleanup
+only calls the `unlisten` it was handed does nothing if it runs first, and the listener then stays
+registered. The frontend guarded against this with a `disposed` flag written by hand in 22
+effects. Three listeners had no guard: Shortcuts' hotkey and dictation-outcome listeners, and
+Local text models' progress listener.
+
+**Measured before and after**, in headless Edge against dev fixtures. Vite's dev server runs React
+in StrictMode, which mounts every effect twice. The probe counted the mock's live event callbacks
+(`__TAURI_INTERNALS__.callbacks.size`) after each of five visits to a screen and back to Dictation:
+
+| | Shortcuts | Local text models | Transcription |
+| --- | --- | --- | --- |
+| before (baseline 6) | 7, 8, 9, 10, 11 | 12, 13, 14, 15, 16 | 16, 16, 16, 16, 16 |
+| after (baseline 6) | 6, 6, 6, 6, 6 | 6, 6, 6, 6, 6 | 6, 6, 6, 6, 6 |
+
+Before, each visit to either unguarded screen left one more listener behind. Transcription was
+already guarded, and stayed flat. A release build leaks only if a screen closes within one IPC round
+trip. In development it leaked on every visit.
+
+**Decision.** `lib/tauriEvents.ts` has `listenUntilDisposed`, a plain function with no React,
+tested with `node --test` like the rest of `src/lib`. `lib/useTauriEvent.ts` wraps it as a hook.
+The hook subscribes once and reads the handler through `useLatest`, so a handler can use current
+props and state without the listener being removed and added again. Six effects that only listen
+now use it, 13 subscriptions in all:
+
+* the three that leaked;
+* Notes > Import's progress;
+* Transcription's two;
+* after the Codex review of the first commit, Settings > Meetings' one, Dictation's three and the
+  Meetings page's four.
+
+The tray's quit question in `SettingsDrafts.tsx` subscribes only inside Tauri, so it can't use the
+hook. It returns `listenUntilDisposed` from its effect instead. Its old cleanup waited for the
+subscription and then removed it, so a quit request that arrived in between was still answered.
+
+Their "a ref, so a reload does not resubscribe" workarounds go with them. Before, Dictation's and
+Meetings' listeners were removed and added again whenever `reload` changed.
+
+**Not changed.** The other effects still write the flag by hand, in `App.tsx`, `Diagnostics.tsx`
+and others. The same flag also guards those effects' other async reads, so it can't be taken out
+with the listener. Those effects are correct. KNEG-607's hooks lint and its
+`useAutosave` reducer tests are not part of this.
+
+
+## 2026-12-10 — Meeting detection surveys outside the lifecycle lock (KNEG-613)
+
+Every five seconds, `poll_for_meetings` took the lifecycle lock and, still holding it, ran
+`meeting_detect::survey()` on a Tokio worker. The survey is synchronous. It reads the process
+table, then enumerates every audio session on every capture device through COM.
+
+**Measured first.** The issue said to time the survey before changing anything. A throwaway test,
+not committed, ran it 20 times after a warm-up on this 8-core laptop, with 318 processes and
+nothing capturing: 5.8 ms minimum, 6.1 ms median, 9.3 ms maximum. That is small here. It is still
+synchronous work on an async worker under a lock that Start and Stop need, and it grows with
+processes and capture devices.
+
+**Decision.** Run the survey in `spawn_blocking` before taking the lock. Then take the lock, ask
+`may_poll()` again in case a meeting started meanwhile, and decide and deliver the offer under it
+as before. The lock's guarantee holds: no Start can slip between the decision and the window
+operation. The decision now uses a reading a few milliseconds old. A quick `may_poll()` first
+keeps a survey from starting while a meeting is already being recorded or finished.
+
+One survey can still overlap a Start. That happens when the Start comes after the quick check, or
+while the survey waits for a blocking thread. Its result is then discarded by the check under the
+lock. That check compares the lifecycle's generation with the one seen before the survey, not only
+the phase. A Start that failed, or a meeting started and already stopped, leaves the phase Idle
+again. The second Codex review found that a phase-only check would have used the stale reading
+then. The Codex review of this change suggested checking again inside the blocking task. It was
+not done: that would need the async lock from a blocking thread, to save one survey of a few
+milliseconds.
+
+**Not measured:** a machine with meeting applications capturing, or a slower one.
+
+
+## 2026-12-10 — The network boundary is enforced by Clippy (KNEG-609)
+
+`NETWORK_BOUNDARY.md` said the boundary held "structurally, not by review", and the root
+`Cargo.toml` said only `network-policy` depends on `reqwest`. Neither was checked by anything.
+Nine crates and binaries depend on `reqwest`, and `kw_local_api::transport::client` builds a
+second client.
+
+**Decision.** A root `clippy.toml` lists reqwest's client constructors under
+`disallowed-methods`. CI already runs Clippy with `-D warnings` on every target, so a new
+client outside `network-policy` fails the Rust job. The exceptions carry
+`#[allow(clippy::disallowed_methods)]` and a comment: the two in `network-policy` itself, the local
+API's own client, and three test clients pointed at loopback stubs.
+
+**Rejected.** An audit script under `tools/`, run in the Contracts job. It would have to parse Rust
+to tell a construction from a mention. Clippy resolves paths, so a re-export or an alias can't
+hide a construction from it.
+
+**Measured with Clippy 1.99:**
+
+* Before the exceptions were marked, Clippy failed on both `network-policy` sites.
+* With them marked, `cargo +1.99.0 clippy --profile ci --workspace --all-targets -- -D warnings`
+  passes.
+* A deliberate `reqwest::Client::new()` in `kw-sidecar` failed it.
+* `reqwest::Client::default()` and `ClientBuilder::default()` in the same probe passed. Adding
+  them to `clippy.toml` produced "does not refer to a reachable function". This gap is written
+  into `clippy.toml` and `NETWORK_BOUNDARY.md`. No code uses either today.
+
+**The `Default` gap is accepted, not closed.** The Codex review of this change rated it P2.
+Catching it would take a custom lint or an audit that parses Rust, because a grep finds only the
+explicit forms and misses an inferred one, such as `#[derive(Default)]` on a struct holding a
+`Client`. No code takes that route. The gap is written wherever the rule is described.
+
+**Not changed.** Which crates depend on `reqwest`. They need it to name the request builder that
+`NetworkPolicy` hands back.
+
+
+## 2026-12-09 — The CPU sidecars get one thread per core, and what that was measured to buy
+
+Another agent's speed review said no sidecar is ever told how many cores the machine has. Checked
+against the `--help` of the sidecars installed on the owner's machine before anything changed:
+
+| Sidecar | Its own default | What the app passed |
+|---|---|---|
+| `whisper-server` | `--threads 4` | nothing (`threads: None`) |
+| `sherpa-onnx-offline` (Parakeet and the other transducers) | `--num-threads 2` | nothing |
+| `sherpa-onnx-offline-speaker-diarization` | 1 thread for segmentation, 1 for embedding | nothing |
+| `llama-server` | `-t -1`, chosen automatically | nothing |
+
+The review was right about the first three and wrong about llama.cpp, which is left alone. Two
+comments in the code said the sidecars' defaults were "better informed about the machine" than
+this build; they are fixed numbers, and those comments are corrected.
+
+**Decision.** `kw_sidecar::cpu::inference_threads()` gives one thread per physical core, from
+`sysinfo` (already a dependency of `kw_sidecar`), at most 8. Without a physical count it takes half
+the logical one; with neither, whisper's own 4. whisper-server and `sherpa-onnx-offline` get that
+count. The diarizer gets it capped at `kw_meeting_core::diarization::USEFUL_THREADS`, 4.
+
+**Alternatives rejected.**
+- **Logical cores.** Whisper on 16 threads of this 8-core machine was slower than on 8.
+- **No cap.** 8 is the largest count measured. Whether a bigger machine gains from more threads
+  is unknown, so the count stops where the evidence does.
+- **Diarization at 8.** It measured no faster than 4, and holds four more cores at the moment a
+  meeting ends and the user is likely still working.
+
+**Measurements.** The installed sidecars, started with the arguments the app's own builders
+produce, with only the thread count varied. Audio is the repository fixture
+`speech-16k-mono.wav` (6.33 s, one voice) repeated to 60 and 300 seconds, as
+`PARAKEET_BENCHMARK.md` did. The machine is an AMD Ryzen AI 7 PRO 350: 8 cores, 16 threads,
+23.6 GB. No app sidecar was running, but the machine was otherwise in use (28% load before the
+first run); this was not a controlled lab. Wall time, in seconds:
+
+| | 1 | 2 | 4 | 6 | 8 | 16 |
+|---|---|---|---|---|---|---|
+| whisper `ggml-base`, 60 s (mean of 3) | | | 5.65 | 4.21 | **3.75** | 4.37 |
+| whisper `ggml-base`, 300 s (1 run) | | | 18.45 | | **15.16** | |
+| Parakeet TDT 0.6B v3 int8, 60 s (mean of 2) | | 11.0 | 7.96 | | **6.59** | |
+| Parakeet TDT 0.6B v3 int8, 300 s (1 run) | | 48.1 | 34.7 | | **31.0** | |
+| Diarization, 300 s (1 run) | 35.2 | 23.1 | **17.8** | | 18.0 | |
+
+Against each sidecar's old default, the new counts are:
+- whisper: 1.51× faster on 60 s and 1.22× on 300 s;
+- Parakeet: 1.67× and 1.55×;
+- diarization: 1.98×.
+
+At each length, every thread count returned the same output: the same transcript text (by
+hash), and the same 95 diarization turns (by hash).
+
+**Verified.**
+- The speedups above, on these binaries and fixtures.
+- The same output at every thread count, on this fixture.
+- The arguments each builder produces, by unit test.
+- The installed diarization CLI accepts the shipped arguments. This is `diarization_cli`'s
+  ignored test, run against it with 4 threads.
+
+**Not verified.**
+- **The built application, end to end.** No dictation or meeting was run on a build with this
+  change.
+- **Multi-speaker audio.** Repeated single-voice audio is not natural speech. Whether a real
+  multi-speaker meeting gets the same speaker turns at 4 threads as at 1 is not measured; ONNX
+  Runtime can sum in a different order with more threads.
+- **A live call.** Whisper now uses 8 cores while it transcribes. During a call this happens on
+  dictation, or in the windowed live meeting mode. The `local-streaming` mode doesn't use whisper
+  live; the owner's settings showed that mode in `BENCH_CHECK.md`'s 2026-09-26 entry. Whether that degrades the call is not measured.
+- **Other models and machines.** Only whisper `base` was measured, not the larger models a
+  meeting's whole-recording pass may use. Machines with more than 8 cores weren't tested.
+- **Why whisper gained less on 300 s** (1.22×) than on 60 s (1.51×). That is one run.
+  Sequential token decoding, which more threads don't speed up, would fit, but it isn't shown.
+
+**Not changed.**
+- `llama-server`, which already chooses automatically.
+- The sherpa streaming server: `--num-work-threads=5`, real-time work.
+- Known voices' embedding extraction, at `threads: 1` in `known_voices_native.rs`: small, and not
+  measured.
+
+The benchmark script and its raw results were scratch, not committed.
+
+
+## 2026-12-09 — OpenAI's shut-down models leave the registry, and saved settings follow them
+
+A note arrived, written outside this project, saying `main` (`992a5e2`, after #76) still offered
+`gpt-5-mini` and `gpt-5-nano`, which OpenAI shuts down on Friday 2026-12-11. It was checked
+before anything was changed. The note was right about the registry, about `build_body` sending
+`reasoning_effort: "none"` only when the registry sets `supportsThinking`, and about cleanup's
+raw-text fallback hiding a failed call. It missed three things:
+- the replacements OpenAI names, `gpt-6.1-terra` and `gpt-6-luna`, are not the `gpt-5.6-terra`
+  and `gpt-5.6-luna` already listed;
+- `gpt-4.1-nano` had been shut down since 2026-10-23;
+- nothing moved a saved model, so its smoke test would have failed against the current code.
+
+The owner asked for the fix without a Linear issue.
+
+**Where the change goes.** `config/provider-registry.json` is generated from the upstream
+baseline, and the baseline is a record that must not be edited. So the change is a third
+normalisation in `generate-provider-registry.mjs`. `RETIRED_REASONING_MODELS` withdraws a model
+its provider shut down and puts the replacement in its place. The registry lists each pair under
+`retiredModels`. The manifest keeps all ten ids, because the parity gate holds it to the
+baseline, and its note says which three are withdrawn.
+
+**Saved settings.** `reasoning::retire_saved_models` runs at startup, before summaries or cleanup
+read their settings. It rewrites only `model`, and only for a cloud provider's own list: a
+self-hosted URL and a company account are left alone. The other choice was to swap the id each
+time a setting is read. That would have left the settings page showing an id the model menu no
+longer has.
+
+**Thinking.** Both new models declare `supportsThinking`, so cleanup and summaries send
+`reasoning_effort: "none"`. Their OpenAI model pages list `none` among the efforts, with `medium`
+as the default. Cleanup's token limit is sized for the text alone, so a model left at `medium`
+could plausibly spend it all on reasoning and return nothing, which cleanup hides. That risk is
+believed, not measured. The older `gpt-5.x` entries still declare no thinking; nothing about them
+was checked here.
+
+- *Documented, not tried.* No request has been sent to `gpt-6.1-terra` or `gpt-6-luna`. Whether
+  the live API accepts `reasoning_effort: "none"`, `max_completion_tokens` and image input as the
+  model pages say is unverified.
+- *Not done by hand.* The note's smoke test: start the app with cleanup and summaries saved on
+  `gpt-5-mini`, then check that the settings show GPT-6.1 Terra, that a deliberately messy
+  dictation comes back changed, and that a summary comes back. Raw text in the editor is not
+  evidence that cleanup ran.
+- *Not reached by this.* A copy already installed keeps its own registry. After Friday, cleanup
+  there types every dictation as transcribed until its user picks another model.
+- *Next.* OpenAI shuts down `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14 and names `gpt-6-luna` for
+  both. They are still offered and need two more rows in the same table before then.
+
+Gates, run on the branch:
+- the contract audits: parity, settings (and its 26 self-tests), binaries, commands, domains,
+  registry `--check`, TypeScript types `--check`, features, capabilities;
+- `fmt`, and Clippy on 1.99.0 and on 1.90, for the workspace and for `tauri-test`;
+- workspace tests, 2,551 passed across 67 targets, and `tauri-test`, 710 passed;
+- `tsc`, 655 frontend tests, the build and the bundle audit.
+
+Not run: anything in the app.
+
+## 2026-12-09 — Six findings from the 2026-12-08 reviews, fixed test-first in one branch
+
+The owner chose six of the issues filed on 2026-12-08: KNEG-597, 599, 600, 603, 605 and 606, the
+ones whose issue already named the fix. Each was implemented directly, not by Codex workers, on
+`feat/batch-2026-12-09` from `ed31e14`. For each, the test was written first and seen to fail
+for the reason the issue gave. Nothing had landed on `dev` since the issues were checked.
+
+**Search said nothing was cut off (KNEG-600).** `notes::search_page` fetches one hit past the
+limit, as `list_page` does since KNEG-588. Search keeps at most 200 hits whatever the API's
+limit allows, so a request for 500 over 201 matches now says more remain.
+
+**Exports dropped stored end times (KNEG-606).** A merged row ends where the latest of its parts
+ends: a part's stored end when it is after its start, else its start. Only the last cue reads its
+own end. It keeps the 3 s tail only when its last part has no stored end, since then nothing says
+when the words stopped. Other cues still end where the next one starts.
+
+**A failed write lost audio silently (KNEG-603).** `WavWriter` counts the samples it could not
+write. Before the next write it cuts off any part of a failed block that landed, so a disk that
+fills partway can't shift every later sample by a byte. The recorder keeps the first error.
+The note's recording details and the Stop outcome say how much is missing. The note also says
+when the transcript, made from the recording, is missing it too.
+
+- *Not changed.* Recording goes on after a failed write. That keeps the live transcript, and a
+  full disk fails every later write too, so it is a decision for later, not part of this fix:
+  KNEG-626.
+- *Not verified.* The partial write is tested through an injected write that lands three bytes.
+  No disk was filled.
+
+**Stop could leave a recording to be saved twice (KNEG-599).** The note saved at Stop is now
+completed, and its recording attached, in one transaction, as Recover already did.
+
+- *The trade.* An attachment that fails now rolls back the whole-recording transcript too. The
+  meeting ends as failed, with Recover to finish the same note. Before, the transcript was kept
+  in a note nothing linked to its recording, and Recover made a second note. Recover reruns the
+  whole-recording pass, which takes minutes on a long meeting; a second note took the person's
+  time instead. Chosen because the first is honest and the second is silent.
+- A meeting saved with no note at Stop (a clean local stream, or a first save that failed) is
+  created with its recording in one transaction too. When that fails, the note is saved alone,
+  so a failed attachment never costs the note. That fallback, which needs a database error, is
+  the one way left to get two notes: KNEG-625.
+
+**Renamed speakers left summaries current (KNEG-605).** Migration 0023 keeps the note's speaker
+names, as one JSON object, with each summary job and finished summary. A job takes them when it
+starts, as KNEG-362 made it take the people, and generation uses those names. A result is
+accepted only while they are still the note's. A finished summary is out of date when they
+differ.
+
+- *Why beside the hash, not in it.* Putting the names in `source_hash` would mark every existing
+  summary of a note with names out of date the moment the database moved to 23. Summaries made
+  before this keep no names (`NULL`) and are judged as before. A restored shared folder doesn't
+  carry them either.
+- *Checked.* `json_group_object(... ORDER BY speaker_id)` needs SQLite 3.44. The bundled one is
+  newer, and a test that names, removes and restores a speaker shows the comparison is stable.
+
+**Tray Quit skipped the main window (KNEG-597).** Every way out of Quit now first asks the main
+window, on a handshake shaped like the meeting window's notes flush. The window settles its
+drafts as a page switch does. A failed save answers `asking`; Quit brings the window forward and
+waits for **Unsaved changes**. **Quit now** asks too: it was chosen about the meeting, not about
+a note.
+
+- *Deadlines.* The window has five seconds to answer at all, and no answer goes on with the exit:
+  a window that can't answer can't save, and a Quit that never quits is the worse fault. Once it
+  says it is asking there is no deadline, as the meeting questions have none.
+- *Not run.* Pressing Quit in the application. The tests cover the window's answer over the real
+  drafts registry and how Quit reads each reply, with the channel standing in for the events.
+
+**Verified** on `ed155ac`:
+
+- every contract audit and both generator checks, exit 0; four of the tool test files (72);
+  `tsc`; the frontend tests (655); the build and the bundle audit; `fmt`;
+- Clippy on 1.90 and on 1.99.0, for the whole workspace and for the app with `tauri-test`.
+  1.99.0 found one thing, a six-field tuple in `summary::enqueue`, which is now a named row;
+- the workspace tests, in the `ci` profile. The first run had one failure in 67 targets: the
+  migration count test, which 0023 moves to 23. It passed after that. The app's `tauri-test`
+  tests: 708 passed, 19 ignored;
+- the browser checks `note-draft-navigation` and `settings-return`, for the drafts provider that
+  now answers Quit. The other 40 were not run.
+
+Not run: the licence notices, since no dependency changed. Nothing was tried in the application;
+the by-hand checks are KNEG-624. Merged into `dev` as `e01f5da`.
+
+---
+
+
 ## 2026-12-08 — Five findings from a Codex review, checked, then fixed by Codex workers
 
 A Codex review filed KNEG-586 to KNEG-590. The owner asked for each to be checked against the code

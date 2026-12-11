@@ -30,7 +30,7 @@ import { isEntryPoint } from "../ci/entry.mjs";
 const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 const isMain = isEntryPoint(import.meta.url);
 
-const EDGE_ARGS = ["--mute-audio"];
+const EDGE_ARGS = []; // launchEdge mutes every run (KNEG-594).
 const NAV_PILL = "button.nav-pill";
 const WIDE = { width: 1440, height: 900 };
 const NOTE_ID = 105;

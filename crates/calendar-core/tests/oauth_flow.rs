@@ -154,6 +154,7 @@ struct PlaintextLoopbackSender;
 #[async_trait]
 impl TokenSender for PlaintextLoopbackSender {
     async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<String, ExchangeError> {
+        #[allow(clippy::disallowed_methods)]
         let response = reqwest::Client::new()
             .post(url)
             .form(form)

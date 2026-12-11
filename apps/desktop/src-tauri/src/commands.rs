@@ -1902,7 +1902,18 @@ pub struct NoteUpdateRequest {
     pub title: Option<String>,
     pub content: Option<String>,
     pub folder_id: Option<i64>,
+    /// The title the editor last read or saved. When sent, the save goes
+    /// through only if the note still has it (KNEG-598).
+    pub expected_title: Option<String>,
+    /// The text the editor last read or saved, as `expected_title` is.
+    pub expected_content: Option<String>,
 }
+
+/// The editor's save was made from a copy that has changed since: through the
+/// local API, or another window. Compared by the editor, so keep it in step
+/// with `NOTE_CHANGED_ELSEWHERE` in `apps/desktop/src/lib/ipc.ts` (KNEG-598).
+pub(crate) const CHANGED_ELSEWHERE: &str =
+    "This note was changed outside this window since you opened it.";
 
 impl NoteUpdateRequest {
     /// Refuse an update that would change nothing.
@@ -1973,9 +1984,20 @@ pub async fn notes_list_summaries(
     folder_id: Option<i64>,
     person: Option<String>,
     limit: Option<i64>,
+    unfiled: Option<bool>,
 ) -> CmdResult<Vec<notes::NoteListItem>> {
     let folder_id = positive_id(folder_id, "folderId")?;
     let limit = notes_limit(limit)?;
+    // The notes in no folder, for the library when it holds more than the
+    // newest hundred (KNEG-601). A filter of its own, as `person` is.
+    if unfiled == Some(true) {
+        if note_type.is_some() || folder_id.is_some() || person.is_some() {
+            return Err("'unfiled' is a filter of its own: send it without 'noteType', 'folderId' or 'person'".to_owned());
+        }
+        return notes::list_unfiled_summaries(state.db().pool(), limit)
+            .await
+            .map_err(|e| fail("could not list the notes in no folder", e));
+    }
     if let Some(email) = person {
         if email.trim().is_empty() {
             return Err("a person filter needs an email".to_owned());
@@ -1993,6 +2015,16 @@ pub async fn notes_list_summaries(
     notes::list_summaries(state.db().pool(), note_type.as_deref(), folder_id, limit)
         .await
         .map_err(|e| fail("could not list notes", e))
+}
+
+/// How many notes the library holds outside Trash, in all, in no folder and
+/// in each folder (KNEG-601). The library loads only the newest notes, so its
+/// counts come from here.
+#[tauri::command]
+pub async fn notes_counts(state: State<'_, AppState>) -> CmdResult<notes::NoteCounts> {
+    notes::counts(state.db().pool())
+        .await
+        .map_err(|e| fail("could not count the notes", e))
 }
 
 #[tauri::command]
@@ -2167,6 +2199,23 @@ pub async fn notes_update(
 async fn update_note(state: &AppState, id: i64, request: NoteUpdateRequest) -> CmdResult<bool> {
     let change = request.validate()?;
 
+    // The editor says what it read, so a change made elsewhere since -- an
+    // edit through the local API -- is not overwritten (KNEG-598). Without it,
+    // the save is unconditional, as the local API's own is.
+    if request.expected_title.is_some() || request.expected_content.is_some() {
+        let expected = notes::Expected {
+            title: request.expected_title,
+            content: request.expected_content,
+        };
+        let outcome = notes::update_if_unchanged(state.db().pool(), id, &change, &expected)
+            .await
+            .map_err(|e| fail("could not save the note", e))?;
+        return match outcome {
+            notes::Guarded::Updated => Ok(true),
+            notes::Guarded::Changed => Err(CHANGED_ELSEWHERE.to_owned()),
+            notes::Guarded::Missing => unless_in_trash(state, id, false).await,
+        };
+    }
     let changed = notes::update(state.db().pool(), id, &change)
         .await
         .map_err(|e| fail("could not save the note", e))?;
@@ -3433,6 +3482,54 @@ mod tests {
             list_notes(&s, None, None, None, None).await.unwrap()[0].title,
             "Changed"
         );
+    }
+
+    /// KNEG-598. The editor's save says what it read; a change made through
+    /// the local API since is not overwritten, and the editor is told in a
+    /// sentence it recognises.
+    #[tokio::test]
+    async fn an_editor_save_made_from_an_old_copy_is_refused_and_says_why() {
+        let s = state().await;
+        let pool = s.db().pool();
+        let id = notes::create(
+            pool,
+            &notes::NewNote {
+                title: "Plan".to_owned(),
+                content: "first draft".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let api = notes::NoteUpdate {
+            content: Some("edited through the API".to_owned()),
+            ..Default::default()
+        };
+        assert!(notes::update(pool, id, &api).await.unwrap());
+        let typed = |base: &str| NoteUpdateRequest {
+            content: Some("first draft, typed on".to_owned()),
+            expected_content: Some(base.to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update_note(&s, id, typed("first draft")).await.unwrap_err(),
+            CHANGED_ELSEWHERE
+        );
+        assert_eq!(
+            notes::get(pool, id).await.unwrap().unwrap().content,
+            "edited through the API"
+        );
+        // Saved from the copy that is there now, it goes through.
+        assert_eq!(
+            update_note(&s, id, typed("edited through the API")).await,
+            Ok(true)
+        );
+        // Without what it read, a save is as before: the local API's own path.
+        let plain = NoteUpdateRequest {
+            title: Some("Plan B".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(update_note(&s, id, plain).await, Ok(true));
     }
 
     #[tokio::test]

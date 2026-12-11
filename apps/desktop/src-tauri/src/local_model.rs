@@ -1848,7 +1848,9 @@ impl LocalTranscription {
             model_path: model_path.display().to_string(),
             port: chosen,
             language: None,
-            threads: None,
+            // One per physical core rather than whisper-server's default of 4,
+            // which left half of an 8-core machine idle. See `kw_sidecar::cpu`.
+            threads: Some(kw_sidecar::cpu::inference_threads()),
             gpu_device: None,
         };
 

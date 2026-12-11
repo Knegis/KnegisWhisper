@@ -42,7 +42,14 @@ with "Generation stopped because the note, summary or job changed." under Retry
 summary; the retry starts over, since its saved progress was for the old people. A
 summary still queued -- the automatic one queued when a meeting is saved, which is when
 people get added -- takes the note's people as they are when it starts, keeping its
-saved progress only if they are unchanged. Imported legacy summaries remain editable.
+saved progress only if they are unchanged. The speakers' names count the same way
+(KNEG-605): a summary names the speakers as they were named when it was made, so
+renaming one, naming one or removing a name marks a finished summary outdated, stops
+one being made, and is taken by a queued one when it starts. Until 2026-12-09 a rename
+left the old name in a summary that still read as current: the automatic summary is
+queued when a meeting's speaker labels settle, usually before anyone renames a speaker.
+A summary made before then keeps no names, and is not judged by them. Imported legacy
+summaries remain editable.
 
 The model is told the note's people as spelling help: their display names,
 comma-separated and at most 256 characters, and never an email address (KNEG-362). A

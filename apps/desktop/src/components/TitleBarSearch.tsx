@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { searchByMeaning, searchNotes, type MeaningHit, type SearchHit } from "../lib/ipc";
+import { getSetting, searchByMeaning, searchNotes, type MeaningHit, type SearchHit } from "../lib/ipc";
 import { hitMeta, meaningOptions } from "../lib/searchHit";
 import { Icon } from "./Icon";
 
@@ -21,13 +21,18 @@ import { Icon } from "./Icon";
  * rendered inside the popup, and an id that points at nothing is an error
  * to anything reading it.
  */
-export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transcriptRow?: number) => void }) {
+export function TitleBarSearch({ onOpenNote, onOpenMeaningSettings }: { onOpenNote: (id: number, transcriptRow?: number) => void; onOpenMeaningSettings: () => void }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [hits, setHits] = useState<SearchHit[]>([]);
   // Search by meaning (KNEG-73): asked beside the words, listed after them, and nothing while it is off.
   const [meaning, setMeaning] = useState<MeaningHit[]>([]);
   const [meaningLoading, setMeaningLoading] = useState(false);
+  // Why a meaning search failed, so the popup can say so rather than read as "nothing similar"
+  // (KNEG-633); and whether search by meaning is off, read once each time the popup opens, so
+  // someone who would want it learns where it is (KNEG-634).
+  const [meaningFailed, setMeaningFailed] = useState<string | null>(null);
+  const [meaningOff, setMeaningOff] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -47,8 +52,14 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", shortcut); };
   }, []);
   useEffect(() => {
+    if (!open) return;
     let cancelled = false;
-    setHits([]); setMeaning([]); setActive(0); setError(null);
+    void getSetting("search.semantic").then(value => { if (!cancelled) setMeaningOff(value !== true); }).catch(() => { if (!cancelled) setMeaningOff(false); });
+    return () => { cancelled = true; };
+  }, [open]);
+  useEffect(() => {
+    let cancelled = false;
+    setHits([]); setMeaning([]); setActive(0); setError(null); setMeaningFailed(null);
     if (!open || !query.trim()) { setLoading(false); setMeaningLoading(false); return; }
     setLoading(true);
     setMeaningLoading(query.trim().length >= 3);
@@ -56,10 +67,11 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
       void searchNotes(query.trim(), 8).then(value => { if (!cancelled) setHits(value); })
         .catch(e => { if (!cancelled) setError(String(e)); })
         .finally(() => { if (!cancelled) setLoading(false); });
-      // Its failure is not the words' failure: a meaning search that fails shows nothing extra.
+      // Its failure is not the words' failure: the words' results stay, and the popup says the
+      // meaning half didn't run (KNEG-633). Off or not installed is an empty answer, not a failure.
       if (query.trim().length >= 3) {
         void searchByMeaning(query.trim(), 5).then(value => { if (!cancelled) setMeaning(value); })
-          .catch(() => { if (!cancelled) setMeaning([]); })
+          .catch((cause: unknown) => { if (!cancelled) { setMeaning([]); setMeaningFailed(cause instanceof Error ? cause.message : String(cause)); } })
           .finally(() => { if (!cancelled) setMeaningLoading(false); });
       }
     }, 180);
@@ -114,6 +126,13 @@ export function TitleBarSearch({ onOpenNote }: { onOpenNote: (id: number, transc
         })}
         {meaningLoading && !loading && hits.length === 0 ? <div className="titlebar-search-status">Searching by meaning…</div> : null}
       </div>
+      {meaningFailed !== null ? <p className="titlebar-search-note" title={meaningFailed}>Closest in meaning unavailable: {meaningFailed}</p>
+        : meaningOff && query.trim().length >= 3 && !loading ? <button type="button" className="titlebar-search-note titlebar-search-hint"
+          onMouseDown={event => event.preventDefault()} onClick={() => { setOpen(false); onOpenMeaningSettings(); }}
+          // Escape leaves the search from here too, as it does from the field.
+          onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setQuery(""); setOpen(false); event.currentTarget.blur(); } }}>
+          Search by meaning is off. Turn it on in Settings › Local text models.
+        </button> : null}
     </div>}
   </div>;
 }

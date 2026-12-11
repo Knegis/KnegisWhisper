@@ -725,13 +725,16 @@ async fn search_notes(
 ) -> Result<Json<Page<notes::SearchHit>>, ApiError> {
     let request = params.validate()?;
 
-    let rows = notes::search(&state.pool, &request.query, i64::from(request.limit))
-        .await
-        .map_err(|err| storage_failed("notes::search", &err))?;
+    // Ranked hits have no stable cursor, so there is none; `has_more` is still
+    // a fact, from one hit fetched past the limit (KNEG-600).
+    let (rows, has_more) =
+        notes::search_page(&state.pool, &request.query, i64::from(request.limit))
+            .await
+            .map_err(|err| storage_failed("notes::search", &err))?;
 
     Ok(Json(Page {
         data: rows,
-        has_more: false,
+        has_more,
         next_cursor: None,
     }))
 }

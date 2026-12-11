@@ -19,9 +19,8 @@
 //! writes a subtitle file — so none could tell you whether the flags this build
 //! passes still produce timings, or whether those timings survive
 //! `kw_notes_core::transcript::export`. Both are only answerable against the
-//! real thing, and the second one nearly did not survive: `merge` overwrites a
-//! segment's `end_timestamp` with its own start, and `export_cues` takes every
-//! cue's end from the *next* cue's start, which is what rescues it.
+//! real thing. `export_cues` takes every cue's end from the *next* cue's start;
+//! only the last cue reads its own end, which `merge` keeps since KNEG-606.
 //!
 //! # The recording
 //!
@@ -243,10 +242,9 @@ async fn a_long_recording_exports_as_many_cues_not_one() {
         "expected at least {UTTERANCES} cues, got {cue_count}:\n{srt}"
     );
 
-    // No zero-length cue. `merge` overwrites `end_timestamp` with the segment's
-    // own start, so every cue's end has to come from the next cue's start --
-    // and the last one from a fixed tail. A cue reading
-    // `00:00:00,000 --> 00:00:00,000` is that going wrong.
+    // No zero-length cue. Every cue's end comes from the next cue's start, and
+    // the last one's from its stored end, or a fixed tail without one. A cue
+    // reading `00:00:00,000 --> 00:00:00,000` is that going wrong.
     for line in srt.lines().filter(|line| line.contains(" --> ")) {
         let (start, end) = line.split_once(" --> ").unwrap();
         assert_ne!(start.trim(), end.trim(), "a zero-length cue in:\n{srt}");

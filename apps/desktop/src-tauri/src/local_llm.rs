@@ -1225,7 +1225,8 @@ pub(crate) async fn download_gguf(
     {
         tracing::warn!(
             error = %err,
-            "the model installed but its verification record could not be written;              it will report as unrecorded until it is re-checked"
+            "the model installed but its verification record could not be written; \
+             it will report as unrecorded until it is re-checked"
         );
     }
 

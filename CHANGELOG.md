@@ -8,6 +8,39 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- A dictation keeps at most 30 minutes. One that runs longer now says so: on the floating
+  microphone, on Dictation and in its history row, only the first 30 minutes were kept. Before, the
+  rest was dropped and only the log said so. Finishing a dictation with a button now shows its
+  result on Dictation, as the shortcut always has.
+- KnegisWhisper can start when you sign in. The switch is under Settings > Shortcuts, off until you
+  turn it on, and shows what the system will actually do. The ability was built in from the start,
+  but nothing turned it on.
+- Local transcription and speaker labels use more of the processor. Whisper and Parakeet get one
+  thread per core, up to eight, where they used four and two. Speaker labels get up to four, where
+  they used one; more measured no faster. On an 8-core laptop, whisper was about 1.2 to 1.5 times
+  faster, Parakeet about 1.6 times and speaker labels twice as fast, with the same text and
+  speaker turns.
+- OpenAI shuts down GPT-5 Mini and GPT-5 Nano on 11 December 2026, and shut down GPT-4.1 Nano on
+  23 October. They are no longer offered for cleanup and summaries. GPT-6.1 Terra and GPT-6 Luna,
+  the replacements OpenAI names, are offered instead. A cleanup or summary setting saved with one
+  of the three moves to its replacement the next time the application starts. Before, cleanup
+  set to one of them would type every dictation as transcribed without saying why.
+- A meeting recording that lost audio because a write to disk failed, a full disk for instance,
+  says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
+  it was saved as though whole (KNEG-603).
+- A meeting no longer gets a second note when the application closes just as Stop attaches its
+  recording. When the recording can't be attached, the note keeps what was saved when the meeting
+  stopped, and **Recover** finishes that same note. A meeting with nothing to save before its
+  whole recording is transcribed can still get two, on a database error (KNEG-599).
+- Renaming a speaker marks the note's summary out of date, as changing its people does. A summary
+  could keep the old name and read as current. The database moves to version 23, which older
+  builds cannot open (KNEG-605).
+- **Quit** in the tray saves a note edit still waiting to save. If saving it failed, it asks, as
+  switching page does, whether to save it again, discard it, or stay. Before, it quit and the edit
+  was lost (KNEG-597).
+- Transcript exports keep when each line ends: the last subtitle no longer stops after 3 seconds,
+  and JSON durations are no longer short (KNEG-606).
+- The local API's note search says whether more notes matched than it returned (KNEG-600).
 - A meeting recorded with system audio on while nothing plays through the speakers writes the
   microphone to disk as it goes. Before, all of it waited in memory until Stop, so a crash left
   an empty recording, and sound that started later in the meeting was placed at its beginning.

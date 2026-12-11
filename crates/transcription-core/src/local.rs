@@ -117,6 +117,11 @@ pub struct ServerOptions {
     /// English when `--language` is absent, so leaving it out would silently
     /// transcribe every other language as though it were English.
     pub language: Option<String>,
+    /// CPU threads, or `None` for whisper-server's own default of 4.
+    ///
+    /// That default is a fixed number, not one read from the machine. The
+    /// application passes one per physical core (`kw_sidecar::cpu`), which was
+    /// measured faster on 8 cores and identical in output.
     pub threads: Option<u32>,
     /// Index of the GPU device to pin to, where one was chosen.
     pub gpu_device: Option<u32>,
@@ -1268,8 +1273,9 @@ mod tests {
 
     #[test]
     fn threads_and_gpu_device_are_omitted_when_not_chosen() {
-        // Passing a default would override whisper.cpp's own, which is better
-        // informed about the machine than we are.
+        // Omitted, the server keeps its own defaults. The application does
+        // choose a thread count (see `ServerOptions::threads`); this pins only
+        // that a caller who doesn't is not given one.
         let args = build_args(&options());
         assert!(!args.iter().any(|a| a == "--threads"));
         assert!(!args.iter().any(|a| a == "--device"));

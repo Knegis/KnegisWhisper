@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SettingsDraftRegistry } from "../src/lib/settingsDrafts.js";
+import { SettingsDraftRegistry, answerQuit, type QuitAnswer } from "../src/lib/settingsDrafts.js";
+
+// KNEG-597: Quit from the tray exited without asking the main window, so a
+// note edit whose save had failed was lost.
+test("Quit saves an edit still waiting to save, and asks about one whose save failed", async () => {
+  const answers = (registry: SettingsDraftRegistry, leave: boolean) => {
+    const replies: QuitAnswer[] = []; let asked = 0;
+    const done = answerQuit(registry, async () => { asked++; return leave; }, async answer => { replies.push(answer); });
+    return done.then(() => ({ replies, asked }));
+  };
+
+  // Nothing unsaved, or an edit that saves when settled: quit at once.
+  const clean = new SettingsDraftRegistry();
+  assert.deepEqual((await answers(clean, true)).replies, ["quit"]);
+  const waiting = new SettingsDraftRegistry(); let pending = true;
+  waiting.register("note", { label: "Note “Fixture”", dirty: () => pending, settle: async () => { pending = false; }, save: async () => {}, discard: () => { pending = false; } });
+  assert.deepEqual((await answers(waiting, true)).replies, ["quit"]);
+
+  // A failed save stays dirty after settling: say so first, then answer as the person did.
+  const failed = () => {
+    const registry = new SettingsDraftRegistry();
+    registry.register("note", { label: "Note “Fixture”", dirty: () => true, settle: async () => {}, save: async () => { throw new Error("note write failed"); }, discard: () => {} });
+    return registry;
+  };
+  assert.deepEqual(await answers(failed(), true), { replies: ["asking", "quit"], asked: 1 });
+  assert.deepEqual(await answers(failed(), false), { replies: ["asking", "stay"], asked: 1 });
+});
 
 test("navigation waits for an automatic write and observes its acknowledgment", async () => {
   const registry = new SettingsDraftRegistry(); let dirty = true; let release!: () => void;

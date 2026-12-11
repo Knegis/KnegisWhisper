@@ -800,12 +800,21 @@ impl MediaImportRuntime {
         let prepared = match preparation {
             Ok(p) => p,
             Err(error) => {
+                // The stage is what the local API and the CLI read. A failed write
+                // leaves the row at 'preparing' until the next start marks it
+                // interrupted, so it is logged rather than dropped (KNEG-614). The
+                // import's own error still goes back to the caller either way.
                 if lease.is_cancelled() {
-                    let _ = kw_storage::jobs::stage(self.db.pool(), lease.id(), "cancelled", None)
-                        .await;
+                    if let Err(write) =
+                        kw_storage::jobs::stage(self.db.pool(), lease.id(), "cancelled", None).await
+                    {
+                        tracing::warn!(error = %write, job = lease.id(), "could not record that an import was cancelled");
+                    }
                     lease.finish_cancelled();
                 } else {
-                    let _ = kw_storage::jobs::stage(self.db.pool(), lease.id(), "failed", Some("Configured transcription route is unavailable. Check the desktop settings.")).await;
+                    if let Err(write) = kw_storage::jobs::stage(self.db.pool(), lease.id(), "failed", Some("Configured transcription route is unavailable. Check the desktop settings.")).await {
+                        tracing::warn!(error = %write, job = lease.id(), "could not record that an import failed");
+                    }
                     lease.finish(&Err(error.to_string()));
                 }
                 return Err(error);
