@@ -545,6 +545,8 @@ pub fn run() -> anyhow::Result<()> {
                     if let Err(err) = window.hide() {
                         tracing::warn!(error = %err, "could not hide the dashboard");
                     }
+                    // Said once, the first time (KNEG-629).
+                    tray::closed_to_tray(window.app_handle());
                 }
             }
         })

@@ -13,6 +13,34 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Close says, once, that KnegisWhisper is still running in the tray (KNEG-629)
+
+The title bar's Close is labelled "Close window". Pressing it hides the dashboard, which is
+deliberate, because the hotkeys need the application running. But nothing on screen said so, and
+the only Quit is in the tray menu. An outside UX review raised it on 2026-12-10.
+
+**Decision.** Keep close-to-tray. The first time Close hides the dashboard, a native message says:
+"KnegisWhisper is still running in the tray, so your shortcuts keep working. To quit, use Quit in
+the tray menu." It is shown once. The internal key `tray.closeNoticeShown` records it. A flag that
+can't be read counts as shown, so a broken settings table doesn't bring the message up on every
+close. One that can't be written may show it again.
+
+**Rejected:**
+
+* Relabelling the button "Close to tray": the window's own Close is where people look for it.
+* A setting to choose between close and quit: another decision, not needed to tell someone what
+  happened.
+
+**After the Codex review:** the question is claimed once a run, in process memory, before any work
+is spawned. Two closes in quick succession can't both show the message, a later close in the same
+run reads nothing, and a flag that can't be written shows it at most once more, on a later run.
+
+**Tested,** against an in-memory database: shown on the first close only; a flag that can't be read
+brings nothing up (the settings table dropped); a flag that can't be written still shows it this
+once (triggers refuse the write). **Not verified:** the message in the real application. The fixtures have no native
+dialogs, and the dashboard's Close is the window's.
+
+
 ## 2026-12-11 — Start at sign-in, which four documents said existed (KNEG-630)
 
 `tauri-plugin-autostart` was registered in `lib.rs` from the first port, and nothing called it.
