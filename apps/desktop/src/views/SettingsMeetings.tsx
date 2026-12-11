@@ -94,6 +94,7 @@ import { AUTOMATIC_MODEL, meetingModelDetail, meetingModelOptions } from "../lib
 import { selectProvider } from "../lib/meetingProvider";
 import { onePerLine, useMeetingReview } from "../lib/useMeetingReview";
 import { useRefresh } from "../lib/useRefresh";
+import { listNames, placeName } from "../lib/detectLists";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** "2 of 4 used": the count in the pixel face, as the numbers on these screens are. */
@@ -258,6 +259,13 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   // costs a pass over every process on the machine, and the screen catching up
   // one tick later is not worth spending that on every keystroke-and-blur.
   const persistDetectLists = () => listGuard.run(persistLists);
+  // A running application's name put on one list and taken off the other, then saved (KNEG-635).
+  const placeDetected = (name: string, into: "allow" | "block") => {
+    const next = placeName({ allow: effectiveAllowText, block: effectiveBlockText }, name, into);
+    setAllowDraft(next.allow); setBlockDraft(next.block);
+    listsNow.current = { allow: next.allow, block: next.block };
+    void guard(persistDetectLists);
+  };
 
   return (
     <div className="view">
@@ -590,7 +598,15 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
                   </span>
                 }
                 detail={detectedLabel(d)}
-              />
+              >
+                {/* Put on either list by its name with one press, rather than typed below (KNEG-635). */}
+                <div className="detected-app-actions">
+                  <button type="button" className="pill" disabled={listNames(effectiveAllowText, d.evidence)}
+                    aria-label={`Count ${d.evidence} as a meeting`} onClick={() => placeDetected(d.evidence, "allow")}>Count as a meeting</button>
+                  <button type="button" className="pill" disabled={listNames(effectiveBlockText, d.evidence)}
+                    aria-label={`Never count ${d.evidence} as a meeting`} onClick={() => placeDetected(d.evidence, "block")}>Never count</button>
+                </div>
+              </Row>
             ))}
           </LearnMore>
         )}

@@ -3954,6 +3954,12 @@ pre.code-panel { margin: 0; max-height: none; padding: 26px 30px; border-radius:
 .content .row-value > p.caveat { max-width: none; margin: 4px 0 0; align-self: stretch; }
 
 /* The state of a thing that is running, as a small pill. */
+/* KNEG-632: the setup guide, asked for again; quiet, at the foot of the Dictation task. */
+.task-guide-again { margin: 16px 0 0; font-size: 13px; }
+.task-guide-again button { padding: 0; border: 0; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.task-guide-again button:hover, .task-guide-again button:focus-visible { color: var(--text); }
+/* KNEG-635: a running meeting application's name, put on either list with one press. */
+.detected-app-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
 .state-tag { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: var(--r-control); background: var(--control); font-size: 13px; }
 .state-tag[data-tone="on"] { background: var(--mint); color: #2f5532; }
 .state-tag[data-tone="call"] { background: rgb(255 63 97 / 12%); color: var(--warm-call, #8e1c33); }

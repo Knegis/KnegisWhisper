@@ -69,6 +69,7 @@ export const CHECKS = [
   { name: "trash", args: sharedArgs },
   { name: "trash-partial", args: sharedArgs },
   { name: "unfinished-review", args: sharedArgs },
+  { name: "ux-review-items", args: sharedArgs },
   { name: "word-highlight", args: sharedArgs },
 ];
 

@@ -1273,6 +1273,9 @@ export function Meetings({
                   <div className="live-finishing">
                     <span className="live-finishing-pill"><MeetingProgress progress={finalisation} /></span>
                     <span className="live-finishing-note">Your recording and typed notes are kept on this computer while the note is made. Long recordings take longer.</span>
+                    {/* What Quit does now, so waiting is not the only way out anyone knows of (KNEG-631).
+                        As quit.rs asks it: wait for the note, or quit now and Recover it later. */}
+                    <span className="live-finishing-note">Quit from the tray asks first: it can wait until the note is saved, or quit now and keep the recording and your notes for Recover the next time KnegisWhisper opens.</span>
                   </div>
                 ) : null}
                 {savedOutcome !== null ? (

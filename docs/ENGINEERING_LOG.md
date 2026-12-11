@@ -140,6 +140,41 @@ anything, and suppressing it would only add a way for a stop that fails to lose 
   its own page, so that path is not measured here.
 
 
+## 2026-12-11 — Three small changes from the UX review: the setup guide again, one-press detection lists, and what Quit does while saving (KNEG-632, KNEG-635, KNEG-631)
+
+**The setup guide can be opened again (KNEG-632).** Once closed or finished, and once any
+dictation had worked, the guide never came back. "Show the setup guide" at the foot of the
+Dictation task opens it for the visit. It does not clear `setup.guideDismissed`: clearing the flag
+alone would not bring the guide back for anyone with a working dictation in history. Closing it
+again writes the same answer it always did.
+
+**Detection lists by one press (KNEG-635).** Settings > Meetings already listed each running
+meeting application with the program name the lists match. Each now has "Count as a meeting" and
+"Never count" under it, in its own row. A press puts the name on that list and takes it off the
+other, comparing without case as the matching does, and saves through the same command as the text
+boxes. The buttons sit beside each application, and the text boxes stay for programs that aren't
+running. The review that raised this said there was no saved or error line. There was, and it is
+unchanged.
+
+**What Quit does while a meeting is saved (KNEG-631, the small part).** The Meetings page now says,
+under the progress: "Quit from the tray asks first: it can wait until the note is saved, or quit now
+and keep the recording and your notes for Recover the next time KnegisWhisper opens." That is what
+`quit.rs` asks.
+
+**Not done: an estimate of how long saving takes.** The page doesn't reliably know the recording's
+length once Stop has been pressed, and nothing in the app has measured each engine's and model's
+speed, so an estimate would be invented. KNEG-392 is the measurement it would need. "Save now with
+the live transcript" stays a separate design decision.
+
+**Measured** in headless Edge against dev fixtures (`ux-review-items.mjs`, three checks, all pass):
+
+* the guide's link opens it, and closing brings the link back;
+* a press saves the lists with the name on one and off the other;
+* the finishing view shows the Quit line.
+
+Tested: `detectLists.ts`, for placing a name, case and blank lines.
+
+
 ## 2026-12-11 — The Notes library counts and lists every note, not only the newest hundred (KNEG-601)
 
 The Notes page read the 100 most recently edited notes and built its folders, their counts and the
