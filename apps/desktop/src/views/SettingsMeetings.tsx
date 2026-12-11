@@ -216,7 +216,8 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   const modelGuard = useSettingsDraft({ label: "Meeting model", order: 4, dirty: false, save: async () => {}, discard: () => {} });
   const languageGuard = useSettingsDraft({ label: "Meeting language", order: 1, dirty: languageDraft !== null && languageDraft.trim() !== (languageSaved.current ?? data?.language ?? ""), save: persistLanguage, discard: () => setLanguageDraft(languageSaved.current ?? data?.language ?? null) });
   const providerGuard = useSettingsDraft({ label: "Meeting provider", dirty: chosen !== null && chosen !== (providerSaved.current?.value ?? data?.provider ?? null), save: persistProvider, discard: () => setChosen(providerSaved.current?.value ?? data?.provider ?? null) });
-  const listGuard = useSettingsDraft({ label: "Meeting detection lists", order: 2, dirty: (allowDraft !== null || blockDraft !== null) && JSON.stringify({ allow: onePerLine(allowDraft ?? data?.detect.allow.join("\n") ?? ""), block: onePerLine(blockDraft ?? data?.detect.block.join("\n") ?? "") }) !== JSON.stringify(listsSaved.current ?? data?.detect), save: persistLists, discard: () => { setAllowDraft(listsSaved.current?.allow.join("\n") ?? null); setBlockDraft(listsSaved.current?.block.join("\n") ?? null); } });
+  const listsDirty = (allowDraft !== null || blockDraft !== null) && JSON.stringify({ allow: onePerLine(allowDraft ?? data?.detect.allow.join("\n") ?? ""), block: onePerLine(blockDraft ?? data?.detect.block.join("\n") ?? "") }) !== JSON.stringify(listsSaved.current ?? data?.detect);
+  const listGuard = useSettingsDraft({ label: "Meeting detection lists", order: 2, dirty: listsDirty, save: persistLists, discard: () => { setAllowDraft(listsSaved.current?.allow.join("\n") ?? null); setBlockDraft(listsSaved.current?.block.join("\n") ?? null); } });
   if (!data) {
     return (
       <div className="view">
@@ -261,6 +262,9 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   // costs a pass over every process on the machine, and the screen catching up
   // one tick later is not worth spending that on every keystroke-and-blur.
   const persistDetectLists = () => listGuard.run(persistLists);
+  // Leaving a list box saves it, but only when it changed: an unchanged blur, as when Never
+  // count takes the focus, would otherwise reload every meeting setting for nothing.
+  const saveListsOnBlur = () => { if (listsDirty) void guard(persistDetectLists); };
   // A running application's name put on the second list, and off the first, then saved
   // (KNEG-635). Saved through the lists' own guard, which reloads once and says Saved or
   // Couldn't save; undone in the text box below, where the name stays.
@@ -631,9 +635,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
               rows={3}
               value={effectiveAllowText}
               onChange={(e) => setAllowDraft(e.target.value)}
-              onBlur={() => {
-                void guard(persistDetectLists);
-              }}
+              onBlur={saveListsOnBlur}
             />
           </div>
         </div>
@@ -646,9 +648,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
               rows={3}
               value={effectiveBlockText}
               onChange={(e) => setBlockDraft(e.target.value)}
-              onBlur={() => {
-                void guard(persistDetectLists);
-              }}
+              onBlur={saveListsOnBlur}
             />
                 {listGuard.feedback}
           </div>

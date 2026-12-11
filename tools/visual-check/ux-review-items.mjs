@@ -72,12 +72,15 @@ export async function runUxReviewItems(options) {
       await pressText(cdp, ".detected-app-actions button", "Never count");
       await waitFor(cdp, `${snippets.stubCalls("meeting_set_detect_lists")}.length > 0`, "the save", 5000);
       await delay(300);
+      await delay(500);
       const saves = await cdp.evaluate(snippets.stubCalls("meeting_set_detect_lists"));
+      // One reload after the one save; the unchanged box's blur adds none.
+      const reloads = (await cdp.evaluate(snippets.stubCalls("meeting_detect_lists"))).length;
       const lists = saves.at(-1).lists;
       const box = await cdp.evaluate("document.querySelector('textarea[aria-label^=\"Program names that never count\"]').value");
       const has = (list, n) => list.some(x => x.toLowerCase() === n.toLowerCase());
-      return { measured: { labels, name, lists, box, saves: saves.length },
-        matches: !labels.includes("Count as a meeting") && has(lists.block, name) && !has(lists.allow, name) && box.toLowerCase().includes(name.toLowerCase()) && saves.length === 1 };
+      return { measured: { labels, name, lists, box, saves: saves.length, reloads },
+        matches: !labels.includes("Count as a meeting") && has(lists.block, name) && !has(lists.allow, name) && box.toLowerCase().includes(name.toLowerCase()) && saves.length === 1 && reloads === 1 };
     });
 
     await run({ id: "3", claim: "While a meeting is saved, the Meetings page says what Quit does.",

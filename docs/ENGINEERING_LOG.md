@@ -164,8 +164,9 @@ comparing without case as the matching does, and saves once through the lists' o
   application drops out of the running list, and a one-press way back would need Rust to list
   blocked running applications too. That isn't built.
 * **A list box left without a change saves nothing.** Pressing Never count takes the focus from
-  a box, and that box's blur used to save and reload too. Each save now compares the lists with
-  the last ones saved and returns early when they are the same.
+  a box, and that box's blur used to save and reload too. A blur now saves only when the lists
+  differ from the last ones saved, and the save itself returns early when they are the same. The
+  check counts one save and one reload. With the old blur it counted two reloads and failed.
 * The review that raised this said there was no saved or error line. There was, and it is
   unchanged.
 
