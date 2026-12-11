@@ -28,6 +28,17 @@ maintained in place rather than appended to, because its purpose is to be curren
 * The README no longer gives a count of the checks, which had gone stale at 42. `--list` shows
   them.
 
+**Verified.**
+* A probe holds Edge's debugging port with a stand-in server, so no page can be read. Never
+  released, `launchEdge` fails at 41.8 s with the new message. Released after 11 s, the second
+  start succeeds at 11.6 s. Either way, at most one Edge runs at a time and none is left after.
+* The full run on this tree passed 45 of 46. `calendar-settings`, first after the warm-up, passed.
+  That is one run, which can't show the retry is what saved it.
+* `transcript-column` failed check 10 in dark. The recording's time stayed at 641 s through Find,
+  where the check needs it to advance. Run alone, it passed. Its Edge has the same flags as before
+  this change, since it already passed `--mute-audio`, so this reads as a timing flake. It is
+  recorded here and not chased.
+
 
 ## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
 
