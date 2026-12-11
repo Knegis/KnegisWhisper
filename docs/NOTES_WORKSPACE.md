@@ -476,6 +476,25 @@ patched from the same metadata, with delayed reads guarded against older results
 Structural changes and participant edits still refresh authoritative backend data.
 A metadata-refresh failure is reported separately from a failed save.
 
+**Past the newest hundred (KNEG-601).** The library reads the 100 most recently
+edited notes. Its folder counts and the notes in no folder used to come from those
+alone, so a folder whose notes were all older read 0 and "No notes in this folder."
+Now:
+
+* The counts come from `notes_counts`: in all, in no folder, and per folder, outside
+  Trash.
+* An open folder that holds more notes than were loaded reads its own, up to the list
+  command's 500. So do the notes in no folder, through `notes_list_summaries` with
+  `unfiled`.
+* A closed folder shows its count until it is opened.
+* Past 500, a line under the group says how many of how many are shown, and that
+  search finds the rest.
+* These reads are kept for one library revision. A reload reads them again.
+
+`tools/visual-check/notes-library-counts.mjs` cuts the library's own read to its
+newest note against the fixtures. Before this change, all three of its checks fail;
+after it, they pass.
+
 Search projects timestamps from SQLite without returning transcript text or word
 arrays, validates playable segment field shapes, and computes the selected start
 on the same clock as Transcript rows. It still uses the existing FTS ranking and

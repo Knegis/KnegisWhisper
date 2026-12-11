@@ -62,6 +62,37 @@ anything, and suppressing it would only add a way for a stop that fails to lose 
   its own page, so that path is not measured here.
 
 
+## 2026-12-11 — The Notes library counts and lists every note, not only the newest hundred (KNEG-601)
+
+The Notes page read the 100 most recently edited notes and built its folders, their counts and the
+"not in a folder" list from those. A folder whose notes were all older read 0 and "No notes in this
+folder.". Nothing said the list stopped. Found by an outside review on 2026-12-08.
+
+**Decision.** Of the issue's options:
+
+* Folders are counted in the database. A new `notes_counts` command, backed by
+  `kw_notes_core::notes::counts`, groups the notes outside Trash by folder.
+* A folder's notes are read when it is open and holds more than were loaded, up to 500. So are the
+  notes in no folder, through a new `unfiled` filter on `notes_list_summaries`.
+* The two reads merge into one list (`mergeNoteLists`), so dragging, opening and the rest of the
+  page see the same notes the folder shows.
+* Past 500, a line says how many are shown.
+* A failed count is not a failed library: the folders then count what was loaded.
+
+Rejected: paging the whole library, which is the issue's fourth option. It would change how the
+library is navigated, which is a design question for later. Reading every folder at load wasn't
+taken either: a closed folder needs only its count.
+
+**Measured** in headless Edge against dev fixtures, with the library's own read cut to its newest
+note (`notes-library-counts.mjs`). Before, all three checks fail: the counts, every open folder
+listing all it holds, and the notes in no folder. After, all three pass.
+
+**Tested:** `notes-core` counts across folders, the notes in none and Trash, and the unfiled list.
+`noteGroups.ts` covers which groups need a read, the counts, and the merge.
+
+**Not verified:** a real library of more than a hundred notes in the application.
+
+
 ## 2026-12-11 — Late system audio is timed from the meeting's start in the live transcript (KNEG-591)
 
 KNEG-586 fixed this for the recording on disk, not for the live transcript. An idle output device

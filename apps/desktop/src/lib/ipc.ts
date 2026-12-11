@@ -942,12 +942,15 @@ export async function getNotes(options?: {
 }
 
 /** Lightweight desktop lists; full `getNotes` remains available to existing callers. */
-export async function getNoteSummaries(options?: { noteType?: string; folderId?: number; person?: string; limit?: number }): Promise<NoteListItem[]> {
+export async function getNoteSummaries(options?: { noteType?: string; folderId?: number; person?: string; limit?: number; unfiled?: boolean }): Promise<NoteListItem[]> {
   return invoke<NoteListItem[]>("notes_list_summaries", {
     noteType: options?.noteType ?? null, folderId: options?.folderId ?? null,
     person: options?.person ?? null, limit: options?.limit ?? null,
+    unfiled: options?.unfiled ?? null,
   });
 }
+/** How many notes there are outside Trash: in all, in no folder and per folder (KNEG-601). */
+export const getNoteCounts = () => invoke<import("../generated/ipc-types.js").NoteCounts>("notes_counts");
 export const getNoteSummaryMetadata = (id: number) => invoke<NoteListItem | null>("notes_get_summary", { id });
 
 /**

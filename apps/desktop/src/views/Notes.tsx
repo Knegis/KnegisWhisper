@@ -78,6 +78,7 @@ import {
   exportNoteToFile,
   EXPORT_FORMATS,
   getFolders,
+  getNoteCounts,
   getNoteSummaries,
   getNote,
   getNoteSummaryMetadata,
@@ -96,7 +97,7 @@ import {
 } from "../lib/ipc";
 import { parseStoredTime } from "../lib/dayGroups";
 import { recentMeta } from "../lib/meetingView";
-import { groupNotesByFolder } from "../lib/noteGroups";
+import { groupCount, groupNotesByFolder, groupsToComplete, mergeNoteLists } from "../lib/noteGroups";
 import { noteCount, personLabel, readParticipants } from "../lib/people";
 import { hitMeta } from "../lib/searchHit";
 import { deleteForeverQuestion, emptyTrashQuestion, movedToTrash, trashedMeta, trashSpaceLine } from "../lib/trash";
@@ -199,11 +200,36 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const [peopleLoading, setPeopleLoading] = useState(false);
   const selectionGeneration = useRef(0);
   const load = useCallback(async () => {
-    const [notes, folders, people, trash] = await Promise.all([getNoteSummaries(), getFolders(), getPeoplePage(), getTrash()]);
-    return { notes, folders, people, trash };
+    // The counts are read over every note: the list is only the newest hundred (KNEG-601). A
+    // failed count is not a failed library; the folders then count what was loaded.
+    const [notes, folders, people, trash, counts] = await Promise.all([getNoteSummaries(), getFolders(), getPeoplePage(), getTrash(), getNoteCounts().catch(() => null)]);
+    return { notes, folders, people, trash, counts };
   }, []);
 
   const { data, error, guard, reload, fail, revision, beginUpdate, apply, isCurrent, clearError } = useNotesLibrary(load);
+
+  // KNEG-601. An open folder, or the notes in none, holding more notes than the newest hundred
+  // brought is read on its own, up to the list command's 500. Kept for one library revision:
+  // a reload reads them again.
+  const [completed, setCompleted] = useState<{ revision: number; lists: Map<number | null, NoteListItem[]> }>(() => ({ revision: -1, lists: new Map() }));
+  useEffect(() => {
+    if (!data) return;
+    const have = completed.revision === revision ? completed.lists : new Map<number | null, NoteListItem[]>();
+    const short = groupsToComplete(groupNotesByFolder(data.notes, data.folders), data.counts, collapsed).filter(key => !have.has(key));
+    if (short.length === 0) return;
+    let cancelled = false;
+    void Promise.all(short.map(async key => [key, await getNoteSummaries(key === null ? { unfiled: true, limit: 500 } : { folderId: key, limit: 500 })] as const))
+      .then(read => {
+        if (cancelled) return;
+        setCompleted(prev => {
+          const lists = new Map(prev.revision === revision ? prev.lists : []);
+          for (const [key, list] of read) lists.set(key, list);
+          return { revision, lists };
+        });
+      })
+      .catch(cause => { if (!cancelled) fail(cause); });
+    return () => { cancelled = true; };
+  }, [data, revision, collapsed, completed, fail]);
   useEffect(() => { setPeopleShown(50); }, [revision]);
 
   // The person the library is narrowed to (KNEG-362), by email, and their notes as Rust lists them:
@@ -589,7 +615,13 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     );
   }
 
-  const { notes, folders, people: peopleRead, trash } = data;
+  const { folders, people: peopleRead, trash, counts } = data;
+  const notes = completed.revision === revision ? mergeNoteLists(data.notes, ...completed.lists.values()) : data.notes;
+  // The 500 a single read returns, when a group holds more (KNEG-601).
+  const cutOff = (folderId: number | null, shown: number) => {
+    const total = groupCount(counts, folderId, shown);
+    return total > shown ? <p className="panel-note">{`Showing the ${shown} most recently edited of ${total} notes. Search finds the rest.`}</p> : null;
+  };
   const people = peopleRead.slice(0, peopleShown);
   const morePeople = peopleRead.length > peopleShown;
   const openNote = requestedNote?.id === openNoteId ? requestedNote : null;
@@ -811,11 +843,12 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                           <span className="notes-folder-chevron"><Icon name={open ? "chevronDown" : "chevronRight"} size={24} /></span>
                           <Icon name="folder" size={16} />
                           <span className="notes-folder-name" title={folder.name}>{folder.name}</span>
-                          <span className="notes-folder-count"><span className="sr-only">, </span>{filed.length}<span className="sr-only">{filed.length === 1 ? " note" : " notes"}</span></span>
+                          <span className="notes-folder-count"><span className="sr-only">, </span>{groupCount(counts, folder.id, filed.length)}<span className="sr-only">{groupCount(counts, folder.id, filed.length) === 1 ? " note" : " notes"}</span></span>
                         </button>
                         <button type="button" className="notes-folder-more" aria-label={`Actions for folder ${folder.name}`} aria-haspopup="dialog" onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); setContext({ kind: "folder", folder, x: rect.left, y: rect.bottom, anchor: event.currentTarget }); }}><Icon name="more" /></button></div>
                         <div id={`notes-folder-${folder.id}`} className="notes-folder-notes" hidden={!open}>
-                          {filed.length ? filed.map(renderEntry) : <p className="notes-folder-empty">No notes in this folder.</p>}
+                          {filed.length ? filed.map(renderEntry) : groupCount(counts, folder.id, 0) > 0 && !(completed.revision === revision && completed.lists.has(folder.id)) ? <p className="notes-folder-empty">Loading this folder's notes…</p> : <p className="notes-folder-empty">No notes in this folder.</p>}
+                          {filed.length ? cutOff(folder.id, filed.length) : null}
                         </div>
                       </section>
                     );
@@ -828,7 +861,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                 </div>
               )}
             </div>
-            {groups.unfiled.length > 0 && <PanelSection label="not in a folder">{groups.unfiled.map(renderEntry)}</PanelSection>}
+            {groups.unfiled.length > 0 && <PanelSection label="not in a folder">{groups.unfiled.map(renderEntry)}{cutOff(null, groups.unfiled.length)}</PanelSection>}
             {/* Under the whole tree, so the folders and the notes in none stay together (ruling, KNEG-362). */}
             {peopleSection}
             {trashEntry}

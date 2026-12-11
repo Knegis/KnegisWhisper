@@ -1973,9 +1973,20 @@ pub async fn notes_list_summaries(
     folder_id: Option<i64>,
     person: Option<String>,
     limit: Option<i64>,
+    unfiled: Option<bool>,
 ) -> CmdResult<Vec<notes::NoteListItem>> {
     let folder_id = positive_id(folder_id, "folderId")?;
     let limit = notes_limit(limit)?;
+    // The notes in no folder, for the library when it holds more than the
+    // newest hundred (KNEG-601). A filter of its own, as `person` is.
+    if unfiled == Some(true) {
+        if note_type.is_some() || folder_id.is_some() || person.is_some() {
+            return Err("'unfiled' is a filter of its own: send it without 'noteType', 'folderId' or 'person'".to_owned());
+        }
+        return notes::list_unfiled_summaries(state.db().pool(), limit)
+            .await
+            .map_err(|e| fail("could not list the notes in no folder", e));
+    }
     if let Some(email) = person {
         if email.trim().is_empty() {
             return Err("a person filter needs an email".to_owned());
@@ -1993,6 +2004,16 @@ pub async fn notes_list_summaries(
     notes::list_summaries(state.db().pool(), note_type.as_deref(), folder_id, limit)
         .await
         .map_err(|e| fail("could not list notes", e))
+}
+
+/// How many notes the library holds outside Trash, in all, in no folder and
+/// in each folder (KNEG-601). The library loads only the newest notes, so its
+/// counts come from here.
+#[tauri::command]
+pub async fn notes_counts(state: State<'_, AppState>) -> CmdResult<notes::NoteCounts> {
+    notes::counts(state.db().pool())
+        .await
+        .map_err(|e| fail("could not count the notes", e))
 }
 
 #[tauri::command]

@@ -97,6 +97,65 @@ pub async fn list_summaries(
     Ok(query.bind(limit.clamp(1, 500)).fetch_all(pool).await?)
 }
 
+/// The newest notes in no folder, for the library's "not in a folder" list
+/// when it holds more than the newest hundred overall (KNEG-601).
+pub async fn list_unfiled_summaries(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<NoteListItem>, StorageError> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {LIST_COLUMNS} FROM notes WHERE trashed_at IS NULL AND folder_id IS NULL \
+         ORDER BY updated_at DESC, id DESC LIMIT ?"
+    ))
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// How many notes the library holds outside Trash: in all, in no folder, and
+/// in each folder that has any (KNEG-601).
+///
+/// The library loads only the newest notes, so a folder's count taken from
+/// what was loaded reads 0 for a folder whose notes are all older.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteCounts {
+    pub total: i64,
+    pub unfiled: i64,
+    pub folders: Vec<FolderCount>,
+}
+
+/// The notes outside Trash in one folder.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderCount {
+    pub folder_id: i64,
+    pub count: i64,
+}
+
+/// See [`NoteCounts`].
+pub async fn counts(pool: &SqlitePool) -> Result<NoteCounts, StorageError> {
+    let rows: Vec<(Option<i64>, i64)> = sqlx::query_as(
+        "SELECT folder_id, COUNT(*) FROM notes WHERE trashed_at IS NULL \
+         GROUP BY folder_id ORDER BY folder_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut counts = NoteCounts {
+        total: 0,
+        unfiled: 0,
+        folders: Vec::new(),
+    };
+    for (folder, count) in rows {
+        counts.total += count;
+        match folder {
+            None => counts.unfiled = count,
+            Some(folder_id) => counts.folders.push(FolderCount { folder_id, count }),
+        }
+    }
+    Ok(counts)
+}
+
 /// Where a note's transcript was made, as `Note::transcribed_by` stores it.
 ///
 /// `provider` is the id the route reported (`local`, a registry id, a live
@@ -928,6 +987,63 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn counts_cover_every_note_not_only_the_newest_hundred() {
+        // KNEG-601: the library loads the newest hundred, so its folder counts
+        // and the notes in no folder are read from here.
+        let d = db().await;
+        let p = d.pool();
+        let kept = create_folder(p, "Kept").await.unwrap();
+        let empty = create_folder(p, "Empty").await.unwrap();
+        for i in 0..3 {
+            create(
+                p,
+                &NewNote {
+                    title: format!("filed {i}"),
+                    folder_id: Some(kept),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let gone = add(p, "loose and trashed", "").await;
+        add(p, "loose", "").await;
+        crate::trash::trash(p, gone).await.unwrap();
+
+        let counts = counts(p).await.unwrap();
+        assert_eq!(counts.total, 4);
+        assert_eq!(counts.unfiled, 1);
+        assert_eq!(
+            counts.folders,
+            vec![FolderCount {
+                folder_id: kept,
+                count: 3
+            }]
+        );
+        assert!(!counts.folders.iter().any(|f| f.folder_id == empty));
+    }
+
+    #[tokio::test]
+    async fn the_notes_in_no_folder_can_be_listed_on_their_own() {
+        let d = db().await;
+        let p = d.pool();
+        let folder = create_folder(p, "A").await.unwrap();
+        let loose = add(p, "loose", "").await;
+        create(
+            p,
+            &NewNote {
+                title: "filed".to_owned(),
+                folder_id: Some(folder),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let listed = list_unfiled_summaries(p, 10).await.unwrap();
+        assert_eq!(listed.iter().map(|n| n.id).collect::<Vec<_>>(), [loose]);
     }
 
     #[tokio::test]
