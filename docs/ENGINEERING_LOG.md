@@ -48,7 +48,7 @@ maintained in place rather than appended to, because its purpose is to be curren
   `promote` deletes the old install and then renames the new one onto it, and `remove_dir_all`
   can also stop partway. A failure at either point leaves no working install. This was there
   before. Fixing it needs a rollback that respects the rule against renaming a running install
-  aside, so it is filed separately.
+  aside, so it is filed separately as KNEG-639.
 * **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
   stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
   proves the 50 ms deadline cut the read off rather than waiting it out. The client is aborted, not
