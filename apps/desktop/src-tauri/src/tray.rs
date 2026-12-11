@@ -37,7 +37,7 @@ pub fn closed_to_tray(app: &AppHandle) {
     // Claimed here, before any work is spawned, so two closes in quick
     // succession can't both show it, and a later close in this run doesn't
     // read the settings again.
-    if ASKED_THIS_RUN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if !claim(&ASKED_THIS_RUN) {
         return;
     }
     let app = app.clone();
@@ -56,6 +56,11 @@ pub fn closed_to_tray(app: &AppHandle) {
             .buttons(MessageDialogButtons::Ok)
             .show(|_| {});
     });
+}
+
+/// True for the first caller only: the question is asked at most once a run.
+fn claim(asked: &std::sync::atomic::AtomicBool) -> bool {
+    !asked.swap(true, std::sync::atomic::Ordering::SeqCst)
 }
 
 /// True unless the message was shown before, on this or an earlier run.
@@ -373,5 +378,28 @@ mod tests {
             .unwrap();
         }
         assert!(first_close(&db).await);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn with_the_flag_unwritable_repeated_and_overlapping_closes_show_it_once() {
+        // The guard `closed_to_tray` puts in front of `first_close`, with a run
+        // of its own: without it, every close below would show the message.
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        for event in ["INSERT", "UPDATE"] {
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse_{event} BEFORE {event} ON settings \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let close = || async { claim(&asked) && first_close(&db).await };
+        let overlapping = futures::future::join_all((0..8).map(|_| close())).await;
+        let later = [close().await, close().await];
+        let shown = overlapping.iter().chain(&later).filter(|&&shown| shown).count();
+        assert_eq!(shown, 1);
     }
 }
