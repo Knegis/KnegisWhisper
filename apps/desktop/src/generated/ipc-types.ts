@@ -1293,7 +1293,16 @@ participants?: string | null, audioDurationSeconds?: number | null, };
 /**
  * The fields of a note to change. Absent means leave it alone.
  */
-export type NoteUpdateRequest = { title?: string | null, content?: string | null, folderId?: number | null, };
+export type NoteUpdateRequest = { title?: string | null, content?: string | null, folderId?: number | null,
+/**
+ * The title the editor last read or saved. When sent, the save goes
+ * through only if the note still has it (KNEG-598).
+ */
+expectedTitle?: string | null,
+/**
+ * The text the editor last read or saved, as `expected_title` is.
+ */
+expectedContent?: string | null, };
 
 /**
  * One of a note's people, as the renderer sends them: an email, a name, or

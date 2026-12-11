@@ -2311,6 +2311,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     const id = arg<number>(a, "id");
     const r = arg<NoteUpdateRequest>(a, "request");
     if (!editable(id)) return false;
+    // As Rust's guarded save (KNEG-598): refused when the note no longer holds what the editor read.
+    const current = notes.find((n) => n.id === id);
+    if (current && ((r?.expectedTitle != null && r.expectedTitle !== current.title) || (r?.expectedContent != null && r.expectedContent !== current.content))) {
+      throw new Error("This note was changed outside this window since you opened it.");
+    }
     notes = notes.map((n) =>
       n.id === id
         ? {

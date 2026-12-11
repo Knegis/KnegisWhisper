@@ -312,6 +312,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const [openNoteId, setOpenNoteId] = useState<number | null>(initialNoteId);
   const workspaceRef = useRef<NoteWorkspaceHandle>(null);
   const [requestedNote, setRequestedNote] = useState<WorkspaceNote | null>(null);
+  /** Bumped by Reload note, so the workspace starts over from the stored version (KNEG-598). */
+  const [reopened, setReopened] = useState(0);
   const initialSelectionDone = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -936,11 +938,23 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
           <NoteWorkspace
             focusSummary={openRequest?.id === openNote.id && openRequest.summaryFocus === true}
             onSummarySetup={async target => { await workspaceRef.current?.flush(); onSummarySetup(openNote.id, target); }}
-            key={openNote.id}
+            key={`${openNote.id}:${reopened}`}
             ref={workspaceRef}
             note={openNote}
             revealRow={revealRow?.noteId === openNote.id ? revealRow : null}
             reload={reload}
+            reopen={drop => guard(async () => {
+              // KNEG-598: the stored version, read again, and a fresh workspace started from it. The
+              // draft is dropped only once that version is in hand, and only if this note is still
+              // the one open; guard reloads the library after.
+              const token = selectionGeneration.current;
+              const fresh = await getNote(openNote.id);
+              if (!alive.current || token !== selectionGeneration.current) return;
+              if (!fresh) throw new Error("This note is no longer available.");
+              drop();
+              setRequestedNote(fresh);
+              setReopened(value => value + 1);
+            })}
             onSaved={savedNote}
             onExport={() => exportNote(openNote.id)}
             onMore={anchor => toggleMoreMenu(openNote, anchor)}

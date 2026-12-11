@@ -523,13 +523,67 @@ pub async fn update(pool: &SqlitePool, id: i64, change: &NoteUpdate) -> Result<b
     if change.is_empty() {
         // Nothing asked for, so nothing done -- but the caller still wants to
         // know whether the note is there.
-        let exists = sqlx::query("SELECT 1 FROM notes WHERE id = ? AND trashed_at IS NULL")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
-        return Ok(exists.is_some());
+        return exists(pool, id).await;
     }
+    Ok(apply(pool, id, change, None).await? > 0)
+}
 
+/// What an editor last read or saved of a note's title and text (KNEG-598).
+///
+/// A field that is `Some` must still hold that value for a guarded update to
+/// go through, so a save made from an old copy can't replace a change made
+/// elsewhere since, such as an edit through the local API.
+#[derive(Debug, Clone, Default)]
+pub struct Expected {
+    pub title: Option<String>,
+    pub content: Option<String>,
+}
+
+/// What [`update_if_unchanged`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guarded {
+    Updated,
+    /// The note isn't there, or is in Trash.
+    Missing,
+    /// The note is there, but a field in [`Expected`] no longer holds what was
+    /// read. Nothing was written.
+    Changed,
+}
+
+/// [`update`], only if the note still holds what `expected` says (KNEG-598).
+pub async fn update_if_unchanged(
+    pool: &SqlitePool,
+    id: i64,
+    change: &NoteUpdate,
+    expected: &Expected,
+) -> Result<Guarded, StorageError> {
+    if !change.is_empty() && apply(pool, id, change, Some(expected)).await? > 0 {
+        return Ok(Guarded::Updated);
+    }
+    Ok(if !exists(pool, id).await? {
+        Guarded::Missing
+    } else if change.is_empty() {
+        Guarded::Updated
+    } else {
+        Guarded::Changed
+    })
+}
+
+async fn exists(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
+    let found = sqlx::query("SELECT 1 FROM notes WHERE id = ? AND trashed_at IS NULL")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(found.is_some())
+}
+
+/// One UPDATE, returning the rows it changed: 0 or 1.
+async fn apply(
+    pool: &SqlitePool,
+    id: i64,
+    change: &NoteUpdate,
+    expected: Option<&Expected>,
+) -> Result<u64, StorageError> {
     let mut sets: Vec<&str> = Vec::new();
     if change.title.is_some() {
         sets.push("title = ?");
@@ -542,10 +596,18 @@ pub async fn update(pool: &SqlitePool, id: i64, change: &NoteUpdate) -> Result<b
     }
     sets.push("updated_at = CURRENT_TIMESTAMP");
 
-    let sql = format!(
+    let mut sql = format!(
         "UPDATE notes SET {} WHERE id = ? AND trashed_at IS NULL",
         sets.join(", ")
     );
+    let expected_title = expected.and_then(|e| e.title.as_ref());
+    let expected_content = expected.and_then(|e| e.content.as_ref());
+    if expected_title.is_some() {
+        sql.push_str(" AND title = ?");
+    }
+    if expected_content.is_some() {
+        sql.push_str(" AND content = ?");
+    }
     let mut query = sqlx::query(&sql);
     if let Some(title) = &change.title {
         query = query.bind(title.clone());
@@ -556,9 +618,15 @@ pub async fn update(pool: &SqlitePool, id: i64, change: &NoteUpdate) -> Result<b
     if let Some(folder_id) = change.folder_id {
         query = query.bind(folder_id);
     }
-
-    let result = query.bind(id).execute(pool).await?;
-    Ok(result.rows_affected() > 0)
+    query = query.bind(id);
+    // Borrowed: the query runs before `expected` goes out of scope.
+    if let Some(title) = expected_title {
+        query = query.bind(title.as_str());
+    }
+    if let Some(content) = expected_content {
+        query = query.bind(content.as_str());
+    }
+    Ok(query.execute(pool).await?.rows_affected())
 }
 
 /// Delete a note. Its FTS row and speaker rows go with it.
@@ -1044,6 +1112,114 @@ mod tests {
         .unwrap();
         let listed = list_unfiled_summaries(p, 10).await.unwrap();
         assert_eq!(listed.iter().map(|n| n.id).collect::<Vec<_>>(), [loose]);
+    }
+
+    #[tokio::test]
+    async fn a_guarded_save_does_not_overwrite_text_changed_elsewhere() {
+        // KNEG-598: the local API edits a note that is open in the app; the
+        // app's next save, made from what it read before, must not replace it.
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        let read = Expected {
+            title: None,
+            content: Some("first draft".to_owned()),
+        };
+        let api = NoteUpdate {
+            content: Some("edited through the API".to_owned()),
+            ..Default::default()
+        };
+        assert!(update(p, id, &api).await.unwrap());
+        let typed = NoteUpdate {
+            content: Some("first draft, typed on".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Changed
+        );
+        assert_eq!(
+            get(p, id).await.unwrap().unwrap().content,
+            "edited through the API"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guarded_save_goes_through_when_nothing_changed_and_moves_its_base() {
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        let typed = NoteUpdate {
+            content: Some("second draft".to_owned()),
+            ..Default::default()
+        };
+        let read = Expected {
+            title: None,
+            content: Some("first draft".to_owned()),
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Updated
+        );
+        assert_eq!(get(p, id).await.unwrap().unwrap().content, "second draft");
+        // The same base again is now out of date.
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Changed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_save_is_not_held_up_by_a_change_to_the_text() {
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        let api = NoteUpdate {
+            content: Some("edited elsewhere".to_owned()),
+            ..Default::default()
+        };
+        assert!(update(p, id, &api).await.unwrap());
+        let renamed = NoteUpdate {
+            title: Some("Plan B".to_owned()),
+            ..Default::default()
+        };
+        let read = Expected {
+            title: Some("Plan".to_owned()),
+            content: None,
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &renamed, &read).await.unwrap(),
+            Guarded::Updated
+        );
+        let note = get(p, id).await.unwrap().unwrap();
+        assert_eq!(
+            (note.title.as_str(), note.content.as_str()),
+            ("Plan B", "edited elsewhere")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guarded_save_to_a_note_in_trash_or_gone_says_so() {
+        let d = db().await;
+        let p = d.pool();
+        let id = add(p, "Plan", "first draft").await;
+        crate::trash::trash(p, id).await.unwrap();
+        let typed = NoteUpdate {
+            content: Some("x".to_owned()),
+            ..Default::default()
+        };
+        let read = Expected {
+            title: None,
+            content: Some("first draft".to_owned()),
+        };
+        assert_eq!(
+            update_if_unchanged(p, id, &typed, &read).await.unwrap(),
+            Guarded::Missing
+        );
+        assert_eq!(
+            update_if_unchanged(p, 9_999, &typed, &read).await.unwrap(),
+            Guarded::Missing
+        );
     }
 
     #[tokio::test]

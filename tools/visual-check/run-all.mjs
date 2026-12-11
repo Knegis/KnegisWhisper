@@ -48,6 +48,7 @@ export const CHECKS = [
   { name: "meeting-take-notes", args: sharedArgs },
   { name: "meeting-window-save", args: sharedArgs },
   { name: "meetings-calendar", args: sharedArgs },
+  { name: "note-changed-elsewhere", args: sharedArgs },
   { name: "note-draft-navigation", args: sharedArgs },
   { name: "note-meta", args: sharedArgs },
   { name: "note-playback", args: sharedArgs },

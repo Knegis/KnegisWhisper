@@ -13,6 +13,83 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
+
+The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.
+If someone typed in a note that an automation client had just edited, the app saved its older
+copy and the API's edit was gone. The API had answered 200, and the app saved normally. An
+outside review reproduced it on 2026-12-08.
+
+**Decision: compare what the editor read, not a revision number.** The issue proposed a revision
+on the note text that both writers check: a 409 from the API, and a reload prompt in the app. The
+app half is done without a revision:
+
+* Autosave sends the title and text it last read or saved.
+* `notes::update_if_unchanged` writes only if the note still holds them. It answers `Updated`,
+  `Missing` (gone, or in Trash) or `Changed`.
+* `Changed` reaches the editor as a fixed sentence (`CHANGED_ELSEWHERE`), and the editor offers
+  Reload note or Keep my version.
+
+The comparison is the data itself:
+
+* No migration and no wire change for the local API, MCP or CLI.
+* `updated_at` could not serve: it is stored to the second, so two writes within a second would
+  look the same.
+* A title save is checked against the title only, so an API edit to the text doesn't hold up a
+  rename.
+
+**Not done: the API's 409.** An API client sends a whole replacement and holds no draft, so it has
+nothing to guard. A client that wanted a guarded write would need a way to say what it read, which
+the wire doesn't have. The app's side is where text was lost.
+
+**Tested:**
+
+* `notes-core`: a save from an old copy is refused and changes nothing; an unchanged save goes
+  through and moves its base; a title save isn't held up by a text change; a note in Trash or gone
+  is `Missing`.
+* The command: refused with the sentence; then accepted from the stored copy; and an unguarded save
+  as before.
+* Browser check `note-changed-elsewhere.mjs`. On the code before this change, its first check
+  fails, because the typed title replaced the API's. After it, all three checks pass: the conflict
+  with both offers, Keep my version, and Reload note.
+
+**After the Codex review:**
+
+* Reload note drops the draft only once the stored version has been read. A read that fails used
+  to leave the old editor on screen with the draft and both choices gone.
+* A rename is no longer refused because the editor removed a legacy heading that repeats the title.
+  Until something is saved, a body that differs from the stored one only by that is left out of
+  the save. Before, Keep my version could then overwrite text the person never edited.
+* Reload note reloads the library once, not twice.
+
+Browser checks 4 and 5 cover the first two.
+
+**After the second review:**
+
+* Leaving the tidied body out of a rename broke a documented behaviour. The native notes-smoke
+  expects a rename to save the body without the legacy heading. Now the rename goes on its own,
+  guarded by the title. The tidied body follows as a separate write, guarded by the stored text,
+  and is dropped quietly if that text was changed elsewhere.
+* The editor that counts as the body "as it opened" is the first one only. *Start from transcript*
+  builds a new editor around copied text, which is an edit. Before this, a rename made before
+  autosave left that text unsaved.
+* The expected values are bound by reference, not copied.
+
+Browser checks 6 and 7 cover the first two. All seven checks pass.
+
+**After the third and last review**, fixed without a fourth review, as the run allows:
+
+* A successful rename is the new base at once, before the tidied body is tried. Tidying never
+  fails the save. Before, a tidy write that failed made Retry report the editor's own rename as a
+  change made elsewhere.
+* Reload note does nothing if another note was opened while it read. Its two buttons are disabled
+  while it reads. Before, a late answer could remount the previous note over the one now open.
+
+The seven browser checks still pass. Neither of these two has a check of its own.
+
+**Not verified:** the real local API against the running app.
+
+
 ## 2026-12-11 — The search popup says when search by meaning is off, or failed (KNEG-633, KNEG-634)
 
 Two findings from the outside UX review of 2026-12-10.
