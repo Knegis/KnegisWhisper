@@ -44,60 +44,65 @@ export async function jsonAt(port, path) {
 }
 
 /**
- * `extraArgs` go on Edge's command line before the URL, for a check that needs
- * the browser itself set up differently: `note-playback.mjs` passes
- * `--mute-audio`, so a run that plays a recording makes no sound.
+ * Edge's command line for a check (KNEG-594). Always `--mute-audio`: the fixture
+ * recordings are an audible tone, and no check needs sound, because they measure
+ * `play()` calls and the media element's state. `extraArgs` go before the URL,
+ * for a check that needs the browser itself set up differently.
  */
-export async function launchEdge({
-  edge,
-  port,
-  out,
-  url,
-  width = 1000,
-  height = 720,
-  extraArgs = [],
-  hideScrollbars = true,
-}) {
-  await mkdir(out, { recursive: true });
-  const executable = findEdge(edge);
-  const child = spawn(
-    executable,
-    [
-      "--headless=new",
-      ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${join(out, "edge-profile")}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-extensions",
-      ...(hideScrollbars ? ["--hide-scrollbars"] : []),
-      `--window-size=${width},${height}`,
-      ...extraArgs,
-      url,
-    ],
-    { stdio: "ignore", windowsHide: true },
-  );
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    try {
-      const targets = await jsonAt(port, "/json/list");
-      const target = targets.find(
-        (item) => item.type === "page" && item.url.startsWith(url),
-      );
-      if (target) {
-        return {
-          child,
-          target,
-          version: await jsonAt(port, "/json/version"),
-        };
+export function edgeArgs({ port, out, url, width = 1000, height = 720, extraArgs = [], hideScrollbars = true }) {
+  return [
+    "--headless=new",
+    ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${join(out, "edge-profile")}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+    "--mute-audio",
+    ...(hideScrollbars ? ["--hide-scrollbars"] : []),
+    `--window-size=${width},${height}`,
+    ...extraArgs.filter((arg) => arg !== "--mute-audio"),
+    url,
+  ];
+}
+
+/**
+ * Start headless Edge on the fixture page and return its page target.
+ *
+ * A start that shows no page target in time is tried once more, with a longer
+ * deadline (KNEG-595): the first start after the runner's warm-up Edge closed was
+ * seen to take over 10 s twice on 2026-12-08, failing a check that then passed
+ * alone. A second miss is a real failure.
+ */
+export async function launchEdge(options) {
+  await mkdir(options.out, { recursive: true });
+  const executable = findEdge(options.edge);
+  for (const deadlineMs of [10_000, 30_000]) {
+    const child = spawn(executable, edgeArgs(options), { stdio: "ignore", windowsHide: true });
+    const deadline = Date.now() + deadlineMs;
+    while (Date.now() < deadline) {
+      try {
+        const targets = await jsonAt(options.port, "/json/list");
+        const target = targets.find(
+          (item) => item.type === "page" && item.url.startsWith(options.url),
+        );
+        if (target) {
+          return {
+            child,
+            target,
+            version: await jsonAt(options.port, "/json/version"),
+          };
+        }
+      } catch {
+        // The endpoint appears after Edge has started its debugging server.
       }
-    } catch {
-      // The endpoint appears after Edge has started its debugging server.
+      await delay(100);
     }
-    await delay(100);
+    await killBrowser(child);
+    // Let the killed Edge let go of its profile before the second start.
+    await delay(500);
   }
-  await killBrowser(child);
-  throw new Error("Headless Edge did not expose a page target within 10 seconds.");
+  throw new Error("Headless Edge did not expose a page target within 10 seconds, nor within 30 on a second start.");
 }
 
 export async function killBrowser(child) {
@@ -123,7 +128,7 @@ export async function launchPrivateEdge(profile) {
     // The Windows compatibility relaunch drops the inherited pipe descriptors.
     ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
     `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-    "--hide-scrollbars", "about:blank",
+    "--mute-audio", "--hide-scrollbars", "about:blank",
   ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], windowsHide: true });
   let timeout;
   try {

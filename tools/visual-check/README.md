@@ -7,8 +7,8 @@ node tools/visual-check/run-all.mjs
 ```
 
 `run-all.mjs` starts the fixture server from `apps/desktop` on a free loopback port, loads
-the page once to warm it, runs the 42 fixture checks one after another with the arguments
-each takes, and stops the server. It prints a line per check and exits 1 if any failed.
+the page once to warm it, runs each fixture check in `CHECKS` one after another with the
+arguments it takes (`--list` shows them), and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
 with a `summary.json` beside them.
 
@@ -25,6 +25,13 @@ Edge port. Before the first check the runner waits for the title bar and for `wi
 which only the development fixtures define, and runs nothing if they don't appear.
 `screen-sweep.mjs` is run at 1280x800 in light; it judges nothing and leaves a contact sheet
 to read.
+
+Every Edge started here is muted: `edgeArgs` in `browser.mjs` always passes `--mute-audio`
+(KNEG-594). No check needs sound, as they count `play()` calls and read the media element, and
+the fixture recordings are an audible tone. An Edge that shows no page within 10 seconds is
+stopped and started once more, with 30. The first start after the runner's warm-up was seen to
+take longer than 10 seconds, failing a check that passed alone (KNEG-595). A second miss fails
+the check.
 
 On 2026-12-03 the 35 took about 17 minutes on the development machine, `transcript-column`
 4.5 of them. Since 2026-12-05 the [Browser checks](../../.github/workflows/visual-checks.yml)

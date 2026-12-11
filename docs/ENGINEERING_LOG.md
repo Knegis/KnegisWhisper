@@ -13,6 +13,22 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Browser checks always mute Edge, and survive one slow Edge start (KNEG-594, KNEG-595)
+
+* **Muted everywhere (KNEG-594).** `transcript-search.mjs` started Edge without `--mute-audio` and
+  called the real `play()`, so a run could sound the fixture tone. Most checks that play passed
+  the flag themselves. The Edge command line is now built by `edgeArgs` in `browser.mjs`, which
+  always passes the flag, once, and the checks' own copies are gone. `launchPrivateEdge`, the
+  design boards' Edge, is muted too. `browser.test.mjs` tests the command line without starting
+  Edge, and CI runs it beside `run-all.test.mjs`.
+* **One more start (KNEG-595).** Twice on 2026-12-08 the first check after the warm-up failed
+  because Edge showed no page within 10 seconds, then passed alone. `launchEdge` now stops an
+  Edge that misses the 10 seconds and starts it once more with 30. A second miss still fails. The
+  cause of the slow start is not known. This hides one slow start; it doesn't explain it.
+* The README no longer gives a count of the checks, which had gone stale at 42. `--list` shows
+  them.
+
+
 ## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
 
 The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.

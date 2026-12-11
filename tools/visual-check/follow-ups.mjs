@@ -11,7 +11,7 @@ import * as snippets from "./snippets.mjs";
 const options=parseShellArgs(process.argv.slice(2));
 const out=resolve(options.out);
 await mkdir(out,{recursive:true});
-const browser=await launchEdge({...options,out,width:1440,height:900,extraArgs:["--disable-gpu","--mute-audio"]});
+const browser=await launchEdge({...options,out,width:1440,height:900,extraArgs:["--disable-gpu"]});
 const cdp=await connectCdp(browser.target.webSocketDebuggerUrl);
 await cdp.send("Page.enable");
 const checks=[];
