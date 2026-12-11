@@ -65,8 +65,11 @@ export async function runUxReviewItems(options) {
       await waitFor(cdp, "Boolean(document.querySelector('.detected-app-actions button'))", "the actions", 5000);
       const labels = await cdp.evaluate("[...document.querySelectorAll('.detected-app-actions button')].map(b => b.textContent.trim())");
       const name = await cdp.evaluate("document.querySelector('.detected-app-actions button').getAttribute('aria-label').replace(/^Never count /, '').replace(/ as a meeting$/, '')");
+      // From a list box left unchanged, as a person tabbing through would: its blur
+      // has nothing to save, so the press makes the one write.
+      await cdp.evaluate("document.querySelector('textarea[aria-label^=\"Program names that never count\"]').focus(); true");
       await cdp.evaluate(snippets.clearStubCalls());
-      await cdp.evaluate("document.querySelector('.detected-app-actions button').click(); true");
+      await pressText(cdp, ".detected-app-actions button", "Never count");
       await waitFor(cdp, `${snippets.stubCalls("meeting_set_detect_lists")}.length > 0`, "the save", 5000);
       await delay(300);
       const saves = await cdp.evaluate(snippets.stubCalls("meeting_set_detect_lists"));

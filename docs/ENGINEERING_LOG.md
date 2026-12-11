@@ -145,7 +145,8 @@ anything, and suppressing it would only add a way for a stop that fails to lose 
 **The setup guide can be opened again (KNEG-632).** Once closed or finished, and once any
 dictation had worked, the guide never came back. "Show the setup guide" at the foot of the
 Dictation task opens it for the visit and scrolls it into view: the page scrolls inside its own
-pane, so scrolling the window, as the first version did, left the guide out of sight. It does not clear `setup.guideDismissed`: clearing the flag
+pane, so scrolling the window, as the first version did, left the guide out of sight.
+`GETTING_STARTED.md` no longer says Skip setup closes the guide for good. It does not clear `setup.guideDismissed`: clearing the flag
 alone would not bring the guide back for anyone with a working dictation in history. Closing it
 again writes the same answer it always did.
 
@@ -162,6 +163,9 @@ comparing without case as the matching does, and saves once through the lists' o
 * **Undoing a Never count** is done in the second text box, where the name stays. A blocked
   application drops out of the running list, and a one-press way back would need Rust to list
   blocked running applications too. That isn't built.
+* **A list box left without a change saves nothing.** Pressing Never count takes the focus from
+  a box, and that box's blur used to save and reload too. Each save now compares the lists with
+  the last ones saved and returns early when they are the same.
 * The review that raised this said there was no saved or error line. There was, and it is
   unchanged.
 

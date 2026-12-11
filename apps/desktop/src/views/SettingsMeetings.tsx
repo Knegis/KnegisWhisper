@@ -207,6 +207,8 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
     if (!data) throw new Error("Settings haven't loaded yet.");
     const submitted = listsNow.current;
     const lists = { allow: onePerLine(submitted.allow ?? data.detect.allow.join("\n")), block: onePerLine(submitted.block ?? data.detect.block.join("\n")) };
+    // A box left without a change, as when Never count takes the focus from it, has nothing to save.
+    if (JSON.stringify(lists) === JSON.stringify(listsSaved.current ?? data.detect)) return;
     await setMeetingDetectLists(lists); listsSaved.current = lists;
     await reload();
   };
