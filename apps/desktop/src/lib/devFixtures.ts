@@ -2580,6 +2580,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       text: "Dictated text from the dev fixtures.",
       clipboardRestored: true,
       historyId: 42,
+      keptMinutes: null,
     }) satisfies Outcome,
   dictation_cancel: () => ({ outcome: "cancelled" }) satisfies Outcome,
   input_devices: () => INPUT_DEVICES,
@@ -3189,6 +3190,37 @@ const devConsole = {
   overlayFloating(enabled = true, vertical = false) {
     overlayPreferences = { ...overlayPreferences, enabled, vertical };
     void emit("overlay-preferences", overlayPreferences);
+  },
+  /**
+   * A dictation that ran past the most a dictation keeps (KNEG-602): its row
+   * goes to the top of history, as `record` writes it, and the outcome says
+   * how much was kept.
+   */
+  dictationCutShort(keptMinutes = 30) {
+    const id = Math.max(...HISTORY.map((row) => row.id)) + 1;
+    HISTORY.unshift({
+      id,
+      text: "Everything said in the first half hour of a long dictation.",
+      rawText: null,
+      createdAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+      hasAudio: false,
+      audioDurationMs: keptMinutes * 60_000,
+      provider: "local",
+      model: "ggml-base",
+      status: "completed",
+      errorMessage: `Only the first ${keptMinutes} minutes were kept.`,
+      errorCode: "truncated",
+      routeKind: "dictation",
+    });
+    windowMessage("dictation-outcome", {
+      outcome: "inserted",
+      text: "Everything said in the first half hour of a long dictation.",
+      clipboardRestored: true,
+      historyId: id,
+      keptMinutes,
+    } satisfies Outcome);
+    // As `report` tells the floating microphone: the minutes, never the text.
+    windowMessage("overlay-dictation-notice", keptMinutes);
   },
   /**
    * A failed dictation, so `.microphone-error` -- the floating microphone's

@@ -30,11 +30,14 @@ import { destinationName } from "./controlBar.js";
 import { parseStoredTime, timeOfDay } from "./dayGroups.js";
 import type { Transcription } from "./ipc.js";
 
+/** The `errorCode` of a completed dictation that was cut short (`transcriptions::CUT_SHORT`). */
+export const CUT_SHORT = "truncated";
+
 export type HistoryRow = {
   title: string;
   /** Muted when the row has no text to show. */
   muted: boolean;
-  /** `HH:MM`, then the failure's reason, then "Cleaned up" -- each when present. */
+  /** `HH:MM`, then the failure's reason or that it was cut short, then "Cleaned up" -- each when present. */
   meta: string;
   /** The `HH:MM` alone, which the row sets in the pixel face. `null` when the stored time did not parse. */
   time: string | null;
@@ -57,10 +60,12 @@ export type HistoryRow = {
 export function historyRow(h: Transcription): HistoryRow {
   const at = parseStoredTime(h.createdAt);
   const failed = h.status === "failed";
+  // A completed dictation cut short at the most a dictation keeps says so (KNEG-602).
+  const cutShort = !failed && h.errorCode === CUT_SHORT;
   const empty = h.text === "";
   const cleaned = h.rawText !== null && h.rawText !== "";
   const time = at === null ? null : timeOfDay(at);
-  const detail = [failed ? h.errorMessage : null, cleaned ? "Cleaned up" : null]
+  const detail = [failed || cutShort ? h.errorMessage : null, cleaned ? "Cleaned up" : null]
     .filter((part): part is string => part !== null && part !== "")
     .join(" · ");
   const meta = [time, detail].filter((part): part is string => part !== null && part !== "").join(" · ");

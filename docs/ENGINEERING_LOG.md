@@ -13,6 +13,66 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — A dictation cut short at 30 minutes says so (KNEG-602)
+
+A dictation keeps at most 30 minutes of audio (`MAX_RECORDING_SECONDS`). After that the microphone
+stays open and the meter keeps moving, but the audio isn't kept. The first 30 minutes were
+transcribed and typed as usual, and only the log said the rest was gone. KNEG-602 offered two
+fixes: say so in the result and in history, or end the dictation at the cap. This takes the
+first.
+
+* **The result.** `Outcome::Inserted` carries `kept_minutes`, set only when the recording was
+  cut. It is the capture's own length in whole minutes, so the number has one source, the cap in
+  `audio-core`. Dictation's line, and Settings > Shortcuts, add: "Only the first 30 minutes were
+  kept: a dictation holds no more, and what you said after that wasn't recorded." The line is not
+  shown as an error.
+* **The history row.** `record` writes a completed row with `error_code` `truncated`
+  (`transcriptions::CUT_SHORT`) and `error_message` "Only the first 30 minutes were kept." There is
+  no new column, so no migration. The row shows the message under its text, as a failed row shows
+  its reason. Other codes on a completed row, which only imported rows have, still show nothing.
+* **A failed dictation that was also cut** keeps its failure as its message. That it was cut is
+  in the log only. One message per row, and the failure is the one to act on.
+* **Every finish is reported, whatever ended it.** The Codex review found two gaps.
+  * Finishing with a button sent no outcome event. Dictation's Stop and transcribe threw the
+    returned outcome away, and the floating microphone kept only a failure. So a dictation cut
+    short and finished by a button said so nowhere except in history.
+    * `dictation_toggle` and `overlay_toggle` now report a finish through `report`, as a hotkey
+      press does (`toggle_and_report`). The runtime's `toggle` had no other caller and is gone.
+    * This also gives every button finish the line on Dictation and on Settings > Shortcuts. Before,
+      only hotkey finishes had it.
+    * The floating microphone now gets its failure banner from the event alone, not also from the
+      command's error.
+  * A hotkey finish while another page was open, or with the dashboard hidden in the tray, showed
+    the notice nowhere in view.
+    * `report` now tells the floating microphone too, as it already did of a failure. It sends
+      `overlay-dictation-notice` with the minutes and never the text. The microphone shows the
+      sentence in its banner, as a status with a grey dot, not an alert.
+    * `overlay_message` decides what the microphone hears, and is tested.
+  * The second review found the floating microphone cleared its last message only when its own
+    button was pressed. So after a hotkey dictation, an old failure could hide the new notice, and
+    an old notice could stay through an uncut dictation. Now a new recording, however it was
+    started, clears both, and a cut-short notice replaces a stale error.
+  * The same review found that a button finish now reloaded Dictation twice: once from the event,
+    once from the button's own guard. The first answer was for the event to leave the reload to
+    the guard while this page's button ran. The third review showed that could lose both: a
+    setting changed on the page while transcribing supersedes the button's guard, which then skips
+    its reload, and the new row stays out of the history. So the event reloads every time again.
+    Two reads after a button finish are the cost, and the cheaper mistake.
+* **Not covered:** a cut dictation with the floating microphone off, history off and Dictation not
+  open says so nowhere. Nor does anything say so while recording, at the moment the cap is passed.
+  Not run: a real 30-minute dictation, or whether each provider accepts a 30-minute upload, which
+  KNEG-602 also left unchecked.
+
+**Verified.** Tests in app-core (the outcome and the history entry carry 30 for a capture cut at
+30 minutes), in the app (the row's code and message, and that a failed row keeps its reason), and
+in the frontend (the line and the row). The new browser check `dictation-cut-short.mjs` uses a
+fixture helper, `kw.dictationCutShort()`, to add the row `record` writes and send what `report`
+sends. It confirms the line on Dictation, the newest history row, the floating microphone's notice
+with no dictated text, and the floating microphone's messages across hotkey-started dictations:
+4 of 4. The last part fails with the old floating-microphone code. This is against fixtures, not a 30-minute recording. Rust
+reporting a button's finish isn't exercised there, since the fixtures don't model it.
+
+
 ## 2026-12-11 — Browser checks always mute Edge, and survive one slow Edge start (KNEG-594, KNEG-595)
 
 * **Muted everywhere (KNEG-594).** `transcript-search.mjs` started Edge without `--mute-audio` and

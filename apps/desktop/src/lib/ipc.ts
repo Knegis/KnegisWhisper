@@ -1332,6 +1332,11 @@ export async function onOverlayDictationError(handler: (message: string) => void
   return onWindowMessage("overlay-dictation-error", handler);
 }
 
+/** A dictation was typed but cut short: the minutes kept, never its text (KNEG-602). */
+export async function onOverlayDictationNotice(handler: (keptMinutes: number) => void): Promise<UnlistenFn> {
+  return onWindowMessage("overlay-dictation-notice", handler);
+}
+
 export const toggleOverlayDictation = (): Promise<void> => invoke("overlay_toggle");
 export const acceptMeetingOffer = (): Promise<void> => invoke("meeting_accept_offer");
 

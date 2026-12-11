@@ -261,7 +261,10 @@ export function DictationView({
       if (outcome.outcome === "inserted") {
         setLastInserted({ text: outcome.text, historyId: outcome.historyId, at });
       }
-      // History and the session both moved, so re-read rather than guessing.
+      // History and the session both moved, so re-read rather than guessing. Always, even when
+      // this page's own button finished it and its guard re-reads too: the guard skips its re-read
+      // when another change on the page superseded it, and the history would then stay stale (the
+      // third review of KNEG-602). A second read is the cheaper mistake.
       void reload();
   });
   // The floating microphone's language menu changes this too, while the
