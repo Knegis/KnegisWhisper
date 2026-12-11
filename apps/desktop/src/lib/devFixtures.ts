@@ -2497,7 +2497,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     "C:\\Users\\dev\\Documents\\weekly-sync-platform.md",
 
   /* settings */
-  settings_get: (a) => SETTINGS.get(arg<string>(a, "key") ?? "") ?? null,
+  // `search.semantic` is the fixture's own meaning-search switch, as Rust stores it (KNEG-634).
+  settings_get: (a) => { const key = arg<string>(a, "key") ?? ""; return key === "search.semantic" ? semantic.enabled : SETTINGS.get(key) ?? null; },
   settings_set: (a) => {
     const key = arg<string>(a, "key");
     if (key !== undefined) SETTINGS.set(key, a["value"]);

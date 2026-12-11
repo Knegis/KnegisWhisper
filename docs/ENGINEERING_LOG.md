@@ -13,6 +13,33 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — The search popup says when search by meaning is off, or failed (KNEG-633, KNEG-634)
+
+Two findings from the outside UX review of 2026-12-10.
+
+**Failures read as nothing found (KNEG-633).** The title bar's search caught a failed
+`searchByMeaning` and showed an empty list. If the words found nothing too, it said "No matching
+notes". The backend already told the two cases apart: an empty answer while the feature is off or
+its model is missing, and an error only when the search fails. So a rejection now puts "Closest in
+meaning unavailable", with the reason, under the results, and the word results stay.
+
+**Nothing pointed to the switch (KNEG-634).** Search by meaning is turned on only under Settings >
+Local text models, next to the model it needs. That stays. The popup now reads `search.semantic`
+once each time it opens, not on every keystroke, because the status read is the expensive one
+(KNEG-593). While the setting is off, a line under the results opens that screen. It is a link, not
+a second switch, so the settings audit's single writer holds. The fixtures' `settings_get` answers
+`search.semantic` from their own meaning-search state, so the line matches what the fixtures
+search.
+
+**Measured** in headless Edge against dev fixtures (`meaning-search-notes.mjs`, three checks):
+
+* off: the line shows and opens Local text models;
+* on with `semantic_search` refused: the unavailable line with the reason, and the word results;
+* on and answering: neither line.
+
+The existing `meaning-search` check still passes.
+
+
 ## 2026-12-11 — Close says, once, that KnegisWhisper is still running in the tray (KNEG-629)
 
 The title bar's Close is labelled "Close window". Pressing it hides the dashboard, which is

@@ -61,6 +61,17 @@ words already found (KNEG-73). A model on this computer reads each line once; th
 of numbers per line and a hash of its text, never the words, and a line edited since is read again.
 Notes in Trash are neither read nor found.
 
+The popup says when search by meaning isn't part of the results:
+
+* **While it is off**, a line under the results says so and opens Settings > Local text models
+  (KNEG-634). The setting is read once each time the popup opens. The switch stays with its
+  model, which it does nothing without.
+* **If a meaning search fails**, a line says "Closest in meaning unavailable", with the reason
+  (KNEG-633). The word results stay. A failure used to read as nothing similar found.
+
+`tools/visual-check/meaning-search-notes.mjs` covers both lines, and their absence while search by
+meaning works.
+
 With a recording, pressing a line, or Enter or Space on it, selects that line alone and plays
 from it to the end; on a note without one, a press only selects. Pressing the selected line
 plays it again rather than deselecting it. With Shift, a press or Enter selects every line from
