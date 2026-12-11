@@ -399,7 +399,11 @@ mod tests {
         let close = || async { claim(&asked) && first_close(&db).await };
         let overlapping = futures::future::join_all((0..8).map(|_| close())).await;
         let later = [close().await, close().await];
-        let shown = overlapping.iter().chain(&later).filter(|&&shown| shown).count();
+        let shown = overlapping
+            .iter()
+            .chain(&later)
+            .filter(|&&shown| shown)
+            .count();
         assert_eq!(shown, 1);
     }
 }
