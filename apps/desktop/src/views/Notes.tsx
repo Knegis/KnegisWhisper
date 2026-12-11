@@ -215,28 +215,32 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   type Completed = { revision: number; lists: Map<number | null, NoteListItem[]>; failed: Set<number | null> };
   const [completed, setCompleted] = useState<Completed>(() => ({ revision: -1, lists: new Map(), failed: new Set() }));
   const current = completed.revision === revision ? completed : { revision, lists: new Map<number | null, NoteListItem[]>(), failed: new Set<number | null>() };
+  // Reads in flight, by revision and group: a folder toggled meanwhile doesn't start them again or
+  // throw their answers away. An answer for a revision that has passed is dropped.
+  const pendingReads = useRef(new Set<string>());
+  const liveRevision = useRef(revision);
+  liveRevision.current = revision;
   useEffect(() => {
     if (!data) return;
     const short = groupsToComplete(groupNotesByFolder(data.notes, data.folders), data.counts, collapsed)
-      .filter(key => !current.lists.has(key) && !current.failed.has(key));
-    if (short.length === 0) return;
-    let cancelled = false;
-    void Promise.allSettled(short.map(key => getNoteSummaries(key === null ? { unfiled: true, limit: 500 } : { folderId: key, limit: 500 })))
-      .then(results => {
-        if (cancelled) return;
-        setCompleted(prev => {
-          const base = prev.revision === revision ? prev : { revision, lists: new Map(), failed: new Set() } as Completed;
-          const lists = new Map(base.lists);
-          const failed = new Set(base.failed);
-          results.forEach((result, i) => {
-            const key = short[i] ?? null;
-            if (result.status === "fulfilled") lists.set(key, result.value);
-            else failed.add(key);
+      .filter(key => !current.lists.has(key) && !current.failed.has(key) && !pendingReads.current.has(`${revision}:${key}`));
+    for (const key of short) {
+      const tag = `${revision}:${key}`;
+      pendingReads.current.add(tag);
+      void getNoteSummaries(key === null ? { unfiled: true, limit: 500 } : { folderId: key, limit: 500 })
+        .then(list => ({ ok: true as const, list }), () => ({ ok: false as const }))
+        .then(result => {
+          pendingReads.current.delete(tag);
+          if (!alive.current || liveRevision.current !== revision) return;
+          setCompleted(prev => {
+            const base = prev.revision === revision ? prev : { revision, lists: new Map(), failed: new Set() } as Completed;
+            const lists = new Map(base.lists);
+            const failed = new Set(base.failed);
+            if (result.ok) lists.set(key, result.list); else failed.add(key);
+            return { revision, lists, failed };
           });
-          return { revision, lists, failed };
         });
-      });
-    return () => { cancelled = true; };
+    }
   }, [data, revision, collapsed, completed]);
   const retryGroup = (key: number | null) => setCompleted(prev => {
     const failed = new Set(prev.failed);

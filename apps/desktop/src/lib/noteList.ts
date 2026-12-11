@@ -13,10 +13,15 @@ export function acknowledgeNote(notes: readonly NoteListItem[], saved: NoteListI
 }
 
 /**
- * A save's acknowledgement applied to the Notes library's per-group reads (KNEG-601): each list
- * that holds the note gets the saved metadata, so a cached read can't bring back what was there
- * before the save once the note has left the newest hundred. Lists without it are kept as they are.
+ * A save's acknowledgement applied to the Notes library's per-group reads (KNEG-601), keyed by
+ * folder id and `null` for the notes in none. The read of the note's own group gets the saved
+ * metadata, added if it wasn't there; any other read that held it drops it. So a cached read can't
+ * bring back what was there before the save, or lose a note that has left the newest hundred.
  */
-export function acknowledgeInGroups<K>(lists: ReadonlyMap<K, readonly NoteListItem[]>, saved: NoteListItem | null, id: number, limit: number): Map<K, NoteListItem[]> {
-  return new Map([...lists].map(([key, list]) => [key, list.some(note => note.id === id) ? acknowledgeNote(list, saved, id, limit) : [...list]]));
+export function acknowledgeInGroups(lists: ReadonlyMap<number | null, readonly NoteListItem[]>, saved: NoteListItem | null, id: number, limit: number): Map<number | null, NoteListItem[]> {
+  const home = saved?.folderId ?? null;
+  return new Map([...lists].map(([key, list]) => {
+    if (saved !== null && key === home) return [key, acknowledgeNote(list, saved, id, limit)];
+    return [key, list.some(note => note.id === id) ? acknowledgeNote(list, null, id, limit) : [...list]];
+  }));
 }

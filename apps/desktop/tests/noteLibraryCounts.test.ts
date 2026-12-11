@@ -54,3 +54,19 @@ test("a save reaches the per-group reads, so a cached read can't bring an old ti
   const gone = acknowledgeInGroups(lists, null, 5, 500);
   assert.deepEqual(gone.get(8)!.map((n) => n.id), [4], "a note no longer there leaves the read");
 });
+
+test("a saved note joins its own folder's cached read, so it stays listed once it leaves the newest hundred", async () => {
+  const { acknowledgeInGroups } = await import("../src/lib/noteList.js");
+  const item = (id: number, title: string, updatedAt: string, folderId: number | null) => ({
+    id, title, noteType: "personal", folderId, participants: null, audioDurationSeconds: null,
+    createdAt: "2026-01-01", updatedAt, trashedAt: null, hasTranscript: false,
+  });
+  // Opened from search: not among the folder's cached 500.
+  const lists = new Map<number | null, ReturnType<typeof item>[]>([
+    [8, [item(4, "Cached", "2026-01-01", 8)]],
+    [9, [item(6, "Elsewhere", "2026-01-01", 9)]],
+  ]);
+  const next = acknowledgeInGroups(lists, item(5, "Saved now", "2026-12-11", 8), 5, 500);
+  assert.deepEqual(next.get(8)!.map((n) => n.id), [5, 4]);
+  assert.deepEqual(next.get(9)!.map((n) => n.id), [6]);
+});

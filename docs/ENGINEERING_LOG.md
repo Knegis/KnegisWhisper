@@ -101,6 +101,14 @@ listing all it holds, and the notes in no folder. After, all three pass.
 
 Checks 4 and 5 of the browser check cover the first two, and a unit test covers the third.
 
+**After the second review:**
+
+* A saved note now also joins its own folder's cached read. Without that, a note opened from
+  search, beyond its folder's 500, vanished once it left the newest hundred.
+* Group reads in flight are kept across folder toggles. They are tracked by revision and group,
+  and an answer for a revision that has passed is dropped. Before, toggling any folder threw the
+  answers away and read again.
+
 **Not verified:** a real library of more than a hundred notes in the application.
 
 
