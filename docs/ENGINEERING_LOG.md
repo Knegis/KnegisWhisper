@@ -13,6 +13,65 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Six small backend fixes from the 2026-12-08 scans (KNEG-604, KNEG-614, KNEG-616, KNEG-593, KNEG-619, KNEG-622)
+
+* **The OpenWhispr import checks emptiness inside its own transaction (KNEG-604).** The check ran
+  before any lock, and the deferred transaction took the write lock only at its first insert. A
+  folder or note written in between took a source row's id, and a source note could end up filed
+  under a local folder. The import now begins `BEGIN IMMEDIATE` (sqlx's `begin_with`) and asks the
+  empty check again on that connection (`ensure_empty_on`). Nothing else can write from the check
+  to the commit. The early check stays, as a quick refusal before the source is opened. There is no
+  test for the interleaving itself. The import tests pass.
+* **A failed write of an import's outcome is logged (KNEG-614).** When route preparation failed or
+  was cancelled, the stage write was `let _`, so a failed write left the row at "preparing" with
+  nothing said. Both sites now log it with the job id.
+* **Sidecar install hashes and unpacks off the async worker (KNEG-616).** Verifying and extracting
+  run in `spawn_blocking`, in two steps so the progress callback still hears "Extracting". Promoting
+  the files and sweeping the staging directory run there too. A blocking task that panics is
+  reported as an I/O failure on the archive or staging path.
+* **The meaning-search status counts the index once per pass, not once per batch (KNEG-593).**
+  Counting reads and hashes every row of every note. A pass emits `semantic-changed` after each
+  batch of 32 rows, and a download four times a second. Each event had Settings re-read the
+  status, and so count again. While a pass or a download runs, the status now counts once and the
+  pass adds what each batch stored, never past the total. When nothing is running, the next status
+  counts afresh. The pass emits once more when it ends, so the screen shows that fresh count and
+  not the running sum. The saving follows from that: one count per pass instead of one per batch.
+  It is not timed. `run_batch` now returns how many rows it stored.
+  * **The first count and the stores take turns.** The Codex review found a race in the first
+    version. A count taken while a batch was being stored could already include that batch, which
+    was then added twice, or miss it, which was then never added.
+    * The second version kept a count only if no store overlapped it. The second review showed
+      that was not enough: when counting takes longer than a batch, which is the large library
+      this is for, every count overlaps a store. None was kept, and the library was recounted all
+      pass long.
+    * Now counting and storing each hold one gate. A count always sees a state between stores, and
+      every store after it is added, using the rows `store` reports.
+    * A store waits for at most one count, the first while a pass or download runs. After that the
+      status reads what is kept and doesn't touch the gate.
+    * A deterministic test holds the first count while a batch arrives. It checks the batch waits,
+      is added once, and that three later statuses don't count again. With the store's gate
+      removed, the test fails.
+  * The pass does not count for itself. It runs at least once a minute, so a count at its start
+    would cost something with Settings closed. Counting is still driven by someone looking.
+* **Not changed here: replacing an installed sidecar can leave none.** The same review found that
+  `promote` deletes the old install and then renames the new one onto it, and `remove_dir_all`
+  can also stop partway. A failure at either point leaves no working install. This was there
+  before. Fixing it needs a rollback that respects the rule against renaming a running install
+  aside, so it is filed separately as KNEG-639.
+* **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
+  stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
+  proves the 50 ms deadline cut the read off rather than waiting it out. The third review found
+  the client connected in a spawned task with no handshake. On a loaded runner the receiver could
+  time out waiting for a connection and pass without testing a stalled read. The client now
+  connects before the receiver starts, so its connection is already queued and the deadline can
+  only be met on the read. It is held until the assertions are done. An outer 10 s timeout fails a
+  receiver whose read has no deadline, where it would otherwise hang. The blocked-deletion test's bound is 2.5 s, not 1 s, well inside the 5 s busy timeout it
+  asserts. Neither had failed.
+* **Two text defects (KNEG-622).** `/// State changes.` moved from `pub mod finalisation` to
+  `STATE_EVENT`, which it describes. A log message in `local_llm.rs` lost the run of spaces a missing
+  line continuation had put inside it.
+
+
 ## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
 
 The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.

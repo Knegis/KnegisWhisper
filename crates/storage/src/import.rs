@@ -368,7 +368,14 @@ pub async fn from_openwhispr(
     // thousands of single-row inserts hits SQLITE_BUSY_SNAPSHOT, which
     // busy_timeout does not help with because the snapshot has to be restarted
     // rather than waited on.
-    let mut tx = target.pool().begin().await?;
+    //
+    // IMMEDIATE, and the empty check asked again inside it (KNEG-604): the
+    // check above ran before any lock, and a deferred transaction takes the
+    // write lock only at its first insert, so a folder or note written in
+    // between took a source row's id. Now nothing else can write from the
+    // check to the commit.
+    let mut tx = target.pool().begin_with("BEGIN IMMEDIATE").await?;
+    ensure_empty_on(&mut tx).await?;
 
     let mut tables = Vec::new();
     let mut absent_tables = Vec::new();
@@ -482,17 +489,24 @@ async fn open_source_read_only(path: &Path) -> Result<SqlitePool, StorageError> 
 }
 
 pub async fn ensure_target_is_empty(pool: &SqlitePool) -> Result<(), StorageError> {
+    let mut connection = pool.acquire().await?;
+    ensure_empty_on(&mut connection).await
+}
+
+/// [`ensure_target_is_empty`] on one connection, so the import can ask it inside
+/// the transaction that writes (KNEG-604).
+async fn ensure_empty_on(connection: &mut sqlx::SqliteConnection) -> Result<(), StorageError> {
     for table in MUST_BE_EMPTY {
         // Safe interpolation: `table` is from the MUST_BE_EMPTY constant.
         let sql = format!("SELECT count(*) FROM {table}");
-        let n: i64 = sqlx::query_scalar(&sql).fetch_one(pool).await?;
+        let n: i64 = sqlx::query_scalar(&sql).fetch_one(&mut *connection).await?;
         if n > 0 {
             // A note in Trash is still a row whose id an import would collide
             // with (KNEG-401), so it counts, and the refusal says where it is.
             let in_trash = if *table == "notes" {
                 let trashed: i64 =
                     sqlx::query_scalar("SELECT count(*) FROM notes WHERE trashed_at IS NOT NULL")
-                        .fetch_one(pool)
+                        .fetch_one(&mut *connection)
                         .await?;
                 if trashed > 0 {
                     format!(
