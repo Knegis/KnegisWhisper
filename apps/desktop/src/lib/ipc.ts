@@ -1003,6 +1003,13 @@ export async function createNote(request: NewNote): Promise<number> {
 }
 
 /** Returns whether the note existed. */
+/**
+ * The sentence `notes_update` refuses an editor's save with when the note was changed elsewhere
+ * since the editor read it, as `CHANGED_ELSEWHERE` in `commands.rs` writes it (KNEG-598).
+ */
+export const NOTE_CHANGED_ELSEWHERE = "This note was changed outside this window since you opened it.";
+export const changedElsewhere = (error: unknown) => (error instanceof Error ? error.message : String(error)).includes(NOTE_CHANGED_ELSEWHERE);
+
 export async function updateNote(
   id: number,
   request: NoteUpdate,

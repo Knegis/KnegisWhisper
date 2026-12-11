@@ -13,6 +13,49 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
+
+The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.
+If someone typed in a note that an automation client had just edited, the app saved its older
+copy and the API's edit was gone. The API had answered 200, and the app saved normally. An
+outside review reproduced it on 2026-12-08.
+
+**Decision: compare what the editor read, not a revision number.** The issue proposed a revision
+on the note text that both writers check: a 409 from the API, and a reload prompt in the app. The
+app half is done without a revision:
+
+* Autosave sends the title and text it last read or saved.
+* `notes::update_if_unchanged` writes only if the note still holds them. It answers `Updated`,
+  `Missing` (gone, or in Trash) or `Changed`.
+* `Changed` reaches the editor as a fixed sentence (`CHANGED_ELSEWHERE`), and the editor offers
+  Reload note or Keep my version.
+
+The comparison is the data itself:
+
+* No migration and no wire change for the local API, MCP or CLI.
+* `updated_at` could not serve: it is stored to the second, so two writes within a second would
+  look the same.
+* A title save is checked against the title only, so an API edit to the text doesn't hold up a
+  rename.
+
+**Not done: the API's 409.** An API client sends a whole replacement and holds no draft, so it has
+nothing to guard. A client that wanted a guarded write would need a way to say what it read, which
+the wire doesn't have. The app's side is where text was lost.
+
+**Tested:**
+
+* `notes-core`: a save from an old copy is refused and changes nothing; an unchanged save goes
+  through and moves its base; a title save isn't held up by a text change; a note in Trash or gone
+  is `Missing`.
+* The command: refused with the sentence; then accepted from the stored copy; and an unguarded save
+  as before.
+* Browser check `note-changed-elsewhere.mjs`. On the code before this change, its first check
+  fails, because the typed title replaced the API's. After it, all three checks pass: the conflict
+  with both offers, Keep my version, and Reload note.
+
+**Not verified:** the real local API against the running app.
+
+
 ## 2026-12-11 — Close says, once, that KnegisWhisper is still running in the tray (KNEG-629)
 
 The title bar's Close is labelled "Close window". Pressing it hides the dashboard, which is

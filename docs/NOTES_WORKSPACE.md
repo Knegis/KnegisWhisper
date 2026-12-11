@@ -481,6 +481,34 @@ arrays, validates playable segment field shapes, and computes the selected start
 on the same clock as Transcript rows. It still uses the existing FTS ranking and
 read transaction. No migration or new index is required.
 
+## A note changed elsewhere while it is open (KNEG-598)
+
+The local API's `PATCH /v1/notes/{id}` and the app's autosave both replace a note's
+title and text. Until 2026-12-11, any keystroke after an API edit saved the app's
+older copy over it, and nobody was told.
+
+**The app's save is now guarded.** It sends the title and text it last read or
+saved, and `notes_update` writes only if the note still holds them
+(`notes::update_if_unchanged`). If the note doesn't, nothing is written and the note
+says it was changed outside this window. It offers two choices:
+
+* **Reload note** reads the stored version again and drops what was typed.
+* **Keep my version** saves what was typed over the other change.
+
+A title save is checked against the title only, so an API edit to the text doesn't
+hold up a rename.
+
+**Not changed:**
+
+* The local API's own write is unconditional, as before. No API client holds a draft
+  to guard.
+* Nothing tells an open note when the API writes. The app finds out at its next save.
+* A move to a folder, through either path, is never checked. Autosave never sends one.
+
+`tools/visual-check/note-changed-elsewhere.mjs` covers the conflict and both choices.
+On the code before this change, its first check fails: the typed title replaced the
+API's.
+
 ## External Trash changes (KNEG-424)
 
 The selected note checks its metadata every two seconds while the window is
