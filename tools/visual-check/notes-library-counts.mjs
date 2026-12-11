@@ -56,10 +56,13 @@ export async function runNotesLibraryCounts(options) {
       const all = await window.__TAURI_INTERNALS__.invoke('notes_list', { noteType: null, folderId: null, person: null, limit: null });
       const folders = {};
       for (const n of all) if (n.folderId !== null) folders[n.folderId] = (folders[n.folderId] ?? 0) + 1;
-      return { unfiled: all.filter(n => n.folderId === null).length, folders: Object.entries(folders).map(([folderId, count]) => ({ folderId: Number(folderId), count })) };
+      return { newest: [...all].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || b.id - a.id)[0]?.id ?? null,
+        notes: all.map(n => ({ id: n.id, folderId: n.folderId })),
+        unfiled: all.filter(n => n.folderId === null).length, folders: Object.entries(folders).map(([folderId, count]) => ({ folderId: Number(folderId), count })) };
     })()`);
     const folders = await cdp.evaluate("window.__TAURI_INTERNALS__.invoke('folders_list')");
     await cdp.evaluate(CUT);
+    await cdp.evaluate(snippets.installInvokeStub());
     await pressText(cdp, "button.nav-pill", "Notes");
     await waitFor(cdp, "document.querySelectorAll('.notes-folder').length > 0", "the folders");
     await delay(1500);
@@ -85,6 +88,45 @@ export async function runNotesLibraryCounts(options) {
       expectation: "The 'not in a folder' section lists as many notes as notes_counts' unfiled count.",
       note: "Same page." }, async () => {
       return { measured: { want: expected.unfiled, got: shown.unfiled }, matches: shown.unfiled === expected.unfiled };
+    });
+
+    await run({ id: "4", claim: "A note shown only by its folder's own read can be dragged to another folder.",
+      expectation: "A drop of an older note, one the library's own read did not bring, onto another folder sends notes_set_folder for it with that folder.",
+      note: "Same page; the drop is a DOM drop event carrying the note's id, as a drag from the list sets it." }, async () => {
+      const older = expected.notes.find(n => n.folderId !== null && n.id !== expected.newest);
+      const other = folders.find(f => f.id !== older?.folderId);
+      if (!older || !other) throw new Error("the fixtures have no older filed note and second folder");
+      await cdp.evaluate(snippets.clearStubCalls());
+      await cdp.evaluate(`(() => {
+        const section = [...document.querySelectorAll('.notes-folder')].find(f => f.querySelector('.notes-folder-name')?.textContent.trim() === ${JSON.stringify(other.name)});
+        const data = new DataTransfer(); data.setData('application/x-knegiswhisper-note', '${older.id}');
+        section.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+        return true; })()`);
+      await waitFor(cdp, `${snippets.stubCalls("notes_set_folder")}.length > 0`, "the move", 5000);
+      const moves = await cdp.evaluate(snippets.stubCalls("notes_set_folder"));
+      return { measured: { note: older.id, to: other.id, moves }, matches: moves.length === 1 && moves[0].id === older.id && moves[0].folderId === other.id };
+    });
+
+    await run({ id: "5", claim: "A folder whose own read fails says so with Retry, and the other groups still list their notes.",
+      expectation: "With one folder's read refused: that folder says it couldn't read its notes and offers Retry, every other folder and the notes in no folder list all theirs; after Retry with the refusal lifted, that folder lists all its notes too.",
+      note: "A fresh load; the library's own read cut again, and one folder's read refused until Retry." }, async () => {
+      const target = folders.find(f => (expected.folders.find(c => c.folderId === f.id)?.count ?? 0) > 0 && !expected.notes.some(n => n.id === expected.newest && n.folderId === f.id));
+      if (!target) throw new Error("no folder with only older notes");
+      await cdp.send("Page.reload");
+      await waitFor(cdp, "Boolean(document.querySelector('.app-titlebar'))", "the fixture shell");
+      await cdp.evaluate(snippets.removeFixtureBanner());
+      await cdp.evaluate(CUT);
+      await cdp.evaluate(`(() => { window.__refuseFolder = ${target.id}; const t = window.__TAURI_INTERNALS__; const orig = t.invoke.bind(t); t.invoke = async (cmd, args, opts) => {
+        if (cmd === 'notes_list_summaries' && window.__refuseFolder !== null && args?.folderId === window.__refuseFolder) throw new Error('Synthetic read failure');
+        return orig(cmd, args, opts); }; return true; })()`);
+      await pressText(cdp, "button.nav-pill", "Notes");
+      await waitFor(cdp, "[...document.querySelectorAll('.notes-folder-empty')].some(p => p.textContent.includes(\"Couldn't read this folder's notes\"))", "the failed folder", 8000);
+      const during = await cdp.evaluate(SHOWN);
+      const holds = (name) => expected.folders.find(c => c.folderId === folders.find(f => f.name === name)?.id)?.count ?? 0;
+      const othersWhole = during.folders.filter(f => f.name !== target.name).every(f => f.listed === holds(f.name)) && during.unfiled === expected.unfiled;
+      await cdp.evaluate("window.__refuseFolder = null; [...document.querySelectorAll('.notes-folder-empty button')].find(b => b.textContent.trim() === 'Retry').click(); true");
+      await waitFor(cdp, `[...document.querySelectorAll('.notes-folder')].some(f => f.querySelector('.notes-folder-name')?.textContent.trim() === ${JSON.stringify(target.name)} && f.querySelectorAll('.notes-entry').length === ${holds(target.name)})`, "the folder after Retry", 8000);
+      return { measured: { target: target.name, during, othersWhole }, matches: othersWhole };
     });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });

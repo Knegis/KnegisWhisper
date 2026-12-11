@@ -104,7 +104,7 @@ import { deleteForeverQuestion, emptyTrashQuestion, movedToTrash, trashedMeta, t
 import { carriesNote, draggedNoteId, folderChange, NOTE_DRAG_TYPE } from "../lib/noteDrag";
 import { useNotesLibrary } from "../lib/useNotesLibrary";
 import type { SummarySetupTarget } from "../lib/ipc";
-import { acknowledgeNote, noteHasPerson } from "../lib/noteList";
+import { acknowledgeInGroups, acknowledgeNote, noteHasPerson } from "../lib/noteList";
 import { fromOpenList } from "../lib/openList";
 
 function noteDate(value: string | null) {
@@ -211,25 +211,43 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   // KNEG-601. An open folder, or the notes in none, holding more notes than the newest hundred
   // brought is read on its own, up to the list command's 500. Kept for one library revision:
   // a reload reads them again.
-  const [completed, setCompleted] = useState<{ revision: number; lists: Map<number | null, NoteListItem[]> }>(() => ({ revision: -1, lists: new Map() }));
+  // Each group's read stands alone: one that fails is shown with Retry and keeps nothing else back.
+  type Completed = { revision: number; lists: Map<number | null, NoteListItem[]>; failed: Set<number | null> };
+  const [completed, setCompleted] = useState<Completed>(() => ({ revision: -1, lists: new Map(), failed: new Set() }));
+  const current = completed.revision === revision ? completed : { revision, lists: new Map<number | null, NoteListItem[]>(), failed: new Set<number | null>() };
   useEffect(() => {
     if (!data) return;
-    const have = completed.revision === revision ? completed.lists : new Map<number | null, NoteListItem[]>();
-    const short = groupsToComplete(groupNotesByFolder(data.notes, data.folders), data.counts, collapsed).filter(key => !have.has(key));
+    const short = groupsToComplete(groupNotesByFolder(data.notes, data.folders), data.counts, collapsed)
+      .filter(key => !current.lists.has(key) && !current.failed.has(key));
     if (short.length === 0) return;
     let cancelled = false;
-    void Promise.all(short.map(async key => [key, await getNoteSummaries(key === null ? { unfiled: true, limit: 500 } : { folderId: key, limit: 500 })] as const))
-      .then(read => {
+    void Promise.allSettled(short.map(key => getNoteSummaries(key === null ? { unfiled: true, limit: 500 } : { folderId: key, limit: 500 })))
+      .then(results => {
         if (cancelled) return;
         setCompleted(prev => {
-          const lists = new Map(prev.revision === revision ? prev.lists : []);
-          for (const [key, list] of read) lists.set(key, list);
-          return { revision, lists };
+          const base = prev.revision === revision ? prev : { revision, lists: new Map(), failed: new Set() } as Completed;
+          const lists = new Map(base.lists);
+          const failed = new Set(base.failed);
+          results.forEach((result, i) => {
+            const key = short[i] ?? null;
+            if (result.status === "fulfilled") lists.set(key, result.value);
+            else failed.add(key);
+          });
+          return { revision, lists, failed };
         });
-      })
-      .catch(cause => { if (!cancelled) fail(cause); });
+      });
     return () => { cancelled = true; };
-  }, [data, revision, collapsed, completed, fail]);
+  }, [data, revision, collapsed, completed]);
+  const retryGroup = (key: number | null) => setCompleted(prev => {
+    const failed = new Set(prev.failed);
+    failed.delete(key);
+    return { ...prev, failed };
+  });
+  // The library as the page shows it: the newest notes, and what the groups read besides.
+  const libraryNotes = useMemo(
+    () => (data ? mergeNoteLists(data.notes, ...current.lists.values()) : []),
+    [data, current],
+  );
   useEffect(() => { setPeopleShown(50); }, [revision]);
 
   // The person the library is narrowed to (KNEG-362), by email, and their notes as Rust lists them:
@@ -400,6 +418,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
       const saved = await getNoteSummaryMetadata(id);
       if (!alive.current || !isCurrent(token)) return;
       apply(token, current => ({ ...current, notes: acknowledgeNote(current.notes, saved, id, 100) }));
+      // A group's own read holds the note too, and must not bring back what was there before.
+      setCompleted(prev => ({ ...prev, lists: acknowledgeInGroups(prev.lists, saved, id, 500) }));
       setRequestedNote(current => current?.id === id && saved ? { ...current, ...saved, ...patch } : current);
       acknowledged.current.set(id, saved);
       setPersonNotes(current => current ? {
@@ -591,7 +611,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
       event.preventDefault();
       setDropTarget(undefined);
       setDrag(null);
-      const note = data?.notes.find(item => item.id === id);
+      const note = libraryNotes.find(item => item.id === id);
       if (note && folderChange(note.folderId, target)) moveNote(note, target);
     },
   });
@@ -616,7 +636,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   }
 
   const { folders, people: peopleRead, trash, counts } = data;
-  const notes = completed.revision === revision ? mergeNoteLists(data.notes, ...completed.lists.values()) : data.notes;
+  const notes = libraryNotes;
   // The 500 a single read returns, when a group holds more (KNEG-601).
   const cutOff = (folderId: number | null, shown: number) => {
     const total = groupCount(counts, folderId, shown);
@@ -847,7 +867,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                         </button>
                         <button type="button" className="notes-folder-more" aria-label={`Actions for folder ${folder.name}`} aria-haspopup="dialog" onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); setContext({ kind: "folder", folder, x: rect.left, y: rect.bottom, anchor: event.currentTarget }); }}><Icon name="more" /></button></div>
                         <div id={`notes-folder-${folder.id}`} className="notes-folder-notes" hidden={!open}>
-                          {filed.length ? filed.map(renderEntry) : groupCount(counts, folder.id, 0) > 0 && !(completed.revision === revision && completed.lists.has(folder.id)) ? <p className="notes-folder-empty">Loading this folder's notes…</p> : <p className="notes-folder-empty">No notes in this folder.</p>}
+                          {filed.length ? filed.map(renderEntry) : groupCount(counts, folder.id, 0) > 0 && !current.lists.has(folder.id) ? (current.failed.has(folder.id) ? null : <p className="notes-folder-empty">Loading this folder's notes…</p>) : <p className="notes-folder-empty">No notes in this folder.</p>}
+                          {current.failed.has(folder.id) ? <p className="notes-folder-empty">Couldn't read this folder's notes. <button type="button" onClick={() => retryGroup(folder.id)}>Retry</button></p> : null}
                           {filed.length ? cutOff(folder.id, filed.length) : null}
                         </div>
                       </section>
@@ -861,7 +882,12 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
                 </div>
               )}
             </div>
-            {groups.unfiled.length > 0 && <PanelSection label="not in a folder">{groups.unfiled.map(renderEntry)}{cutOff(null, groups.unfiled.length)}</PanelSection>}
+            {(groups.unfiled.length > 0 || groupCount(counts, null, 0) > 0) && <PanelSection label="not in a folder">
+              {groups.unfiled.map(renderEntry)}
+              {current.failed.has(null)
+                ? <p className="panel-note">Couldn't read the rest of the notes in no folder. <button type="button" onClick={() => retryGroup(null)}>Retry</button></p>
+                : groupCount(counts, null, groups.unfiled.length) > groups.unfiled.length && !current.lists.has(null) ? <p className="panel-note">Loading the rest…</p> : cutOff(null, groups.unfiled.length)}
+            </PanelSection>}
             {/* Under the whole tree, so the folders and the notes in none stay together (ruling, KNEG-362). */}
             {peopleSection}
             {trashEntry}

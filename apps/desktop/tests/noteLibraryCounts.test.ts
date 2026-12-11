@@ -36,3 +36,21 @@ test("two reads merge into one list, each note once, newest first", () => {
   );
   assert.deepEqual(merged.map((n) => [n.id, n.updatedAt]), [[3, "2026-12-10"], [2, "2026-12-09"], [1, "2026-12-08"]]);
 });
+
+test("a save reaches the per-group reads, so a cached read can't bring an old title back", async () => {
+  const { acknowledgeInGroups } = await import("../src/lib/noteList.js");
+  const item = (id: number, title: string, updatedAt: string, folderId: number | null = 8) => ({
+    id, title, noteType: "personal", folderId, participants: null, audioDurationSeconds: null,
+    createdAt: "2026-01-01", updatedAt, trashedAt: null, hasTranscript: false,
+  });
+  const lists = new Map<number | null, ReturnType<typeof item>[]>([
+    [8, [item(5, "Old title", "2026-01-02"), item(4, "Other", "2026-01-01")]],
+    [null, [item(9, "Loose", "2026-01-03", null)]],
+  ]);
+  const saved = item(5, "New title", "2026-12-11");
+  const next = acknowledgeInGroups(lists, saved, 5, 500);
+  assert.deepEqual(next.get(8)!.map((n) => n.title), ["New title", "Other"]);
+  assert.deepEqual(next.get(null)!.map((n) => n.title), ["Loose"]);
+  const gone = acknowledgeInGroups(lists, null, 5, 500);
+  assert.deepEqual(gone.get(8)!.map((n) => n.id), [4], "a note no longer there leaves the read");
+});

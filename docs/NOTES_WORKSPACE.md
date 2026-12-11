@@ -489,7 +489,12 @@ Now:
 * A closed folder shows its count until it is opened.
 * Past 500, a line under the group says how many of how many are shown, and that
   search finds the rest.
-* These reads are kept for one library revision. A reload reads them again.
+* These reads are kept for one library revision. A reload reads them again. A save
+  updates them as it updates the newest hundred.
+* Each group's read stands alone. One that fails says so, with **Retry**, and the
+  others still list their notes.
+* The page's list, which dragging and opening use too, is the newest hundred
+  together with what the groups read.
 
 `tools/visual-check/notes-library-counts.mjs` cuts the library's own read to its
 newest note against the fixtures. Before this change, all three of its checks fail;

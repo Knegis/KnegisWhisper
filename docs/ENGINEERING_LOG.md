@@ -90,6 +90,17 @@ listing all it holds, and the notes in no folder. After, all three pass.
 **Tested:** `notes-core` counts across folders, the notes in none and Trash, and the unfiled list.
 `noteGroups.ts` covers which groups need a read, the counts, and the merge.
 
+**After the Codex review:**
+
+* A note shown only by its folder's own read can be dragged. The drop handlers used the newest
+  hundred alone.
+* One failed group read no longer discards the others. Each stands alone, and one that fails says
+  so with Retry.
+* A save updates the cached group reads too (`acknowledgeInGroups`). Before, once a renamed note
+  left the newest hundred, its old title came back from the cached read.
+
+Checks 4 and 5 of the browser check cover the first two, and a unit test covers the third.
+
 **Not verified:** a real library of more than a hundred notes in the application.
 
 
