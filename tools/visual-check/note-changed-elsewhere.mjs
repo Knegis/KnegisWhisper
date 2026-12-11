@@ -124,6 +124,40 @@ export async function runNoteChangedElsewhere(options) {
       const after = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_get', { id: ${legacy} }).then(n => ({ title: n.title, content: n.content }))`);
       return { measured: { alert, after }, matches: alert === "" && after.title === "Renamed in the app" && after.content === "Changed through the API" };
     });
+
+    const reopenLibrary = async (title) => {
+      await pressText(cdp, "button.nav-pill", "Dictation");
+      await pressText(cdp, "button.nav-pill", "Notes");
+      await waitFor(cdp, `[...document.querySelectorAll('.notes-entry-title')].some(t => t.textContent === ${JSON.stringify(title)})`, title, 5000);
+      await cdp.evaluate(snippets.openNotesEntry(title));
+      await waitFor(cdp, `document.querySelector('.note-title')?.value === ${JSON.stringify(title)} && document.querySelector('.note-title')?.disabled === false`, `${title} open`, 5000);
+    };
+
+    await run({ id: "6", claim: "With nothing changed elsewhere, renaming a legacy note still saves its body without the repeated heading.",
+      expectation: "A note stored with '# Old heading' at the top, renamed: the stored title is the new one and the stored text no longer starts with the heading.",
+      note: "A note created through the fixtures; no write but the app's own. The native notes-smoke asserts the same." }, async () => {
+      const legacy = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_create', ${JSON.stringify({ request: { title: "Old heading", content: "# Old heading\n\nKept body" } })})`);
+      await reopenLibrary("Old heading");
+      await typeTitle(cdp, "New heading");
+      await delay(1800);
+      const after = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_get', { id: ${legacy} }).then(n => ({ title: n.title, content: n.content }))`);
+      return { measured: after, matches: after.title === "New heading" && after.content.trim() === "Kept body" };
+    });
+
+    await run({ id: "7", claim: "Text copied by Start from transcript is saved even when the title is changed before autosave runs.",
+      expectation: "On a note with an empty body and a transcript: Start from transcript, then an immediate title edit; the stored text is the copied transcript.",
+      note: "The seeded note with transcript rows, its body emptied through the API's path first; the title typed at once after the press." }, async () => {
+      await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_update', { id: ${id}, request: { content: '' } })`);
+      const title = await cdp.evaluate(stored(id));
+      await reopenLibrary(title);
+      await waitFor(cdp, "Boolean(document.querySelector('.start-from-transcript'))", "Start from transcript", 5000);
+      await cdp.evaluate("document.querySelector('.start-from-transcript').click(); true");
+      await waitFor(cdp, "document.querySelector('.note-title')?.disabled === false && Boolean(document.querySelector('.note-prose .ProseMirror')?.textContent.trim())", "the copied text", 5000);
+      await typeTitle(cdp, "Copied then renamed");
+      await delay(1800);
+      const after = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_get', { id: ${id} }).then(n => ({ title: n.title, length: n.content.trim().length }))`);
+      return { measured: after, matches: after.title === "Copied then renamed" && after.length > 0 };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

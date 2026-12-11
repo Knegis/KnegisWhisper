@@ -560,11 +560,12 @@ async fn apply(
         query = query.bind(folder_id);
     }
     query = query.bind(id);
+    // Borrowed: the query runs before `expected` goes out of scope.
     if let Some(title) = expected_title {
-        query = query.bind(title.clone());
+        query = query.bind(title.as_str());
     }
     if let Some(content) = expected_content {
-        query = query.bind(content.clone());
+        query = query.bind(content.as_str());
     }
     Ok(query.execute(pool).await?.rows_affected())
 }

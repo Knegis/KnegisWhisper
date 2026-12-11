@@ -64,6 +64,19 @@ the wire doesn't have. The app's side is where text was lost.
 
 Browser checks 4 and 5 cover the first two.
 
+**After the second review:**
+
+* Leaving the tidied body out of a rename broke a documented behaviour. The native notes-smoke
+  expects a rename to save the body without the legacy heading. Now the rename goes on its own,
+  guarded by the title. The tidied body follows as a separate write, guarded by the stored text,
+  and is dropped quietly if that text was changed elsewhere.
+* The editor that counts as the body "as it opened" is the first one only. *Start from transcript*
+  builds a new editor around copied text, which is an edit. Before this, a rename made before
+  autosave left that text unsaved.
+* The expected values are bound by reference, not copied.
+
+Browser checks 6 and 7 cover the first two. All seven checks pass.
+
 **Not verified:** the real local API against the running app.
 
 

@@ -406,8 +406,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   const [changedElsewhere, setChangedElsewhere] = useState(false);
   const overwrite = useRef(false);
   // The editor removes a legacy heading that repeats the title when it opens. Until something is
-  // saved, a body that differs from the stored one only by that is not an edit, and a title save
-  // leaves it out, so it can't be refused over text changed elsewhere (KNEG-598 review).
+  // saved, a body that differs from the stored one only by that is not an edit: a title save goes
+  // on its own, guarded by the title, and the tidied body follows as a separate guarded write that
+  // is dropped, not refused, if the text was changed elsewhere (KNEG-598 review).
   const loadedContent = useRef(note.content);
   const readyContent = useRef<string | null>(null);
   const save = useCallback(async (patch: Partial<Patch>) => {
@@ -415,6 +416,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     const request: NoteUpdate = {};
     const normalizedOnly = patch.content === readyContent.current && saved.current.content === loadedContent.current;
     if (patch.content !== undefined && patch.content !== saved.current.content && !normalizedOnly) request.content = patch.content;
+    const tidied = normalizedOnly && patch.content !== undefined && patch.content !== saved.current.content ? patch.content : null;
     if (patch.title !== undefined && patch.title !== saved.current.title) request.title = patch.title;
     if (!Object.keys(request).length) return;
     if (!overwrite.current) {
@@ -430,6 +432,17 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
       overwrite.current = false;
     }
     setChangedElsewhere(false);
+    if (tidied !== null) {
+      try {
+        if (await updateNote(note.id, { content: tidied, expectedContent: saved.current.content })) {
+          saved.current.content = tidied;
+          request.content = tidied;
+        }
+      } catch (cause) {
+        // Changed elsewhere: that text stays, and the legacy heading with it, until a real edit.
+        if (!isChangedElsewhere(cause)) throw cause;
+      }
+    }
     if (typeof request.content === "string") saved.current.content = request.content;
     if (typeof request.title === "string") saved.current.title = request.title;
     await onSaved(note.id, { ...(typeof request.title === "string" ? { title: request.title } : {}), ...(typeof request.content === "string" ? { content: request.content } : {}) });
@@ -788,7 +801,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
               {ready && empty && transcript?.rows.some(row => row.text.trim()) && <button type="button" className="start-from-transcript" disabled={blocked !== null} onClick={startFromTranscript}>Start from transcript</button>}
               <NoteEditor readOnly={blocked !== null} key={seed.generation} noteId={note.id} initialContent={seed.content}
                 {...(seed.generation === 0 ? { legacyTitle: note.title } : {})}
-                onReady={content => { draft.current.content = content; readyContent.current = content; setEmpty(!content.trim()); setReady(true); }}
+                // Only the first editor's body is the stored text as it opened: Start from transcript
+                // builds a new editor around a body that is an edit, and must be saved.
+                onReady={content => { draft.current.content = content; readyContent.current ??= content; setEmpty(!content.trim()); setReady(true); }}
                 onChange={content => { draft.current.content = content; setEmpty(!content.trim()); autosave.schedule({ content }); }} />
             </div>
             <h2 className="note-section-heading note-summary-heading">ai summary</h2>
