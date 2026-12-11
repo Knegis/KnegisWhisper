@@ -115,6 +115,73 @@ pub struct Semantic {
     wake: Notify,
     installing: std::sync::Mutex<Option<(u64, Option<u64>)>>,
     error: std::sync::Mutex<Option<String>>,
+    counts: std::sync::Mutex<CountCache>,
+}
+
+/// The index counts the status shows while a pass or a download runs (KNEG-593).
+///
+/// Counting reads and hashes every row of every note, and both a pass (after
+/// each batch) and a download (four times a second) have the screen re-read
+/// the status. So while either runs, the status counts once and the pass adds
+/// what each batch stored; once nothing runs, the next status counts afresh,
+/// which also corrects any drift from notes edited meanwhile.
+#[derive(Debug, Default)]
+struct CountCache {
+    /// Passes and downloads running now.
+    busy: usize,
+    counts: Option<IndexCounts>,
+}
+
+impl CountCache {
+    fn begin(&mut self) {
+        self.busy += 1;
+    }
+
+    fn end(&mut self) {
+        self.busy = self.busy.saturating_sub(1);
+        if self.busy == 0 {
+            self.counts = None;
+        }
+    }
+
+    /// What to show without counting, while something runs and has been counted.
+    fn cached(&self) -> Option<IndexCounts> {
+        self.counts.filter(|_| self.busy > 0)
+    }
+
+    /// Kept only while something runs; otherwise the next status counts again.
+    fn remember(&mut self, counts: IndexCounts) {
+        if self.busy > 0 {
+            self.counts = Some(counts);
+        }
+    }
+
+    /// A batch stored vectors for `rows` rows that had none current.
+    fn stored(&mut self, rows: usize) {
+        if let Some(counts) = &mut self.counts {
+            counts.indexed = (counts.indexed + rows).min(counts.total);
+        }
+    }
+}
+
+/// Marks a pass or a download as running for [`CountCache`], until dropped.
+struct Counting<'a>(&'a std::sync::Mutex<CountCache>);
+
+impl<'a> Counting<'a> {
+    fn begin(cache: &'a std::sync::Mutex<CountCache>) -> Self {
+        if let Ok(mut held) = cache.lock() {
+            held.begin();
+        }
+        Self(cache)
+    }
+}
+
+impl Drop for Counting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut held) = self.0.lock() {
+            held.end();
+        }
+    }
 }
 
 impl Semantic {
@@ -128,6 +195,7 @@ impl Semantic {
             wake: Notify::new(),
             installing: std::sync::Mutex::new(None),
             error: std::sync::Mutex::new(None),
+            counts: std::sync::Mutex::new(CountCache::default()),
         })
     }
 
@@ -350,7 +418,7 @@ async fn run_batch<F, Fut>(
     at: i64,
     pass: &mut semantic::PendingPass,
     embed: F,
-) -> Result<Option<bool>, String>
+) -> Result<Option<usize>, String>
 where
     F: FnOnce(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<Vec<f32>>, String>>,
@@ -359,13 +427,13 @@ where
     let batch = async {
         let rows = pass.next(db.pool(), BATCH).await?;
         if rows.is_empty() {
-            return Ok(false);
+            return Ok(0);
         }
         let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
         let vectors = embed(texts).await?;
         let made: Vec<_> = rows.into_iter().zip(vectors).collect();
         semantic::store(db.pool(), model, at, &made).await?;
-        Ok(true)
+        Ok(made.len())
     };
     judged(db, at, batch).await
 }
@@ -377,7 +445,17 @@ async fn enabled(state: &AppState) -> bool {
 }
 
 async fn status_of(state: &AppState, semantic: &Semantic) -> Result<SemanticStatus, String> {
-    let counts = semantic::counts(state.db().pool(), &pin().id).await?;
+    let cached = semantic.counts.lock().ok().and_then(|held| held.cached());
+    let counts = match cached {
+        Some(counts) => counts,
+        None => {
+            let counts = semantic::counts(state.db().pool(), &pin().id).await?;
+            if let Ok(mut held) = semantic.counts.lock() {
+                held.remember(counts);
+            }
+            counts
+        }
+    };
     Ok(SemanticStatus {
         enabled: enabled(state).await,
         installed: model_path().exists(),
@@ -405,6 +483,7 @@ async fn index_pending(
     }
     let mut pass = semantic::PendingPass::new(model);
     let mut any = false;
+    let _counting = Counting::begin(&semantic.counts);
     loop {
         // Read before the switch: a switch-off after this point moves the
         // generation on, and the batch then neither starts the server nor
@@ -415,12 +494,15 @@ async fn index_pending(
         }
         let embed = |texts: Vec<String>| async move { semantic.embed(db, at, &texts).await };
         match run_batch(db, at, &mut pass, embed).await? {
-            Some(true) => {
+            Some(stored @ 1..) => {
                 any = true;
+                if let Ok(mut held) = semantic.counts.lock() {
+                    held.stored(stored);
+                }
                 let _ = app.emit(EVENT, ());
             }
             // Nothing left, or cancelled.
-            Some(false) | None => return Ok(any),
+            Some(0) | None => return Ok(any),
         }
     }
 }
@@ -435,7 +517,14 @@ pub fn start(app: AppHandle) {
             let ready = enabled(&state).await && model_path().exists();
             if ready {
                 match index_pending(&app, &state, &semantic).await {
-                    Ok(_) => semantic.set_error(None),
+                    Ok(indexed) => {
+                        semantic.set_error(None);
+                        // Once more after the pass, now counted afresh rather
+                        // than added up batch by batch (KNEG-593).
+                        if indexed {
+                            let _ = app.emit(EVENT, ());
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "search by meaning could not index");
                         semantic.set_error(Some(error));
@@ -520,8 +609,10 @@ pub async fn semantic_install(
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let model = pin();
         // A chunk at a time is thousands of events, and each one has the
-        // screen re-read the status; four a second is enough to watch.
+        // screen re-read the status; four a second is enough to watch, and
+        // the index is counted once for all of them (KNEG-593).
         let mut emitted: Option<Instant> = None;
+        let _counting = Counting::begin(&semantic.counts);
         download_gguf(
             &semantic.policy,
             &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
@@ -670,10 +761,10 @@ mod tests {
         let mut pass = semantic::PendingPass::new(&pin().id);
         let at = semantic::generation(db.pool()).await.unwrap();
         let fine = |texts: Vec<String>| async move { Ok(made(texts)) };
-        assert_eq!(run_batch(&db, at, &mut pass, fine).await, Ok(Some(true)));
+        assert_eq!(run_batch(&db, at, &mut pass, fine).await, Ok(Some(2)));
         assert_eq!(vectors(&db).await, 2);
         let none = |_: Vec<String>| async { Ok(Vec::new()) };
-        assert_eq!(run_batch(&db, at, &mut pass, none).await, Ok(Some(false)));
+        assert_eq!(run_batch(&db, at, &mut pass, none).await, Ok(Some(0)));
 
         // The same failure with no switch-off: reported.
         let db = one_note().await;
@@ -712,6 +803,65 @@ mod tests {
             run_batch(&db, at, &mut pass, off_then_breaks).await,
             Ok(None)
         );
+    }
+
+    #[test]
+    fn the_index_is_counted_once_while_something_runs_and_afresh_after() {
+        let counted = IndexCounts {
+            indexed: 10,
+            total: 100,
+        };
+        let mut cache = CountCache::default();
+        // Nothing running: never kept, so every status counts.
+        cache.remember(counted);
+        assert_eq!(cache.cached(), None);
+
+        // A pass: counted once, then each batch added, never past the total.
+        cache.begin();
+        assert_eq!(cache.cached(), None);
+        cache.remember(counted);
+        cache.stored(32);
+        assert_eq!(
+            cache.cached(),
+            Some(IndexCounts {
+                indexed: 42,
+                total: 100
+            })
+        );
+        cache.stored(500);
+        assert_eq!(
+            cache.cached(),
+            Some(IndexCounts {
+                indexed: 100,
+                total: 100
+            })
+        );
+
+        // A download alongside it: still kept until both have ended.
+        cache.begin();
+        cache.end();
+        assert!(cache.cached().is_some());
+        cache.end();
+        assert_eq!(cache.cached(), None);
+
+        // An end with nothing running does not underflow.
+        cache.end();
+        cache.remember(counted);
+        assert_eq!(cache.cached(), None);
+    }
+
+    #[test]
+    fn a_running_mark_ends_when_dropped() {
+        let cache = std::sync::Mutex::new(CountCache::default());
+        {
+            let _counting = Counting::begin(&cache);
+            cache.lock().unwrap().remember(IndexCounts {
+                indexed: 1,
+                total: 2,
+            });
+            assert!(cache.lock().unwrap().cached().is_some());
+        }
+        assert_eq!(cache.lock().unwrap().cached(), None);
     }
 
     #[test]

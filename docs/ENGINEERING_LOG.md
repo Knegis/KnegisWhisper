@@ -13,7 +13,7 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
-## 2026-12-11 — Five small backend fixes from the 2026-12-08 scans (KNEG-604, KNEG-614, KNEG-616, KNEG-619, KNEG-622)
+## 2026-12-11 — Six small backend fixes from the 2026-12-08 scans (KNEG-604, KNEG-614, KNEG-616, KNEG-593, KNEG-619, KNEG-622)
 
 * **The OpenWhispr import checks emptiness inside its own transaction (KNEG-604).** The check ran
   before any lock, and the deferred transaction took the write lock only at its first insert. A
@@ -29,6 +29,14 @@ maintained in place rather than appended to, because its purpose is to be curren
   run in `spawn_blocking`, in two steps so the progress callback still hears "Extracting". Promoting
   the files and sweeping the staging directory run there too. A blocking task that panics is
   reported as an I/O failure on the archive or staging path.
+* **The meaning-search status counts the index once per pass, not once per batch (KNEG-593).**
+  Counting reads and hashes every row of every note. A pass emits `semantic-changed` after each
+  batch of 32 rows, and a download four times a second. Each event had Settings re-read the
+  status, and so count again. While a pass or a download runs, the status now counts once and the
+  pass adds what each batch stored, never past the total. When nothing is running, the next status
+  counts afresh. The pass emits once more when it ends, so the screen shows that fresh count and
+  not the running sum. The saving follows from that: one count per pass instead of one per batch.
+  It is not timed. `CountCache` has two unit tests. `run_batch` now returns how many rows it stored.
 * **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
   stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
   proves the 50 ms deadline cut the read off rather than waiting it out. The client is aborted, not
