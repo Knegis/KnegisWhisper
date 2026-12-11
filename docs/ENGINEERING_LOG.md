@@ -53,9 +53,11 @@ first.
     an old notice could stay through an uncut dictation. Now a new recording, however it was
     started, clears both, and a cut-short notice replaces a stale error.
   * The same review found that a button finish now reloaded Dictation twice: once from the event,
-    once from the button's own guard. While this page's button is running its toggle, the event
-    updates the line and leaves the reload to the guard. Finishes from elsewhere still reload on
-    the event.
+    once from the button's own guard. The first answer was for the event to leave the reload to
+    the guard while this page's button ran. The third review showed that could lose both: a
+    setting changed on the page while transcribing supersedes the button's guard, which then skips
+    its reload, and the new row stays out of the history. So the event reloads every time again.
+    Two reads after a button finish are the cost, and the cheaper mistake.
 * **Not covered:** a cut dictation with the floating microphone off, history off and Dictation not
   open says so nowhere. Nor does anything say so while recording, at the moment the cap is passed.
   Not run: a real 30-minute dictation, or whether each provider accepts a 30-minute upload, which
