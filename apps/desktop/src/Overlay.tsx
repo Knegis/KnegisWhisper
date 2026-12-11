@@ -1,17 +1,20 @@
 import { listen } from "@tauri-apps/api/event";
 /** Renders authoritative dictation state; the floating control shares the same pipeline. */
 import { useEffect, useRef, useState } from "react";
-import { getDictationState, onDictationState, onOverlayDictationError, toggleOverlayDictation, getOverlayPreferences, onOverlayPreferences, dragOverlay, setOverlayMessage, setOverlayLanguageMenu, type SessionState, type OverlayPreferences } from "./lib/ipc";
+import { getDictationState, onDictationState, onOverlayDictationError, onOverlayDictationNotice, toggleOverlayDictation, getOverlayPreferences, onOverlayPreferences, dragOverlay, setOverlayMessage, setOverlayLanguageMenu, type SessionState, type OverlayPreferences } from "./lib/ipc";
 import { microphoneState, isMicrophoneDrag } from "./lib/microphone";
 import { Icon } from "./components/Icon";
 import { LevelMeter } from "./components/LevelMeter";
 import { StatusDot } from "./components/Row";
+import { cutShortNote } from "./lib/cutShort";
 import "./styles.css";
 export function Overlay() {
   const [state, setState] = useState<SessionState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [prefs, setPrefs] = useState<OverlayPreferences | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A dictation was typed but cut short (KNEG-602): said here, where the dictating person is looking. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [holdHover, setHoldHover] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [anchorOffset, setAnchorOffset] = useState({ x: 0, y: 0 });
@@ -51,7 +54,8 @@ export function Overlay() {
         onOverlayPreferences(value => { prefRevision++; if (!disposed) {
           setPrefs(value);
         } }),
-        onOverlayDictationError(message => { if (!disposed) setError(message); }),
+        onOverlayDictationError(message => { if (!disposed) { setNotice(null); setError(message); } }),
+        onOverlayDictationNotice(minutes => { if (!disposed) setNotice(cutShortNote(minutes)); }),
       ].map(async (subscription) => {
         const stop = await subscription;
         if (disposed)
@@ -73,10 +77,10 @@ export function Overlay() {
     } });
     return () => { disposed = true; stops.forEach(stop => stop()); };
   }, []);
-  useEffect(() => { setError(null); setMenuOpen(false); }, [prefs?.enabled]);
+  useEffect(() => { setError(null); setNotice(null); setMenuOpen(false); }, [prefs?.enabled]);
   useEffect(() => {
-    if (prefs?.enabled) void setOverlayMessage(error !== null).catch(() => { });
-  }, [error, prefs?.enabled]);
+    if (prefs?.enabled) void setOverlayMessage(error !== null || notice !== null).catch(() => { });
+  }, [error, notice, prefs?.enabled]);
   useEffect(() => {
     if (prefs?.enabled) void setOverlayLanguageMenu(menuOpen).catch(e => setError(String(e))).finally(() => setHoldHover(false));
   }, [menuOpen, prefs?.enabled]);
@@ -97,6 +101,7 @@ export function Overlay() {
     inFlight.current = true;
     setPending(true);
     setError(null);
+    setNotice(null);
     try {
       await toggleOverlayDictation();
     }
@@ -123,6 +128,7 @@ export function Overlay() {
   }
   const view = microphoneState(state, unavailable);
   return <div className={`microphone-overlay ${prefs.vertical ? "is-vertical" : ""}`}>
+  {!menuOpen && !error && notice && <div className="microphone-error microphone-notice" role="status"><div className="microphone-error-head"><span className="microphone-error-text"><StatusDot tone="off" /><span>{notice}</span></span><button className="microphone-error-close" aria-label="Dismiss message" onClick={() => setNotice(null)}><Icon name="close" size={14} /></button></div></div>}
   {!menuOpen && error && <div className="microphone-error" role="alert"><div className="microphone-error-head"><span className="microphone-error-text"><StatusDot tone="bad" /><span>{error}</span></span><button className="microphone-error-close" aria-label="Dismiss message" onClick={() => setError(null)}><Icon name="close" size={14} /></button></div>{state === null && <button className="microphone-error-retry" onClick={() => { void getDictationState().then(value => { setState(value); setUnavailable(false); setError(null); }).catch(e => setError(String(e))); }}>Retry status</button>}</div>}
   <div key="microphone-controls" role="group" aria-label="Dictation controls" className={`microphone-controls ${holdHover ? "hold-hover" : ""}`} style={{ transform: `translate(${anchorOffset.x}px, ${anchorOffset.y}px)` }}>
   <button className={`floating-microphone ${view.recording ? "is-recording" : ""} ${view.busy ? "is-busy" : ""}`} data-expanded={state !== "idle" || pending || error !== null} aria-label={view.label} title={`${view.label}. Drag to move.`} aria-disabled={view.disabled || pending} aria-busy={view.busy || pending} onPointerDown={e => {

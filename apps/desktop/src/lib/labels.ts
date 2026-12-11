@@ -61,6 +61,7 @@ import type {
 import type { DiarizationRole } from "../generated/providers.js";
 import { meetingRecordingWarning } from "./meetingRecordingWarning.js";
 import { calendarProblemLabel } from "./calendarLabels.js";
+import { cutShortNote } from "./cutShort.js";
 
 /**
  * A state and, where there is one, what backs it up.
@@ -401,9 +402,7 @@ export function outcomeLabel(outcome: DictationOutcome): string {
         ? `Inserted ${outcome.text.length} characters; your clipboard was put back.`
         : `Inserted ${outcome.text.length} characters. Your clipboard was left as you changed it.`;
       // A dictation keeps at most so many minutes; what was said after that wasn't kept (KNEG-602).
-      return outcome.keptMinutes === null
-        ? inserted
-        : `${inserted} Only the first ${outcome.keptMinutes} minutes were kept: a dictation holds no more, and what you said after that wasn't recorded.`;
+      return outcome.keptMinutes === null ? inserted : `${inserted} ${cutShortNote(outcome.keptMinutes)}`;
     }
     case "nothing-to-transcribe":
       // Not an error. Saying "failed" here would send someone looking for a

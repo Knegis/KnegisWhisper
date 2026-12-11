@@ -2,7 +2,9 @@
 /**
  * Measures that a dictation cut short at the most a dictation keeps says so (KNEG-602), against
  * invented fixtures, never the application: `kw.dictationCutShort()` adds the history row Rust's
- * `record` writes for one and sends the outcome Rust sends. Nothing here records for 30 minutes.
+ * `record` writes for one, and sends the outcome to the dashboard and the minutes to the floating
+ * microphone, as Rust's `report` does. Nothing here records for 30 minutes, and Rust reporting a
+ * button's finish (`toggle_and_report`) is not exercised: the fixtures don't model it.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -52,6 +54,26 @@ export async function runDictationCutShort(options) {
       return { measured: row, matches: row.text.includes("first half hour") && row.meta.includes(`${NOTE}.`) && !row.dot };
     });
     await cdp.screenshot(resolve(out, "dictation.png"));
+
+    await run({ id: "3", claim: "The floating microphone says the same, where a person dictating is looking, with no dictated text.",
+      expectation: `On the floating microphone (#overlay), after the same outcome: a banner reading '${NOTE}', not an alert, not shown as an error, and none of the dictated text; Dismiss removes it.`,
+      note: "The dashboard may be on another page or hidden in the tray; the review of 3b47e70." }, async () => {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 280, height: 360, deviceScaleFactor: 1, mobile: false });
+      await cdp.send("Page.navigate", { url: "about:blank" });
+      await cdp.send("Page.navigate", { url: `${options.url.replace(/[#?].*$/, "")}#overlay` });
+      await waitFor(cdp, "Boolean(window.kw && document.querySelector('.overlay, .microphone'))", "the floating microphone");
+      await cdp.evaluate("kw.dictationState('idle'); kw.overlayFloating(); true");
+      await new Promise((r) => setTimeout(r, 400));
+      await cdp.evaluate("kw.dictationCutShort(); true");
+      await waitFor(cdp, "Boolean(document.querySelector('.microphone-notice'))", "the notice", 5000);
+      const banner = await cdp.evaluate(`(() => { const n = document.querySelector('.microphone-notice'); return { text: n.textContent, role: n.getAttribute('role'), tone: n.querySelector('.status-dot')?.dataset.tone ?? null, error: Boolean(document.querySelector('.microphone-error:not(.microphone-notice)')), body: document.body.textContent.includes('first half hour of a long dictation') }; })()`);
+      await cdp.screenshot(resolve(out, "floating-microphone.png"));
+      await cdp.evaluate("document.querySelector('.microphone-notice .microphone-error-close').click(); true");
+      await new Promise((r) => setTimeout(r, 200));
+      const dismissed = await cdp.evaluate("!document.querySelector('.microphone-notice')");
+      return { measured: { ...banner, dismissed },
+        matches: banner.text.includes(NOTE) && banner.role === "status" && banner.tone === "off" && !banner.error && !banner.body && dismissed };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

@@ -39,6 +39,10 @@ pub const STATE_EVENT: &str = "dictation-state";
 /// The event a finished dictation is reported on.
 pub const OUTCOME_EVENT: &str = "dictation-outcome";
 
+/// What the floating microphone is told of a dictation cut short: the minutes
+/// kept, and never the text (KNEG-602).
+pub const OVERLAY_NOTICE_EVENT: &str = "overlay-dictation-notice";
+
 /* ------------------------------------------------------------------ recorder */
 
 /// What the microphone thread is asked to do.
@@ -1023,17 +1027,6 @@ impl DictationRuntime {
         }
     }
 
-    /// [`press`](Self::press), answered as an outcome, for the command the page
-    /// and the floating microphone call. A start has no outcome of its own and
-    /// still answers `Cancelled`, as does a start refused during exit, so the
-    /// command's answer and its TypeScript type are unchanged.
-    pub async fn toggle(&self) -> Result<kw_app_core::dictation::Outcome, String> {
-        Ok(match self.press().await? {
-            Pressed::Ignored | Pressed::Started(_) => kw_app_core::dictation::Outcome::Cancelled,
-            Pressed::Finished(outcome) => outcome,
-        })
-    }
-
     /// Finish the recording if one is running, and say nothing otherwise: the
     /// release half of push-to-talk, which must never start one (KNEG-388).
     pub async fn finish_if_recording(
@@ -1288,19 +1281,42 @@ pub fn dictation_state(runtime: tauri::State<'_, Arc<DictationRuntime>>) -> Sess
 /// Start or finish a dictation.
 #[tauri::command]
 pub async fn dictation_toggle(
+    app: AppHandle,
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
 ) -> Result<kw_app_core::dictation::Outcome, String> {
-    runtime.toggle().await
+    toggle_and_report(&app, &runtime).await
 }
 
-/// The overlay displays failures; successful dictated text stays in the dashboard.
+/// The overlay displays failures and a cut-short notice, both through
+/// [`report`]; successful dictated text stays in the dashboard.
 #[tauri::command]
 pub async fn overlay_toggle(
+    app: AppHandle,
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
 ) -> Result<(), String> {
-    match runtime.toggle().await? {
-        kw_app_core::dictation::Outcome::Failed { message, .. } => Err(message),
-        _ => Ok(()),
+    toggle_and_report(&app, &runtime).await.map(|_| ())
+}
+
+/// A toggle from a button, with a finish reported as a hotkey's is.
+///
+/// Button finishes used to go unreported: Dictation threw the returned outcome
+/// away and the floating microphone kept only a failure, so a dictation cut
+/// short and finished by a button said so nowhere but in history (the review
+/// of 3b47e70, KNEG-602). Now every finish reaches the same windows, whatever
+/// ended it. A press that could not proceed is still the caller's error. A
+/// start has no outcome of its own and answers `Cancelled`, as does a press
+/// ignored during exit, so the command's answer and its TypeScript type are
+/// unchanged.
+async fn toggle_and_report(
+    app: &AppHandle,
+    runtime: &DictationRuntime,
+) -> Result<kw_app_core::dictation::Outcome, String> {
+    match runtime.press().await? {
+        Pressed::Ignored | Pressed::Started(_) => Ok(kw_app_core::dictation::Outcome::Cancelled),
+        Pressed::Finished(outcome) => {
+            report(app, Ok(outcome.clone()));
+            Ok(outcome)
+        }
     }
 }
 
@@ -1502,15 +1518,46 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
             }
         }
     };
-    if let kw_app_core::dictation::Outcome::Failed { message, .. } = &outcome {
-        if let Err(err) =
-            crate::window_ipc::deliver(app, "overlay", "overlay-dictation-error", message)
-        {
-            tracing::warn!(error = %err, "could not report the overlay failure");
+    let told = match overlay_message(&outcome) {
+        Some(OverlayMessage::Failed(message)) => {
+            crate::window_ipc::deliver(app, "overlay", "overlay-dictation-error", &message)
         }
+        Some(OverlayMessage::CutShort(minutes)) => {
+            crate::window_ipc::deliver(app, "overlay", OVERLAY_NOTICE_EVENT, &minutes)
+        }
+        None => Ok(()),
+    };
+    if let Err(err) = told {
+        tracing::warn!(error = %err, "could not report to the floating microphone");
     }
     if let Err(err) = crate::window_ipc::deliver(app, "main", OUTCOME_EVENT, &outcome) {
         tracing::warn!(error = %err, "could not report the dictation outcome");
+    }
+}
+
+/// What the floating microphone hears of a finished dictation.
+#[derive(Debug, PartialEq, Eq)]
+enum OverlayMessage {
+    /// Why it failed.
+    Failed(String),
+    /// It was typed, but only this many minutes were kept (KNEG-602). The
+    /// dashboard may be on another page or hidden in the tray, and this is
+    /// the surface that is in view while dictating.
+    CutShort(u32),
+}
+
+/// Failures and a cut, nothing else: a successful dictation's text stays in
+/// the dashboard.
+fn overlay_message(outcome: &kw_app_core::dictation::Outcome) -> Option<OverlayMessage> {
+    match outcome {
+        kw_app_core::dictation::Outcome::Failed { message, .. } => {
+            Some(OverlayMessage::Failed(message.clone()))
+        }
+        kw_app_core::dictation::Outcome::Inserted {
+            kept_minutes: Some(minutes),
+            ..
+        } => Some(OverlayMessage::CutShort(*minutes)),
+        _ => None,
     }
 }
 
@@ -1973,6 +2020,31 @@ mod tests {
         assert_eq!(row.status, "failed");
         assert_eq!(row.error_code, None);
         assert_eq!(row.error_message.as_deref(), Some("provider returned 413"));
+    }
+
+    #[test]
+    fn the_floating_microphone_hears_a_failure_or_a_cut_and_never_a_dictations_text() {
+        use kw_app_core::dictation::Outcome;
+        let inserted = |kept_minutes| Outcome::Inserted {
+            text: "private words".to_owned(),
+            clipboard_restored: true,
+            history_id: None,
+            kept_minutes,
+        };
+        assert_eq!(
+            overlay_message(&inserted(Some(30))),
+            Some(OverlayMessage::CutShort(30))
+        );
+        assert_eq!(overlay_message(&inserted(None)), None);
+        assert_eq!(
+            overlay_message(&Outcome::Failed {
+                message: "no key".to_owned(),
+                history_id: None
+            }),
+            Some(OverlayMessage::Failed("no key".to_owned()))
+        );
+        assert_eq!(overlay_message(&Outcome::NothingHeard), None);
+        assert_eq!(overlay_message(&Outcome::Cancelled), None);
     }
 
     #[tokio::test]

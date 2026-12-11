@@ -3219,6 +3219,8 @@ const devConsole = {
       historyId: id,
       keptMinutes,
     } satisfies Outcome);
+    // As `report` tells the floating microphone: the minutes, never the text.
+    windowMessage("overlay-dictation-notice", keptMinutes);
   },
   /**
    * A failed dictation, so `.microphone-error` -- the floating microphone's
