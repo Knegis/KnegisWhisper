@@ -60,8 +60,12 @@ maintained in place rather than appended to, because its purpose is to be curren
   aside, so it is filed separately as KNEG-639.
 * **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
   stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
-  proves the 50 ms deadline cut the read off rather than waiting it out. The client is aborted, not
-  awaited. The blocked-deletion test's bound is 2.5 s, not 1 s, well inside the 5 s busy timeout it
+  proves the 50 ms deadline cut the read off rather than waiting it out. The third review found
+  the client connected in a spawned task with no handshake. On a loaded runner the receiver could
+  time out waiting for a connection and pass without testing a stalled read. The client now
+  connects before the receiver starts, so its connection is already queued and the deadline can
+  only be met on the read. It is held until the assertions are done. An outer 10 s timeout fails a
+  receiver whose read has no deadline, where it would otherwise hang. The blocked-deletion test's bound is 2.5 s, not 1 s, well inside the 5 s busy timeout it
   asserts. Neither had failed.
 * **Two text defects (KNEG-622).** `/// State changes.` moved from `pub mod finalisation` to
   `STATE_EVENT`, which it describes. A log message in `local_llm.rs` lost the run of spaces a missing
