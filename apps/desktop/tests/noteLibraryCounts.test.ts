@@ -69,4 +69,5 @@ test("a saved note joins its own folder's cached read, so it stays listed once i
   const next = acknowledgeInGroups(lists, item(5, "Saved now", "2026-12-11", 8), 5, 500);
   assert.deepEqual(next.get(8)!.map((n) => n.id), [5, 4]);
   assert.deepEqual(next.get(9)!.map((n) => n.id), [6]);
+  assert.equal(next.get(9), lists.get(9), "a list the save doesn't touch is kept, not copied");
 });

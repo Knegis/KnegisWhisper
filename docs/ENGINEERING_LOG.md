@@ -109,6 +109,13 @@ Checks 4 and 5 of the browser check cover the first two, and a unit test covers 
   and an answer for a revision that has passed is dropped. Before, toggling any folder threw the
   answers away and read again.
 
+**After the third and last review**, two small fixes were made without a fourth review, as the run
+allows:
+
+* A group's answer that arrives after a save has that save applied before it is kept. This reuses
+  the acknowledgements the People list already reconciles.
+* A save no longer copies the group lists it doesn't touch.
+
 **Not verified:** a real library of more than a hundred notes in the application.
 
 

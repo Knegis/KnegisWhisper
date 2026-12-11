@@ -212,9 +212,9 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   // brought is read on its own, up to the list command's 500. Kept for one library revision:
   // a reload reads them again.
   // Each group's read stands alone: one that fails is shown with Retry and keeps nothing else back.
-  type Completed = { revision: number; lists: Map<number | null, NoteListItem[]>; failed: Set<number | null> };
+  type Completed = { revision: number; lists: Map<number | null, readonly NoteListItem[]>; failed: Set<number | null> };
   const [completed, setCompleted] = useState<Completed>(() => ({ revision: -1, lists: new Map(), failed: new Set() }));
-  const current = completed.revision === revision ? completed : { revision, lists: new Map<number | null, NoteListItem[]>(), failed: new Set<number | null>() };
+  const current = completed.revision === revision ? completed : { revision, lists: new Map<number | null, readonly NoteListItem[]>(), failed: new Set<number | null>() };
   // Reads in flight, by revision and group: a folder toggled meanwhile doesn't start them again or
   // throw their answers away. An answer for a revision that has passed is dropped.
   const pendingReads = useRef(new Set<string>());
@@ -236,7 +236,12 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
             const base = prev.revision === revision ? prev : { revision, lists: new Map(), failed: new Set() } as Completed;
             const lists = new Map(base.lists);
             const failed = new Set(base.failed);
-            if (result.ok) lists.set(key, result.list); else failed.add(key);
+            // A save made while this read was out is applied to its answer too.
+            if (result.ok) {
+              let list: readonly NoteListItem[] = result.list;
+              for (const [savedId, saved] of acknowledged.current) list = acknowledgeInGroups(new Map([[key, list]]), saved, savedId, 500).get(key) ?? list;
+              lists.set(key, list);
+            } else failed.add(key);
             return { revision, lists, failed };
           });
         });
