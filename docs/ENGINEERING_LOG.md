@@ -244,6 +244,55 @@ anything, and suppressing it would only add a way for a stop that fails to lose 
   its own page, so that path is not measured here.
 
 
+## 2026-12-11 — Three small changes from the UX review: the setup guide again, Never count by one press, and what Quit does while saving (KNEG-632, KNEG-635, KNEG-631)
+
+**The setup guide can be opened again (KNEG-632).** Once closed or finished, and once any
+dictation had worked, the guide never came back. "Show the setup guide" at the foot of the
+Dictation task opens it for the visit and scrolls it into view: the page scrolls inside its own
+pane, so scrolling the window, as the first version did, left the guide out of sight.
+`GETTING_STARTED.md` no longer says Skip setup closes the guide for good. It does not clear `setup.guideDismissed`: clearing the flag
+alone would not bring the guide back for anyone with a working dictation in history. Closing it
+again writes the same answer it always did.
+
+**Silencing a running meeting application with one press (KNEG-635).** Settings > Meetings
+already listed each running meeting application with the program name the lists match. Each now
+has **Never count** in its row. A press puts the name on the second list and off the first,
+comparing without case as the matching does, and saves once through the lists' own guard.
+
+* **No "Count as a meeting" there.** The first version had one. The Codex review showed it was
+  wrong: every application in that list is already counted, either by a built-in detector or
+  because it is already on the first list. For a built-in one like Teams, adding its name made
+  it detected twice, and a dismissed offer for one identity let the other offer the same call
+  again. Programs that aren't detected are added in the text box, as before.
+* **Undoing a Never count** is done in the second text box, where the name stays. A blocked
+  application drops out of the running list, and a one-press way back would need Rust to list
+  blocked running applications too. That isn't built.
+* **A list box left without a change saves nothing.** Pressing Never count takes the focus from
+  a box, and that box's blur used to save and reload too. A blur now saves only when the lists
+  differ from the last ones saved, and the save itself returns early when they are the same. The
+  check counts one save and one reload. With the old blur it counted two reloads and failed.
+* The review that raised this said there was no saved or error line. There was, and it is
+  unchanged.
+
+**What Quit does while a meeting is saved (KNEG-631, the small part).** The Meetings page now says,
+under the progress: "Quit from the tray asks first: it can wait until the note is saved, or quit now
+and keep the recording and your notes for Recover the next time KnegisWhisper opens." That is what
+`quit.rs` asks.
+
+**Not done: an estimate of how long saving takes.** The page doesn't reliably know the recording's
+length once Stop has been pressed, and nothing in the app has measured each engine's and model's
+speed, so an estimate would be invented. KNEG-392 is the measurement it would need. "Save now with
+the live transcript" stays a separate design decision.
+
+**Measured** in headless Edge against dev fixtures (`ux-review-items.mjs`, three checks, all pass):
+
+* the guide's link opens it, and closing brings the link back;
+* Never count saves the lists once, with the name on the second and off the first;
+* the finishing view shows the Quit line.
+
+Tested: `detectLists.ts`, for placing a name, case and blank lines.
+
+
 ## 2026-12-11 — The Notes library counts and lists every note, not only the newest hundred (KNEG-601)
 
 The Notes page read the 100 most recently edited notes and built its folders, their counts and the

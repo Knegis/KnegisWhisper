@@ -222,6 +222,13 @@ export function DictationView({
   const [lastInserted, setLastInserted] = useState<InsertedDictation | null>(null);
   /** The setup guide was closed in this visit; the stored answer is read on the next. */
   const [guideClosed, setGuideClosed] = useState(false);
+  /** The setup guide was asked for again from the page (KNEG-632). */
+  const [guideAsked, setGuideAsked] = useState(false);
+  // The page scrolls inside its own pane, not the window, so the guide is brought into view
+  // itself once it is drawn.
+  useEffect(() => {
+    if (guideAsked) document.querySelector(".setup-guide")?.scrollIntoView({ block: "start" });
+  }, [guideAsked]);
   const [guideWasShown, setGuideWasShown] = useState(false);
   useEffect(() => {
     if (data?.setupPending) setGuideWasShown(true);
@@ -379,9 +386,12 @@ export function DictationView({
   // Once shown in this visit, keep the guide until it is closed (KNEG-329):
   // the first history row ends setupPending, but its result needs to stay
   // readable here. Closing is written where the settings gate looks for it.
-  const showGuide = guideShown(data.setupPending, guideWasShown, guideClosed);
+  // Asked for again from the foot of the page (KNEG-632): the stored answer and a working
+  // dictation both keep the guide away for good, so this opens it for the visit instead.
+  const showGuide = guideAsked || guideShown(data.setupPending, guideWasShown, guideClosed);
   const closeGuide = () => {
     setGuideClosed(true);
+    setGuideAsked(false);
     void guard(dismissSetupGuide);
   };
   // Tidy up is a switch once a provider or a URL is stored; until then it is
@@ -723,6 +733,11 @@ export function DictationView({
               <LocalServerHealth plain />
             </div>
           ) : null}
+          {showGuide ? null : (
+            <p className="task-guide-again">
+              <button type="button" onClick={() => setGuideAsked(true)}>Show the setup guide</button>
+            </p>
+          )}
         </section>
 
         <DictationHistory

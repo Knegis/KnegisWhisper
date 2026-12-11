@@ -94,6 +94,7 @@ import { AUTOMATIC_MODEL, meetingModelDetail, meetingModelOptions } from "../lib
 import { selectProvider } from "../lib/meetingProvider";
 import { onePerLine, useMeetingReview } from "../lib/useMeetingReview";
 import { useRefresh } from "../lib/useRefresh";
+import { listNames, placeName } from "../lib/detectLists";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** "2 of 4 used": the count in the pixel face, as the numbers on these screens are. */
@@ -206,6 +207,8 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
     if (!data) throw new Error("Settings haven't loaded yet.");
     const submitted = listsNow.current;
     const lists = { allow: onePerLine(submitted.allow ?? data.detect.allow.join("\n")), block: onePerLine(submitted.block ?? data.detect.block.join("\n")) };
+    // A box left without a change, as when Never count takes the focus from it, has nothing to save.
+    if (JSON.stringify(lists) === JSON.stringify(listsSaved.current ?? data.detect)) return;
     await setMeetingDetectLists(lists); listsSaved.current = lists;
     await reload();
   };
@@ -213,7 +216,8 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   const modelGuard = useSettingsDraft({ label: "Meeting model", order: 4, dirty: false, save: async () => {}, discard: () => {} });
   const languageGuard = useSettingsDraft({ label: "Meeting language", order: 1, dirty: languageDraft !== null && languageDraft.trim() !== (languageSaved.current ?? data?.language ?? ""), save: persistLanguage, discard: () => setLanguageDraft(languageSaved.current ?? data?.language ?? null) });
   const providerGuard = useSettingsDraft({ label: "Meeting provider", dirty: chosen !== null && chosen !== (providerSaved.current?.value ?? data?.provider ?? null), save: persistProvider, discard: () => setChosen(providerSaved.current?.value ?? data?.provider ?? null) });
-  const listGuard = useSettingsDraft({ label: "Meeting detection lists", order: 2, dirty: (allowDraft !== null || blockDraft !== null) && JSON.stringify({ allow: onePerLine(allowDraft ?? data?.detect.allow.join("\n") ?? ""), block: onePerLine(blockDraft ?? data?.detect.block.join("\n") ?? "") }) !== JSON.stringify(listsSaved.current ?? data?.detect), save: persistLists, discard: () => { setAllowDraft(listsSaved.current?.allow.join("\n") ?? null); setBlockDraft(listsSaved.current?.block.join("\n") ?? null); } });
+  const listsDirty = (allowDraft !== null || blockDraft !== null) && JSON.stringify({ allow: onePerLine(allowDraft ?? data?.detect.allow.join("\n") ?? ""), block: onePerLine(blockDraft ?? data?.detect.block.join("\n") ?? "") }) !== JSON.stringify(listsSaved.current ?? data?.detect);
+  const listGuard = useSettingsDraft({ label: "Meeting detection lists", order: 2, dirty: listsDirty, save: persistLists, discard: () => { setAllowDraft(listsSaved.current?.allow.join("\n") ?? null); setBlockDraft(listsSaved.current?.block.join("\n") ?? null); } });
   if (!data) {
     return (
       <div className="view">
@@ -258,6 +262,18 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   // costs a pass over every process on the machine, and the screen catching up
   // one tick later is not worth spending that on every keystroke-and-blur.
   const persistDetectLists = () => listGuard.run(persistLists);
+  // Leaving a list box saves it, but only when it changed: an unchanged blur, as when Never
+  // count takes the focus, would otherwise reload every meeting setting for nothing.
+  const saveListsOnBlur = () => { if (listsDirty) void guard(persistDetectLists); };
+  // A running application's name put on the second list, and off the first, then saved
+  // (KNEG-635). Saved through the lists' own guard, which reloads once and says Saved or
+  // Couldn't save; undone in the text box below, where the name stays.
+  const neverCount = (name: string) => {
+    const next = placeName({ allow: effectiveAllowText, block: effectiveBlockText }, name, "block");
+    setAllowDraft(next.allow); setBlockDraft(next.block);
+    listsNow.current = { allow: next.allow, block: next.block };
+    void persistDetectLists().catch(fail);
+  };
 
   return (
     <div className="view">
@@ -590,7 +606,15 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
                   </span>
                 }
                 detail={detectedLabel(d)}
-              />
+              >
+                {/* Silenced with one press, by the name it was detected as, rather than typed below
+                    (KNEG-635). Only Never count: everything listed here is already counted, and
+                    adding a built-in application to the first list would detect it twice. */}
+                <div className="detected-app-actions">
+                  <button type="button" className="pill" disabled={listNames(effectiveBlockText, d.evidence)}
+                    aria-label={`Never count ${d.evidence} as a meeting`} onClick={() => neverCount(d.evidence)}>Never count</button>
+                </div>
+              </Row>
             ))}
           </LearnMore>
         )}
@@ -611,9 +635,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
               rows={3}
               value={effectiveAllowText}
               onChange={(e) => setAllowDraft(e.target.value)}
-              onBlur={() => {
-                void guard(persistDetectLists);
-              }}
+              onBlur={saveListsOnBlur}
             />
           </div>
         </div>
@@ -626,9 +648,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
               rows={3}
               value={effectiveBlockText}
               onChange={(e) => setBlockDraft(e.target.value)}
-              onBlur={() => {
-                void guard(persistDetectLists);
-              }}
+              onBlur={saveListsOnBlur}
             />
                 {listGuard.feedback}
           </div>
