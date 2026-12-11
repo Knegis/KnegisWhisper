@@ -50,12 +50,15 @@ export function Overlay() {
         onDictationState(value => { revision++; if (!disposed) {
           setState(value);
           setUnavailable(false);
+          // A new dictation, however it was started, clears what the last one said
+          // (the review of 8208148): a hotkey start never passes through act().
+          if (value === "recording") { setError(null); setNotice(null); }
         } }),
         onOverlayPreferences(value => { prefRevision++; if (!disposed) {
           setPrefs(value);
         } }),
         onOverlayDictationError(message => { if (!disposed) { setNotice(null); setError(message); } }),
-        onOverlayDictationNotice(minutes => { if (!disposed) setNotice(cutShortNote(minutes)); }),
+        onOverlayDictationNotice(minutes => { if (!disposed) { setError(null); setNotice(cutShortNote(minutes)); } }),
       ].map(async (subscription) => {
         const stop = await subscription;
         if (disposed)

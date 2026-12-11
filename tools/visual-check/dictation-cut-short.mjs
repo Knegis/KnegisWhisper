@@ -74,6 +74,27 @@ export async function runDictationCutShort(options) {
       return { measured: { ...banner, dismissed },
         matches: banner.text.includes(NOTE) && banner.role === "status" && banner.tone === "off" && !banner.error && !banner.body && dismissed };
     });
+
+    await run({ id: "4", claim: "A dictation started by the shortcut clears what the floating microphone said last, and a cut-short notice replaces a stale error.",
+      expectation: "On #overlay, with no press of its own button: an undismissed failure is cleared when the next dictation starts recording, and the notice for that dictation then shows; a failure still showing when a cut-short notice arrives gives way to it; an undismissed notice is cleared when the next dictation starts.",
+      note: "The review of 8208148. State changes are the fixtures' dictation-state events, as Rust's are." }, async () => {
+      const shown = () => cdp.evaluate("({ error: Boolean(document.querySelector('.microphone-error:not(.microphone-notice)')), notice: Boolean(document.querySelector('.microphone-notice')) })");
+      const settle = () => new Promise((r) => setTimeout(r, 250));
+      await cdp.evaluate("kw.dictationFailed(); true"); await settle();
+      const failed = await shown();
+      await cdp.evaluate("kw.dictationState('recording'); true"); await settle();
+      const started = await shown();
+      await cdp.evaluate("kw.dictationState('idle'); kw.dictationCutShort(); true"); await settle();
+      const cut = await shown();
+      await cdp.evaluate("kw.dictationFailed(); kw.dictationCutShort(); true"); await settle();
+      const errorThenCut = await shown();
+      await cdp.evaluate("kw.dictationState('recording'); true"); await settle();
+      const nextStarted = await shown();
+      await cdp.evaluate("kw.dictationState('idle'); true");
+      return { measured: { failed, started, cut, errorThenCut, nextStarted },
+        matches: failed.error && !started.error && !started.notice && cut.notice && !cut.error
+          && errorThenCut.notice && !errorThenCut.error && !nextStarted.notice && !nextStarted.error };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

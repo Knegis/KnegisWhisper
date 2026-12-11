@@ -219,6 +219,12 @@ export function DictationView({
   /** Live session state, which arrives by event between reads. */
   const [session, setSession] = useState<SessionState | null>(null);
   const [lastOutcome, setLastOutcome] = useState<LastOutcome | null>(null);
+  /**
+   * This page's Start / Stop button is running its toggle. A finish is reported as an outcome event
+   * before the command returns, and the button's guard re-reads afterwards, so the event leaves
+   * the re-read to it (the review of 8208148). Finishes from elsewhere still re-read on the event.
+   */
+  const buttonToggling = useRef(false);
   const [lastInserted, setLastInserted] = useState<InsertedDictation | null>(null);
   /** The setup guide was closed in this visit; the stored answer is read on the next. */
   const [guideClosed, setGuideClosed] = useState(false);
@@ -251,6 +257,7 @@ export function DictationView({
   useTauriEvent(onDictationState, setSession);
   useTauriEvent(onDictationOutcome, (outcome: DictationOutcome) => {
     const at = new Date();
+    const fromThisButton = buttonToggling.current;
     setLastOutcome({
       label: outcomeLabel(outcome),
       failed: outcome.outcome === "failed",
@@ -261,8 +268,9 @@ export function DictationView({
       if (outcome.outcome === "inserted") {
         setLastInserted({ text: outcome.text, historyId: outcome.historyId, at });
       }
-      // History and the session both moved, so re-read rather than guessing.
-      void reload();
+      // History and the session both moved, so re-read rather than guessing. Not when this
+      // page's own button finished it: its guard re-reads once the command returns.
+      if (!fromThisButton) void reload();
   });
   // The floating microphone's language menu changes this too, while the
   // page is open; the chip re-reads rather than going stale.
@@ -711,7 +719,8 @@ export function DictationView({
                   className={recording ? "glass-action glass-action-signal control-start" : "glass-action control-start"}
                   disabled={mic.disabled || startBlocked || startWaits}
                   onClick={() => {
-                    void guard(toggleDictation);
+                    buttonToggling.current = true;
+                    void guard(toggleDictation).finally(() => { buttonToggling.current = false; });
                   }}
                 >
                   {recording ? "Stop and transcribe" : "Start dictation"}

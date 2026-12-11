@@ -48,6 +48,14 @@ first.
       `overlay-dictation-notice` with the minutes and never the text. The microphone shows the
       sentence in its banner, as a status with a grey dot, not an alert.
     * `overlay_message` decides what the microphone hears, and is tested.
+  * The second review found the floating microphone cleared its last message only when its own
+    button was pressed. So after a hotkey dictation, an old failure could hide the new notice, and
+    an old notice could stay through an uncut dictation. Now a new recording, however it was
+    started, clears both, and a cut-short notice replaces a stale error.
+  * The same review found that a button finish now reloaded Dictation twice: once from the event,
+    once from the button's own guard. While this page's button is running its toggle, the event
+    updates the line and leaves the reload to the guard. Finishes from elsewhere still reload on
+    the event.
 * **Not covered:** a cut dictation with the floating microphone off, history off and Dictation not
   open says so nowhere. Nor does anything say so while recording, at the moment the cap is passed.
   Not run: a real 30-minute dictation, or whether each provider accepts a 30-minute upload, which
@@ -57,8 +65,9 @@ first.
 30 minutes), in the app (the row's code and message, and that a failed row keeps its reason), and
 in the frontend (the line and the row). The new browser check `dictation-cut-short.mjs` uses a
 fixture helper, `kw.dictationCutShort()`, to add the row `record` writes and send what `report`
-sends. It confirms the line on Dictation, the newest history row, and the floating microphone's
-notice with no dictated text: 3 of 3. This is against fixtures, not a 30-minute recording. Rust
+sends. It confirms the line on Dictation, the newest history row, the floating microphone's notice
+with no dictated text, and the floating microphone's messages across hotkey-started dictations:
+4 of 4. The last part fails with the old floating-microphone code. This is against fixtures, not a 30-minute recording. Rust
 reporting a button's finish isn't exercised there, since the fixtures don't model it.
 
 
