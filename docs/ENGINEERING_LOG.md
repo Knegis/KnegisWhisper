@@ -37,11 +37,20 @@ maintained in place rather than appended to, because its purpose is to be curren
   counts afresh. The pass emits once more when it ends, so the screen shows that fresh count and
   not the running sum. The saving follows from that: one count per pass instead of one per batch.
   It is not timed. `run_batch` now returns how many rows it stored.
-  * The Codex review found a race in the first version. A count taken while a batch was being
-    stored could already include that batch, which was then added twice, or miss it, which was
-    then never added. Now a count is kept only if no store of vectors began or ended while it was
-    taken. Otherwise it is shown once and not kept, which is how every count was handled before.
-    `CountCache` has three unit tests, one for that overlap.
+  * **The first count and the stores take turns.** The Codex review found a race in the first
+    version. A count taken while a batch was being stored could already include that batch, which
+    was then added twice, or miss it, which was then never added.
+    * The second version kept a count only if no store overlapped it. The second review showed
+      that was not enough: when counting takes longer than a batch, which is the large library
+      this is for, every count overlaps a store. None was kept, and the library was recounted all
+      pass long.
+    * Now counting and storing each hold one gate. A count always sees a state between stores, and
+      every store after it is added, using the rows `store` reports.
+    * A store waits for at most one count, the first while a pass or download runs. After that the
+      status reads what is kept and doesn't touch the gate.
+    * A deterministic test holds the first count while a batch arrives. It checks the batch waits,
+      is added once, and that three later statuses don't count again. With the store's gate
+      removed, the test fails.
   * The pass does not count for itself. It runs at least once a minute, so a count at its start
     would cost something with Settings closed. Counting is still driven by someone looking.
 * **Not changed here: replacing an installed sidecar can leave none.** The same review found that
