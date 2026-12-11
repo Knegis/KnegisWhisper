@@ -28,7 +28,7 @@ const dialog = () => waitFor(cdp, "Boolean(document.querySelector('.settings-dra
 const noDialog = () => waitFor(cdp, "!document.querySelector('.settings-drafts-dialog')");
 const summary = async () => { await pill("Settings"); await section("Cleanup & summaries"); await waitFor(cdp, "Boolean(document.querySelector('#summary-model'))"); };
 try {
-  browser = await launchEdge({ ...options, out, extraArgs: ["--inprivate", "--mute-audio"] });
+  browser = await launchEdge({ ...options, out, extraArgs: ["--inprivate"] });
   cdp = await connectCdp(browser.target.webSocketDebuggerUrl); await cdp.send("Page.enable");
   for (const scheme of ["light", "dark"]) {
     await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
@@ -217,7 +217,7 @@ try {
     results.push({ scheme, group: "main progress", checks: ["all five stages", "processing clock", "stale events", "page re-entry"] });
   }
   await cdp.close(); await killBrowser(browser.child); cdp = null; browser = null;
-  browser = await launchEdge({ ...options, port: options.port + 1, out: `${out}/compact`, url: options.url + "#meeting", width: 392, height: 102, extraArgs: ["--inprivate", "--mute-audio"] });
+  browser = await launchEdge({ ...options, port: options.port + 1, out: `${out}/compact`, url: options.url + "#meeting", width: 392, height: 102, extraArgs: ["--inprivate"] });
   cdp = await connectCdp(browser.target.webSocketDebuggerUrl); await cdp.send("Page.enable");
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 392, height: 102, deviceScaleFactor: 1, mobile: false });
   for (const scheme of ["light", "dark"]) {

@@ -13,6 +13,45 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Browser checks always mute Edge, and survive one slow Edge start (KNEG-594, KNEG-595)
+
+* **Muted everywhere (KNEG-594).** `transcript-search.mjs` started Edge without `--mute-audio` and
+  called the real `play()`, so a run could sound the fixture tone. Most checks that play passed
+  the flag themselves. The Edge command line is now built by `edgeArgs` in `browser.mjs`, which
+  always passes the flag, once, and the checks' own copies are gone. `launchPrivateEdge`, the
+  design boards' Edge, is muted too. `browser.test.mjs` tests the command line without starting
+  Edge, and CI runs it beside `run-all.test.mjs`.
+* **One more start (KNEG-595).** Twice on 2026-12-08 the first check after the warm-up failed
+  because Edge showed no page within 10 seconds, then passed alone. `launchEdge` now stops an
+  Edge that misses the 10 seconds and starts it once more with 30. A second miss still fails. The
+  cause of the slow start is not known. This hides one slow start; it doesn't explain it.
+* The README no longer gives a count of the checks, which had gone stale at 42. `--list` shows
+  them.
+
+**Verified.**
+* A probe holds Edge's debugging port with a stand-in server, so no page can be read. Never
+  released, `launchEdge` fails at 41.8 s with the new message. Released after 11 s, the second
+  start succeeds at 11.6 s. Either way, at most one Edge runs at a time and none is left after.
+* The full run on this tree passed 45 of 46. `calendar-settings`, first after the warm-up, passed.
+  That is one run, which can't show the retry is what saved it.
+* `transcript-column` failed check 10 in dark. The recording's time stayed at 641 s through Find,
+  where the check needs it to advance. Run alone, it passed. Its Edge has the same flags as before
+  this change, since it already passed `--mute-audio`, so this reads as a timing flake. It is
+  recorded here and not chased.
+* **A stalled request can't hold a start (the Codex review).** The first version checked the
+  deadline only between requests. An endpoint that accepted a request and never answered held
+  `launchEdge` past both deadlines, with no retry and no cleanup.
+  * The retry now lives in `startUntilPage`, which has no browser in it. Each poll gets a signal
+    that aborts at the attempt's deadline, and is raced against it, so even a request that
+    ignores the signal can't hold the attempt. `jsonAt` passes the signal to `fetch`.
+  * Three tests with fakes: a stalled first attempt, then success; two stalled attempts, both
+    stopped, then the message; and a page that comes up first time. Without the race, the two
+    stall tests time out.
+  * With real Edge and a stand-in server that accepts and never answers, never released fails at
+    41.6 s with the message. Released at 11 s, the second start succeeds at 11.5 s. No Edge is
+    left after either.
+
+
 ## 2026-12-11 — Six small backend fixes from the 2026-12-08 scans (KNEG-604, KNEG-614, KNEG-616, KNEG-593, KNEG-619, KNEG-622)
 
 * **The OpenWhispr import checks emptiness inside its own transaction (KNEG-604).** The check ran

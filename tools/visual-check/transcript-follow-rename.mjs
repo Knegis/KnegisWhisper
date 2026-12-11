@@ -21,7 +21,7 @@ const key = async name => {
 const follow = () => cdp.evaluate("document.querySelector('.follow-chip')?.getAttribute('aria-pressed') === 'true'");
 const click = async selector => press(cdp, await cdp.evaluate(centerOfText(selector, null)));
 try {
-  browser = await launchEdge({ ...options, out, extraArgs: ["--mute-audio", "--inprivate"] });
+  browser = await launchEdge({ ...options, out, extraArgs: ["--inprivate"] });
   cdp = await connectCdp(browser.target.webSocketDebuggerUrl);
   await cdp.send("Page.enable");
   for (const scheme of ["light", "dark"]) for (const width of [1000, 1440]) {

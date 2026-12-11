@@ -37,67 +37,109 @@ export function findEdge(explicit) {
   return found;
 }
 
-export async function jsonAt(port, path) {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`);
+export async function jsonAt(port, path, signal) {
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal });
   if (!response.ok) throw new Error(`Debug endpoint returned ${response.status}`);
   return response.json();
 }
 
 /**
- * `extraArgs` go on Edge's command line before the URL, for a check that needs
- * the browser itself set up differently: `note-playback.mjs` passes
- * `--mute-audio`, so a run that plays a recording makes no sound.
+ * Edge's command line for a check (KNEG-594). Always `--mute-audio`: the fixture
+ * recordings are an audible tone, and no check needs sound, because they measure
+ * `play()` calls and the media element's state. `extraArgs` go before the URL,
+ * for a check that needs the browser itself set up differently.
  */
-export async function launchEdge({
-  edge,
-  port,
-  out,
-  url,
-  width = 1000,
-  height = 720,
-  extraArgs = [],
-  hideScrollbars = true,
+export function edgeArgs({ port, out, url, width = 1000, height = 720, extraArgs = [], hideScrollbars = true }) {
+  return [
+    "--headless=new",
+    ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${join(out, "edge-profile")}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+    "--mute-audio",
+    ...(hideScrollbars ? ["--hide-scrollbars"] : []),
+    `--window-size=${width},${height}`,
+    ...extraArgs.filter((arg) => arg !== "--mute-audio"),
+    url,
+  ];
+}
+
+/**
+ * Start something, poll until it shows what is wanted, and start it once more
+ * if it doesn't in time (KNEG-595). Each attempt has its own deadline, and each
+ * poll is given a signal that aborts at that deadline and is raced against it,
+ * so a request that stalls can't hold an attempt past its deadline: the
+ * attempt is stopped and the next begins (the review of e806cb7). Browser-free,
+ * so `browser.test.mjs` tests it with fakes.
+ *
+ * `start()` returns a child; `poll(signal)` resolves to what is wanted, or to
+ * something falsy, or rejects, while it isn't up yet; `stop(child)` ends one.
+ */
+export async function startUntilPage({
+  start,
+  poll,
+  stop,
+  deadlines = [10_000, 30_000],
+  interval = 100,
+  pause = 500,
 }) {
-  await mkdir(out, { recursive: true });
-  const executable = findEdge(edge);
-  const child = spawn(
-    executable,
-    [
-      "--headless=new",
-      ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${join(out, "edge-profile")}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-extensions",
-      ...(hideScrollbars ? ["--hide-scrollbars"] : []),
-      `--window-size=${width},${height}`,
-      ...extraArgs,
-      url,
-    ],
-    { stdio: "ignore", windowsHide: true },
-  );
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    try {
-      const targets = await jsonAt(port, "/json/list");
-      const target = targets.find(
-        (item) => item.type === "page" && item.url.startsWith(url),
-      );
-      if (target) {
-        return {
-          child,
-          target,
-          version: await jsonAt(port, "/json/version"),
-        };
+  for (const deadlineMs of deadlines) {
+    const child = start();
+    const deadline = Date.now() + deadlineMs;
+    while (Date.now() < deadline) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()));
+      const timedOut = new Promise((resolveTimeout) =>
+        controller.signal.addEventListener("abort", () => resolveTimeout(null), { once: true }));
+      try {
+        const polling = Promise.resolve().then(() => poll(controller.signal));
+        // A poll that loses the race may still reject later; that is expected.
+        polling.catch(() => {});
+        const found = await Promise.race([polling, timedOut]);
+        if (found) return { child, ...found };
+      } catch {
+        // The endpoint appears after Edge has started its debugging server.
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
       }
-    } catch {
-      // The endpoint appears after Edge has started its debugging server.
+      await delay(Math.min(interval, Math.max(0, deadline - Date.now())));
     }
-    await delay(100);
+    await stop(child);
+    // Let the stopped Edge let go of its profile before the next start.
+    await delay(pause);
   }
-  await killBrowser(child);
-  throw new Error("Headless Edge did not expose a page target within 10 seconds.");
+  const [first, ...rest] = deadlines.map((ms) => ms / 1000);
+  throw new Error(
+    `Headless Edge did not expose a page target within ${first} seconds` +
+      rest.map((seconds) => `, nor within ${seconds} on a second start`).join("") + ".",
+  );
+}
+
+/**
+ * Start headless Edge on the fixture page and return its page target.
+ *
+ * A start that shows no page target in time is tried once more, with a longer
+ * deadline (KNEG-595): the first start after the runner's warm-up Edge closed was
+ * seen to take over 10 s twice on 2026-12-08, failing a check that then passed
+ * alone. A second miss is a real failure. See `startUntilPage`.
+ */
+export async function launchEdge(options) {
+  await mkdir(options.out, { recursive: true });
+  const executable = findEdge(options.edge);
+  return startUntilPage({
+    start: () => spawn(executable, edgeArgs(options), { stdio: "ignore", windowsHide: true }),
+    poll: async (signal) => {
+      const targets = await jsonAt(options.port, "/json/list", signal);
+      const target = targets.find(
+        (item) => item.type === "page" && item.url.startsWith(options.url),
+      );
+      return target ? { target, version: await jsonAt(options.port, "/json/version", signal) } : null;
+    },
+    stop: killBrowser,
+  });
 }
 
 export async function killBrowser(child) {
@@ -123,7 +165,7 @@ export async function launchPrivateEdge(profile) {
     // The Windows compatibility relaunch drops the inherited pipe descriptors.
     ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
     `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-    "--hide-scrollbars", "about:blank",
+    "--mute-audio", "--hide-scrollbars", "about:blank",
   ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], windowsHide: true });
   let timeout;
   try {
