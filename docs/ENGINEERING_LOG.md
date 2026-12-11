@@ -36,7 +36,19 @@ maintained in place rather than appended to, because its purpose is to be curren
   pass adds what each batch stored, never past the total. When nothing is running, the next status
   counts afresh. The pass emits once more when it ends, so the screen shows that fresh count and
   not the running sum. The saving follows from that: one count per pass instead of one per batch.
-  It is not timed. `CountCache` has two unit tests. `run_batch` now returns how many rows it stored.
+  It is not timed. `run_batch` now returns how many rows it stored.
+  * The Codex review found a race in the first version. A count taken while a batch was being
+    stored could already include that batch, which was then added twice, or miss it, which was
+    then never added. Now a count is kept only if no store of vectors began or ended while it was
+    taken. Otherwise it is shown once and not kept, which is how every count was handled before.
+    `CountCache` has three unit tests, one for that overlap.
+  * The pass does not count for itself. It runs at least once a minute, so a count at its start
+    would cost something with Settings closed. Counting is still driven by someone looking.
+* **Not changed here: replacing an installed sidecar can leave none.** The same review found that
+  `promote` deletes the old install and then renames the new one onto it, and `remove_dir_all`
+  can also stop partway. A failure at either point leaves no working install. This was there
+  before. Fixing it needs a rollback that respects the rule against renaming a running install
+  aside, so it is filed separately.
 * **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
   stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
   proves the 50 ms deadline cut the read off rather than waiting it out. The client is aborted, not

@@ -122,14 +122,21 @@ pub struct Semantic {
 ///
 /// Counting reads and hashes every row of every note, and both a pass (after
 /// each batch) and a download (four times a second) have the screen re-read
-/// the status. So while either runs, the status counts once and the pass adds
-/// what each batch stored; once nothing runs, the next status counts afresh,
+/// the status. So while either runs, a count is kept and each batch's stored
+/// rows are added to it; once nothing runs, the next status counts afresh,
 /// which also corrects any drift from notes edited meanwhile.
+///
+/// A count is kept only if no store of vectors began or ended while it was
+/// taken: one that overlapped a store could already include that batch, which
+/// would then be added twice, or miss it, which would then never be added.
+/// Such a count is shown once and not kept, as every count was before.
 #[derive(Debug, Default)]
 struct CountCache {
     /// Passes and downloads running now.
     busy: usize,
     counts: Option<IndexCounts>,
+    /// Stores begun plus stores ended: odd while one is in flight.
+    writes: u64,
 }
 
 impl CountCache {
@@ -149,15 +156,30 @@ impl CountCache {
         self.counts.filter(|_| self.busy > 0)
     }
 
-    /// Kept only while something runs; otherwise the next status counts again.
-    fn remember(&mut self, counts: IndexCounts) {
-        if self.busy > 0 {
+    /// Taken before counting, and handed back to [`Self::remember`].
+    const fn ticket(&self) -> u64 {
+        self.writes
+    }
+
+    /// Kept only while something runs, nothing is kept already, and no store
+    /// began or ended since `ticket` was taken, nor was in flight then.
+    fn remember(&mut self, counts: IndexCounts, ticket: u64) {
+        if self.busy > 0
+            && self.counts.is_none()
+            && self.writes == ticket
+            && ticket.is_multiple_of(2)
+        {
             self.counts = Some(counts);
         }
     }
 
-    /// A batch stored vectors for `rows` rows that had none current.
-    fn stored(&mut self, rows: usize) {
+    fn begin_store(&mut self) {
+        self.writes += 1;
+    }
+
+    /// A store ended, having stored vectors for `rows` rows that had none current.
+    fn end_store(&mut self, rows: usize) {
+        self.writes += 1;
         if let Some(counts) = &mut self.counts {
             counts.indexed = (counts.indexed + rows).min(counts.total);
         }
@@ -180,6 +202,34 @@ impl Drop for Counting<'_> {
     fn drop(&mut self) {
         if let Ok(mut held) = self.0.lock() {
             held.end();
+        }
+    }
+}
+
+/// Marks a store of vectors in flight for [`CountCache`]; ends it when dropped,
+/// adding the rows only when [`Self::stored`] said it succeeded.
+struct Storing<'a> {
+    cache: &'a std::sync::Mutex<CountCache>,
+    rows: usize,
+}
+
+impl<'a> Storing<'a> {
+    fn begin(cache: &'a std::sync::Mutex<CountCache>) -> Self {
+        if let Ok(mut held) = cache.lock() {
+            held.begin_store();
+        }
+        Self { cache, rows: 0 }
+    }
+
+    fn stored(mut self, rows: usize) {
+        self.rows = rows;
+    }
+}
+
+impl Drop for Storing<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut held) = self.cache.lock() {
+            held.end_store(self.rows);
         }
     }
 }
@@ -418,6 +468,7 @@ async fn run_batch<F, Fut>(
     at: i64,
     pass: &mut semantic::PendingPass,
     embed: F,
+    counts: &std::sync::Mutex<CountCache>,
 ) -> Result<Option<usize>, String>
 where
     F: FnOnce(Vec<String>) -> Fut,
@@ -432,7 +483,9 @@ where
         let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
         let vectors = embed(texts).await?;
         let made: Vec<_> = rows.into_iter().zip(vectors).collect();
+        let storing = Storing::begin(counts);
         semantic::store(db.pool(), model, at, &made).await?;
+        storing.stored(made.len());
         Ok(made.len())
     };
     judged(db, at, batch).await
@@ -445,13 +498,17 @@ async fn enabled(state: &AppState) -> bool {
 }
 
 async fn status_of(state: &AppState, semantic: &Semantic) -> Result<SemanticStatus, String> {
-    let cached = semantic.counts.lock().ok().and_then(|held| held.cached());
+    let (cached, ticket) = semantic
+        .counts
+        .lock()
+        .map(|held| (held.cached(), held.ticket()))
+        .unwrap_or((None, 1));
     let counts = match cached {
         Some(counts) => counts,
         None => {
             let counts = semantic::counts(state.db().pool(), &pin().id).await?;
             if let Ok(mut held) = semantic.counts.lock() {
-                held.remember(counts);
+                held.remember(counts, ticket);
             }
             counts
         }
@@ -493,12 +550,9 @@ async fn index_pending(
             return Ok(any);
         }
         let embed = |texts: Vec<String>| async move { semantic.embed(db, at, &texts).await };
-        match run_batch(db, at, &mut pass, embed).await? {
-            Some(stored @ 1..) => {
+        match run_batch(db, at, &mut pass, embed, &semantic.counts).await? {
+            Some(1..) => {
                 any = true;
-                if let Ok(mut held) = semantic.counts.lock() {
-                    held.stored(stored);
-                }
                 let _ = app.emit(EVENT, ());
             }
             // Nothing left, or cancelled.
@@ -755,16 +809,23 @@ mod tests {
         // never ran those steps. Here store meets SQLite's own error: the
         // embedder drops the table it writes to.
         let made = |texts: Vec<String>| vec![vec![1.0_f32, 0.5]; texts.len()];
+        let no_cache = std::sync::Mutex::new(CountCache::default());
 
         // As usual: stored, and then nothing is pending.
         let db = one_note().await;
         let mut pass = semantic::PendingPass::new(&pin().id);
         let at = semantic::generation(db.pool()).await.unwrap();
         let fine = |texts: Vec<String>| async move { Ok(made(texts)) };
-        assert_eq!(run_batch(&db, at, &mut pass, fine).await, Ok(Some(2)));
+        assert_eq!(
+            run_batch(&db, at, &mut pass, fine, &no_cache).await,
+            Ok(Some(2))
+        );
         assert_eq!(vectors(&db).await, 2);
         let none = |_: Vec<String>| async { Ok(Vec::new()) };
-        assert_eq!(run_batch(&db, at, &mut pass, none).await, Ok(Some(0)));
+        assert_eq!(
+            run_batch(&db, at, &mut pass, none, &no_cache).await,
+            Ok(Some(0))
+        );
 
         // The same failure with no switch-off: reported.
         let db = one_note().await;
@@ -778,7 +839,7 @@ mod tests {
                 .map_err(|e| e.to_string())?;
             Ok(made(texts))
         };
-        let failed = run_batch(&db, at, &mut pass, breaks).await;
+        let failed = run_batch(&db, at, &mut pass, breaks, &no_cache).await;
         assert!(
             failed
                 .as_ref()
@@ -800,7 +861,7 @@ mod tests {
             Ok(made(texts))
         };
         assert_eq!(
-            run_batch(&db, at, &mut pass, off_then_breaks).await,
+            run_batch(&db, at, &mut pass, off_then_breaks, &no_cache).await,
             Ok(None)
         );
     }
@@ -813,14 +874,15 @@ mod tests {
         };
         let mut cache = CountCache::default();
         // Nothing running: never kept, so every status counts.
-        cache.remember(counted);
+        cache.remember(counted, cache.ticket());
         assert_eq!(cache.cached(), None);
 
         // A pass: counted once, then each batch added, never past the total.
         cache.begin();
         assert_eq!(cache.cached(), None);
-        cache.remember(counted);
-        cache.stored(32);
+        cache.remember(counted, cache.ticket());
+        cache.begin_store();
+        cache.end_store(32);
         assert_eq!(
             cache.cached(),
             Some(IndexCounts {
@@ -828,7 +890,8 @@ mod tests {
                 total: 100
             })
         );
-        cache.stored(500);
+        cache.begin_store();
+        cache.end_store(500);
         assert_eq!(
             cache.cached(),
             Some(IndexCounts {
@@ -846,20 +909,97 @@ mod tests {
 
         // An end with nothing running does not underflow.
         cache.end();
-        cache.remember(counted);
+        cache.remember(counted, cache.ticket());
         assert_eq!(cache.cached(), None);
     }
 
     #[test]
-    fn a_running_mark_ends_when_dropped() {
+    fn a_count_that_overlapped_a_store_is_shown_once_and_not_kept() {
+        // The review of 9d3c215: kept, such a count could include the batch
+        // and then have it added again, or miss it for good.
+        let counted = IndexCounts {
+            indexed: 10,
+            total: 100,
+        };
+        let mut cache = CountCache::default();
+        cache.begin();
+
+        // A store began and ended while the count was taken.
+        let ticket = cache.ticket();
+        cache.begin_store();
+        cache.end_store(32);
+        cache.remember(counted, ticket);
+        assert_eq!(cache.cached(), None);
+
+        // A store was in flight when the count began, and still is.
+        cache.begin_store();
+        let ticket = cache.ticket();
+        cache.remember(counted, ticket);
+        assert_eq!(cache.cached(), None);
+        cache.end_store(32);
+
+        // One taken between stores is kept, and later batches add to it.
+        let ticket = cache.ticket();
+        cache.remember(counted, ticket);
+        cache.begin_store();
+        cache.end_store(5);
+        assert_eq!(
+            cache.cached(),
+            Some(IndexCounts {
+                indexed: 15,
+                total: 100
+            })
+        );
+
+        // And it is not replaced by a later count.
+        let ticket = cache.ticket();
+        cache.remember(
+            IndexCounts {
+                indexed: 0,
+                total: 1,
+            },
+            ticket,
+        );
+        assert_eq!(
+            cache.cached(),
+            Some(IndexCounts {
+                indexed: 15,
+                total: 100
+            })
+        );
+    }
+
+    #[test]
+    fn the_marks_end_when_dropped_and_a_failed_store_adds_nothing() {
         let cache = std::sync::Mutex::new(CountCache::default());
         {
             let _counting = Counting::begin(&cache);
-            cache.lock().unwrap().remember(IndexCounts {
-                indexed: 1,
-                total: 2,
-            });
-            assert!(cache.lock().unwrap().cached().is_some());
+            let ticket = cache.lock().unwrap().ticket();
+            cache.lock().unwrap().remember(
+                IndexCounts {
+                    indexed: 1,
+                    total: 9,
+                },
+                ticket,
+            );
+            // A store that fails: ended by the drop, adding nothing.
+            drop(Storing::begin(&cache));
+            assert_eq!(
+                cache.lock().unwrap().cached(),
+                Some(IndexCounts {
+                    indexed: 1,
+                    total: 9
+                })
+            );
+            Storing::begin(&cache).stored(3);
+            assert_eq!(
+                cache.lock().unwrap().cached(),
+                Some(IndexCounts {
+                    indexed: 4,
+                    total: 9
+                })
+            );
+            assert!(cache.lock().unwrap().ticket().is_multiple_of(2));
         }
         assert_eq!(cache.lock().unwrap().cached(), None);
     }
