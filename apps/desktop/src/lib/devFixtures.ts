@@ -2254,10 +2254,23 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   notes_list_summaries: (a) => {
     const limit = arg<number | null>(a, "limit") ?? 100;
-    return (HANDLERS.notes_list!({ ...a, limit: null }) as Note[])
+    const unfiled = arg<boolean | null>(a, "unfiled") === true;
+    return (HANDLERS.notes_list!({ ...a, limit: null, unfiled: null }) as Note[])
+      .filter(note => !unfiled || note.folderId === null)
       .map(noteListItem)
       .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "") || right.id - left.id)
       .slice(0, limit);
+  },
+  // KNEG-601: counted over every note outside Trash, as Rust counts them.
+  notes_counts: () => {
+    const live = liveNotes();
+    const byFolder = new Map<number, number>();
+    for (const note of live) if (note.folderId !== null) byFolder.set(note.folderId, (byFolder.get(note.folderId) ?? 0) + 1);
+    return {
+      total: live.length,
+      unfiled: live.filter(note => note.folderId === null).length,
+      folders: [...byFolder].sort(([a], [b]) => a - b).map(([folderId, count]) => ({ folderId, count })),
+    };
   },
   notes_get_summary: (a) => {
     const note = notes.find(note => note.id === arg<number>(a, "id"));

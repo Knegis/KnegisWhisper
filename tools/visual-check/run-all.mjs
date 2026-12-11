@@ -50,6 +50,7 @@ export const CHECKS = [
   { name: "note-draft-navigation", args: sharedArgs },
   { name: "note-meta", args: sharedArgs },
   { name: "note-playback", args: sharedArgs },
+  { name: "notes-library-counts", args: sharedArgs },
   { name: "notes-loading", args: sharedArgs },
   { name: "people", args: sharedArgs },
   { name: "screen-sweep", args: ({ url, out }) => [url, out, "1280", "800"],

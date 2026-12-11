@@ -1213,6 +1213,20 @@ export type NoteListItem = { id: number, title: string, noteType: string, folder
 hasTranscript: boolean, };
 
 /**
+ * How many notes the library holds outside Trash: in all, in no folder, and
+ * in each folder that has any (KNEG-601).
+ *
+ * The library loads only the newest notes, so a folder's count taken from
+ * what was loaded reads 0 for a folder whose notes are all older.
+ */
+export type NoteCounts = { total: number, unfiled: number, folders: Array<FolderCount>, };
+
+/**
+ * The notes outside Trash in one folder.
+ */
+export type FolderCount = { folderId: number, count: number, };
+
+/**
  * A folder.
  */
 export type Folder = { id: number, name: string, isDefault: boolean, sortOrder: number, };

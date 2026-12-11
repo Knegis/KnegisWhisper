@@ -140,6 +140,63 @@ anything, and suppressing it would only add a way for a stop that fails to lose 
   its own page, so that path is not measured here.
 
 
+## 2026-12-11 — The Notes library counts and lists every note, not only the newest hundred (KNEG-601)
+
+The Notes page read the 100 most recently edited notes and built its folders, their counts and the
+"not in a folder" list from those. A folder whose notes were all older read 0 and "No notes in this
+folder.". Nothing said the list stopped. Found by an outside review on 2026-12-08.
+
+**Decision.** Of the issue's options:
+
+* Folders are counted in the database. A new `notes_counts` command, backed by
+  `kw_notes_core::notes::counts`, groups the notes outside Trash by folder.
+* A folder's notes are read when it is open and holds more than were loaded, up to 500. So are the
+  notes in no folder, through a new `unfiled` filter on `notes_list_summaries`.
+* The two reads merge into one list (`mergeNoteLists`), so dragging, opening and the rest of the
+  page see the same notes the folder shows.
+* Past 500, a line says how many are shown.
+* A failed count is not a failed library: the folders then count what was loaded.
+
+Rejected: paging the whole library, which is the issue's fourth option. It would change how the
+library is navigated, which is a design question for later. Reading every folder at load wasn't
+taken either: a closed folder needs only its count.
+
+**Measured** in headless Edge against dev fixtures, with the library's own read cut to its newest
+note (`notes-library-counts.mjs`). Before, all three checks fail: the counts, every open folder
+listing all it holds, and the notes in no folder. After, all three pass.
+
+**Tested:** `notes-core` counts across folders, the notes in none and Trash, and the unfiled list.
+`noteGroups.ts` covers which groups need a read, the counts, and the merge.
+
+**After the Codex review:**
+
+* A note shown only by its folder's own read can be dragged. The drop handlers used the newest
+  hundred alone.
+* One failed group read no longer discards the others. Each stands alone, and one that fails says
+  so with Retry.
+* A save updates the cached group reads too (`acknowledgeInGroups`). Before, once a renamed note
+  left the newest hundred, its old title came back from the cached read.
+
+Checks 4 and 5 of the browser check cover the first two, and a unit test covers the third.
+
+**After the second review:**
+
+* A saved note now also joins its own folder's cached read. Without that, a note opened from
+  search, beyond its folder's 500, vanished once it left the newest hundred.
+* Group reads in flight are kept across folder toggles. They are tracked by revision and group,
+  and an answer for a revision that has passed is dropped. Before, toggling any folder threw the
+  answers away and read again.
+
+**After the third and last review**, two small fixes were made without a fourth review, as the run
+allows:
+
+* A group's answer that arrives after a save has that save applied before it is kept. This reuses
+  the acknowledgements the People list already reconciles.
+* A save no longer copies the group lists it doesn't touch.
+
+**Not verified:** a real library of more than a hundred notes in the application.
+
+
 ## 2026-12-11 — Late system audio is timed from the meeting's start in the live transcript (KNEG-591)
 
 KNEG-586 fixed this for the recording on disk, not for the live transcript. An idle output device
