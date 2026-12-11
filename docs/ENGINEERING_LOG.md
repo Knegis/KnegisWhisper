@@ -38,6 +38,18 @@ maintained in place rather than appended to, because its purpose is to be curren
   where the check needs it to advance. Run alone, it passed. Its Edge has the same flags as before
   this change, since it already passed `--mute-audio`, so this reads as a timing flake. It is
   recorded here and not chased.
+* **A stalled request can't hold a start (the Codex review).** The first version checked the
+  deadline only between requests. An endpoint that accepted a request and never answered held
+  `launchEdge` past both deadlines, with no retry and no cleanup.
+  * The retry now lives in `startUntilPage`, which has no browser in it. Each poll gets a signal
+    that aborts at the attempt's deadline, and is raced against it, so even a request that
+    ignores the signal can't hold the attempt. `jsonAt` passes the signal to `fetch`.
+  * Three tests with fakes: a stalled first attempt, then success; two stalled attempts, both
+    stopped, then the message; and a page that comes up first time. Without the race, the two
+    stall tests time out.
+  * With real Edge and a stand-in server that accepts and never answers, never released fails at
+    41.6 s with the message. Released at 11 s, the second start succeeds at 11.5 s. No Edge is
+    left after either.
 
 
 ## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
