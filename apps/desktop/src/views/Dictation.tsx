@@ -224,6 +224,11 @@ export function DictationView({
   const [guideClosed, setGuideClosed] = useState(false);
   /** The setup guide was asked for again from the page (KNEG-632). */
   const [guideAsked, setGuideAsked] = useState(false);
+  // The page scrolls inside its own pane, not the window, so the guide is brought into view
+  // itself once it is drawn.
+  useEffect(() => {
+    if (guideAsked) document.querySelector(".setup-guide")?.scrollIntoView({ block: "start" });
+  }, [guideAsked]);
   const [guideWasShown, setGuideWasShown] = useState(false);
   useEffect(() => {
     if (data?.setupPending) setGuideWasShown(true);
@@ -730,7 +735,7 @@ export function DictationView({
           ) : null}
           {showGuide ? null : (
             <p className="task-guide-again">
-              <button type="button" onClick={() => { setGuideAsked(true); window.scrollTo({ top: 0 }); }}>Show the setup guide</button>
+              <button type="button" onClick={() => setGuideAsked(true)}>Show the setup guide</button>
             </p>
           )}
         </section>

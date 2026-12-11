@@ -259,12 +259,14 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   // costs a pass over every process on the machine, and the screen catching up
   // one tick later is not worth spending that on every keystroke-and-blur.
   const persistDetectLists = () => listGuard.run(persistLists);
-  // A running application's name put on one list and taken off the other, then saved (KNEG-635).
-  const placeDetected = (name: string, into: "allow" | "block") => {
-    const next = placeName({ allow: effectiveAllowText, block: effectiveBlockText }, name, into);
+  // A running application's name put on the second list, and off the first, then saved
+  // (KNEG-635). Saved through the lists' own guard, which reloads once and says Saved or
+  // Couldn't save; undone in the text box below, where the name stays.
+  const neverCount = (name: string) => {
+    const next = placeName({ allow: effectiveAllowText, block: effectiveBlockText }, name, "block");
     setAllowDraft(next.allow); setBlockDraft(next.block);
     listsNow.current = { allow: next.allow, block: next.block };
-    void guard(persistDetectLists);
+    void persistDetectLists().catch(fail);
   };
 
   return (
@@ -599,12 +601,12 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
                 }
                 detail={detectedLabel(d)}
               >
-                {/* Put on either list by its name with one press, rather than typed below (KNEG-635). */}
+                {/* Silenced with one press, by the name it was detected as, rather than typed below
+                    (KNEG-635). Only Never count: everything listed here is already counted, and
+                    adding a built-in application to the first list would detect it twice. */}
                 <div className="detected-app-actions">
-                  <button type="button" className="pill" disabled={listNames(effectiveAllowText, d.evidence)}
-                    aria-label={`Count ${d.evidence} as a meeting`} onClick={() => placeDetected(d.evidence, "allow")}>Count as a meeting</button>
                   <button type="button" className="pill" disabled={listNames(effectiveBlockText, d.evidence)}
-                    aria-label={`Never count ${d.evidence} as a meeting`} onClick={() => placeDetected(d.evidence, "block")}>Never count</button>
+                    aria-label={`Never count ${d.evidence} as a meeting`} onClick={() => neverCount(d.evidence)}>Never count</button>
                 </div>
               </Row>
             ))}

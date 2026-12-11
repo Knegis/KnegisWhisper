@@ -43,17 +43,19 @@ export async function runUxReviewItems(options) {
       note: "Fixtures without ?setup, so the stored answer keeps the guide away." }, async () => {
       await waitFor(cdp, "Boolean(document.querySelector('.task-grid'))", "Dictation");
       const before = await cdp.evaluate(`({ guide: Boolean(document.querySelector('.setup-guide')), link: Boolean(${AGAIN}) })`);
-      await cdp.evaluate(`(${AGAIN}).click(); true`);
+      // Pressed from where it is, at the foot of the scrolled page, with a real pointer press.
+      await pressText(cdp, ".task-guide-again button", "Show the setup guide");
       await waitFor(cdp, "Boolean(document.querySelector('.setup-guide'))", "the guide", 5000);
-      const open = await cdp.evaluate(`({ guide: true, link: Boolean(${AGAIN}) })`);
+      await delay(400);
+      const open = await cdp.evaluate(`(() => { const r = document.querySelector('.setup-guide').getBoundingClientRect(); return { guide: true, link: Boolean(${AGAIN}), top: Math.round(r.top), inView: r.top >= 0 && r.top < innerHeight }; })()`);
       const close = await cdp.evaluate("[...document.querySelectorAll('.setup-guide button')].map(b => b.textContent.trim())");
       await cdp.evaluate("[...document.querySelectorAll('.setup-guide button')].at(-1).click(); true");
       await waitFor(cdp, `!document.querySelector('.setup-guide') && Boolean(${AGAIN})`, "the guide closed", 5000);
-      return { measured: { before, open, close }, matches: !before.guide && before.link && !open.link };
+      return { measured: { before, open, close }, matches: !before.guide && before.link && !open.link && open.inView };
     });
 
-    await run({ id: "2", claim: "A running meeting application's name goes on a detection list with one press, and off the other.",
-      expectation: "On Settings > Meetings, 'Count as a meeting' beside a running application saves the lists with its name allowed and not blocked, and its text box shows the name; 'Never count' then moves it to the other list.",
+    await run({ id: "2", claim: "A running meeting application is silenced with one press, by the name it was detected as.",
+      expectation: "On Settings > Meetings, 'Never count' beside a running application saves the lists with its name on the second and not the first, and the second text box shows it. There is no 'Count as a meeting' there: everything listed is already counted.",
       note: "The fixtures' running applications, the folded list opened; saves read from the invoke stub's log." }, async () => {
       await pressText(cdp, "button.nav-pill", "Settings");
       // The tile's text starts with its icon's letters, so it is found by how it ends.
@@ -61,20 +63,18 @@ export async function runUxReviewItems(options) {
       await waitFor(cdp, "Boolean(document.querySelector('[data-surface=\"settings.meetings\"]'))", "Settings > Meetings", 5000);
       await cdp.evaluate("[...document.querySelectorAll('summary')].find(s => s.textContent.includes('Meeting applications running now'))?.click(); true");
       await waitFor(cdp, "Boolean(document.querySelector('.detected-app-actions button'))", "the actions", 5000);
-      const name = await cdp.evaluate("document.querySelector('.detected-app-actions button').getAttribute('aria-label').replace(/^Count /, '').replace(/ as a meeting$/, '')");
+      const labels = await cdp.evaluate("[...document.querySelectorAll('.detected-app-actions button')].map(b => b.textContent.trim())");
+      const name = await cdp.evaluate("document.querySelector('.detected-app-actions button').getAttribute('aria-label').replace(/^Never count /, '').replace(/ as a meeting$/, '')");
       await cdp.evaluate(snippets.clearStubCalls());
       await cdp.evaluate("document.querySelector('.detected-app-actions button').click(); true");
       await waitFor(cdp, `${snippets.stubCalls("meeting_set_detect_lists")}.length > 0`, "the save", 5000);
-      const first = (await cdp.evaluate(snippets.stubCalls("meeting_set_detect_lists"))).at(-1).lists;
       await delay(300);
-      const box = await cdp.evaluate("document.querySelector('textarea[aria-label^=\"Extra process names\"]').value");
-      await cdp.evaluate(snippets.clearStubCalls());
-      await cdp.evaluate("document.querySelectorAll('.detected-app-actions')[0].querySelectorAll('button')[1].click(); true");
-      await waitFor(cdp, `${snippets.stubCalls("meeting_set_detect_lists")}.length > 0`, "the second save", 5000);
-      const second = (await cdp.evaluate(snippets.stubCalls("meeting_set_detect_lists"))).at(-1).lists;
+      const saves = await cdp.evaluate(snippets.stubCalls("meeting_set_detect_lists"));
+      const lists = saves.at(-1).lists;
+      const box = await cdp.evaluate("document.querySelector('textarea[aria-label^=\"Program names that never count\"]').value");
       const has = (list, n) => list.some(x => x.toLowerCase() === n.toLowerCase());
-      return { measured: { name, first, box, second },
-        matches: has(first.allow, name) && !has(first.block, name) && box.toLowerCase().includes(name.toLowerCase()) && has(second.block, name) && !has(second.allow, name) };
+      return { measured: { labels, name, lists, box, saves: saves.length },
+        matches: !labels.includes("Count as a meeting") && has(lists.block, name) && !has(lists.allow, name) && box.toLowerCase().includes(name.toLowerCase()) && saves.length === 1 };
     });
 
     await run({ id: "3", claim: "While a meeting is saved, the Meetings page says what Quit does.",
