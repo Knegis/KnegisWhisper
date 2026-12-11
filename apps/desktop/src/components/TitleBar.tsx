@@ -66,7 +66,7 @@ export function TitleBar({ view, onSelect, sheetOpen, onOpenSheet, onOpenNote, c
       </div>
       <span className="app-titlebar-mark" data-tauri-drag-region><KnegisMark /></span>
       <div className="app-titlebar-end" data-tauri-drag-region>
-        <TitleBarSearch onOpenNote={onOpenNote} />
+        <TitleBarSearch onOpenNote={onOpenNote} onOpenMeaningSettings={() => onSelect("local-llm")} />
         <SettingsPill view={view} open={sheetOpen} onOpen={onOpenSheet} />
         <div className="app-titlebar-buttons">
           <button type="button" disabled={!native} aria-label="Minimise window" title="Minimise" onClick={() => void act(w => w.minimize())}><Icon name="minimise" size={18} /></button>
