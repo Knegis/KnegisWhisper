@@ -148,7 +148,6 @@ use tauri::{AppHandle, Emitter as _, Manager as _, State};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use ts_rs::TS;
 
-/// State changes.
 pub mod finalisation;
 use finalisation::{
     FinalisationUpdate, Kind as FinalisationKind, Stage as FinalisationStage, Tracker,
@@ -157,6 +156,7 @@ use finalisation::{
 /// A durable plan edit; all windows re-read status after this notification.
 pub const PLAN_CHANGED_EVENT: &str = "meeting-plan-changed";
 
+/// State changes.
 pub const STATE_EVENT: &str = "meeting-state";
 /// One piece of transcript, as it is produced.
 pub const TRANSCRIPT_EVENT: &str = "meeting-transcript";

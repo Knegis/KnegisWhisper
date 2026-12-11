@@ -13,6 +13,32 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — Five small backend fixes from the 2026-12-08 scans (KNEG-604, KNEG-614, KNEG-616, KNEG-619, KNEG-622)
+
+* **The OpenWhispr import checks emptiness inside its own transaction (KNEG-604).** The check ran
+  before any lock, and the deferred transaction took the write lock only at its first insert. A
+  folder or note written in between took a source row's id, and a source note could end up filed
+  under a local folder. The import now begins `BEGIN IMMEDIATE` (sqlx's `begin_with`) and asks the
+  empty check again on that connection (`ensure_empty_on`). Nothing else can write from the check
+  to the commit. The early check stays, as a quick refusal before the source is opened. There is no
+  test for the interleaving itself. The import tests pass.
+* **A failed write of an import's outcome is logged (KNEG-614).** When route preparation failed or
+  was cancelled, the stage write was `let _`, so a failed write left the row at "preparing" with
+  nothing said. Both sites now log it with the job id.
+* **Sidecar install hashes and unpacks off the async worker (KNEG-616).** Verifying and extracting
+  run in `spawn_blocking`, in two steps so the progress callback still hears "Extracting". Promoting
+  the files and sweeping the staging directory run there too. A blocking task that panics is
+  reported as an I/O failure on the archive or staging path.
+* **Two wall-clock test limits are widened to what they prove (KNEG-619).** The redirect test's
+  stalled client now holds for 5 s, not 300 ms, and the bound is 2.5 s, not 250 ms. That still
+  proves the 50 ms deadline cut the read off rather than waiting it out. The client is aborted, not
+  awaited. The blocked-deletion test's bound is 2.5 s, not 1 s, well inside the 5 s busy timeout it
+  asserts. Neither had failed.
+* **Two text defects (KNEG-622).** `/// State changes.` moved from `pub mod finalisation` to
+  `STATE_EVENT`, which it describes. A log message in `local_llm.rs` lost the run of spaces a missing
+  line continuation had put inside it.
+
+
 ## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
 
 The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.

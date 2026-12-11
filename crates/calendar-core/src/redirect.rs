@@ -419,13 +419,15 @@ mod tests {
         let receiver = LoopbackReceiver::bind().await.unwrap();
         let port = receiver.port();
 
-        // Holds the connection open, sending nothing, for well longer than
-        // the receiver's deadline below.
+        // Holds the connection open, sending nothing, for far longer than
+        // the receiver's deadline below: 5 s against 50 ms, so the bound
+        // below can be generous for a slow runner and still prove the read
+        // was cut off rather than waited out (KNEG-619).
         let stalled_client = tokio::spawn(async move {
             let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
                 .await
                 .unwrap();
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
             drop(stream);
         });
 
@@ -436,12 +438,13 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, RedirectError::TimedOut));
         assert!(
-            started.elapsed() < Duration::from_millis(250),
+            started.elapsed() < Duration::from_millis(2_500),
             "the deadline must bound the stalled read, not just the wait for a connection: took {:?}",
             started.elapsed()
         );
 
-        stalled_client.await.unwrap();
+        // Not waited out: its 5 s sleep has done its job.
+        stalled_client.abort();
     }
 
     #[tokio::test]
