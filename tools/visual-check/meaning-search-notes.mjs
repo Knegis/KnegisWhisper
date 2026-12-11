@@ -86,6 +86,32 @@ export async function runMeaningSearchNotes(options) {
       const popup = await cdp.evaluate(POPUP);
       return { measured: popup, matches: popup.note === null && !popup.hint };
     });
+
+    await run({ id: "4", claim: "From the keyboard, the off line is reached with Tab, opens with Enter, and Escape on it leaves the search.",
+      expectation: "Tab from the field focuses the off line; Escape there closes the popup and clears the field; a second search, Tab and Enter opens Local text models.",
+      note: "Fixtures without ?semantic; a query that finds no notes, so the line is the only thing after the field; real CDP key presses." }, async () => {
+      const key = async (key, code, keyCode) => {
+        // Enter needs its text, or Chromium does not activate the focused button.
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, ...(key === "Enter" ? { text: "\r" } : {}) });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
+      };
+      await load(cdp, options.url);
+      await cdp.evaluate("document.querySelector('.titlebar-search input').focus(); true");
+      await cdp.send("Input.insertText", { text: "zzqx nothing here" });
+      await waitFor(cdp, "Boolean(document.querySelector('button.titlebar-search-hint'))", "the off line", 5000);
+      await key("Tab", "Tab", 9);
+      const focused = await cdp.evaluate("document.activeElement?.classList.contains('titlebar-search-hint') ?? false");
+      await key("Escape", "Escape", 27);
+      await delay(200);
+      const afterEscape = await cdp.evaluate("({ open: Boolean(document.querySelector('.titlebar-search-popup')), query: document.querySelector('.titlebar-search input').value })");
+      await cdp.evaluate("document.querySelector('.titlebar-search input').focus(); true");
+      await cdp.send("Input.insertText", { text: "zzqx nothing here" });
+      await waitFor(cdp, "Boolean(document.querySelector('button.titlebar-search-hint'))", "the off line again", 5000);
+      await key("Tab", "Tab", 9);
+      await key("Enter", "Enter", 13);
+      await waitFor(cdp, "document.querySelector('h1')?.textContent === 'Local text models'", "Local text models", 5000);
+      return { measured: { focused, afterEscape }, matches: focused && !afterEscape.open && afterEscape.query === "" };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

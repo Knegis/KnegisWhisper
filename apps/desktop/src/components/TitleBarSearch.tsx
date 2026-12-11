@@ -128,7 +128,9 @@ export function TitleBarSearch({ onOpenNote, onOpenMeaningSettings }: { onOpenNo
       </div>
       {meaningFailed !== null ? <p className="titlebar-search-note" title={meaningFailed}>Closest in meaning unavailable: {meaningFailed}</p>
         : meaningOff && query.trim().length >= 3 && !loading ? <button type="button" className="titlebar-search-note titlebar-search-hint"
-          onMouseDown={event => event.preventDefault()} onClick={() => { setOpen(false); onOpenMeaningSettings(); }}>
+          onMouseDown={event => event.preventDefault()} onClick={() => { setOpen(false); onOpenMeaningSettings(); }}
+          // Escape leaves the search from here too, as it does from the field.
+          onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setQuery(""); setOpen(false); event.currentTarget.blur(); } }}>
           Search by meaning is off. Turn it on in Settings › Local text models.
         </button> : null}
     </div>}
