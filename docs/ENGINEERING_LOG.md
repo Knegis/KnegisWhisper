@@ -13,6 +13,37 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-11 — A dictation cut short at 30 minutes says so (KNEG-602)
+
+A dictation keeps at most 30 minutes of audio (`MAX_RECORDING_SECONDS`). After that the microphone
+stays open and the meter keeps moving, but the audio isn't kept. The first 30 minutes were
+transcribed and typed as usual, and only the log said the rest was gone. KNEG-602 offered two
+fixes: say so in the result and in history, or end the dictation at the cap. This takes the
+first.
+
+* **The result.** `Outcome::Inserted` carries `kept_minutes`, set only when the recording was
+  cut. It is the capture's own length in whole minutes, so the number has one source, the cap in
+  `audio-core`. Dictation's line, and Settings > Shortcuts, add: "Only the first 30 minutes were
+  kept: a dictation holds no more, and what you said after that wasn't recorded." The line is not
+  shown as an error.
+* **The history row.** `record` writes a completed row with `error_code` `truncated`
+  (`transcriptions::CUT_SHORT`) and `error_message` "Only the first 30 minutes were kept." There is
+  no new column, so no migration. The row shows the message under its text, as a failed row shows
+  its reason. Other codes on a completed row, which only imported rows have, still show nothing.
+* **A failed dictation that was also cut** keeps its failure as its message. That it was cut is
+  in the log only. One message per row, and the failure is the one to act on.
+* **Not done:** saying so while recording, at the moment the cap is passed. Not run: a real
+  30-minute dictation, or whether each provider accepts a 30-minute upload, which KNEG-602 also
+  left unchecked.
+
+**Verified.** Tests in app-core (the outcome and the history entry carry 30 for a capture cut at
+30 minutes), in the app (the row's code and message, and that a failed row keeps its reason), and
+in the frontend (the line and the row). The new browser check `dictation-cut-short.mjs` uses a
+fixture helper, `kw.dictationCutShort()`, to add the row `record` writes and send the outcome Rust
+sends. It confirms the line on Dictation and the newest history row, 2 of 2. This is against
+fixtures, not a 30-minute recording.
+
+
 ## 2026-12-11 — An edit made through the local API is no longer overwritten by autosave (KNEG-598)
 
 The local API's PATCH and the app's autosave both replace a note's title and text unconditionally.

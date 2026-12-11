@@ -656,6 +656,9 @@ impl History for DbHistory {
             transcriptions::Status::Completed
         };
 
+        // A dictation cut short says so on its row (KNEG-602). Only on a
+        // completed one: a failed row's message is why it failed.
+        let cut_short = entry.kept_minutes.filter(|_| !entry.failed);
         let row = transcriptions::NewTranscription {
             text: entry.text,
             raw_text: entry.raw_text,
@@ -663,8 +666,10 @@ impl History for DbHistory {
             audio_duration_ms: entry.duration_ms,
             provider: entry.provider,
             model: entry.model,
-            error_message: entry.error,
-            error_code: None,
+            error_message: entry
+                .error
+                .or_else(|| cut_short.map(kw_app_core::dictation::kept_note)),
+            error_code: cut_short.map(|_| transcriptions::CUT_SHORT.to_owned()),
             route_kind: Some("dictation".to_owned()),
         };
 
@@ -1852,6 +1857,7 @@ mod tests {
                 duration_ms: None,
                 error: None,
                 failed: false,
+                kept_minutes: None,
             })
             .await
             .expect("an id");
@@ -1900,6 +1906,7 @@ mod tests {
                 duration_ms: Some(1500),
                 error: None,
                 failed: false,
+                kept_minutes: None,
             })
             .await
             .expect("an id");
@@ -1926,6 +1933,7 @@ mod tests {
                 duration_ms: Some(900),
                 error: Some("provider returned 429".to_owned()),
                 failed: true,
+                kept_minutes: None,
             })
             .await
             .expect("an id");
@@ -1933,6 +1941,38 @@ mod tests {
         let row = transcriptions::get(db.pool(), id).await.unwrap().unwrap();
         assert_eq!(row.status, "failed");
         assert_eq!(row.error_message.as_deref(), Some("provider returned 429"));
+    }
+
+    #[tokio::test]
+    async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason() {
+        // KNEG-602.
+        let db = Db::open_in_memory().await.unwrap();
+        let history = DbHistory::new(db.clone());
+        let entry = |failed: bool| HistoryEntry {
+            text: "the first half hour".to_owned(),
+            raw_text: None,
+            provider: None,
+            model: None,
+            duration_ms: Some(30 * 60 * 1000),
+            error: failed.then(|| "provider returned 413".to_owned()),
+            failed,
+            kept_minutes: Some(30),
+        };
+
+        let id = history.record(entry(false)).await.unwrap();
+        let row = transcriptions::get(db.pool(), id).await.unwrap().unwrap();
+        assert_eq!(row.status, "completed");
+        assert_eq!(row.error_code.as_deref(), Some(transcriptions::CUT_SHORT));
+        assert_eq!(
+            row.error_message.as_deref(),
+            Some("Only the first 30 minutes were kept.")
+        );
+
+        let id = history.record(entry(true)).await.unwrap();
+        let row = transcriptions::get(db.pool(), id).await.unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.error_code, None);
+        assert_eq!(row.error_message.as_deref(), Some("provider returned 413"));
     }
 
     #[tokio::test]
@@ -1950,6 +1990,7 @@ mod tests {
                 duration_ms: None,
                 error: None,
                 failed: false,
+                kept_minutes: None,
             })
             .await
             .unwrap();

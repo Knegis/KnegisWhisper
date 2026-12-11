@@ -396,10 +396,15 @@ function changeVerdict(change: HotkeyChange): string {
 /** A dictation outcome as one line of plain language. */
 export function outcomeLabel(outcome: DictationOutcome): string {
   switch (outcome.outcome) {
-    case "inserted":
-      return outcome.clipboardRestored
+    case "inserted": {
+      const inserted = outcome.clipboardRestored
         ? `Inserted ${outcome.text.length} characters; your clipboard was put back.`
         : `Inserted ${outcome.text.length} characters. Your clipboard was left as you changed it.`;
+      // A dictation keeps at most so many minutes; what was said after that wasn't kept (KNEG-602).
+      return outcome.keptMinutes === null
+        ? inserted
+        : `${inserted} Only the first ${outcome.keptMinutes} minutes were kept: a dictation holds no more, and what you said after that wasn't recorded.`;
+    }
     case "nothing-to-transcribe":
       // Not an error. Saying "failed" here would send someone looking for a
       // fault when the microphone simply heard nothing.

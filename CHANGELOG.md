@@ -8,6 +8,9 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- A dictation keeps at most 30 minutes. One that runs longer now says so, both when it is typed
+  and in its history row: only the first 30 minutes were kept. Before, the rest was dropped and
+  only the log said so.
 - KnegisWhisper can start when you sign in. The switch is under Settings > Shortcuts, off until you
   turn it on, and shows what the system will actually do. The ability was built in from the start,
   but nothing turned it on.

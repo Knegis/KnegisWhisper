@@ -1595,7 +1595,12 @@ export type Outcome = { "outcome": "inserted", text: string,
 /**
  * Whether the user's clipboard came back as it was.
  */
-clipboardRestored: boolean, historyId: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
+clipboardRestored: boolean, historyId: number | null,
+/**
+ * When the recording reached the most a dictation keeps, the minutes
+ * that were kept and transcribed; the rest was not kept (KNEG-602).
+ */
+keptMinutes: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
 
 /**
  * An audio input device the user can choose.

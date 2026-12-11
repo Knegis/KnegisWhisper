@@ -28,6 +28,7 @@ export const CHECKS = [
   { name: "calendar-settings", args: sharedArgs },
   { name: "chip-menus", args: sharedArgs },
   { name: "destructive-confirms", args: sharedArgs },
+  { name: "dictation-cut-short", args: sharedArgs },
   { name: "editor-handles", args: sharedArgs },
   { name: "field-edges", args: sharedArgs },
   { name: "floating-windows", args: positionalArgs },

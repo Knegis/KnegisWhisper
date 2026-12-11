@@ -34,6 +34,11 @@ use crate::StorageError;
 /// in memory to serialise it.
 pub const MAX_LIMIT: i64 = 500;
 
+/// The `error_code` of a completed dictation whose recording reached the most a
+/// dictation keeps: the text is of the part that was kept, and `error_message`
+/// says how much (KNEG-602).
+pub const CUT_SHORT: &str = "truncated";
+
 /// How a dictation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -66,6 +71,8 @@ pub struct NewTranscription {
     /// Provider id, e.g. `berget`. Never a credential.
     pub provider: Option<String>,
     pub model: Option<String>,
+    /// Why a failed row failed. On a completed row, with `error_code`
+    /// [`CUT_SHORT`], what the row should say of a dictation cut short.
     pub error_message: Option<String>,
     pub error_code: Option<String>,
     /// The dictation intent, so a retry re-runs the same route.
