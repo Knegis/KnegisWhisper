@@ -86,6 +86,44 @@ export async function runNoteChangedElsewhere(options) {
       const alert = await cdp.evaluate(ALERT);
       return { measured: { stored: title, alert }, matches: title === "API again" && alert === "" };
     });
+
+    await run({ id: "4", claim: "A Reload note whose read fails keeps what was typed and both choices.",
+      expectation: "With notes_get refused, Reload note leaves the typed title in the editor and the conflict line with Reload note and Keep my version.",
+      note: "Same page; the API renames again, the title is typed, notes_get is refused, then Reload note pressed." }, async () => {
+      await cdp.evaluate(snippets.installInvokeStub());
+      await cdp.evaluate(apiRename(id, "API third"));
+      await typeTitle(cdp, "Typed a third time");
+      await waitFor(cdp, `${ALERT}.includes('changed outside this window')`, "the conflict", 5000);
+      await cdp.evaluate(snippets.stubInvoke({ reject: { notes_get: "Synthetic read failure" } }));
+      await cdp.evaluate(`(${BUTTON("Reload note")}).click(); true`);
+      await delay(1200);
+      const title = await cdp.evaluate("document.querySelector('.note-title')?.value");
+      const offers = await cdp.evaluate(`[Boolean(${BUTTON("Reload note")}), Boolean(${BUTTON("Keep my version")})]`);
+      await cdp.evaluate(snippets.stubInvoke({ reject: { notes_get: null } }));
+      return { measured: { title, offers }, matches: title === "Typed a third time" && offers[0] && offers[1] };
+    });
+
+    await run({ id: "5", claim: "Renaming a note whose legacy heading the editor removed is not refused over text changed elsewhere.",
+      expectation: "For a note stored with a leading heading that repeats its title, after the API changes its text, typing a new title saves it, and the stored text stays the API's.",
+      note: "A note created through the fixtures with '# Legacy title' at the top, opened from a fresh library read; the API's write changes only its text." }, async () => {
+      // Check 4 left its conflict open; a page switch would ask about it. Reload note, now working, ends it.
+      if ((await cdp.evaluate(ALERT)).includes("changed outside this window")) {
+        await cdp.evaluate(`(${BUTTON("Reload note")}).click(); true`);
+        await waitFor(cdp, `${ALERT} === ''`, "the conflict to end", 5000);
+      }
+      const legacy = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_create', ${JSON.stringify({ request: { title: "Legacy title", content: "# Legacy title\n\nBody text" } })})`);
+      await pressText(cdp, "button.nav-pill", "Dictation");
+      await pressText(cdp, "button.nav-pill", "Notes");
+      await waitFor(cdp, "[...document.querySelectorAll('.notes-entry-title')].some(t => t.textContent === 'Legacy title')", "the legacy note", 5000);
+      await cdp.evaluate(snippets.openNotesEntry("Legacy title"));
+      await waitFor(cdp, "document.querySelector('.note-title')?.value === 'Legacy title' && document.querySelector('.note-title')?.disabled === false", "the legacy note open", 5000);
+      await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_update', { id: ${legacy}, request: { content: 'Changed through the API' } })`);
+      await typeTitle(cdp, "Renamed in the app");
+      await delay(1500);
+      const alert = await cdp.evaluate(ALERT);
+      const after = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_get', { id: ${legacy} }).then(n => ({ title: n.title, content: n.content }))`);
+      return { measured: { alert, after }, matches: alert === "" && after.title === "Renamed in the app" && after.content === "Changed through the API" };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

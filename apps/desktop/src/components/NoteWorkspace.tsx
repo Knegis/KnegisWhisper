@@ -171,8 +171,12 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
    */
   revealRow?: { index: number } | null;
   reload: () => Promise<void>;
-  /** Read the note again and start over from it, after a save found it changed elsewhere (KNEG-598). */
-  reopen: () => Promise<void>;
+  /**
+   * Read the note again and start over from it, after a save found it changed elsewhere (KNEG-598).
+   * `drop` is called only once the stored version is in hand, so a read that fails keeps the
+   * draft and both choices.
+   */
+  reopen: (drop: () => void) => Promise<void>;
   onSaved: (id: number, patch: { title?: string; content?: string }) => Promise<void>;
   onExport: () => void;
   onMore: (anchor: HTMLButtonElement) => void;
@@ -401,10 +405,16 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   // local API -- is not overwritten (KNEG-598). Keep my version sends without it, once.
   const [changedElsewhere, setChangedElsewhere] = useState(false);
   const overwrite = useRef(false);
+  // The editor removes a legacy heading that repeats the title when it opens. Until something is
+  // saved, a body that differs from the stored one only by that is not an edit, and a title save
+  // leaves it out, so it can't be refused over text changed elsewhere (KNEG-598 review).
+  const loadedContent = useRef(note.content);
+  const readyContent = useRef<string | null>(null);
   const save = useCallback(async (patch: Partial<Patch>) => {
     if (blockedRef.current) throw new Error("This note is read-only. Restore it before saving.");
     const request: NoteUpdate = {};
-    if (patch.content !== undefined && patch.content !== saved.current.content) request.content = patch.content;
+    const normalizedOnly = patch.content === readyContent.current && saved.current.content === loadedContent.current;
+    if (patch.content !== undefined && patch.content !== saved.current.content && !normalizedOnly) request.content = patch.content;
     if (patch.title !== undefined && patch.title !== saved.current.title) request.title = patch.title;
     if (!Object.keys(request).length) return;
     if (!overwrite.current) {
@@ -710,7 +720,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
       <div className="note-page">
         {autosave.status === "failed" && changedElsewhere ? <p className="save-status error" role="alert">
         This note was changed outside this window since you opened it, so what you typed wasn't saved. Reload it to see that version, which drops what you typed here, or keep yours, which replaces it.{" "}
-        <button type="button" onClick={() => { autosave.discard(); setChangedElsewhere(false); void reopen(); }}>Reload note</button>{" "}
+        <button type="button" onClick={() => { void reopen(() => { autosave.discard(); setChangedElsewhere(false); }); }}>Reload note</button>{" "}
         <button type="button" disabled={blocked !== null} onClick={() => { overwrite.current = true; void autosave.retry().catch(() => undefined); }}>Keep my version</button>
       </p> : autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" disabled={blocked !== null} onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
         <header className="note-detail-header">
@@ -778,7 +788,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
               {ready && empty && transcript?.rows.some(row => row.text.trim()) && <button type="button" className="start-from-transcript" disabled={blocked !== null} onClick={startFromTranscript}>Start from transcript</button>}
               <NoteEditor readOnly={blocked !== null} key={seed.generation} noteId={note.id} initialContent={seed.content}
                 {...(seed.generation === 0 ? { legacyTitle: note.title } : {})}
-                onReady={content => { draft.current.content = content; setEmpty(!content.trim()); setReady(true); }}
+                onReady={content => { draft.current.content = content; readyContent.current = content; setEmpty(!content.trim()); setReady(true); }}
                 onChange={content => { draft.current.content = content; setEmpty(!content.trim()); autosave.schedule({ content }); }} />
             </div>
             <h2 className="note-section-heading note-summary-heading">ai summary</h2>

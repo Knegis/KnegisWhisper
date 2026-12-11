@@ -875,13 +875,14 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
             note={openNote}
             revealRow={revealRow?.noteId === openNote.id ? revealRow : null}
             reload={reload}
-            reopen={() => guard(async () => {
-              // KNEG-598: the stored version, read again, and a fresh workspace started from it.
+            reopen={drop => guard(async () => {
+              // KNEG-598: the stored version, read again, and a fresh workspace started from it. The
+              // draft is dropped only once that version is in hand; guard reloads the library after.
               const fresh = await getNote(openNote.id);
               if (!fresh) throw new Error("This note is no longer available.");
+              drop();
               setRequestedNote(fresh);
               setReopened(value => value + 1);
-              await reload();
             })}
             onSaved={savedNote}
             onExport={() => exportNote(openNote.id)}

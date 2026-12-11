@@ -53,6 +53,17 @@ the wire doesn't have. The app's side is where text was lost.
   fails, because the typed title replaced the API's. After it, all three checks pass: the conflict
   with both offers, Keep my version, and Reload note.
 
+**After the Codex review:**
+
+* Reload note drops the draft only once the stored version has been read. A read that fails used
+  to leave the old editor on screen with the draft and both choices gone.
+* A rename is no longer refused because the editor removed a legacy heading that repeats the title.
+  Until something is saved, a body that differs from the stored one only by that is left out of
+  the save. Before, Keep my version could then overwrite text the person never edited.
+* Reload note reloads the library once, not twice.
+
+Browser checks 4 and 5 cover the first two.
+
 **Not verified:** the real local API against the running app.
 
 
