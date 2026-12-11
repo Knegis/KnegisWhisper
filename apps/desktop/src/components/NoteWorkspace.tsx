@@ -404,6 +404,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   // A save says what it was made from, so a change made elsewhere since -- an edit through the
   // local API -- is not overwritten (KNEG-598). Keep my version sends without it, once.
   const [changedElsewhere, setChangedElsewhere] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const overwrite = useRef(false);
   // The editor removes a legacy heading that repeats the title when it opens. Until something is
   // saved, a body that differs from the stored one only by that is not an edit: a title save goes
@@ -432,19 +433,21 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
       overwrite.current = false;
     }
     setChangedElsewhere(false);
+    // What was written is the new base at once, so nothing below can leave the editor holding an
+    // old copy of its own save.
+    if (typeof request.title === "string") saved.current.title = request.title;
+    if (typeof request.content === "string") saved.current.content = request.content;
     if (tidied !== null) {
       try {
         if (await updateNote(note.id, { content: tidied, expectedContent: saved.current.content })) {
           saved.current.content = tidied;
           request.content = tidied;
         }
-      } catch (cause) {
-        // Changed elsewhere: that text stays, and the legacy heading with it, until a real edit.
-        if (!isChangedElsewhere(cause)) throw cause;
+      } catch {
+        // Changed elsewhere, or the write failed: the stored text stays, with its legacy heading,
+        // until a real edit. Tidying is not worth failing the save that went through.
       }
     }
-    if (typeof request.content === "string") saved.current.content = request.content;
-    if (typeof request.title === "string") saved.current.title = request.title;
     await onSaved(note.id, { ...(typeof request.title === "string" ? { title: request.title } : {}), ...(typeof request.content === "string" ? { content: request.content } : {}) });
   }, [note.id, onSaved]);
   const autosave = useAutosave<Patch>({ save, paused: blocked !== null });
@@ -733,8 +736,8 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
       <div className="note-page">
         {autosave.status === "failed" && changedElsewhere ? <p className="save-status error" role="alert">
         This note was changed outside this window since you opened it, so what you typed wasn't saved. Reload it to see that version, which drops what you typed here, or keep yours, which replaces it.{" "}
-        <button type="button" onClick={() => { void reopen(() => { autosave.discard(); setChangedElsewhere(false); }); }}>Reload note</button>{" "}
-        <button type="button" disabled={blocked !== null} onClick={() => { overwrite.current = true; void autosave.retry().catch(() => undefined); }}>Keep my version</button>
+        <button type="button" disabled={reloading} onClick={() => { setReloading(true); void reopen(() => { autosave.discard(); setChangedElsewhere(false); }).finally(() => setReloading(false)); }}>Reload note</button>{" "}
+        <button type="button" disabled={blocked !== null || reloading} onClick={() => { overwrite.current = true; void autosave.retry().catch(() => undefined); }}>Keep my version</button>
       </p> : autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" disabled={blocked !== null} onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
         <header className="note-detail-header">
           {when === null && !listClosed ? null : <div className="note-when-line">

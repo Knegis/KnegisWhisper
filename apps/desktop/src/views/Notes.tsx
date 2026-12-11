@@ -877,8 +877,11 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
             reload={reload}
             reopen={drop => guard(async () => {
               // KNEG-598: the stored version, read again, and a fresh workspace started from it. The
-              // draft is dropped only once that version is in hand; guard reloads the library after.
+              // draft is dropped only once that version is in hand, and only if this note is still
+              // the one open; guard reloads the library after.
+              const token = selectionGeneration.current;
               const fresh = await getNote(openNote.id);
+              if (!alive.current || token !== selectionGeneration.current) return;
               if (!fresh) throw new Error("This note is no longer available.");
               drop();
               setRequestedNote(fresh);

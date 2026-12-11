@@ -77,6 +77,16 @@ Browser checks 4 and 5 cover the first two.
 
 Browser checks 6 and 7 cover the first two. All seven checks pass.
 
+**After the third and last review**, fixed without a fourth review, as the run allows:
+
+* A successful rename is the new base at once, before the tidied body is tried. Tidying never
+  fails the save. Before, a tidy write that failed made Retry report the editor's own rename as a
+  change made elsewhere.
+* Reload note does nothing if another note was opened while it read. Its two buttons are disabled
+  while it reads. Before, a late answer could remount the previous note over the one now open.
+
+The seven browser checks still pass. Neither of these two has a check of its own.
+
 **Not verified:** the real local API against the running app.
 
 
