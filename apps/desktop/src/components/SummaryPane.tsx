@@ -1,10 +1,11 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { NoteEditor } from "./NoteEditor";
 import { askConfirm } from "./ConfirmDialog";
 import { getNoteSummary, getSummaryReadiness, generateNoteSummary, cancelNoteSummary, updateNoteSummary, exportNoteSummary, onNoteSummaryChanged, type SummaryState, type SummaryReadiness, type SummarySetupTarget } from "../lib/ipc";
 import { summaryProgressText } from "../lib/summaryProgress";
 import { summaryModelName } from "../lib/meetingView";
 import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
+import { SummarySaver } from "../lib/summarySave";
 
 export type SummaryPaneHandle = { flush: () => Promise<void>; draft: () => string; discardDraft: () => void; unsaved: () => boolean; settle: () => Promise<void> };
 /**
@@ -51,34 +52,58 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
     const timer = setInterval(() => { void refreshReadiness().catch(() => undefined); }, 2000);
     return () => { ++readinessGeneration.current; clearInterval(timer); };
   }, [visible, refreshReadiness]);
-  const save = useCallback(async (patch: Partial<{ content: string }>) => {
-    if (patch.content === undefined || current.current === null) return;
-    const version = editVersion.current;
-    try {
-      const next = await updateNoteSummary(noteId, current.current.revision, patch.content);
-      current.current = next; setState(next); dirty.current = editVersion.current !== version; saveFailure.current = null;
-    } catch (cause) { saveFailure.current = String(cause); throw cause; }
-  }, [noteId]);
-  const autosave = useAutosave<{ content: string }>({ save, paused: readOnly });
+  // Every save writes the latest editor value against what storage was last seen to hold, and
+  // judges the reply; a lost reply is read back before anything settles (plan 1 T2, `summarySave.ts`).
+  const saver = useMemo(() => new SummarySaver<SummaryState>({
+    update: (revision, content) => updateNoteSummary(noteId, revision, content),
+    read: () => getNoteSummary(noteId),
+  }, () => summaryDraft.current), [noteId]);
+  /** Show a stored state: a different text recreates the editor from it. */
+  const show = useCallback((next: SummaryState) => {
+    if (current.current?.content !== next.content) { saver.rebase(next); setEditorKey(key => key + 1); }
+    else saver.confirm(next);
+    current.current = next; summaryDraft.current = next.content ?? ""; setState(next);
+  }, [saver]);
+  const save = useCallback(async () => {
+    if (current.current === null) return;
+    try { await saver.save(); saveFailure.current = null; }
+    catch (cause) { saveFailure.current = cause instanceof Error ? cause.message : String(cause); throw cause; }
+    finally {
+      const confirmed = saver.confirmed;
+      if (confirmed !== null && confirmed !== current.current) { current.current = confirmed; setState(confirmed); }
+    }
+    dirty.current = !saver.settles(summaryDraft.current);
+  }, [saver]);
+  const autosave = useAutosave<{ content: string }>({ save, paused: readOnly, onFailureWithNewerEdit: () => saver.continuesAfterFailure() });
   useEffect(() => { onSaveStatus?.(autosave.status); }, [autosave.status, onSaveStatus]);
   const flush = useCallback(async () => { await autosave.flush(); if (saveFailure.current) throw new Error(saveFailure.current); }, [autosave.flush]);
-  useImperativeHandle(ref, () => ({ flush, draft: () => summaryDraft.current, discardDraft: () => { autosave.discard(); dirty.current = false; saveFailure.current = null; }, unsaved: autosave.hasPending, settle: autosave.settle }), [flush, autosave.discard, autosave.hasPending, autosave.settle]);
+  const reload = useRef<(() => Promise<void>) | null>(null);
+  const discardDraft = useCallback(() => {
+    autosave.discard(); saver.discard(); dirty.current = false; saveFailure.current = null;
+    // The editor goes back to the stored text, and storage is read again in case it moved on.
+    if (current.current !== null) { saver.rebase(current.current); summaryDraft.current = current.current.content ?? ""; setEditorKey(key => key + 1); }
+    void reload.current?.();
+  }, [autosave.discard, saver]);
+  useImperativeHandle(ref, () => ({ flush, draft: () => summaryDraft.current, discardDraft, unsaved: autosave.hasPending, settle: autosave.settle }), [flush, discardDraft, autosave.hasPending, autosave.settle]);
   useEffect(() => {
     let active = true;
     const load = async () => {
+      // A refresh begun before an edit or a completed save, or older than what is confirmed,
+      // must not bring back old text.
+      const edits = editVersion.current, token = saver.refreshToken();
       try {
         const next = await getNoteSummary(noteId);
-        if (!active || dirty.current) return;
-        if (current.current?.content !== next.content) setEditorKey(key => key + 1);
-        current.current = next; summaryDraft.current = next.content ?? ""; setState(next);
+        if (!active || dirty.current || edits !== editVersion.current || !saver.accepts(token, next)) return;
+        show(next);
       } catch (cause) { if (active) setError(String(cause)); }
     };
+    reload.current = load;
     void load();
     const subscription = onNoteSummaryChanged(id => { if (id === noteId) void load(); });
     // State is durable; polling also recovers events missed while views were hidden.
     const timer = setInterval(() => { void load(); }, 2000);
-    return () => { active = false; clearInterval(timer); void subscription.then(stop => stop()).catch(() => undefined); };
-  }, [noteId]);
+    return () => { active = false; reload.current = null; clearInterval(timer); void subscription.then(stop => stop()).catch(() => undefined); };
+  }, [noteId, saver, show]);
   const run = async (action: () => Promise<void>) => {
     setPending(true); setError(null); setNotice(null);
     try { await flush(); await action(); } catch (cause) { setError(String(cause)); } finally { setPending(false); }
@@ -90,9 +115,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
     const replace = latest.edited || latest.legacy;
     if (replace && !(await askConfirm("Replace your edited summary? The current version will stay until the new summary succeeds.", { confirm: "Replace summary" }))) return;
     const retry = latest.status === "failed" || latest.status === "interrupted";
-    const next = await generateNoteSummary(noteId, latest.revision, replace, retry);
-    if (current.current?.content !== next.content) setEditorKey(key => key + 1);
-    current.current = next; summaryDraft.current = next.content ?? ""; setState(next);
+    show(await generateNoteSummary(noteId, latest.revision, replace, retry));
   });
   const busy = state?.status === "queued" || state?.status === "processing";
   const needsSetup = !busy && readiness?.state === "needs-setup";
@@ -109,7 +132,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
         if (readinessError) void refreshReadiness().catch(() => undefined);
         else void generate();
       }}>{readinessError ? "Retry setup check" : needsSetup ? "Set up summaries" : state?.status === "failed" || state?.status === "interrupted" ? "Retry summary" : state?.content ? "Regenerate summary" : "Generate summary"}</button>
-      {busy && <button type="button" disabled={readOnly || pending} onClick={() => { void run(async () => { await cancelNoteSummary(noteId); const next = await getNoteSummary(noteId); current.current = next; setState(next); }); }}>Cancel</button>}
+      {busy && <button type="button" disabled={readOnly || pending} onClick={() => { void run(async () => { await cancelNoteSummary(noteId); show(await getNoteSummary(noteId)); }); }}>Cancel</button>}
       {state?.content !== null && state && <>
         <button type="button" disabled={pending} onClick={() => { void run(async () => { const latest = await getNoteSummary(noteId); await navigator.clipboard.writeText(latest.content ?? ""); setNotice("Summary copied"); }); }}>Copy</button>
         <button type="button" disabled={pending} onClick={() => { void run(async () => { const path = await exportNoteSummary(noteId, "md"); if (path) setNotice(`Exported to ${path}`); }); }}>Export Markdown</button>
@@ -124,10 +147,13 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
     {state?.outdated && <p className="warn">The transcript, the people or the speakers' names changed since this summary was made. Regenerate it to update it and its source links.</p>}
     {(error || state?.error) && <p className="error" role="alert">{error ?? state?.error}</p>}
     {notice && <p role="status">{notice}</p>}
-    {autosave.status === "failed" && <p className="error" role="alert">Couldn’t save summary: {autosave.error} <button type="button" disabled={readOnly} onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
-    {state?.content != null && <NoteEditor readOnly={readOnly} key={editorKey} noteId={noteId} summary initialContent={state.content} onChange={content => {
-      if (content === current.current?.content) return;
-      summaryDraft.current = content; editVersion.current += 1; dirty.current = true; autosave.schedule({ content });
+    {autosave.status === "failed" && <p className="error" role="alert">Couldn’t save summary: {autosave.error} <button type="button" disabled={readOnly} onClick={() => { saver.requestRetry(); void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
+    {state?.content != null && <NoteEditor readOnly={readOnly} key={editorKey} noteId={noteId} summary initialContent={state.content} onReady={text => saver.ready(text)} onChange={content => {
+      // Every change, an undo included, is the latest value. One that storage already holds,
+      // with no write in flight and the last outcome known, cancels what is queued (X-5).
+      summaryDraft.current = content; editVersion.current += 1;
+      if (!autosave.isSaving() && saver.settles(content)) { autosave.markSaved(); dirty.current = false; saveFailure.current = null; return; }
+      dirty.current = true; autosave.schedule({ content });
     }} />}
   </section>;
 });
