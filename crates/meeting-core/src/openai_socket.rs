@@ -43,6 +43,7 @@ use crate::capabilities::MeetingProviderCapabilities;
 use crate::fault::{close_reason, socket_error, SessionFault};
 use crate::openai::{self, Incoming, SessionClock, DEFAULT_MODEL, ENDPOINT, PROVIDER_ID, PURPOSE};
 use crate::transcript_budget::{websocket_config, TranscriptBudget};
+use crate::utterances::{Reader, Utterances};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     MeetingTranscriptionProvider, TranscriptEvent,
@@ -59,8 +60,10 @@ pub struct OpenAiRealtime {
     /// One connection per capture. `None` until `connect`.
     mic: Option<Connection>,
     system: Option<Connection>,
-    /// Everything both sockets have said, in arrival order.
-    events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
+    /// One best text per utterance from both sockets, kept across a rotation.
+    /// See [`crate::utterances`].
+    utterances: Arc<Utterances>,
+    /// The live stream's own limit.
     budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`]. Distinct from `Connection::closed` below, which answers
@@ -139,7 +142,7 @@ impl OpenAiRealtime {
             config: None,
             mic: None,
             system: None,
-            events: Arc::new(std::sync::Mutex::new(Vec::new())),
+            utterances: Arc::default(),
             budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
@@ -218,12 +221,17 @@ impl OpenAiRealtime {
             })?;
 
         let closed: Closed = Arc::new(std::sync::Mutex::new(None));
+        // A new generation for every socket, so a rotation's new sockets can
+        // reuse item IDs without meeting the retired ones' utterances.
         let reader = tokio::spawn(read(
             stream,
-            source,
-            Arc::clone(&self.events),
-            Arc::clone(&self.budget),
-            self.live.clone(),
+            Reader {
+                source,
+                generation: self.utterances.generation(),
+                budget: Arc::clone(&self.budget),
+                store: Arc::clone(&self.utterances),
+                live: self.live.clone(),
+            },
             self.started.unwrap_or_else(Instant::now),
             Arc::clone(&closed),
             self.fault.clone(),
@@ -286,17 +294,14 @@ impl OpenAiRealtime {
 }
 
 /// Read one socket until it closes.
-#[allow(clippy::too_many_arguments)]
 async fn read(
     mut stream: futures::stream::SplitStream<Socket>,
-    source: AudioSource,
-    events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
-    budget: Arc<TranscriptBudget>,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    reader: Reader,
     started: Instant,
     closed: Closed,
     fault: SessionFault,
 ) {
+    let source = reader.source;
     // Whether this socket has ever produced a frame this client could parse.
     // Only this loop knows it, and `fault::ends_the_session` needs it to tell
     // garbage-where-a-handshake-belonged from a keepalive nobody recognises.
@@ -340,22 +345,18 @@ async fn read(
         }
 
         match incoming {
-            Incoming::Transcript { text, is_final } if !text.trim().is_empty() => {
-                let event = openai::event(text, is_final, started.elapsed().as_secs_f64(), source);
-                if !budget.admit(&event) {
-                    continue;
-                }
-                if let Some(sink) = &live {
-                    // A closed receiver is not a reason to stop reading: the
-                    // transcript is still being kept.
-                    let _ = sink.send(event.clone());
-                }
-                if let Ok(mut held) = events.lock() {
-                    held.push(event);
-                }
-            }
-            // An empty delta between words, which is most frames.
-            Incoming::Transcript { .. } | Incoming::Ready => {}
+            // Empty deltas between words, which are most frames, too: the
+            // reader forwards only text live, and keeps the spaces inside an
+            // item that is speaking.
+            Incoming::Transcript {
+                text,
+                is_final,
+                key,
+            } => reader.receive(
+                openai::frame(text, is_final, key),
+                started.elapsed().as_secs_f64(),
+            ),
+            Incoming::Ready => {}
             Incoming::Failed { .. } => {
                 // Recorded, not only logged. Until 2026-08-31 this arm *was*
                 // the defect: the warning went to a log nobody in the room can
@@ -406,7 +407,7 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
         // `OnceLock` behind an `Arc` has no way to be unset -- so a second
         // meeting on a reused provider gets its own rather than inheriting the
         // first one's verdict.
-        self.events = Arc::default();
+        self.utterances = Arc::default();
         self.budget = Arc::new(TranscriptBudget::default());
         self.fault = SessionFault::new();
 
@@ -506,19 +507,15 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
             return Err(fault.into_error(PROVIDER_ID));
         }
 
-        let events = self
-            .events
-            .lock()
-            .map(|mut held| std::mem::take(&mut *held))
-            .unwrap_or_default();
+        let kept = self.utterances.finish();
 
         let duration = self
             .started
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
         let reconnects = self.clock.as_ref().map_or(0, SessionClock::reconnects);
 
-        let mut transcript = openai::transcript(events, duration, reconnects);
-        transcript.gaps += self.budget.gaps();
+        let mut transcript = openai::transcript(kept.events, duration, reconnects);
+        transcript.gaps = transcript.gaps.saturating_add(kept.gaps);
         Ok(transcript)
     }
 
@@ -526,9 +523,7 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
         for connection in [self.mic.take(), self.system.take()].into_iter().flatten() {
             connection.close().await;
         }
-        if let Ok(mut held) = self.events.lock() {
-            held.clear();
-        }
+        self.utterances.clear();
         Ok(())
     }
 

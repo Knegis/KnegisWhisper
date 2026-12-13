@@ -47,6 +47,7 @@ use crate::capabilities::MeetingProviderCapabilities;
 use crate::deepgram::{self, Incoming, AUTH_HEADER, AUTH_SCHEME, PROVIDER_ID, PURPOSE};
 use crate::fault::{close_reason, socket_error, SessionFault};
 use crate::transcript_budget::{websocket_config, TranscriptBudget};
+use crate::utterances::{Reader, Utterances};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     MeetingTranscriptionProvider, TranscriptEvent,
@@ -67,8 +68,10 @@ pub struct DeepgramRealtime {
     /// One connection per capture. `None` until `connect`.
     mic: Option<Connection>,
     system: Option<Connection>,
-    /// Everything both sockets have said, in arrival order.
-    events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
+    /// One best text per utterance from both sockets. See
+    /// [`crate::utterances`].
+    utterances: Arc<Utterances>,
+    /// The live stream's own limit.
     budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`]. Neither a socket nor a clock; see
@@ -127,7 +130,7 @@ impl DeepgramRealtime {
             caps: None,
             mic: None,
             system: None,
-            events: Arc::new(std::sync::Mutex::new(Vec::new())),
+            utterances: Arc::default(),
             budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
@@ -219,10 +222,13 @@ impl DeepgramRealtime {
         // `deepgram::endpoint`'s doc comment.
         let reader = tokio::spawn(read(
             stream,
-            source,
-            Arc::clone(&self.events),
-            Arc::clone(&self.budget),
-            self.live.clone(),
+            Reader {
+                source,
+                generation: self.utterances.generation(),
+                budget: Arc::clone(&self.budget),
+                store: Arc::clone(&self.utterances),
+                live: self.live.clone(),
+            },
             self.started.unwrap_or_else(Instant::now),
             self.fault.clone(),
         ));
@@ -241,13 +247,11 @@ impl DeepgramRealtime {
 /// Read one socket until it closes.
 async fn read(
     mut stream: futures::stream::SplitStream<Socket>,
-    source: AudioSource,
-    events: Arc<std::sync::Mutex<Vec<TranscriptEvent>>>,
-    budget: Arc<TranscriptBudget>,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    reader: Reader,
     started: Instant,
     fault: SessionFault,
 ) {
+    let source = reader.source;
     // Whether this socket has ever produced a frame this client could parse.
     // Only this loop knows it, and `fault::ends_the_session` needs it to tell
     // garbage-where-a-handshake-belonged from a keepalive nobody recognises.
@@ -283,33 +287,19 @@ async fn read(
         }
 
         match incoming {
+            // An empty transcript, which is most frames while nobody is
+            // speaking, too: the reader forwards only text live, and an empty
+            // frame never takes a slot or changes a segment's text.
             Incoming::Transcript {
                 text,
                 is_final,
                 speaker,
-            } if !text.trim().is_empty() => {
-                let event = deepgram::event(
-                    text,
-                    is_final,
-                    speaker,
-                    started.elapsed().as_secs_f64(),
-                    source,
-                );
-                if !budget.admit(&event) {
-                    continue;
-                }
-                if let Some(sink) = &live {
-                    // A closed receiver is not a reason to stop reading: the
-                    // transcript is still being kept.
-                    let _ = sink.send(event.clone());
-                }
-                if let Ok(mut held) = events.lock() {
-                    held.push(event);
-                }
-            }
-            // An empty transcript, which is most frames while nobody is
-            // speaking.
-            Incoming::Transcript { .. } | Incoming::Ready => {}
+                key,
+            } => reader.receive(
+                deepgram::frame(text, is_final, speaker, key),
+                started.elapsed().as_secs_f64(),
+            ),
+            Incoming::Ready => {}
             Incoming::Failed { .. } => {
                 // Recorded, not only logged. Until 2026-08-31 this arm *was*
                 // the defect: the warning went to a log nobody in the room can
@@ -366,7 +356,7 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
         // meeting on a reused provider gets its own rather than inheriting the
         // first one's verdict.
         self.fault = SessionFault::new();
-        self.events = Arc::default();
+        self.utterances = Arc::default();
         self.budget = Arc::new(TranscriptBudget::default());
 
         // Both, before returning. A session with only the microphone open
@@ -446,26 +436,20 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
             return Err(fault.into_error(PROVIDER_ID));
         }
 
-        let events = self
-            .events
-            .lock()
-            .map(|mut held| std::mem::take(&mut *held))
-            .unwrap_or_default();
+        let kept = self.utterances.finish();
 
         let duration = self
             .started
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
 
-        Ok(deepgram::transcript(events, duration, self.budget.gaps()))
+        Ok(deepgram::transcript(kept.events, duration, kept.gaps))
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {
         for connection in [self.mic.take(), self.system.take()].into_iter().flatten() {
             connection.close().await;
         }
-        if let Ok(mut held) = self.events.lock() {
-            held.clear();
-        }
+        self.utterances.clear();
         Ok(())
     }
 
@@ -658,7 +642,7 @@ mod tests {
         // compile until someone updates this pattern and states what the new
         // field is, which is what actually forces the "is this a rotation
         // clock?" question to be answered rather than merely hoped past.
-        // `credentials`, `caps` and `events` are not asserted on -- their
+        // `credentials`, `caps` and `utterances` are not asserted on -- their
         // values are not what this test is about -- but they still have to
         // be named for the pattern to be exhaustive, which is the point.
         //
@@ -687,7 +671,7 @@ mod tests {
             caps: _,
             mic,
             system,
-            events: _,
+            utterances: _,
             budget: _,
             fault,
             live,
