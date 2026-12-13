@@ -55,6 +55,16 @@ fixture tests and a new installer build do not establish that result.
   Meetings Upcoming/event picker and recording links are built and fixture-tested, still
   unverified against real accounts.
   See [the owner runbook](CALENDAR_PROVIDER_SETUP.md).
+- If a meeting's whole-recording pass fails (with no local model installed, for instance), the
+  note keeps the running transcript from during the meeting and says so; the note saved at Stop,
+  before that pass finishes, holds the same text. For OpenAI, AssemblyAI
+  and Deepgram that is one row per utterance: the provider's final text where it sent one,
+  otherwise the last text heard, so an utterance still being spoken at Stop is kept once.
+  Each row is placed by the provider's own utterance ID. A caption that arrives without that ID is
+  shown live but not kept when its capture's other captions had one, and counts as a stretch that
+  may be missing. A capture whose captions never carry an ID keeps its finals in order instead.
+  The ID fields are read from each provider's documentation and fixtures; none has been checked
+  against a live meeting.
 - Cloud providers, speaker identification and meeting
   detection have different validation coverage. See [platform support](PLATFORM_SUPPORT.md)
   and [the engineering status reference](ENGINEERING_STATUS.md).

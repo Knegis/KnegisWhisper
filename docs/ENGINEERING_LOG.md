@@ -13,6 +13,71 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-13 — Cloud captions are kept once per utterance when the whole pass fails (review X-3)
+
+Plan 1, task T1 (`docs/plans/2026-12-13-plan-1-fixes-outside-recording-r3.md`, untracked). For
+OpenAI, AssemblyAI and Deepgram meetings the note comes from the local whole-recording pass. When
+that pass fails, `running_segments` saves the running transcript instead, and the readers had kept
+every frame they forwarded. So a sentence was saved once per partial and once more as its final,
+and OpenAI's deltas sat beside their completed text. The 2026-12-13 whole-repository review found
+it (X-3).
+
+* **Assembled at the reader, not at save time.** Each reader hands its frames to one
+  `utterances::Utterances` store per session, keyed by the provider's own identity for the
+  utterance. `finish` returns one entry per utterance: the final where there was one, otherwise
+  the last text heard. Deduplicating in `running_segments` was rejected: by then the identity is
+  gone, interleaved deltas can't be rebuilt, and the same words genuinely said twice would merge.
+* **The identities.** OpenAI's `item_id` and `content_index`, AssemblyAI's `turn_order`, and
+  Deepgram's channel plus segment `start` as a normalised finite number. Each is the provider's
+  string, compared for equality. Keys are scoped by capture and socket generation, because an
+  OpenAI rotation opens new sockets that may reuse item IDs. A key over 256 bytes counts as none.
+  All three fields are read from documentation and fixtures. None has been checked against a live
+  frame, including OpenAI's, whose live run on 2026-08-28 predates this.
+* **Revisions.** OpenAI deltas are appended verbatim, whitespace included. AssemblyAI and Deepgram
+  previews replace the text. A final sets text and speaker. A late partial after the final is
+  ignored, a repeated final (AssemblyAI's formatted turn) replaces in place, and an empty final
+  settles with the last text heard. An empty or whitespace frame never takes a slot, so silence
+  consumes nothing, and an empty preview doesn't erase speech.
+* **Frames with no identity.** Forwarded live as before. On a capture whose other frames carry
+  identities they aren't kept: a replayed final and a second utterance with the same words can't
+  be told apart (review X-R12). Each stretch of them that carried text counts as a gap.
+* **A capture with no identities at all** keeps its finals in order, plus the text heard since
+  the last one, and counts no gap for them (review X-R19, the in-scope option). Without that, a
+  provider whose frames carry no recognised identity would end a meeting with no typed notes and
+  no local engine as `NothingTranscribed`, which is what a quiet room gets. Failing such a meeting
+  explicitly instead would change finalisation in `meeting.rs`, which belongs to plan 2. So that
+  stricter outcome waits for plan 2.
+* **Two budgets.** The live stream keeps `TranscriptBudget`, unchanged: cumulative, 16 MiB and
+  10,000 events, and admission before forwarding. It no longer counts gaps; its refusals are
+  counted for the debug line only. The retained store has its own ceilings, the same numbers. A
+  slot costs one event plus its text, speaker and key bytes, and a revision refunds the old charge,
+  so a long meeting of revisions no longer fills it. A refused revision changes nothing.
+* **Gaps are unresolved losses, decided at `finish`.** A key's refused revision that nothing
+  superseded (for OpenAI only a final supersedes a refused delta, because the missing words sit
+  inside the text). A refused new key that never got a slot. An anonymous stretch on an identified
+  capture. They count per capture stretch, so refusals on both captures at once are two. Up to 64
+  refused new keys per capture are remembered, so a later final that fits resolves its own refusal
+  (review X-R20). Past that bound, a stretch with a refusal that couldn't be remembered counts
+  whether or not its final fitted later, so a cloud count can overstate. The meeting outcome's
+  sentence in `labels.ts` now says the audio "may be missing" and names all three causes. The note
+  text in `meeting/save.rs` still names two; that file is outside plan 1's scope.
+* **Debug lines** at `finish`, under `KNEGISWHISPER_LOG=kw_meeting_core=debug`: one per keyed
+  utterance (capture, revisions, final or unfinished, and the 1-based row it became, for T5's owner
+  check, review X-R22), and one per capture (anonymous frames and how many had text, empty frames,
+  live and retained refusals). No text, speaker or key is logged.
+
+**Verified.** 37 new tests in `kw-meeting-core`. They drive the three production parsers and the
+store through the same `Reader::receive` the sockets call, including: interleaved captures,
+repeated words under two keys, whitespace deltas, late, duplicate and empty finals, unfinished
+speech, a rotation reusing IDs, anonymous frames per provider, the all-anonymous capture, every
+gap case with both X-R20 histories, exact byte and slot ceilings, contention between two threads,
+and an undrained live receiver whose final still saves. Each parser also gets an identity test.
+The source scan in `transcript_budget.rs` gave way to a behavioural test of admission before
+forwarding, plus a scan that every reader goes through `Reader::receive`, takes a generation per
+socket, and resets or clears the store. In the app, `select_transcript` with a failing whole pass
+saves exactly the rows a reader finished with. The outcome label test checks the new sentence.
+Not run: any live provider. T5 holds the owner's cloud-fallback check.
+
 ## 2026-12-11 — A dictation cut short at 30 minutes says so (KNEG-602)
 
 A dictation keeps at most 30 minutes of audio (`MAX_RECORDING_SECONDS`). After that the microphone
