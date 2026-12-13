@@ -42,6 +42,7 @@ use kw_security::{CredentialStore, KeyRef};
 use serde_json::{json, Value};
 
 use crate::capabilities::{capabilities, MeetingProviderCapabilities};
+use crate::utterances::{Frame, Revision};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     TranscriptEvent,
@@ -179,7 +180,16 @@ pub fn append_audio(pcm: &[u8]) -> Value {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
     /// Transcript, with whether the server considers it settled.
-    Transcript { text: String, is_final: bool },
+    ///
+    /// `key` is the utterance it belongs to: the conversation item and its
+    /// content index, as `crate::utterances` keeps them. Read from the
+    /// documented `item_id` and `content_index`; no live frame this project
+    /// has seen was checked for them. `None` when the frame names no item.
+    Transcript {
+        text: String,
+        is_final: bool,
+        key: Option<String>,
+    },
     /// The session is configured and audio may flow.
     Ready,
     /// The server reported an error. Carried rather than logged, because a
@@ -236,6 +246,7 @@ pub fn interpret(frame: &str) -> Incoming {
             Incoming::Transcript {
                 text,
                 is_final: false,
+                key: item_key(&value),
             }
         }
         "conversation.item.input_audio_transcription.completed" => Incoming::Transcript {
@@ -245,6 +256,7 @@ pub fn interpret(frame: &str) -> Incoming {
                 .unwrap_or_default()
                 .to_owned(),
             is_final: true,
+            key: item_key(&value),
         },
         // Both spellings. The GA API renamed the session events along with the
         // update frame; accepting the beta pair as well costs nothing and means
@@ -265,6 +277,38 @@ pub fn interpret(frame: &str) -> Incoming {
         other => Incoming::Other {
             kind: other.to_owned(),
         },
+    }
+}
+
+/// The utterance a transcript frame belongs to: its item, and the content part
+/// within it.
+///
+/// A missing `content_index` is part zero, so a delta and a completion that
+/// disagree only on whether they name it still meet. A present one that is
+/// not a whole number, or an item ID that is absent or empty, is no identity
+/// at all.
+fn item_key(value: &Value) -> Option<String> {
+    let item = value
+        .get("item_id")
+        .and_then(Value::as_str)
+        .filter(|item| !item.is_empty())?;
+    let part = match value.get("content_index") {
+        None => 0,
+        Some(index) => index.as_u64()?,
+    };
+    // The part is the text after the last `#`, so no two items and parts
+    // spell the same key.
+    Some(format!("{item}#{part}"))
+}
+
+/// The frame a reader keeps for one transcript message. This provider's
+/// partials are deltas, appended to the item's text, whitespace included.
+pub(crate) fn frame(text: String, is_final: bool, key: Option<String>) -> Frame {
+    Frame {
+        text,
+        speaker: None,
+        key,
+        revision: Revision::delta_or_final(is_final),
     }
 }
 
@@ -380,10 +424,12 @@ pub fn transcript(
         events,
         duration_seconds,
         reconnects,
-        // Nothing is dropped by this client: audio either reaches the socket or
+        // No audio is dropped on the way out: it either reaches the socket or
         // the session ends. Three things end it and none of them skips ahead —
         // a send that fails, an error frame the provider sent, and a first
-        // frame this client could not read. See `crate::fault`.
+        // frame this client could not read. See `crate::fault`. What the
+        // socket layer could not keep on the way in it adds afterwards, from
+        // `crate::utterances`.
         gaps: 0,
     }
 }
@@ -529,7 +575,8 @@ mod tests {
             partial,
             Incoming::Transcript {
                 text: "the quick".to_owned(),
-                is_final: false
+                is_final: false,
+                key: None,
             }
         );
 
@@ -541,7 +588,8 @@ mod tests {
             complete,
             Incoming::Transcript {
                 text: "the quick brown fox".to_owned(),
-                is_final: true
+                is_final: true,
+                key: None,
             }
         );
     }
@@ -605,9 +653,56 @@ mod tests {
             interpret(r#"{"type":"conversation.item.input_audio_transcription.delta"}"#),
             Incoming::Transcript {
                 text: String::new(),
-                is_final: false
+                is_final: false,
+                key: None,
             }
         );
+    }
+
+    #[test]
+    fn a_transcript_frame_names_its_item_and_content_part() {
+        // The utterance identity `crate::utterances` keys on. A delta and the
+        // completion of the same item must meet; another item must not.
+        let key = |frame: &str| match interpret(frame) {
+            Incoming::Transcript { key, .. } => key,
+            other => panic!("{other:?}"),
+        };
+        let delta = key(
+            r#"{"type":"conversation.item.input_audio_transcription.delta",
+                "item_id":"item_7","content_index":0,"delta":"Hel"}"#,
+        );
+        let completed = key(
+            r#"{"type":"conversation.item.input_audio_transcription.completed",
+                "item_id":"item_7","content_index":0,"transcript":"Hello."}"#,
+        );
+        assert_eq!(delta.as_deref(), Some("item_7#0"));
+        assert_eq!(delta, completed);
+        assert_eq!(
+            key(
+                r#"{"type":"conversation.item.input_audio_transcription.delta",
+                    "item_id":"item_7","content_index":1,"delta":"x"}"#
+            )
+            .as_deref(),
+            Some("item_7#1"),
+            "another content part is another utterance"
+        );
+        assert_eq!(
+            key(
+                r#"{"type":"conversation.item.input_audio_transcription.delta",
+                    "item_id":"item_7","delta":"x"}"#
+            )
+            .as_deref(),
+            Some("item_7#0"),
+            "a missing content index is part zero"
+        );
+        for no_identity in [
+            r#"{"type":"conversation.item.input_audio_transcription.delta","delta":"x"}"#,
+            r#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"","delta":"x"}"#,
+            r#"{"type":"conversation.item.input_audio_transcription.delta","item_id":7,"delta":"x"}"#,
+            r#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"i","content_index":"0","delta":"x"}"#,
+        ] {
+            assert_eq!(key(no_identity), None, "{no_identity}");
+        }
     }
 
     /* -------------------------------------------------- the session cap */

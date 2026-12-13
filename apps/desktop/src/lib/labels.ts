@@ -1077,8 +1077,14 @@ export function meetingOutcomeLabel(outcome: MeetingOutcome): { text: string; mo
         );
       }
       if (outcome.gaps > 0) {
+        // "May be": a cloud meeting counts a stretch it could not rule out --
+        // past a bounded record of refused captions, a later caption may have
+        // filled it after all (review finding X-R20). The three causes are
+        // the ones `MeetingTranscript::gaps` documents.
         parts.push(
-          `${outcome.gaps} stretch(es) of audio were never transcribed — the transcriber could not keep up.`,
+          `${outcome.gaps} stretch(es) of audio may be missing from the transcript: the transcriber fell behind, ` +
+            "the meeting passed the limit on how much transcript one meeting keeps, " +
+            "or some live captions couldn't be matched to the speech they belong to.",
         );
       }
       // A failed disk write lost audio from the recording (KNEG-603). Nothing

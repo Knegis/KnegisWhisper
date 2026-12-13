@@ -1,5 +1,11 @@
-//! Bounds on realtime provider frames and on transcript retained across a meeting.
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+//! Bounds on realtime provider frames, and on the transcript a meeting streams
+//! live.
+//!
+//! What a meeting *retains* for its saved note is bounded separately, with the
+//! same ceilings, in [`crate::utterances`]: a revision there replaces its
+//! utterance's text, while the live stream forwards every revision, so the two
+//! cannot share one count.
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::{AudioSource, TranscriptEvent};
@@ -15,48 +21,55 @@ pub(crate) fn websocket_config() -> WebSocketConfig {
 // Provider responses are outside the application's trust boundary. Keep both
 // individual allocations and session-long retention predictably bounded.
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TRANSCRIPT_EVENTS: usize = 10_000;
+/// The most transcript text, speaker labels included, one session streams live
+/// or retains.
+pub(crate) const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
+/// The most transcript events one session streams live, or utterances it
+/// retains.
+pub(crate) const MAX_TRANSCRIPT_EVENTS: usize = 10_000;
 
 /// What a [`TranscriptBudget::reserve`] call decided.
 ///
 /// A two-variant answer rather than a `bool`, because the caller has to do
 /// something different for the *first* refusal of a run than for the rest of
-/// it: one log line per stretch of dropped transcript, not one per frame.
+/// it: one log line per stretch of refused transcript, not one per frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reserved {
-    /// There was room. Keep the text.
+    /// There was room. Forward the event.
     Room,
-    /// There was not. Drop the text and carry on reading.
+    /// There was not. Do not forward it, and carry on reading.
     NoRoom {
         /// Whether this refusal began a new stretch for this capture.
-        opens_a_gap: bool,
+        opens_a_stretch: bool,
     },
 }
 
-/// How much transcript one session may retain, and what it cost to stop.
+/// How much transcript one session may stream live.
 ///
 /// The ceilings are deliberate: provider responses are outside the trust
-/// boundary, so session-long retention has to be bounded by something other
-/// than the provider's good behaviour. Shared by both captures through an
-/// `Arc`, because the bound is on the session and not on a socket.
+/// boundary, and every forwarded event is cloned into an unbounded channel, so
+/// a session's live stream has to be bounded by something other than the
+/// provider's good behaviour. The charge is cumulative: a revision costs as
+/// much as a new utterance, because it is forwarded as one. Shared by both
+/// captures through an `Arc`, because the bound is on the session and not on a
+/// socket.
 ///
-/// The final transcript reports a gap for each stretch of dropped events.
-#[derive(Default)]
+/// A refusal here is not a gap in the saved transcript, which
+/// [`crate::utterances`] keeps under its own ceilings. It is counted there for
+/// the debug line.
+#[derive(Debug, Default)]
 pub(crate) struct TranscriptBudget {
     bytes: AtomicUsize,
     events: AtomicUsize,
-    /// Whether the last thing each capture offered was refused.
+    /// Whether the last thing each capture offered was refused, so the warning
+    /// is logged once per stretch.
     ///
-    /// One flag per capture rather than one for the session. A gap is a
-    /// *stretch* of untranscribed audio and it belongs to the capture it
-    /// happened in: the microphone can be dropping while the system audio is
-    /// still being admitted, and a single shared flag would end the
-    /// microphone's stretch on the strength of somebody else's frame.
+    /// One flag per capture rather than one for the session: the microphone
+    /// can be refused while the system audio is still being admitted, and a
+    /// single shared flag would end the microphone's stretch on the strength of
+    /// somebody else's frame.
     mic_dropping: AtomicBool,
     system_dropping: AtomicBool,
-    /// How many stretches have begun, across both captures.
-    gaps: AtomicU32,
 }
 
 impl TranscriptBudget {
@@ -67,9 +80,9 @@ impl TranscriptBudget {
             .saturating_add(event.speaker.as_ref().map_or(0, String::len));
         match self.reserve(event.source, bytes) {
             Reserved::Room => true,
-            Reserved::NoRoom { opens_a_gap } => {
-                if opens_a_gap {
-                    tracing::warn!(source = ?event.source, "the meeting transcript retention limit was reached");
+            Reserved::NoRoom { opens_a_stretch } => {
+                if opens_a_stretch {
+                    tracing::warn!(source = ?event.source, "the live meeting transcript limit was reached");
                 }
                 false
             }
@@ -88,7 +101,7 @@ impl TranscriptBudget {
     ///
     /// Note that a refusal is not final. The byte ceiling is a total, so a
     /// short event can still fit after a long one was turned away -- which is
-    /// why gaps are counted as runs rather than as a single flag flipped once.
+    /// why refusals are logged per run rather than once.
     /// (The event ceiling *is* final once reached, since every event costs
     /// one.)
     ///
@@ -126,18 +139,10 @@ impl TranscriptBudget {
         Reserved::Room
     }
 
-    /// Mark `source` as dropping, counting a gap if it was not already.
+    /// Mark `source` as refused, saying whether that began a stretch.
     fn refuse(&self, source: AudioSource) -> Reserved {
-        let opens_a_gap = !self.dropping(source).swap(true, Ordering::Relaxed);
-        if opens_a_gap {
-            self.gaps.fetch_add(1, Ordering::Relaxed);
-        }
-        Reserved::NoRoom { opens_a_gap }
-    }
-
-    /// How many stretches of audio this session never transcribed.
-    pub(crate) fn gaps(&self) -> u32 {
-        self.gaps.load(Ordering::Relaxed)
+        let opens_a_stretch = !self.dropping(source).swap(true, Ordering::Relaxed);
+        Reserved::NoRoom { opens_a_stretch }
     }
 }
 
@@ -146,25 +151,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_cloud_provider_limits_frames_before_decoding_and_events_before_forwarding() {
+    fn every_frame_is_limited_before_it_is_decoded() {
+        // The other half of what this file used to scan the three readers for
+        // -- admission before live forwarding, a fresh budget per session --
+        // is now behaviour in `crate::utterances`, tested there.
         let config = websocket_config();
         assert_eq!(config.max_message_size, Some(MAX_MESSAGE_BYTES));
         assert_eq!(config.max_frame_size, Some(MAX_MESSAGE_BYTES));
-        for source in [
-            include_str!("openai_socket.rs"),
-            include_str!("assemblyai_socket.rs"),
-            include_str!("deepgram_socket.rs"),
-        ] {
-            assert!(source.contains("Some(websocket_config())"));
-            let admission = source.find("!budget.admit(&event)");
-            let forward = source.find("sink.send(event.clone())");
-            assert!(matches!((admission, forward), (Some(check), Some(send)) if check < send));
-            assert!(source.contains("self.budget.gaps()"));
-            // A fresh budget belongs to a fresh collection. OpenAI socket
-            // rotation keeps both objects until the meeting actually ends.
-            assert!(source.contains("self.events = Arc::default();"));
-            assert_eq!(source.matches("self.budget = Arc::new(").count(), 1);
-        }
     }
 
     #[test]
@@ -182,14 +175,13 @@ mod tests {
             is_final: true,
         };
         assert!(!budget.admit(&event));
-        assert_eq!(budget.gaps(), 1);
         assert!(budget.admit(&TranscriptEvent {
             speaker: None,
             ..event
         }));
     }
 
-    /// `Reserved::Room`, ignoring whether a refusal opened a gap.
+    /// `Reserved::Room`, ignoring whether a refusal opened a stretch.
     fn admitted(reserved: Reserved) -> bool {
         reserved == Reserved::Room
     }
@@ -216,39 +208,37 @@ mod tests {
         assert_eq!(budget.events.load(Ordering::Relaxed), MAX_TRANSCRIPT_EVENTS);
     }
 
-    /* --------------------------------------------- what the ceiling costs */
+    /* ------------------------------------------- one warning per stretch */
 
     #[test]
-    fn a_run_of_refusals_is_one_gap_and_not_one_per_frame() {
-        // The count reaches `MeetingTranscript::gaps`, which `keep` renders as
-        // "N stretch(es) of audio were never transcribed". Counting per frame
-        // would report a number nobody could act on -- a long meeting past the
-        // ceiling would claim thousands of holes where there is one.
+    fn a_run_of_refusals_is_one_stretch_and_not_one_per_frame() {
+        // One warning per stretch: a long meeting past the ceiling would
+        // otherwise log once per frame.
         let budget = TranscriptBudget::default();
         assert!(admitted(
             budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES)
         ));
-        assert_eq!(budget.gaps(), 0, "nothing has been refused yet");
-
         assert_eq!(
             budget.reserve(AudioSource::Mic, 10),
-            Reserved::NoRoom { opens_a_gap: true }
+            Reserved::NoRoom {
+                opens_a_stretch: true
+            }
         );
         for _ in 0..50 {
             assert_eq!(
                 budget.reserve(AudioSource::Mic, 10),
-                Reserved::NoRoom { opens_a_gap: false },
+                Reserved::NoRoom {
+                    opens_a_stretch: false
+                },
                 "still the same stretch"
             );
         }
-        assert_eq!(budget.gaps(), 1);
     }
 
     #[test]
     fn admitting_again_ends_the_stretch_so_the_next_refusal_is_a_new_one() {
         // A refusal is not final: the byte ceiling is a total, so a short event
-        // can fit after a long one was turned away. Two holes with transcript
-        // between them are two holes.
+        // can fit after a long one was turned away.
         let budget = TranscriptBudget::default();
         assert!(admitted(
             budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES - 4)
@@ -256,7 +246,9 @@ mod tests {
 
         assert_eq!(
             budget.reserve(AudioSource::Mic, 100),
-            Reserved::NoRoom { opens_a_gap: true }
+            Reserved::NoRoom {
+                opens_a_stretch: true
+            }
         );
         assert!(
             admitted(budget.reserve(AudioSource::Mic, 4)),
@@ -264,16 +256,15 @@ mod tests {
         );
         assert_eq!(
             budget.reserve(AudioSource::Mic, 100),
-            Reserved::NoRoom { opens_a_gap: true },
+            Reserved::NoRoom {
+                opens_a_stretch: true
+            },
             "the stretch closed when something got through, so this opens a new one"
         );
-        assert_eq!(budget.gaps(), 2);
     }
 
     #[test]
     fn each_capture_has_its_own_stretch() {
-        // One shared flag would end the microphone's stretch on the strength of
-        // a system-audio frame, and the two captures are not the same hole.
         let budget = TranscriptBudget::default();
         for _ in 0..MAX_TRANSCRIPT_EVENTS {
             assert!(admitted(budget.reserve(AudioSource::Mic, 1)));
@@ -281,28 +272,23 @@ mod tests {
 
         assert_eq!(
             budget.reserve(AudioSource::Mic, 1),
-            Reserved::NoRoom { opens_a_gap: true }
+            Reserved::NoRoom {
+                opens_a_stretch: true
+            }
         );
         assert_eq!(
             budget.reserve(AudioSource::System, 1),
-            Reserved::NoRoom { opens_a_gap: true },
+            Reserved::NoRoom {
+                opens_a_stretch: true
+            },
             "the system capture has its own stretch to open"
         );
-        assert_eq!(budget.gaps(), 2);
-
         assert_eq!(
             budget.reserve(AudioSource::Mic, 1),
-            Reserved::NoRoom { opens_a_gap: false },
+            Reserved::NoRoom {
+                opens_a_stretch: false
+            },
             "and the microphone is still in the one it opened"
         );
-        assert_eq!(budget.gaps(), 2);
-    }
-
-    #[test]
-    fn a_session_that_never_filled_the_budget_reports_no_gaps() {
-        let budget = TranscriptBudget::default();
-        assert!(admitted(budget.reserve(AudioSource::Mic, 1_000)));
-        assert!(admitted(budget.reserve(AudioSource::System, 1_000)));
-        assert_eq!(budget.gaps(), 0);
     }
 }

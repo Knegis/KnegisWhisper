@@ -43,6 +43,7 @@ pub mod openai;
 pub mod openai_socket;
 pub mod stitch;
 mod transcript_budget;
+mod utterances;
 
 pub use fault::{ends_the_session, FaultKind, SessionFault, SocketFault};
 
@@ -138,22 +139,26 @@ pub struct MeetingTranscript {
     /// How many times the session had to reconnect. Surfaced because a
     /// transcript with gaps should not look complete.
     pub reconnects: u32,
-    /// How many stretches of audio were never transcribed at all.
+    /// How many stretches of audio are, or may be, missing from `events`.
     ///
     /// A separate count from `reconnects` because the causes differ and so does
     /// what a user would do about them: a reconnect is the network, and a gap is
     /// the transcription itself not covering the audio. Both leave a hole, and a
     /// transcript with a hole in it must not look complete.
     ///
-    /// **Two things produce one**, and this number does not say which.
-    /// `local::LocalWindowProvider` counts a sustained deficit — the model
-    /// falling behind the meeting, four hops' worth, and skipping to live.
-    /// `deepgram_socket::TranscriptBudget` counts a run of transcript refused
-    /// by this application's own retention ceiling on a very long session
-    /// (KNEG-109). A person can act on the first and only wants to know about
-    /// the second, but the hole is the same shape, so the count is shared and
-    /// the sentence in `meeting.rs` names both possibilities rather than
-    /// asserting one.
+    /// **Different clients produce one differently**, and this number does not
+    /// say which. `local::LocalWindowProvider` counts a sustained deficit — the
+    /// model falling behind the meeting, four hops' worth, and skipping to
+    /// live. The three cloud clients count unresolved losses in what they
+    /// retained, decided when the meeting finishes (`utterances`): transcript
+    /// refused by this application's own retention ceiling on a very long
+    /// session (KNEG-109) and never recovered by a later final, and stretches
+    /// of captions that carried no utterance identity on a capture that
+    /// otherwise did. Past a bounded record of refused utterances a stretch is
+    /// counted whether or not its final fitted later, so a cloud count can
+    /// overstate: it means *may be* missing. A person can act on the first
+    /// cause and only wants to know about the others, but the hole is the same
+    /// shape, so the count is shared.
     pub gaps: u32,
 }
 
