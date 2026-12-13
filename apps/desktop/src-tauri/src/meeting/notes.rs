@@ -477,6 +477,78 @@ mod tests {
         assert_eq!(saved.segments.len(), 2);
     }
 
+    #[tokio::test]
+    async fn a_failed_whole_pass_saves_each_cloud_utterance_once_as_the_reader_finished_it() {
+        // Since the cloud readers assemble one entry per utterance (review
+        // finding X-3), `finish` hands over finals and unfinished speech once
+        // each, and the running transcript saves exactly that: no partial
+        // beside its final. A capture that carried no utterance identities at
+        // all hands over its finals the same way (review finding X-R19), so a
+        // meeting with no typed notes and no local engine still saves a note
+        // here rather than reaching `keep`'s `NothingTranscribed`.
+        let finished = MeetingTranscript {
+            events: vec![
+                kw_meeting_core::TranscriptEvent {
+                    text: "Hello there.".into(),
+                    is_final: true,
+                    timestamp: 1.0,
+                    speaker: None,
+                    source: AudioSource::Mic,
+                },
+                kw_meeting_core::TranscriptEvent {
+                    text: "Good morning.".into(),
+                    is_final: true,
+                    timestamp: 2.0,
+                    speaker: Some("A".into()),
+                    source: AudioSource::System,
+                },
+                kw_meeting_core::TranscriptEvent {
+                    text: "and then".into(),
+                    is_final: false,
+                    timestamp: 9.0,
+                    speaker: None,
+                    source: AudioSource::Mic,
+                },
+            ],
+            duration_seconds: 10.0,
+            reconnects: 0,
+            gaps: 0,
+        };
+        for provider in [
+            "openai-realtime",
+            "assemblyai-realtime",
+            "deepgram-realtime",
+        ] {
+            let saved = select_transcript(provider, &finished, None, true, async {
+                Err("no local engine is available".into())
+            })
+            .await;
+            assert!(saved.from_partials, "{provider}");
+            assert!(!saved.used_streaming, "{provider}");
+            let rows: Vec<_> = saved
+                .segments
+                .iter()
+                .map(|segment| {
+                    (
+                        segment.text.as_str(),
+                        segment.timestamp,
+                        segment.source.as_deref(),
+                        segment.speaker.as_deref(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                vec![
+                    ("Hello there.", Some(1.0), Some("mic"), None),
+                    ("Good morning.", Some(2.0), Some("system"), Some("A")),
+                    ("and then", Some(9.0), Some("mic"), None),
+                ],
+                "{provider}"
+            );
+        }
+    }
+
     /* ------------------------------------- where it was transcribed (KNEG-368) */
 
     #[tokio::test]
