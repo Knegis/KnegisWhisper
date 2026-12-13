@@ -46,6 +46,18 @@ try{
  await cdp.evaluate(`Array.from(document.querySelectorAll('[role="tab"]')).find(b=>b.textContent==='Notes').click()`);
  await new Promise(r=>setTimeout(r,900));
  const text=await cdp.evaluate('document.body.innerText');assert.ok(text.toLowerCase().includes('ai summary'));assert.ok(text.includes('User-edited closing remark.'));
+ // Plan 1 T2: an undo before the autosave saves nothing, and an undo after it is saved like any edit, as the exact stored text.
+ const before=await invoke('note_summary_get',{id});
+ const focusEnd=`(()=>{const el=document.querySelector('.summary-pane .ProseMirror');el.focus();const r=document.createRange();r.selectNodeContents(el.lastElementChild??el);r.collapse(false);const s=getSelection();s.removeAllRanges();s.addRange(r);})()`;
+ const undo=async()=>{await cdp.evaluate(`document.querySelector('.summary-pane .ProseMirror').focus()`);for(const type of ['keyDown','keyUp'])await cdp.send('Input.dispatchKeyEvent',{type,key:'z',code:'KeyZ',windowsVirtualKeyCode:90,modifiers:2});};
+ await cdp.evaluate(focusEnd);await new Promise(r=>setTimeout(r,100));
+ await cdp.send('Input.insertText',{text:' Beta'});await new Promise(r=>setTimeout(r,300));await undo();await new Promise(r=>setTimeout(r,2000));
+ const untouched=await invoke('note_summary_get',{id});assert.equal(untouched.revision,before.revision);assert.equal(untouched.content,before.content);
+ await cdp.evaluate(focusEnd);await new Promise(r=>setTimeout(r,100));
+ await cdp.send('Input.insertText',{text:' Beta'});await new Promise(r=>setTimeout(r,2000));
+ const edited=await invoke('note_summary_get',{id});assert.equal(edited.revision,before.revision+1);assert.ok(edited.content.includes('Beta'));
+ await undo();await new Promise(r=>setTimeout(r,2000));
+ const undone=await invoke('note_summary_get',{id});assert.equal(undone.revision,before.revision+2);assert.equal(undone.content,before.content);
  const source = await cdp.evaluate(`document.querySelector('.summary-pane a[href^="#summary-source-"]')?.textContent`);
  assert.equal(source, '00:00:00');
  await cdp.evaluate(`document.querySelector('.summary-pane a[href^="#summary-source-"]').click()`);
@@ -53,6 +65,6 @@ try{
  assert.equal(await cdp.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').textContent`), 'Transcript');
  assert.ok(await cdp.evaluate(`document.querySelector('.note-detail .transcript .transcript-row-current') !== null`));
  await cdp.screenshot('target/summary-smoke/summary.png');
- await writeFile('target/summary-smoke/report.json',JSON.stringify({native:true,syntheticProvider:true,id,requests:mock.requests,tests:['automatic meeting enqueue','hierarchical long transcript','source references','editable separate summary','failed regeneration preserves edits','cancel','native Notes summary section'],text},null,2));
+ await writeFile('target/summary-smoke/report.json',JSON.stringify({native:true,syntheticProvider:true,id,requests:mock.requests,tests:['automatic meeting enqueue','hierarchical long transcript','source references','editable separate summary','failed regeneration preserves edits','cancel','native Notes summary section','summary undo saved (plan 1 T2)'],text},null,2));
  console.log(JSON.stringify({id,requests:mock.requests,status:'passed'}));
 }finally{await mock.close();await cdp.close();}

@@ -46,6 +46,8 @@ A pass is measured in headless Edge against dev fixtures, not in the Tauri windo
 
 `note-draft-navigation.mjs` checks saved and debounced note navigation, failed drafts with Stay and Save, and Discard without a write, using invented browser fixtures.
 
+`summary-undo.mjs` checks that the summary pane saves the latest value the editor shows, an undo included: across the debounce, a save in flight, a lost reply, a delivered conflict, a failed read-back and a stale poll (plan 1 T2). It holds the pane's debounce, its polls and every summary reply itself, against invented browser fixtures. `summary-smoke.mjs` has the simple undo case in the real application.
+
 `settings-return.mjs` checks Settings dismissal, saved-note return, unsaved drafts
 and title-bar click-through. `task-loading.mjs` checks delayed and failed reads,
 rapid navigation, background refresh, both themes/sizes and reduced motion. Both

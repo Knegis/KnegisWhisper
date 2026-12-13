@@ -162,8 +162,22 @@ pub async fn enqueue_automatic(
     Ok(())
 }
 
+/// A note's summary as one consistent pair of text and revision: every read
+/// runs in one read transaction, so a write committed between them cannot mix
+/// two versions (plan 1 T2).
 pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
-    let note = crate::notes::get(pool, id)
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let state = state_in(&mut tx, id).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(state)
+}
+
+/// The same reads on the caller's connection, inside its transaction.
+pub async fn state_in(connection: &mut SqliteConnection, id: i64) -> Result<SummaryState, String> {
+    let sql = format!("SELECT {} FROM notes WHERE id = ?", crate::notes::COLUMNS);
+    let note = sqlx::query_as::<_, crate::notes::Note>(&sql)
+        .bind(id)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|e| e.to_string())?
         .ok_or("This note no longer exists.")?;
@@ -178,7 +192,7 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
         String,
         Option<String>,
     );
-    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json,source_speakers FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json,source_speakers FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(&mut *connection).await.map_err(|e|e.to_string())?;
     let legacy = note.enhanced_content.is_some() && meta.as_ref().is_none_or(|m| m.2.is_none());
     let (revision, edited, hash, refs, language, generated_at, model, topics, speakers) = meta
         .unwrap_or((
@@ -194,14 +208,14 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
         ));
     let current_speakers: String = sqlx::query_scalar(&format!("SELECT {}", speakers_sql("?")))
         .bind(id)
-        .fetch_one(pool)
+        .fetch_one(&mut *connection)
         .await
         .map_err(|e| e.to_string())?;
     let job: Option<(String, i64, i64, Option<String>)> = sqlx::query_as(
         "SELECT status,completed,total,error FROM note_summary_jobs WHERE note_id=?",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(|e| e.to_string())?;
     let (status, completed, total, error) =
@@ -297,6 +311,33 @@ pub async fn enqueue(
 
 pub async fn edit(pool: &SqlitePool, id: i64, revision: i64, content: &str) -> Result<(), String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    apply_edit(&mut tx, id, revision, content).await?;
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+/// An edit, replying with exactly the text and revision it committed: the
+/// reply is read inside the edit's own transaction, before commit, so a later
+/// writer's change can never be reported as this edit's (plan 1 T2). The
+/// summary pane judges whether a write was its own by this pair.
+pub async fn edit_and_state(
+    pool: &SqlitePool,
+    id: i64,
+    revision: i64,
+    content: &str,
+) -> Result<SummaryState, String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    apply_edit(&mut tx, id, revision, content).await?;
+    let state = state_in(&mut tx, id).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(state)
+}
+
+async fn apply_edit(
+    tx: &mut SqliteConnection,
+    id: i64,
+    revision: i64,
+    content: &str,
+) -> Result<(), String> {
     sqlx::query("INSERT OR IGNORE INTO note_summary_meta(note_id) SELECT id FROM notes WHERE id=?")
         .bind(id)
         .execute(&mut *tx)
@@ -332,7 +373,7 @@ pub async fn edit(pool: &SqlitePool, id: i64, revision: i64, content: &str) -> R
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+    Ok(())
 }
 
 pub async fn cancel(pool: &SqlitePool, id: i64) -> Result<(), String> {
@@ -694,6 +735,75 @@ mod tests {
             .await
             .unwrap();
         assert!(state(db.pool(), id).await.unwrap().topics.is_empty());
+    }
+
+    /// A file database, so two connections can hold different snapshots, with
+    /// one summary edit: revision 1, text "A".
+    async fn file_fixture() -> (tempfile::TempDir, kw_storage::Db, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = kw_storage::Db::open(&dir.path().join("notes.db"))
+            .await
+            .unwrap();
+        let id = notes::create(
+            db.pool(),
+            &NewNote {
+                title: "Fixture".into(),
+                content: "Original notes".into(),
+                note_type: Some("meeting".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        edit(db.pool(), id, 0, "A").await.unwrap();
+        (dir, db, id)
+    }
+
+    #[tokio::test]
+    async fn a_summary_state_is_read_from_one_snapshot() {
+        let (_dir, db, id) = file_fixture().await;
+        let mut reader = db.pool().begin().await.unwrap();
+        // The first read fixes this transaction's snapshot.
+        let before = state_in(&mut reader, id).await.unwrap();
+        edit(db.pool(), id, before.revision, "B").await.unwrap();
+        let again = state_in(&mut reader, id).await.unwrap();
+        assert_eq!((again.content.as_deref(), again.revision), (Some("A"), 1));
+        drop(reader);
+        let after = state(db.pool(), id).await.unwrap();
+        assert_eq!((after.content.as_deref(), after.revision), (Some("B"), 2));
+    }
+
+    /// The reply to a summary edit is what that edit committed, never a later
+    /// writer's text read after it (plan 1 T2): the pane judges whether a
+    /// write was its own by this pair.
+    ///
+    /// The in-memory database has one connection and the pool hands it out
+    /// first come, first served. So with "ours" queued before "theirs", a
+    /// reply read after the edit's commit would queue behind "theirs" and read
+    /// its text.
+    #[tokio::test]
+    async fn an_edit_replies_with_what_it_committed_while_another_writer_waits() {
+        let (db, _, id) = fixture(false).await;
+        edit(db.pool(), id, 0, "A").await.unwrap();
+        let held = db.pool().begin().await.unwrap();
+        let pool = db.pool().clone();
+        let ours = tokio::spawn(async move { edit_and_state(&pool, id, 1, "ours").await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let pool = db.pool().clone();
+        let theirs = tokio::spawn(async move { edit(&pool, id, 2, "theirs").await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        drop(held);
+        let reply = ours.await.unwrap().unwrap();
+        assert_eq!(
+            (reply.content.as_deref(), reply.revision),
+            (Some("ours"), 2)
+        );
+        theirs.await.unwrap().unwrap();
+        let stored = state(db.pool(), id).await.unwrap();
+        assert_eq!(
+            (stored.content.as_deref(), stored.revision),
+            (Some("theirs"), 3)
+        );
     }
 
     #[tokio::test]
