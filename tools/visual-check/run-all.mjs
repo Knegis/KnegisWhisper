@@ -63,6 +63,7 @@ export const CHECKS = [
   { name: "shell-title-bar", args: sharedArgs },
   { name: "speaker-rename-form", args: sharedArgs },
   { name: "summary-setup", args: sharedArgs },
+  { name: "summary-undo", args: sharedArgs },
   { name: "task-loading", args: sharedArgs },
   { name: "three-issues", args: sharedArgs },
   { name: "transcript-column", args: sharedArgs },
