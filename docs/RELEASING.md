@@ -39,23 +39,12 @@ instructions describe the source footage and export settings.
 
 ## Installed-app acceptance
 
-Use a clean Windows 11 x64 VM or separate test machine with no Rust/Node tools.
-Record the machine, commit, installer hash, date and result for each check:
-
-- Install through NSIS with administrator rights; check the missing-WebView2 path.
-- Launch from the installed shortcut and confirm the displayed app version.
-- Download a local runtime/model through Settings and complete a dictation.
-- Record a short microphone/system-audio meeting, stop it and inspect the note.
-- Import an audio/video file, edit a note, replay its audio and export the result.
-- Restart and verify settings, notes and recordings persist.
-- Install a subsequent test version over the preview and verify data preservation.
-- Run the [Windows uninstall acceptance matrix](#windows-uninstall-acceptance)
-  against the [documented retention behaviour](GETTING_STARTED.md#uninstall-on-windows).
-- Confirm Settings > Diagnostics shows "Check for updates automatically" switched on.
-- Confirm "Check for updates" reports "Up to date" against the newest published release.
-
-A debug app, browser fixtures or a successful packaging job does not substitute
-for these installed-app checks. Keep all test data fictional.
+Use the [Windows release checklist](RELEASE_CHECKLIST.md) with the exact
+installer and a clean, disposable Windows 11 x64 system. Keep separate results
+from two engineers, the [Windows uninstall matrix](#windows-uninstall-acceptance)
+and the [documented retention behaviour](GETTING_STARTED.md#uninstall-on-windows).
+Record platform gaps and an explicit decision before publication. A successful
+source build or a local rehearsal does not establish installed behavior.
 
 ## Publish
 

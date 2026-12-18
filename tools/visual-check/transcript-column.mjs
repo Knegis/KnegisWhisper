@@ -1412,7 +1412,7 @@ export async function runTranscriptColumn(options) {
       claim: "A playing line that matches drops its word highlight while Find is open.",
       expectation: [
         `in each scheme, from a fresh load, at ${FIND_RATE}x: line ${FIND_PLAYING + 1} (10:41, word-timed) pressed in its padding plays it (1 play() call) with`,
-        "the card's Follow chip aria-pressed=\"true\", and exactly one of its .transcript-word is lit (.transcript-word-current). A real press",
+        "the recording clock advancing, the card's Follow chip aria-pressed=\"true\", and exactly one of its .transcript-word lit (.transcript-word-current). A real press",
         `on button.transcript-find and "${FIND_QUERY}" typed with real key events: that line, still the playing one, holds mark.transcript-match`,
         "elements and no .transcript-word, and no .transcript-word-current exists in the transcript; going to the first match was a",
         "Find step while playing, so the chip is aria-pressed=\"false\". A real Escape: within",
@@ -1428,7 +1428,14 @@ export async function runTranscriptColumn(options) {
         await cdp.evaluate(snippets.choosePlayerSpeed(CARD, FIND_RATE));
         const lineState = snippets.findLineState(FIND_PLAYING);
         const first = await played(cdp, () => pressLine(cdp, FIND_PLAYING));
-        const litFirst = await waited(cdp, `(${lineState}).lit.length === 1`, "one of the line's words lit", 3_000);
+        // A playing event can be delivered before the clock leaves its seek
+        // position. Start the Find interaction only on a moving recording.
+        const initialTime = (await cdp.evaluate(lineState)).time;
+        const litFirst = await waited(cdp, `(() => {
+          const line = ${lineState};
+          return ${playingNow} && line.playing && line.lit.length === 1 &&
+            Number.isFinite(${JSON.stringify(initialTime)}) && line.time > ${JSON.stringify(initialTime)};
+        })()`, "an advancing recording with one word lit", 3_000);
         const before = await cdp.evaluate(lineState);
         const follow = (await cdp.evaluate(snippets.followChipState(CARD))).pressed;
         const playsBefore = await cdp.evaluate("window.__plays ?? null");
@@ -1451,7 +1458,11 @@ export async function runTranscriptColumn(options) {
         screenshots.push(shot);
         await key(cdp, "Escape", { settle: 0 });
         const closedAt = Date.now();
-        const relit = await waited(cdp, `(() => { const line = ${lineState}; return line.lit.length === 1 && line.litAnywhere === 1; })()`, "one word lit again", RELIGHT_MS);
+        const relit = await waited(cdp, `(() => {
+          const line = ${lineState};
+          return line.playing && line.lit.length === 1 && line.litAnywhere === 1 &&
+            line.time > ${JSON.stringify(before.time)};
+        })()`, "one word lit again with advancing playback", RELIGHT_MS);
         const relitMs = Date.now() - closedAt;
         const after = await cdp.evaluate(lineState);
         const stillPlaying = await cdp.evaluate(playingNow);
@@ -1463,7 +1474,7 @@ export async function runTranscriptColumn(options) {
         await cdp.evaluate(snippets.choosePlayerSpeed(CARD, "1"));
         const parts = {
           started: first.landed && first.plays === 1,
-          litFirst: litFirst && before.playing && before.words > 0 && before.lit.length === 1,
+          litFirst: litFirst && before.time > initialTime && before.playing && before.words > 0 && before.lit.length === 1,
           followOn: follow === "true",
           marked: marked && during.playing && during.marks > 0 && during.words === 0 && during.litAnywhere === 0,
           relit: relit && after.playing && after.lit.length === 1 && after.litAnywhere === 1 && after.marks === 0,
@@ -1477,6 +1488,7 @@ export async function runTranscriptColumn(options) {
           follow,
           followAfter,
           findPlays,
+          initialTime,
           before,
           during,
           bar: { shown: bar.shown, spoken: bar.spoken, focus: bar.focus },
