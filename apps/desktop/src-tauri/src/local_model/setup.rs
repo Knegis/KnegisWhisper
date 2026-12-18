@@ -48,7 +48,7 @@ pub(super) fn check_consent(
     Ok(())
 }
 
-pub(super) async fn remember(
+pub(crate) async fn remember(
     db: &Db,
     model: &str,
     languages: Option<&[String]>,

@@ -73,6 +73,14 @@ async fn unless_in_trash(state: &AppState, id: i64, changed: bool) -> CmdResult<
     clippy::indexing_slicing
 )]
 mod speaker_ipc_tests;
+#[cfg(all(test, feature = "tauri-test"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod workflow_ipc_tests;
 
 /* ------------------------------------------------------------------- settings */
 

@@ -19,6 +19,68 @@ bad outcome is a baseline, never a successful delivery result.
 | KNEG-657, KNEG-659 | Search, recent items and recap open the right note | Stored note and source recording when retained | Search after rename, follow evidence to playback, trash, restore and reopen. |
 | KNEG-678 | Supported upgrades preserve all relationships | Documented backup or transactional rollback | Interrupt an upgrade on a temporary fixture. Compare identifiers, playback references, Trash and pending work. |
 
+## Repeatable workflow inventory (KNEG-674 through KNEG-676)
+
+Run `node tools/ci/workflows.mjs --layer rust` from the repository root.
+Add `--offline` to use a populated Cargo cache. Run
+`node tools/ci/workflows.mjs --layer browser` with the desktop dependencies
+installed and Edge available. Append `--only edit`, for example, to either
+command for one workflow. Use `--layer all` for both.
+
+The [inventory](../tools/ci/workflows.json) names the individual tests and
+identifies scripted dependencies for each workflow. Browser checks use
+the real React UI with synthetic Tauri responses and isolated profiles.
+Rust tests cross application, storage, media or IPC boundaries using
+temporary files and databases. The Windows clipboard test uses an isolated
+window station and a second process with a hidden Windows edit control.
+The receiver uses WM_PASTE instead of global keyboard input. The system
+assigns the station name through [CreateWindowStationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowstationw)
+and the child checks the station is noninteractive. File-lock and clipboard
+tests are explicitly marked as Windows-only on other systems.
+
+| Filter | Workflow | Rust checks on Windows | Browser checks |
+|---|---|---:|---:|
+| `setup` | First local dictation | 2 | 1 |
+| `paste` | Dictation and screenshot recovery | 5 | 1 |
+| `meeting` | Meeting Stop and Quit | 5 | 2 |
+| `recovery` | Interrupted recording and live text | 5 | 1 |
+| `edit` | Edit, search, restore and permanent deletion | 4 | 6 |
+| `import` | File import and playback | 5 | 1 |
+| `sharing` | Snapshot and import | 5 | 1 |
+| `ownership` | Attachment, Trash and discard | 9 | 2 |
+| `language` | Live language and saved correction | 7 | 2 |
+| `activity` | Consent, background work and results | 7 | 5 |
+| `upgrade` | Upgrade and rollback | 2 | — |
+
+The table lists expected counts. Use the timestamped
+`target/ci-evidence/workflows/*/results.json` for observed results by
+workflow, including the revision, build cleanliness, platform, invocations,
+omissions and first-attempt status. Retain the browser subdirectory with
+the report. Pending, missing, ignored and failed rows need investigation.
+A filtered run or a dirty build cannot serve as full release evidence.
+
+On the initial December 18 development run, the Rust inventory passed
+56/56. Edge passed 21/22. The live language check waited for a transient
+pending label after the fixture had already confirmed English at seven
+seconds. The fixture now holds each acknowledgement until the test has
+checked both controls, and releases a late one explicitly after Stop.
+The targeted language and correction rerun passed both checks. Preserve
+both attempts and rerun the full inventory for any release candidate.
+
+The edit test invokes production commands over a mock webview, drops both
+successful replies and sends stale edits. A new SQLite connection must see
+the committed versions, search the new title and body, hide Trash, restore
+the summary and then find no note after permanent deletion. The meeting
+race runs Quit before Stop with a held flush. Two independent database
+pools compete for recovery, one recognizer runs and a third pool must see
+one note and recording. The reverse order holds the notes writer while
+Stop releases both devices, then calls Quit.
+
+Physical devices, shortcut delivery to another app, live provider accounts,
+the actual installer and first-time user observations are separate checks.
+The browser suite has no migration test. The Rust suite runs the migration
+matrix against historical databases.
+
 ## Editor acknowledgements
 
 Only the latest edit may settle the save indicator. The title, personal notes

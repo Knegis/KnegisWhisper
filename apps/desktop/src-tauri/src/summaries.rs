@@ -477,8 +477,8 @@ pub async fn note_summary_cancel(
     Ok(())
 }
 #[tauri::command]
-pub async fn note_summary_update(
-    app: AppHandle,
+pub async fn note_summary_update<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: i64,
     revision: i64,

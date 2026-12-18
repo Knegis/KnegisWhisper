@@ -27,6 +27,7 @@ try {
   const select = ".live-language select";
   const set = code => c.evaluate(`(() => {
     const pick=document.querySelector(".live-language select");
+    window.kw.holdLanguage();
     pick.focus(); pick.value=${JSON.stringify(code)}; pick.dispatchEvent(new Event("change",{bubbles:true})); return true;
   })()`);
   const recording = async () => {
@@ -39,6 +40,7 @@ try {
     assert.equal(await c.evaluate('document.querySelector(".live-language select").getAttribute("aria-disabled")'),"true");
     const stop = await c.evaluate('document.querySelector(".notify-record,.glass-action-signal")?.disabled');
     assert.equal(stop,false);
+    await c.evaluate("kw.releaseLanguage(); true");
     await wait('document.querySelector(".live-language [role=status]")?.textContent.includes("English from 0:07")');
     assert.equal(await c.evaluate('document.querySelector(".live-language select").value'), "en");
     assert.equal(await c.evaluate('document.activeElement===document.querySelector(".live-language select")'),true);
@@ -87,7 +89,8 @@ try {
   // Normal fixture commands return a status without publishing native window events.
   await c.evaluate('kw.meetingState("idle"); true');
   await wait('!document.querySelector(".notify-panel")');
-  await delay(850);
+  await c.evaluate("kw.releaseLanguage(); true");
+  await wait('(async()=> (await window.__TAURI_INTERNALS__.invoke("meeting_status")).liveLanguage === null)()');
   assert.equal(await c.evaluate('Boolean(document.querySelector(".live-language"))'),false);
   results.push("Recording panel retains typed notes and Stop works during a pending switch");
   await writeFile(resolve(out, "results.json"), JSON.stringify(results, null, 2));

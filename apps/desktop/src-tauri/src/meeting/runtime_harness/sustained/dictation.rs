@@ -79,17 +79,77 @@ impl StateSink for Fixture {
     fn state_changed(&self, _: SessionState) {}
 }
 
+impl Fixture {
+    fn driver(self: &Arc<Self>, db: &Db) -> Dictation {
+        Dictation::new(
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            Arc::new(crate::dictation::DbHistory::new(db.clone())),
+            self.clone(),
+        )
+    }
+}
+
+#[tokio::test]
+async fn first_local_dictation_delivers_once_and_reopens_with_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first-run.db");
+    let db = Db::open(&path).await.unwrap();
+    let selected = vec!["sv".to_owned()];
+    crate::local_model::setup::remember(&db, "base", Some(&selected))
+        .await
+        .unwrap();
+    let route = crate::dictation::resolve_saved_route(&db).await.unwrap();
+    assert!(matches!(&route,Transport::Local{languages} if languages==&selected));
+
+    let fixture = Arc::new(Fixture::default());
+    let driver = fixture.driver(&db);
+    let id = driver.start_recording_on(route).await.unwrap();
+    let result = driver.finish_at_recorded_destination(id).await;
+    let Outcome::Inserted {
+        text,
+        history_id: Some(row),
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    assert_eq!(text, TEXT);
+    assert!(matches!(
+        driver.finish_at_recorded_destination(id).await,
+        Outcome::Failed { .. }
+    ));
+    assert_eq!(fixture.inserted.load(Ordering::SeqCst), 1);
+    assert!(!fixture.active.load(Ordering::SeqCst));
+    drop(driver);
+    db.close().await;
+
+    let after = Db::open(&path).await.unwrap();
+    let record = kw_storage::transcriptions::get(after.pool(), row)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kw_storage::transcriptions::count(after.pool())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(record.text, TEXT);
+    assert_eq!(record.status, "completed");
+    assert!(!record.has_audio);
+    assert!(
+        matches!(crate::dictation::resolve_saved_route(&after).await.unwrap(),Transport::Local{languages} if languages==selected)
+    );
+    after.close().await;
+}
+
 pub(super) async fn exercise(db: &Db, cycles: usize) {
     let before = kw_storage::transcriptions::count(db.pool()).await.unwrap();
     let fixture = Arc::new(Fixture::default());
-    let driver = Dictation::new(
-        fixture.clone(),
-        fixture.clone(),
-        fixture.clone(),
-        fixture.clone(),
-        Arc::new(crate::dictation::DbHistory::new(db.clone())),
-        fixture.clone(),
-    );
+    let driver = fixture.driver(db);
     let (mut cancelled, mut refused) = (0, 0);
     for i in 0..cycles {
         let start = within(driver.start_recording_on(Transport::Local {

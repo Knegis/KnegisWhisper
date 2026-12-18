@@ -103,7 +103,7 @@ impl AppState {
     }
 
     /// Reopen a disposable native-test database without using the user's profile.
-    #[cfg(all(test, windows, feature = "tauri-test"))]
+    #[cfg(all(test, feature = "tauri-test"))]
     pub(crate) fn with_test_db(mut self, db: Db) -> Self {
         self.db = db;
         self

@@ -2,25 +2,7 @@ use super::*;
 use serde_json::{json, Value};
 use tauri::WebviewWindow;
 
-fn invoke(
-    window: &WebviewWindow<tauri::test::MockRuntime>,
-    command: &str,
-    body: Value,
-) -> Result<Value, Value> {
-    tauri::test::get_ipc_response(
-        window,
-        tauri::webview::InvokeRequest {
-            cmd: command.into(),
-            callback: tauri::ipc::CallbackFn(0),
-            error: tauri::ipc::CallbackFn(1),
-            url: window.url().unwrap(),
-            body: tauri::ipc::InvokeBody::Json(body),
-            headers: Default::default(),
-            invoke_key: tauri::test::INVOKE_KEY.into(),
-        },
-    )
-    .map(|response| response.deserialize().unwrap())
-}
+use super::workflow_ipc_tests::invoke;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picked_database_ipc_imports_committed_wal_rows_and_reports_the_selected_file() {

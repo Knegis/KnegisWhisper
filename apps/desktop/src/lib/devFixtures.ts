@@ -698,6 +698,10 @@ let meetingStatus: MeetingStatus = {
 };
 
 let meetingLanguage = "en";
+// Browser checks decide when the recorder acknowledges a language change.
+// Interactive fixture use keeps the normal delay.
+let holdNextLanguage = false;
+let confirmLanguage: (() => void) | null = null;
 function fixtureLanguage(provider: string, current = meetingLanguage) {
   return { revision: 0, current, requested: null, sinceSeconds: 0,
     unavailable: provider === "local" || provider === "meeting:local" ? null : "This live connection keeps its original language. Changing it could interrupt captions." };
@@ -2861,13 +2865,19 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     const pending = { ...active, requested: language, revision: active.revision + 1 };
     meetingStatus = { ...meetingStatus, liveLanguage: pending };
     void emit("meeting-plan-changed", null);
-    window.setTimeout(() => {
+    const acknowledge = () => {
       if (meetingStatus.liveLanguage !== pending || meetingStatus.state !== "recording") return;
       meetingStatus = { ...meetingStatus, liveLanguage: {
         ...pending, requested: null, revision: pending.revision + 1, current: language, sinceSeconds: meetingStatus.elapsedSeconds + 7,
       } };
       void emit("meeting-plan-changed", null);
-    }, 750);
+    };
+    if (holdNextLanguage) {
+      holdNextLanguage = false;
+      confirmLanguage = acknowledge;
+    } else {
+      window.setTimeout(acknowledge, 750);
+    }
     return pending;
   },
   meeting_set_calendar: () => null,
@@ -3372,6 +3382,16 @@ const devConsole = {
     if (snapshot) meetingStatus = { ...meetingStatus, finalisation: update, state: update.progress ? "finishing" : "idle" };
     void emit("meeting-progress", update);
     if (snapshot) windowMessage("meeting-state", meetingStatus.state);
+  },
+  holdLanguage() {
+    if (holdNextLanguage || confirmLanguage) throw new Error("A language change is already waiting.");
+    holdNextLanguage = true;
+  },
+  releaseLanguage() {
+    if (!confirmLanguage) throw new Error("No language change is waiting.");
+    const acknowledge = confirmLanguage;
+    confirmLanguage = null;
+    acknowledge();
   },
   liveLanguage(provider = "local", code = "sv", deleteRecording = false) {
     meetingStatus = {

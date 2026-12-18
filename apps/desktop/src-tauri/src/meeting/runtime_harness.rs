@@ -57,6 +57,67 @@ use crate::meeting_window::Mode;
 
 mod sustained;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quit_before_stop_and_overlapping_recovery_never_duplicate_audio_or_text() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.type_notes("Fictional travel plan").await;
+    h.drain(2).await;
+    h.rig.gates.flush.hold();
+    let runtime = h.runtime.clone();
+    let exiting = tokio::spawn(async move { runtime.end_for_exit().await });
+    h.rig.gates.flush.arrivals(1).await;
+    assert!(within(h.runtime.stop()).await.is_err());
+    h.rig.gates.flush.release();
+    within(exiting).await.unwrap();
+    assert_eq!(h.rig.count(|step| *step == Step::Finish), 1);
+    let key = h.recording();
+    h.db.close().await;
+    let reopen = || async {
+        let db = Db::open(&h.dir.path().join("knegiswhisper.db"))
+            .await
+            .unwrap();
+        Harness::over(h.dir.clone(), db)
+    };
+    let first = reopen().await;
+    let other = reopen().await;
+    first.rig.gates.whole.hold();
+    let runtime = first.runtime.clone();
+    let request = key.clone();
+    let recovering = tokio::spawn(async move { runtime.recover_recording(&request).await });
+    first.rig.gates.whole.arrivals(1).await;
+    assert!(within(first.runtime.recover_recording(&key)).await.is_err());
+    assert!(within(other.runtime.recover_recording(&key)).await.is_err());
+    assert!(other.rows().await.is_empty());
+    first.rig.gates.whole.release();
+    let outcome = within(recovering).await.unwrap().unwrap();
+    let MeetingOutcome::Saved {
+        note_id,
+        recording_attached: true,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(within(other.runtime.recover_recording(&key)).await.is_err());
+    assert_eq!(other.rig.count(|step| *step == Step::WholePass), 0);
+    first.db.close().await;
+    other.db.close().await;
+    let after = reopen().await;
+    let rows = after.rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, note_id);
+    assert_eq!(rows[0].1, "Fictional travel plan");
+    assert_eq!(after.recording(), key);
+    assert!(after
+        .runtime
+        .recoverable_recordings()
+        .await
+        .unwrap()
+        .is_empty());
+    after.db.close().await;
+}
+
 /// The longest any one wait may take before the test fails rather than hangs.
 const LIMIT: Duration = Duration::from_secs(30);
 
