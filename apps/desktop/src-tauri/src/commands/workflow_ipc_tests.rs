@@ -79,6 +79,40 @@ impl Library {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Library benchmark via tools/ci/performance.mjs"]
+async fn search_benchmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Library::open(dir.path()).await;
+    // Use real FTS triggers. 50 matching rows for each of 100 distinct keys.
+    let inserted = sqlx::query(
+        "WITH RECURSIVE seq(id) AS (
+        SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id < 5000
+    ) INSERT INTO notes (title, content) SELECT 'Minutes ' || id,
+          'Meeting plan ' || printf('district%03d',id%100) || ' ' || ? FROM seq",
+    )
+    .bind("Discuss the agenda and agree a date for the follow up. ".repeat(5))
+    .execute(app.window.state::<AppState>().db().pool())
+    .await
+    .unwrap();
+    assert_eq!(inserted.rows_affected(), 5000);
+    assert_eq!(app.search("district099").len(), 10);
+    let mut samples = Vec::new();
+    for i in 0..50 {
+        let term = format!("district{i:03}");
+        let begin = std::time::Instant::now();
+        let hits = app.search(&term);
+        samples.push(begin.elapsed().as_micros());
+        assert_eq!(hits.len(), 10);
+        assert!(hits.iter().all(|id| id % 100 == i));
+    }
+    app.close().await;
+    println!(
+        "KW_BENCH {}",
+        json!({"querySamplesUs":samples,"notes":5000})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_edit_replies_conflicts_search_and_trash_survive_reopening() {
     let dir = tempfile::tempdir().unwrap();
     let app = Library::open(dir.path()).await;

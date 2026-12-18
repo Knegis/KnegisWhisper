@@ -6,6 +6,66 @@ use serde_json::json;
 
 mod dictation;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Meeting benchmark via tools/ci/performance.mjs"]
+async fn stop_benchmark() {
+    let h = Harness::new().await;
+    h.rig.edit(|s| {
+        s.finals = vec![
+            (1, "Opening words"),
+            (30, "Decision made"),
+            (59, "Last words"),
+        ];
+        s.whole = Whole::Text("Opening words. Decision made. Last words.");
+    });
+    within(h.start(true)).await.unwrap();
+    h.type_notes("Benchmark meeting").await;
+    for _ in 1..60 {
+        clear_trace(&h);
+        h.drain(1).await;
+        h.rig
+            .until("both audio blocks", |trace| {
+                trace.contains(&Step::Sent(AudioSource::Mic))
+                    && trace.contains(&Step::Sent(AudioSource::System))
+            })
+            .await;
+    }
+    let now = Instant::now();
+    let result = within(h.runtime.stop()).await.unwrap();
+    let us = now.elapsed().as_micros();
+    let MeetingOutcome::Saved {
+        note_id,
+        duration_seconds,
+        recording_path,
+        recording_attached: true,
+        gaps: 0,
+        unwritten_seconds: 0.0,
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    assert!((duration_seconds - 60.0).abs() < 0.0001);
+    assert_eq!(
+        hound::WavReader::open(recording_path).unwrap().duration(),
+        60 * 16_000
+    );
+    h.db.close().await;
+    let db = Db::open(&h.dir.path().join("knegiswhisper.db"))
+        .await
+        .unwrap();
+    let row = notes::get(db.pool(), note_id).await.unwrap().unwrap();
+    assert_eq!(row.content, "Benchmark meeting");
+    assert!(h.rig.steps().contains(&Step::WholePassDone));
+    assert!(row
+        .transcript
+        .as_deref()
+        .unwrap()
+        .contains("Opening words. Decision made. Last words."));
+    db.close().await;
+    println!("KW_BENCH {}", json!({"stopUs":us,"seconds":60}));
+}
+
 fn report(value: serde_json::Value) {
     println!("KW_PROFILE {value}");
 }

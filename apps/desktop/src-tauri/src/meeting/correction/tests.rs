@@ -6,6 +6,9 @@ use kw_sidecar::{pid::PidStore, port, process, Catalog, HttpHealth, Launch, Star
 use kw_transcription_core::local::{build_args, ServerOptions, WhisperServer, HEALTH_PATH};
 use std::time::Duration;
 
+#[cfg(all(windows, debug_assertions, feature = "tauri-test"))]
+mod bench;
+
 fn clip(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/meeting-speech")

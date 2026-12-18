@@ -120,7 +120,18 @@ fn warn_if_nothing_serves_the_frontend(app: &tauri::App) {
     }
 }
 
-fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+#[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+mod benchmark;
+
+#[derive(Clone, Copy)]
+enum Launch {
+    Interactive,
+    #[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+    Isolated,
+}
+
+fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
+    let interactive = matches!(launch, Launch::Interactive);
     // Before anything that touches the data folder. The plugin above
     // lets a second copy through if it arrives before the first has
     // made its signalling window; this does not (`single_instance.rs`).
@@ -373,7 +384,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
     app.manage(updater::LastCheck::default());
-    updater::start_automatic(handle.clone(), state.clone());
+    if interactive {
+        updater::start_automatic(handle.clone(), state.clone());
+    }
 
     // Empty at startup, and only `pick_import_file` ever adds to it:
     // the three commands that take a file path refuse anything this
@@ -437,7 +450,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::block_on(api.start_if_enabled());
     app.manage(api);
 
-    tray::create(&handle).context("could not create the tray icon")?;
+    if interactive {
+        tray::create(&handle).context("could not create the tray icon")?;
+    }
 
     // The overlay is created up front so its capture-exclusion state is
     // a fact about a real window by the time the user opens settings,
@@ -446,8 +461,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     match overlay::create(&handle) {
         Ok(window) => {
             let status = overlay::apply_treatments(&window);
-            if let Err(error) = persistent_overlay::reconcile(&handle, true) {
-                tracing::warn!(%error, "could not restore microphone overlay");
+            if interactive {
+                if let Err(error) = persistent_overlay::reconcile(&handle, true) {
+                    tracing::warn!(%error, "could not restore microphone overlay");
+                }
             }
             tracing::info!(
                 capture_exclusion = ?status.capture_exclusion,
@@ -465,7 +482,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Held in state so a settings change replaces the hook rather than
     // trying to install a second one, which Windows refuses.
     let hooks = std::sync::Arc::new(shortcuts::Hooks::new(portal_enabled));
-    let registrations = shortcuts::register_all(&handle, &bindings, &hooks);
+    let registrations = if interactive {
+        shortcuts::register_all(&handle, &bindings, &hooks)
+    } else {
+        Vec::new()
+    };
     app.manage(std::sync::Arc::clone(&hooks));
     let live = registrations.iter().filter(|r| r.is_live()).count();
     tracing::info!(live, total = registrations.len(), "hotkeys registered");
@@ -480,8 +501,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find(|window| window.label == "main")
         .ok_or_else(|| anyhow::anyhow!("main window is missing from the configuration"))?;
-    tauri::WebviewWindowBuilder::from_config(&handle, main)
-        .context("could not configure the main window")?
+    let builder = tauri::WebviewWindowBuilder::from_config(&handle, main)
+        .context("could not configure the main window")?;
+    #[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+    let builder = if interactive {
+        builder
+    } else {
+        builder.on_document_title_changed(benchmark::title_changed)
+    };
+    builder
         .build()
         .context("could not create the main window")?;
 
@@ -522,6 +550,25 @@ pub fn run() -> anyhow::Result<()> {
         }));
     }
 
+    desktop(builder, context, Launch::Interactive)
+        .context("the application could not be built")?
+        .run(|app, event| {
+            if matches!(
+                &event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                app.state::<sharing::SharingRuntime>().close();
+            }
+            automation::on_event(app, event);
+        });
+    Ok(())
+}
+
+fn desktop(
+    builder: tauri::Builder<tauri::Wry>,
+    context: tauri::Context<tauri::Wry>,
+    launch: Launch,
+) -> tauri::Result<tauri::App> {
     builder
         .register_asynchronous_uri_scheme_protocol(recordings::SCHEME, recordings::serve)
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -535,8 +582,9 @@ pub fn run() -> anyhow::Result<()> {
             // launching by hand.
             None,
         ))
-        .setup(|app| match setup(app) {
+        .setup(move |app| match setup(app, launch) {
             Ok(()) => Ok(()),
+            Err(error) if !matches!(launch, Launch::Interactive) => Err(error),
             Err(error) => {
                 startup_failure::report(error.as_ref());
                 // Exit directly: the run callbacks require state that a failed
@@ -786,17 +834,6 @@ pub fn run() -> anyhow::Result<()> {
             calendar::calendar_set_selected,
         ]))
         .build(context)
-        .context("the application could not be built")?
-        .run(|app, event| {
-            if matches!(
-                &event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
-                app.state::<sharing::SharingRuntime>().close();
-            }
-            automation::on_event(app, event);
-        });
-    Ok(())
 }
 
 #[cfg(all(test, feature = "tauri-test", target_os = "windows"))]
