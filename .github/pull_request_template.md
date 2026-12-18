@@ -6,6 +6,13 @@ What concrete problem does this solve? Link the relevant issue or discussion.
 
 Describe the resulting behavior and any material limitations.
 
+## Architecture impact
+
+Which component owns the state before and after this change? Describe
+any new crate dependency, IPC boundary, durable write, cleanup or restart
+behavior. Link the updated [ownership map](../docs/ARCHITECTURE.md)
+and regression check, or briefly explain why the map still applies.
+
 ## Verification
 
 List the checks you ran and what they establish. Distinguish browser fixtures,

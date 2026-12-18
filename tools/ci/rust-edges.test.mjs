@@ -1,4 +1,5 @@
 import test from "node:test";
+import { existsSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { violations } from "./rust-edges.mjs";
 
@@ -55,4 +56,16 @@ test("missing metadata, a new layer or stale entries cannot silently pass", () =
   const errors = violations(graph, rules).join("\n");
   assert.match(errors, /new-crate has no declared layer/);
   assert.match(errors, /kw-meeting-core is no longer a workspace member/);
+});
+
+test("ownership map and workflow traces still link to their source files", () => {
+  const overview = new URL("../../docs/ARCHITECTURE.md", import.meta.url);
+  const links = [...readFileSync(overview, "utf8").matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)]
+    .map(match => match[1]).filter(href => !href.includes("://"));
+  for (const href of links) {
+    assert.ok(existsSync(new URL(href, overview)), "Missing architecture target " + href +
+      ". Check docs/ARCHITECTURE.md and run node --test tools/ci/rust-edges.test.mjs");
+  }
+  assert.ok(links.some(link => link.endsWith("/dictation.rs")));
+  assert.ok(links.some(link => link.endsWith("/meeting/finish.rs")));
 });

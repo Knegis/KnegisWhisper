@@ -1,8 +1,9 @@
 # Architecture
 
-KnegisWhisper is a Tauri 2 desktop application: a Rust backend that owns everything stateful or
-privileged, and a React 19 frontend that renders. There is no Electron runtime anywhere in the
-architecture.
+KnegisWhisper pairs a Tauri 2 Rust backend with a React 19 frontend.
+Rust owns hardware, processes, durable writes and network clients.
+React owns editing sessions and current user intent. See the
+[workflow traces](#trace-a-workflow) for the crossing points.
 
 ## Layout
 
@@ -11,7 +12,7 @@ apps/desktop/
   src/                     React 19 + Vite + TypeScript
   src-tauri/               desktop runtime adapters, window creation, IPC and capabilities
 crates/
-  app-core/                dictation orchestration, settings and application state
+  app-core/                dictation orchestration, insertion outcomes, settings
   calendar-core/           calendar clients and cache
   audio-core/              cpal mic, per-OS system audio, VAD, levels, mixing, WAV
   transcription-core/      route resolution + executors (local, http-batch, streaming)
@@ -19,8 +20,8 @@ crates/
   meeting-core/            session lifecycle, audio feed and meeting providers
   transcript-text/         shared transcript text operations
   sidecar/                 verified tool installation and lookup
-  notes-core/              notes, folders, transcripts, dictionary, export, import
-  storage/                 sqlx, migrations, the OpenWhispr importer
+  notes-core/              notes, transcripts, recording ownership, recovery and sharing
+  storage/                 SQLite pools, migrations, settings, jobs, history and import
   provider-registry/       data-driven registry; generates Rust and TS types
   provider-probe/          live connection tests; the only thing that may call a provider "connected"
   platform/                shortcuts and key hooks, text insertion, meeting and microphone detection
@@ -36,10 +37,6 @@ tools/
 config/                    the machine-readable contracts
 docs/                      this directory
 ```
-
-`provider-registry` and `integration-registry` are one crate rather than two: they would share
-the same generated types and the same manifest, so splitting them buys nothing and risks a
-dependency cycle.
 
 ## Division of responsibility
 
@@ -91,7 +88,8 @@ controlled collaborators.
 | `commands` | Library edits, exports, shortcuts, provider setup, import grants and history have separate adapters. Root handles shared errors and basic settings. |
 | `dictation` | `capture` owns the microphone thread. `routing`, `recognition` and `delivery` isolate destination choice, inference and insertion. Root coordinates hotkeys and runtime state. |
 | `media` | `tools`, `conversion`, `process`, `speech` and `persistence` own installation, command arguments, supervised children, transcription leases and publication. Keep the import job sequence together so cleanup and cancellation remain visible across the file and URL paths. |
-| `meeting` | `detection`, `start`, `providers`, `streaming`, `finish`, `recover_session` and `transcription` follow one session from offer to saved note. `ipc` exposes the commands. Root retains the live handles and status projection so the locking order is visible. |
+| `meeting` | `detection`, `start`, `providers`, `streaming` and `language` prepare and run the session. `finish` closes capture. `notes` chooses the transcript and `save` persists it. `recover_session` and `correction` handle interrupted recordings and explicit recognition requests. `ipc` exposes the main controls. |
+| `activity` and `diagnostics` | Read current and persisted work. Project safe failure codes and support references. Each underlying workflow owns its writes, retries and cancellation. |
 
 The larger calendar and meeting characterization suites stay together in
 test-only modules because they share fault injection and fixture construction.
@@ -121,201 +119,228 @@ On Windows, `node tools/visual-check/run-all.mjs --only workflow-focus,workflow-
 uses invented data and isolated browser profiles. Compare the geometry, screenshots
 and selected tab in each timestamped results directory before and after a UI move.
 
-## Single source of truth for providers
+## Trace a workflow
 
-`config/provider-registry.json` is derived once from the frozen upstream baseline and is
-thereafter authoritative. **23 providers, 96 models, 21 credential slots, declared once.**
+These diagrams show the order of ownership transfers. An arrow means the caller
+hands control or a result to the next component. To change one, edit the text
+here, follow the linked functions through their current callers, and rerun the
+linked checks. Keep verification dates and measured outcomes in
+[workflow evidence](WORKFLOW_EVIDENCE.md) and [dated reports](evidence/).
 
-The slot count was 9 until the Providers screen was written, because the set was derived from the
-provider lists. Six slots belong to no provider — `openrouter`, which upstream pinned no model
-list for, and five per-feature custom endpoints — so `config/integration-manifest.json` declared
-fifteen while the registry knew nine. A screen offering all fifteen would have had to name those
-six itself, which is the duplication this section exists to rule out. They now come from the
-baseline's `secretKeys`, and `every_slot_upstream_had_is_declared_here` asserts the two agree.
-
-Both languages read that one file:
-
-- **Rust** — `crates/provider-registry` embeds it with `include_str!` and parses it into typed
-  structs, so a shape mismatch is a test failure rather than a runtime surprise.
-- **TypeScript** — `tools/integration-audit/generate-ts-types.mjs` emits
-  `apps/desktop/src/generated/providers.ts`: literal-union id types, interfaces, and the data.
-  An invalid provider id is a compile error.
-
-Three CI checks keep them from drifting: the registry must be current against the baseline, the
-generated TypeScript must be current against the registry, and the parity gate must still pass.
-
-This matters because upstream duplicates its provider list across four places —
-`secretKeys.js`, the `BYOK_KEY_BRIDGES` array inlined in `preload.js` (sandboxing prevents it
-requiring the module), `PROVIDER_REGISTRY`, and `CLOUD_CHAT_PROVIDERS` — and keeps them in sync
-with a test. That was not merely untidy: Berget fell through `CLOUD_CHAT_PROVIDERS` and got
-silently classified as a *local* model, which is the bug the BYOK commit had to fix.
-
-### One normalisation applied on the way through
-
-Upstream expresses the transcription upload cap as a magic `sizeCapBytes: null` special case for
-Berget inside routing code, while OpenAI and Groq are capped at 25 MiB elsewhere. Every provider
-now declares an explicit `maxUploadBytes`, with `null` meaning genuinely uncapped. Same
-behaviour, no special case, and a test asserts each provider's value.
-
-## Provider connection tests
-
-`provider-probe` is a port of upstream's `scripts/verify-byok.mjs`, and it is what
-makes "never show a provider as connected without a real connection test" a checkable
-property rather than a promise. Three probes per provider — catalogue, chat, voice —
-and four rules worth restating:
-
-- **A 2xx is not a pass.** `200 OK` with an empty completion, a non-JSON body, or a
-  missing `text` field is a failure. This is precisely how an integration comes to be
-  displayed as working while doing nothing.
-- **A tone cannot verify recognition.** A 440 Hz sine transcribes to `""` everywhere, so
-  a tone-based pass proves endpoint, credential, and model id and nothing more. The
-  report says which audio it used; the weaker claim is stated, not implied.
-- **A run that probed nothing is not a pass.** `is_connected` is false when every probe
-  was skipped for want of a credential.
-- **The catalogue probe compares the live model list against the ids we pinned**, so a
-  provider retiring a model is caught here rather than in a user's dictation.
-
-Two upstream behaviours are deliberately dropped: its hardcoded provider list (ours comes
-from the registry, so an unknown id is an error rather than a probe of OpenAI), and its
-`gate: false` flag that downgraded some failures to warnings. `ProbeOutcome` has no
-warning state.
-
-## Network policy
-
-`network-policy` builds the application's outbound `reqwest::Client`. `clippy.toml` makes reqwest's
-client constructors a Clippy error anywhere else, apart from marked exceptions; building one
-through `Default` is not caught (`NETWORK_BOUNDARY.md`, "How it is enforced"). Constructing a request
-requires a `RequestPurpose`, so a call site that cannot name its purpose does not compile. See
-`NETWORK_BOUNDARY.md`.
-
-## Key interfaces
-
-### Dictation pipeline
-
-The first vertical slice. Each arrow is a crate boundary, so each stage is testable alone:
+### Dictation
 
 ```text
-platform::shortcut → audio-core::MicStream → audio-core::Vad
-  → transcription-core::resolve_route → Executor{Local|HttpBatch|Streaming}
-  → reasoning-core::cleanup (optional) → platform::TextInserter
-  → notes-core::history
+Dictation button / overlay / global shortcut
+  → DictationRuntime.press or finish_if_recording
+  → microphone capture → speech gate → recognition → optional cleanup
+  → stage delivery if history is enabled → OS insertion
+  → settle the history row or keep undelivered text available for Copy
 ```
 
-`resolve_route` is a direct port of upstream's `transcriptionRoute.ts`: pure, secret-free, and
-returning a route whose `auth.key_ref` is a *slot name*. Only `security::Credentials` can turn a
-slot into a secret, and only `network-policy` can send it. Two consequences worth stating: no test
-needs a real credential, and a secret cannot reach a log line by accident.
+1. The [view](../apps/desktop/src/views/Dictation.tsx) calls
+   [typed IPC](../apps/desktop/src/lib/ipc.ts). `dictation_toggle`,
+   `overlay_toggle` and `on_hotkey` converge in the
+   [desktop runtime](../apps/desktop/src-tauri/src/dictation.rs).
+   A hold release targets the generation that started capture.
+2. [Dictation](../crates/app-core/src/dictation.rs) owns the state machine
+   and accepts a recorder, recognizer, inserter and history implementation.
+   The desktop supplies [capture](../apps/desktop/src-tauri/src/dictation/capture.rs),
+   [route selection](../apps/desktop/src-tauri/src/dictation/routing.rs),
+   [recognition](../apps/desktop/src-tauri/src/dictation/recognition.rs)
+   and [delivery](../apps/desktop/src-tauri/src/dictation/delivery.rs).
+3. With history enabled, the application stages the text in
+   [SQLite](../crates/storage/src/transcriptions.rs) before attempting
+   [insertion](../crates/platform/src/insertion.rs). Finishing delivery
+   updates that row. A staged row can survive a crash between those operations.
+   There is no transaction spanning SQLite and another application's editor.
+   Windows [screenshot handling](../crates/platform/src/insertion/screenshot.rs)
+   restores supported image data only while the clipboard is still ours.
+4. Failed paste with a history row points back to Dictation. Without a saved
+   row the main window shows [PendingPaste](../apps/desktop/src/components/PendingPaste.tsx)
+   across pages. Each dismissal names the item. These copies live in memory
+   and disappear on exit. Disabling history never silently creates a transcript
+   on disk.
+
+Use the [application tests](../crates/app-core/src/dictation.rs), the
+[desktop history exercise](../apps/desktop/src-tauri/src/meeting/runtime_harness/sustained/dictation.rs)
+and the [Windows receiver](../crates/platform/tests/screenshot_clipboard.rs)
+to check this path. The receiver uses a disposable window station.
+
+### Meeting Stop
+
+```text
+Main window or recording panel → meeting_stop(session)
+  → claim the matching live session → stop capture and request WAV close
+  → confirm device release and recorder termination
+  → finish live transcription → choose transcript and fallback
+  → finalize note and recording ownership → publish outcome
+```
+
+1. [Recording controls](../apps/desktop/src/views/meetings/useRecordingControls.ts)
+   and the [panel](../apps/desktop/src/components/MeetingPanel.tsx) send the stop
+   command through the [IPC adapter](../apps/desktop/src-tauri/src/meeting/ipc.rs).
+   The [session state machine](../crates/meeting-core/src/session.rs) arbitrates
+   Stop, discard, exit and restart. A command for an older session cannot finish
+   the replacement.
+2. [Stop](../apps/desktop/src-tauri/src/meeting/finish.rs) takes the live
+   handles, signals capture and sends the recorder close command before
+   waiting for notes, speech or network responses. [Capture permits](../crates/audio-core/src/permit.rs)
+   and the [recorder](../apps/desktop/src-tauri/src/meeting/recorder.rs)
+   distinguish a stop request from actual device shutdown. A caller timeout
+   leaves finalization running and blocks a new recording until it settles.
+3. [Streaming](../apps/desktop/src-tauri/src/meeting/streaming.rs) drains the
+   [audio feed](../crates/meeting-core/src/feed.rs). The
+   [selection policy](../apps/desktop/src-tauri/src/meeting/notes.rs) weighs
+   the live text, missing intervals and final recognition. A blank retry cannot
+   replace usable captions. Multilingual Whisper switches on a future audio
+   boundary. [Language checkpoints](../apps/desktop/src-tauri/src/meeting/language/checkpoint.rs)
+   let recovery reuse the same boundaries.
+4. The [save adapter](../apps/desktop/src-tauri/src/meeting/save.rs) composes
+   metadata, notes and transcript, including the provisional path. The
+   [notes transaction](../crates/notes-core/src/provisional.rs) and
+   [ownership checks](../crates/notes-core/src/recordings/ownership.rs)
+   protect the durable result. An interrupted save can leave a provisional
+   note or an unclaimed WAV. [Recovery](../apps/desktop/src-tauri/src/meeting/recover_session.rs)
+   checks for an existing owner before publishing. Retention and deletion
+   follow the ownership rules below.
+
+The [runtime harness](../apps/desktop/src-tauri/src/meeting/runtime_harness.rs)
+tests these boundaries with controlled devices and providers. The
+[restart tests](../crates/notes-core/tests/restart.rs) reopen files and
+SQLite. [Native checks](../tools/ci/native-windows.mjs) exercise real WebViews.
+Use [the workflow inventory](../tools/ci/workflows.json) to find the filter
+for each scenario. Run `node tools/ci/workflows.mjs --layer rust` and
+`node tools/ci/workflows.mjs --layer browser` from the repository root.
+
+### Editor and navigation boundaries
+
+| User action | Owner and guarantees |
+|---|---|
+| Edit a note | [NoteEditor](../apps/desktop/src/components/NoteEditor.tsx) seeds a Milkdown document when its identity changes. The editor publishes current Markdown on input. [The draft](../apps/desktop/src/components/note/useNoteDraft.ts) owns the unsaved title and body. |
+| Save or change pages | [useAutosave](../apps/desktop/src/lib/useAutosave.ts) serializes queued edits. [Note writes](../apps/desktop/src/lib/noteSave.ts) and [summary writes](../apps/desktop/src/lib/summarySave.ts) compare against the expected version. After an uncertain reply they check the stored value before another write. [SettingsDrafts](../apps/desktop/src/components/SettingsDrafts.tsx) registers work for navigation and quit. |
+| Open a transcript or recap | [The workspace](../apps/desktop/src/components/NoteWorkspace.tsx) owns tabs, selection and the player. [Recap items](../apps/desktop/src/lib/meetingRecap.ts) derive from the current summary. Links point into the transcript. Recheck a source before playback or sharing. |
+| Correct a language | [The review dialog](../apps/desktop/src/components/note/Correction.tsx) previews a candidate. [Correction storage](../crates/notes-core/src/correction.rs) checks the source again before replacing it. The original remains readable until approval. |
+| Return to unfinished work | [Activity](../apps/desktop/src-tauri/src/activity.rs) projects durable work and current operations. It links back to the owner of the retry or decision. The dashboard reads recent work subject to the local title preference and recording state. |
+
+[IPC tests](../apps/desktop/src-tauri/src/commands/workflow_ipc_tests.rs)
+exercise real command dispatch and a disposable database. Use the
+[frontend tests](../apps/desktop/tests) for queue ordering and failure
+reconciliation. Check focus, modal behavior and playback using the
+[browser fixtures](../tools/visual-check/README.md).
+
+### Updating the map
+
+* When moving a command, follow its TypeScript wrapper to the registered
+  Rust function. Update the ownership table and any affected sequence here.
+  Check the [IPC type export](../apps/desktop/src-tauri/src/ipc_types.rs)
+  and command, settings and parity audits.
+* When moving a responsibility between crates, explain the direction of
+  the new dependency. Change the [allowlist](../tools/ci/rust-edges.json)
+  and its [tests](../tools/ci/rust-edges.test.mjs) together. Run
+  `node tools/ci/rust-edges.mjs`.
+* For a new durable state, record who may create it, who may delete it
+  and what the next startup will do. Extend the migration, restart and
+  [workflow](../tools/ci/workflows.json) tests before changing the map.
+  Record dated results separately from these instructions.
+
+## Provider identity and connectivity
+
+[Provider registry generation](../tools/integration-audit/generate-provider-registry.mjs)
+transforms the pinned integration baseline into a
+[registry](../config/provider-registry.json). It includes credential slots
+that are independent of any one listed model, retired entries and explicit
+transcription upload limits. Change the generator and its inputs together.
+Rust [loads the registry](../crates/provider-registry/src/lib.rs) and
+the [TypeScript generator](../tools/integration-audit/generate-ts-types.mjs)
+publishes the matching frontend data. The registry check, generated types
+check and [IPC parity](../tools/integration-audit/verify-parity.mjs) run
+together in `node tools/release/contracts.mjs`.
+
+The [probe crate](../crates/provider-probe/src/lib.rs) checks catalogue,
+chat and voice responses. It treats missing fields and empty completions
+as failures. A test tone can check transport and credentials. Use the
+speech fixture to assess recognition. If every probe was skipped, the
+screen cannot claim a verified connection.
 
 ### Meeting providers
 
-```rust
-#[async_trait]
-pub trait MeetingTranscriptionProvider {
-    async fn connect(&mut self, config: MeetingProviderConfig) -> Result<()>;
-    async fn send_audio(&mut self, chunk: AudioChunk) -> Result<()>;
-    async fn pause(&mut self) -> Result<()>;
-    async fn resume(&mut self) -> Result<()>;
-    async fn finish(&mut self) -> Result<MeetingTranscript>;
-    async fn cancel(&mut self) -> Result<()>;
-    fn capabilities(&self) -> MeetingProviderCapabilities;
-}
-```
+Use the [provider interface](../crates/meeting-core/src/lib.rs) and
+[capability registry](../crates/meeting-core/src/capabilities.rs) together
+with the [desktop factory](../apps/desktop/src-tauri/src/meeting/providers.rs).
+The registry maps provider IDs to local windowed recognition, local
+streaming, OpenAI Realtime, AssemblyAI or Deepgram. A transport module
+on disk alone does not make an option selectable. The factory checks
+settings, availability and credentials. Provider limits, speaker support,
+partial text, reconnect behavior and keyterm support vary by client.
 
-`MeetingProviderCapabilities` must describe what each provider *actually* does, not a uniform
-shape. Keyterms, for instance:
+Use [the live timeline](../crates/meeting-core/src/language.rs) for
+in-session language changes on multilingual Whisper. Provider choices
+without live switching rely on retained audio for a later correction.
+[Saved recognition](../apps/desktop/src-tauri/src/meeting/correction.rs)
+runs from the recording with its own progress, cancellation and review.
 
-```rust
-enum KeytermSupport {
-    Unsupported,
-    Supported { max: Option<usize>, wire: WireShape },
-}
-```
+### Network policy
 
-because AssemblyAI caps at 100 terms, Deepgram uses repeated query parameters, and
-OpenAI Realtime has no keyterm support in this client. Corti meeting transcription is
-unavailable pending an opt-in workflow for provider-stored interactions. The capability model also
-carries `audio_leaves_device`, `session_limit` (OpenAI: 60 minutes), `token_rotation` (Deepgram
-only), `sample_rates`, `max_audio_bytes`, `speaker_labels`, `partials`, `finals`,
-`language_detection`, `reconnect`, and `batch_fallback`.
-
-The provider allowlist stays *derived* from the client registry, as upstream does deliberately: a
-provider that is permitted but has no client must be a compile error, never a silent fall-through
-to OpenAI.
+[Network policy](../crates/network-policy/src/lib.rs) builds outbound
+HTTP clients with a request purpose. The [Clippy configuration](../clippy.toml)
+restricts direct use of client constructors. Review the
+[network boundary](NETWORK_BOUNDARY.md) for exceptions and the limits of
+static enforcement. The processing policy is described below.
 
 ### Overlay diagnostics
 
-Capture exclusion returns evidence, never a boolean:
-
-```rust
-enum CaptureExclusion {
-    Active { verified_by: Evidence },
-    Unsupported { reason: String },
-    Failed { error: String },
-    Unknown { reason: String },
-}
-```
-
-No code path may report `Active` by assumption. That is the specific defect found in Pluely,
-and `PLATFORM_SUPPORT.md` is where the result surfaces.
-
-## Meeting providers, and what is not built
-
-`meeting-core` holds the contract — the trait, the capability model, and the allowlist derived
-from it — and none of the five WebSocket clients. That is a deliberate stopping point: each client
-needs real credentials against a live service to verify, and one that compiles without ever
-having connected is worth very little. `is_allowed` returns true only for a provider with a
-client, so the gap is visible in the type rather than described in a document.
+Capture exclusion has four possible results, active with evidence,
+unsupported, failed and unknown. Report active only when the platform
+adapter can verify it. See [platform support](PLATFORM_SUPPORT.md).
 
 ## Storage
 
-SQLite via `sqlx`, owned entirely by the `storage` crate.
+[Storage](../crates/storage/src/lib.rs) opens SQLite, configures the pool
+and applies numbered [SQLx migrations](../crates/storage/migrations).
+Each released migration is immutable. Add a new numbered migration for
+the next shape and extend the upgrade matrix. The notes crate, calendar
+cache and local API also perform transactions as described in the
+dependency map.
 
-Upstream has **no versioned migration runner** — the schema is rebuilt idempotently on every boot
-from roughly 70 `ALTER TABLE`/catch-duplicate-column blocks, and `pragma user_version` is used
-only as a one-time data-seed sentinel. The on-disk schema version is therefore unknowable from
-the database itself.
+The [OpenWhispr importer](../crates/storage/src/import.rs) reads the foreign
+database through a separate connection. It inspects available columns,
+copies supported local data and populates the FTS index through triggers.
+A foreign import and an application database upgrade follow separate paths.
+Calendar grants must match the configured client. Imported or unbound
+grants require reconnecting. The desktop reads eligible calendar snapshots
+from the local cache. See [calendar setup](CALENDAR_PROVIDER_SETUP.md).
 
-We do not reproduce that. Instead:
+[Storage paths](../crates/storage/src/paths.rs) handle the model cache and
+audio scratch directory fallback for native tools with non-ASCII path
+limitations.
 
-1. **Flatten.** `0001_initial.sql` describes the final post-ALTER shape of the tables we keep.
-   There is no reason to replay 70 incremental migrations for a schema no KnegisWhisper user has
-   ever had.
-2. **Version properly from day one.** `sqlx::migrate!` with a `_migrations` table. Every later
-   change is a numbered file. No `IF NOT EXISTS` schema-drift patching, ever.
-3. **Import rather than migrate.** An OpenWhispr database is a *foreign* database, so it gets a
-   one-way importer: open a second read-only connection pool, introspect with `pragma table_info`
-   (the source column set is unknowable up front), copy what we keep, and drop every cloud/sync
-   column. Triggers fill the FTS index as notes are inserted. The import changes none of the
-   source's notes or settings; SQLite may update its transient `-shm` wal-index while reading a
-   WAL database. The target can be deleted to try again.
-4. **Relocate secrets during import.** Upstream stores calendar refresh tokens in plaintext
-   SQLite columns. The importer moves them into the OS credential store and leaves only a key
-   reference behind. Google Calendar and Outlook resolve an Advanced custom client before the
-   app-owned compile-time client, otherwise Missing. Grants are bound to their issuing client;
-   unbound/imported grants require reconnecting. Google expanded `events.list` and Outlook Graph
-   v1.0 `calendarView` fetch snapshots over [now - 24 hours, now + 30 days). Each calendar commits
-   atomically with overlap pruning; failed pages keep its cache. A snapshot-version gate hides
-   old caches until their first new sync purges them. Local Upcoming and candidate readers use
-   that gate without network I/O. Meetings-open sync is throttled to once per 5 minutes per
-   provider, alongside Sync now; never launch, focus or timer. Meetings Upcoming/event picker
-   and the recording-event sidecar link are built and fixture-tested. Calendars need no database migration;
-   new persisted serde fields default on read. Real accounts remain unverified; see
-   [the provider runbook](CALENDAR_PROVIDER_SETUP.md).
+### Recording ownership and recovery
 
-Dropped on import because they exist only to serve OpenWhispr Cloud: the `spaces`,
-`pending_vector_purges`, and `optimistic_folder_delete_rows` tables, and every `cloud_id`,
-`sync_status`, `deleted_at`, `client_*_id`, `left_team`, `updated_by_user_id`, `cloud_updated_at`,
-`owner_user_id`, `is_shared`, and `share_token` column, plus the triggers that populate them.
-That removes roughly a third of the schema surface.
+The [ownership module](../crates/notes-core/src/recordings/ownership.rs)
+coordinates attached recordings, provisional meetings, recovery claims
+and pending deletion. The database guards in
+[0024](../crates/storage/migrations/0024_recording_ownership.sql)
+protect the same boundaries across independent connections. Keep an
+in-process read lease for work consuming a recording. A deletion request
+can then wait for the reader, and cleanup can retry after an OS file lock.
+Do not infer that a WAV is orphaned from a single missing attachment row.
 
-Two upstream designs to keep: the **FTS5 external-content** table mirroring `notes` through three
-triggers, and the **ASCII-safe cache path fallback** — relocating the model cache and the audio
-scratch directory when the user data path contains a non-ASCII character, because the native
-whisper and parakeet binaries cannot open a file under such a path.
+* [Discard](../apps/desktop/src-tauri/src/meeting/discard.rs) records
+  intent so an interrupted discard does not resurface as recoverable work.
+  [Copy reservations](../crates/storage/migrations/0026_copy_reservations.sql)
+  cover the gap between creating an imported file and linking it.
+* [Drafts](../apps/desktop/src-tauri/src/meeting/draft.rs) and language
+  checkpoints accompany the recording. Cleanup must account for temporary
+  files and permanent sidecars. Keep the underlying audio when recognition
+  is uncertain and it is still needed for recovery.
+* [Activity](../crates/storage/src/activity.rs) records download attempts by asset.
+  [Language correction](../crates/storage/migrations/0028_recognition.sql)
+  stores work separately until approval. Preserve these states across
+  upgrades or provide an explicit, recoverable transition.
 
-The fallback is kept; the *rule* was narrowed on 2026-08-31 after being measured for the first
-time. Upstream's version also rejected spaces and also applied to the binaries' own directory, and
-neither of those is real. See `kw_storage::paths` and `PLATFORM_SUPPORT.md`.
+Run the [upgrade matrix](../crates/notes-core/tests/upgrades.rs) and
+[restart tests](../crates/notes-core/tests/restart.rs) against temporary
+profiles after changing a migration, file transition or retry rule.
 
 ## Sidecars
 
@@ -376,7 +401,7 @@ provider information overrides the saved default. `processing.test.ts`,
 
 ## Security posture
 
-Detailed in `SECURITY.md`. In summary: strict CSP, least-privilege capabilities, typed command
-payloads, secrets in the OS credential store, loopback-only listeners with constant-time token
-comparison, and no logging of credentials, tokens, clipboard contents, raw audio, or full
-transcripts.
+See [Security](SECURITY.md) for the content security policy, window
+capabilities, typed commands, OS credential storage and loopback listeners.
+Keep credentials, tokens, clipboard contents, raw audio and full transcripts
+out of logs and diagnostic exports.
