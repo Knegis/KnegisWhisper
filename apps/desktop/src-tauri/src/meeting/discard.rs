@@ -33,7 +33,6 @@ pub(super) fn begin(
     let bytes = serde_json::to_vec(&intent).map_err(|error| error.to_string())?;
     let marker = path.with_extension("discarding");
     let temp = draft::prepare_sidecar(&marker, &bytes)?;
-    temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist_noclobber(marker)
         .map_err(|e| e.error.to_string())?;
     Ok(())
@@ -87,6 +86,14 @@ pub(super) async fn finish(db: &Db, path: &Path) -> Result<Option<i64>, String> 
         Some(intent) => commit(db, intent).await?,
         None => None,
     };
+    if intent.is_some() {
+        kw_notes_core::recordings::checkpoint_before_delete(db.pool())
+            .await
+            .map_err(|_| {
+                "Could not confirm the saved draft on disk. Reopen Meetings to retry deletion."
+                    .to_owned()
+            })?;
+    }
     ownership::remove_recoverable(
         db.pool(),
         path,
@@ -205,6 +212,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pinned_wal_keeps_the_discard_marker_and_audio_until_the_receipt_is_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("notes.db")).await.unwrap();
+        let path = dir.path().join("pinned.wav");
+        std::fs::write(&path, "synthetic audio").unwrap();
+        begin(
+            &path,
+            "last edit".to_owned(),
+            &MeetingPlan::default(),
+            Local::now(),
+        )
+        .unwrap();
+        let mut reader = db.pool().begin().await.unwrap();
+        sqlx::query("SELECT count(*) FROM notes")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        let first = finish(&db, &path).await.unwrap_err();
+        assert!(first.contains("on disk"), "{first}");
+        assert!(path.exists());
+        assert!(draft::discard_pending(&path).unwrap());
+        reader.rollback().await.unwrap();
+        assert!(finish(&db, &path).await.unwrap().is_some());
+        assert!(!path.exists());
+        assert!(!draft::discard_pending(&path).unwrap());
+        let rows: Vec<String> = sqlx::query_scalar("SELECT content FROM notes")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(rows, vec!["last edit"]);
+    }
+
+    #[tokio::test]
     async fn invalid_marker_never_deletes_the_file_or_turns_it_into_a_new_recording() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open_in_memory().await.unwrap();
@@ -219,6 +259,12 @@ mod tests {
         let available = recovery::refresh(&db, dir.path()).await.unwrap();
         assert_eq!(available.len(), 1);
         assert_eq!(available.first().unwrap().storage_key, "other.wav");
+        assert!(available
+            .first()
+            .unwrap()
+            .cleanup_warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("Discard is pending")));
         assert!(path.exists());
     }
 }

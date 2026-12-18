@@ -18,6 +18,11 @@ use super::draft;
 #[serde(rename_all = "camelCase")]
 pub struct RecoverableRecording {
     pub storage_key: String,
+    /// A separate discard needs attention. Carried once, on the first row,
+    /// so the original list response remains compatible with older clients.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_warning: Option<String>,
     pub has_notes: bool,
     /// The note that holds this meeting's typed notes and running transcript,
     /// saved when it was stopped (KNEG-562). `None` for a recording with no note.
@@ -72,6 +77,7 @@ pub async fn scan(db: &Db, directory: &Path) -> Result<Vec<RecoverableRecording>
             .and_then(|title| super::clean_title(&title));
         found.push(RecoverableRecording {
             storage_key: key.to_owned(),
+            cleanup_warning: None,
             has_notes,
             note_id,
             title,
@@ -106,11 +112,12 @@ pub(super) async fn refresh(
         }
     }
     // A damaged marker must never block access to unrelated work.
-    let available = scan(db, directory).await?;
-    if available.is_empty() {
-        if let Some(error) = pending {
+    let mut available = scan(db, directory).await?;
+    if let Some(error) = pending {
+        let Some(first) = available.first_mut() else {
             return Err(error);
-        }
+        };
+        first.cleanup_warning = Some(error);
     }
     Ok(available)
 }

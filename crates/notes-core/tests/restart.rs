@@ -219,9 +219,30 @@ async fn finalization_preserves_edits_and_trash_without_replaying_a_completed_cl
             }
             assert_eq!(
                 counts(&db).await,
-                (1, i64::from(published), i64::from(published && !trashed))
+                (1, i64::from(published), i64::from(published))
             );
+            if trashed {
+                // A completion queued during Trash is durable but never runnable here.
+                assert!(kw_notes_core::summary::claim(pool).await.unwrap().is_none());
+            }
             assert_eq!(fs::read(root.path().join(WAV)).unwrap(), b"meeting");
+            db.close().await;
+        }
+        if trashed && published {
+            let db = start(&root).await;
+            assert!(trash::restore(db.pool(), id).await.unwrap());
+            assert_eq!(
+                kw_notes_core::summary::claim(db.pool())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .note_id,
+                id
+            );
+            assert!(kw_notes_core::summary::claim(db.pool())
+                .await
+                .unwrap()
+                .is_none());
             db.close().await;
         }
     }

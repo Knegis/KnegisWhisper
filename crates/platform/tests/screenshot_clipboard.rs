@@ -98,4 +98,52 @@ async fn private_station_image_and_text_round_trip() {
             }
         }
     }
+    // Image plus opaque owner data cannot be represented by the clipboard
+    // snapshot. Verify that only direct input is attempted, once, and that
+    // the private station still contains both original formats even on error.
+    #[derive(Debug)]
+    struct Direct<'a>(&'a AtomicUsize, bool);
+    impl PasteKeystroke for Direct<'_> {
+        fn destination(&self) -> Option<usize> {
+            Some(12)
+        }
+        fn direct(&self, text: &str, focus: Option<usize>) -> Result<(), PlatformError> {
+            assert_eq!(text, "Åäö 🦊");
+            assert_eq!(focus, Some(12));
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if self.1 {
+                Err(PlatformError::DirectInputUnavailable)
+            } else {
+                Ok(())
+            }
+        }
+        fn send(&self) -> Result<(), PlatformError> {
+            unreachable!("cannot retry a direct send")
+        }
+        fn describe(&self) -> &'static str {
+            "direct input probe"
+        }
+    }
+    for reject in [false, true] {
+        let custom = raw::register_format("KnegisWhisper.MixedFixture")
+            .unwrap()
+            .get();
+        {
+            let _guard = Clipboard::new().unwrap();
+            raw::set(CF_DIB, &dib).unwrap();
+            raw::set_without_clear(custom, b"opaque").unwrap();
+        }
+        let count = AtomicUsize::new(0);
+        let inserter = TextInserter::new(SystemClipboard, Direct(&count, reject), Duration::ZERO);
+        let result = inserter.insert("Åäö 🦊").await;
+        assert_eq!(result.is_err(), reject);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let _guard = Clipboard::new().unwrap();
+        let mut stored = vec![0; dib.len()];
+        assert_eq!(raw::get(CF_DIB, &mut stored).unwrap(), dib.len());
+        assert_eq!(stored, dib);
+        let mut original = [0; 6];
+        raw::get(custom, &mut original).unwrap();
+        assert_eq!(&original, b"opaque");
+    }
 }

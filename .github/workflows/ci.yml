@@ -266,6 +266,10 @@ jobs:
       - name: Test
         run: cargo test --profile ci --workspace --no-fail-fast
 
+      - name: Screenshot insertion on a private window station (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --profile ci -p kw-platform --test screenshot_clipboard -- --ignored
+
       - name: Calendar callback repetition (macOS)
         if: runner.os == 'macOS'
         shell: bash

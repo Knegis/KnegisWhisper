@@ -130,10 +130,6 @@ pub async fn complete(
     if claim.rows_affected() != 1 || recording.is_some_and(|(key, _)| key != storage_key) {
         return Ok(false);
     }
-    let trashed: bool = sqlx::query_scalar("SELECT trashed_at IS NOT NULL FROM notes WHERE id=?")
-        .bind(note_id)
-        .fetch_one(&mut *tx)
-        .await?;
     let changed = sqlx::query(
         "UPDATE notes SET transcript=?,recording_details=?,transcribed_by=?,audio_duration_seconds=?,
          updated_at=CURRENT_TIMESTAMP WHERE id=?",
@@ -156,11 +152,11 @@ pub async fn complete(
     .bind(note_id)
     .execute(&mut *tx)
     .await?;
-    if !trashed {
-        match speakers {
-            Some(request) => crate::speaker_labels::enqueue_on(&mut tx, note_id, request).await?,
-            None => crate::summary::enqueue_automatic(&mut tx, note_id).await?,
-        }
+    // Both queues exclude Trash when claiming work. Store the user's choices
+    // in the same transaction so Restore can resume exactly this completion.
+    match speakers {
+        Some(request) => crate::speaker_labels::enqueue_on(&mut tx, note_id, request).await?,
+        None => crate::summary::enqueue_completed(&mut tx, note_id, true).await?,
     }
     if let Some((key, duration)) = recording {
         crate::recordings::attach_on(&mut *tx, note_id, key, Some(duration), None).await?;
@@ -642,6 +638,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trashed_completion_defers_processing_until_restore_and_keeps_the_delete_choice() {
+        for label in [true, false] {
+            let db = Db::open_in_memory().await.unwrap();
+            summaries_on(&db).await;
+            let pool = db.pool();
+            let id = create(pool, &note(), "meeting.wav").await.unwrap();
+            crate::trash::trash(pool, id).await.unwrap();
+            let request = label.then_some(crate::speaker_labels::Request {
+                recognize: false,
+                delete_recording: true,
+            });
+            assert!(complete(
+                pool,
+                "meeting.wav",
+                id,
+                &whole(),
+                Some(("meeting.wav", 12.0)),
+                request
+            )
+            .await
+            .unwrap());
+            crate::summary::recover(pool).await.unwrap();
+            crate::speaker_labels::recover(pool).await.unwrap();
+            assert!(crate::summary::claim(pool).await.unwrap().is_none());
+            assert!(crate::speaker_labels::claim(pool).await.unwrap().is_none());
+            assert!(crate::trash::restore(pool, id).await.unwrap());
+            if label {
+                assert!(crate::summary::claim(pool).await.unwrap().is_none());
+                let job = crate::speaker_labels::claim(pool).await.unwrap().unwrap();
+                assert_eq!(job.note_id, id);
+                assert!(!job.recognize);
+                let remove: bool = sqlx::query_scalar(
+                    "SELECT delete_recording FROM note_speaker_jobs WHERE note_id=?",
+                )
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert!(remove);
+            } else {
+                assert_eq!(
+                    crate::summary::claim(pool).await.unwrap().unwrap().note_id,
+                    id
+                );
+            }
+            assert!(crate::summary::claim(pool).await.unwrap().is_none());
+            assert!(crate::speaker_labels::claim(pool).await.unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn completion_keeps_one_trashed_note_and_does_not_resurrect_a_missing_one() {
         let db = Db::open_in_memory().await.unwrap();
         summaries_on(&db).await;
@@ -662,7 +709,7 @@ mod tests {
         .await
         .unwrap());
         assert!(crate::trash::is_trashed(db.pool(), id).await.unwrap());
-        assert_eq!(counts(&db).await, (1, 0, 0, 0));
+        assert_eq!(counts(&db).await, (1, 0, 1, 0));
         assert!(crate::recordings::get(db.pool(), id)
             .await
             .unwrap()

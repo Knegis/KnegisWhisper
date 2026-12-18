@@ -1675,6 +1675,39 @@ async fn unconfirmed_stop_is_reported_without_claiming_capture_ended() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exit_with_a_blocked_sidecar_preserves_the_final_edit_in_the_recoverable_note() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.type_notes("Earlier text").await;
+    h.drain(1).await;
+    let key = h.recording();
+    let path = h.root.join(&key);
+    let id = super::calendar_link::session_id(&path).unwrap();
+    let guard = h.notes.hold_writes().await;
+    h.notes.stage(&id, 2, "Last staged edit".into()).unwrap();
+    within(h.runtime.end_for_exit()).await;
+    assert!(h.rig.steps().contains(&Step::MicReleased));
+    assert!(h.rig.steps().contains(&Step::SystemReleased));
+    drop(guard);
+    assert_eq!(
+        std::fs::read_to_string(draft::sidecar_path(&path)).unwrap(),
+        "Earlier text"
+    );
+    assert!(h.notes.pending(None).is_none());
+    let after = h.restarted();
+    let rows = after.rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "Last staged edit");
+    let listed = after.runtime.recoverable_recordings().await.unwrap();
+    assert_eq!(listed[0].note_id, Some(rows[0].0));
+    within(after.runtime.recover_recording(&key)).await.unwrap();
+    let stored = after.rows().await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].0, rows[0].0);
+    assert_eq!(stored[0].1, "Last staged edit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exit_keeps_the_recording_and_notes_and_a_restart_recovers_them() {
     let h = Harness::new().await;
     within(h.start(true)).await.unwrap();

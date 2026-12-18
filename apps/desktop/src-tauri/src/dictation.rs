@@ -22,8 +22,8 @@ use std::sync::{mpsc, Arc, RwLock};
 use ts_rs::TS;
 
 use kw_app_core::dictation::{
-    Capture, Cleanup, DictationError, History, HistoryEntry, Inserter, InsertionResult, Recorder,
-    SessionState, StateSink, Transcribed, Transcriber,
+    Capture, Cleanup, DictationError, History, HistoryEntry, Inserter, InsertionFailure,
+    InsertionResult, Recorder, SessionState, StateSink, Transcribed, Transcriber,
 };
 use kw_network_policy::NetworkPolicy;
 use kw_platform::insertion::{SystemClipboard, TextInserter};
@@ -569,17 +569,20 @@ impl Default for ClipboardInserter {
 impl Inserter for ClipboardInserter {
     async fn insert(&self, text: &str) -> Result<InsertionResult, DictationError> {
         let Some(inserter) = &self.inserter else {
-            return Err(DictationError::Insertion(
-                "this platform has no synthetic paste, so dictated text cannot be placed at the \
-                 cursor."
-                    .to_owned(),
-            ));
+            return Err(DictationError::Insertion(InsertionFailure::Unsupported));
         };
 
-        let insertion = inserter
-            .insert(text)
-            .await
-            .map_err(|err| DictationError::Insertion(err.to_string()))?;
+        let insertion = inserter.insert(text).await.map_err(|err| {
+            DictationError::Insertion(match err {
+                kw_platform::PlatformError::Clipboard(_) => InsertionFailure::Clipboard,
+                kw_platform::PlatformError::PreserveImage
+                | kw_platform::PlatformError::DirectInputUnavailable => {
+                    InsertionFailure::PreservedImage
+                }
+                kw_platform::PlatformError::Unsupported(_) => InsertionFailure::Unsupported,
+                _ => InsertionFailure::Destination,
+            })
+        })?;
 
         Ok(InsertionResult {
             clipboard_restored: matches!(
@@ -693,20 +696,33 @@ impl History for DbHistory {
                 entry.kept_minutes.map(|_| transcriptions::CUT_SHORT),
             )
         };
-        match transcriptions::finish_delivery(self.db.pool(), id, status, message.as_deref(), code)
+        // Idempotent compare-and-set. Never recreate a row after the user
+        // clears history, and never retry the external paste.
+        for attempt in 0..2 {
+            match transcriptions::finish_delivery(
+                self.db.pool(),
+                id,
+                status,
+                message.as_deref(),
+                code,
+            )
             .await
-        {
-            Ok(true) => Some(id),
-            Ok(false) => None,
-            Err(_) => {
-                tracing::warn!("Could not confirm dictation delivery in history");
-                transcriptions::get(self.db.pool(), id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|row| row.id)
+            {
+                Ok(true) => return Some(id),
+                Ok(false) => break,
+                Err(_) if attempt == 0 => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await
+                }
+                Err(_) => tracing::warn!("Could not confirm dictation delivery in history"),
             }
         }
+        let row = transcriptions::get(self.db.pool(), id)
+            .await
+            .ok()
+            .flatten()?;
+        // A failed paste is still recoverable from the unconfirmed row.
+        // On success only report an id if the delivery was actually recorded.
+        (row.text == entry.text && (entry.failed || row.status == status.as_str())).then_some(id)
     }
 
     async fn record(&self, entry: HistoryEntry) -> Option<i64> {
@@ -1963,6 +1979,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() {
+        let db = Db::open_in_memory().await.unwrap();
+        let history = DbHistory::new(db.clone());
+        let mut entry = HistoryEntry {
+            text: "Fiktiv text åäö".into(),
+            raw_text: None,
+            duration_ms: None,
+            provider: None,
+            model: None,
+            error: None,
+            failed: false,
+            kept_minutes: None,
+        };
+        let id = history.stage_delivery(&entry).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_delivery BEFORE UPDATE ON transcriptions
+            BEGIN SELECT RAISE(FAIL, 'test persistence failure'); END;",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(history.finish_delivery(id, entry.clone()).await, None);
+        entry.failed = true;
+        assert_eq!(history.finish_delivery(id, entry).await, Some(id));
+        let rows = transcriptions::recent(db.pool(), 10, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows.first().unwrap().error_code.as_deref(),
+            Some(transcriptions::DELIVERY_UNCONFIRMED)
+        );
+        assert_eq!(rows.first().unwrap().text, "Fiktiv text åäö");
+    }
+
+    #[tokio::test]
     async fn history_is_on_unless_switched_off() {
         // A user who has never opened settings expects to find what they just
         // dictated. The command layer defaults to `true` for the same key, and
@@ -2216,12 +2266,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unsupported_platform_refuses_insertion_and_says_where_the_text_went() {
+    async fn an_unsupported_platform_refuses_insertion_without_promising_a_history_row() {
         if ClipboardInserter::new().is_supported() {
             return;
         }
         let err = ClipboardInserter::new().insert("hello").await.unwrap_err();
-        assert!(err.to_string().contains("in your history"));
+        assert!(matches!(
+            err,
+            DictationError::Insertion(InsertionFailure::Unsupported)
+        ));
+        assert!(!err.to_string().contains("history"));
     }
 
     #[tokio::test]

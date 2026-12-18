@@ -89,6 +89,22 @@ pub enum Outcome {
     },
 }
 
+/// Public diagnostics for external text delivery. No provider response,
+/// dictated text, window title or clipboard data enters these messages.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum InsertionFailure {
+    #[error("Automatic paste is unavailable on this platform.")]
+    Unsupported,
+    #[error("The clipboard was busy or couldn’t be restored safely.")]
+    Clipboard,
+    #[error("The image was left on the clipboard. Direct text input was unavailable.")]
+    PreservedImage,
+    #[error(
+        "The destination couldn’t accept the text. Check for a partial insertion before copying."
+    )]
+    Destination,
+}
+
 /// Failures that stop a dictation.
 #[derive(Debug, thiserror::Error)]
 pub enum DictationError {
@@ -107,8 +123,8 @@ pub enum DictationError {
     #[error("transcription failed: {0}")]
     Transcription(String),
 
-    #[error("could not insert the text: {0}")]
-    Insertion(String),
+    #[error(transparent)]
+    Insertion(InsertionFailure),
 }
 
 /* --------------------------------------------------------------- the seams */
@@ -214,7 +230,6 @@ pub trait History: Send + Sync {
         false
     }
 
-    /// Write a row and return its id.
     /// Persist successful recognition before attempting external input, if
     /// the history implementation can update that same row after insertion.
     async fn stage_delivery(&self, _entry: &HistoryEntry) -> Option<i64> {
@@ -225,6 +240,7 @@ pub trait History: Send + Sync {
         Some(id)
     }
 
+    /// Write a row and return its id.
     async fn record(&self, entry: HistoryEntry) -> Option<i64>;
 }
 
@@ -529,9 +545,14 @@ impl Dictation {
         let insertion = match self.inserter.insert(&cleaned).await {
             Ok(result) => result,
             Err(err) => {
+                let cause = match err {
+                    DictationError::Insertion(cause) => cause,
+                    _ => InsertionFailure::Destination,
+                };
+                tracing::warn!(?cause, "dictation insertion failed");
                 return self
                     .fail(
-                        err.to_string(),
+                        cause.to_string(),
                         Some(duration),
                         Some((entry, enabled, staged)),
                     )
@@ -560,11 +581,7 @@ impl Dictation {
         self.history.keep_raw_text().await.then(|| raw.to_owned())
     }
 
-    /// Record a failure and return the outcome.
-    ///
-    /// A failed dictation still gets a history row: a dictation that vanished
-    /// without a trace is the worst outcome, because the user cannot tell
-    /// whether the microphone, the network, or the provider was at fault.
+    /// Confirm the staged row, or try one write if history was enabled but staging failed.
     async fn delivered(
         &self,
         entry: HistoryEntry,
@@ -615,10 +632,10 @@ impl Dictation {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let id = state.generation;
                 state.pending.push_back((id, text));
-                "Couldn’t paste. Open KnegisWhisper to copy your unsaved transcript before quitting.".into()
+                format!("Couldn’t paste. {message} Open KnegisWhisper to copy your unsaved transcript before quitting.")
             }
             (Some(_), Some(_)) => {
-                "Couldn’t paste. Copy your transcript from Dictation history.".into()
+                format!("Couldn’t paste. {message} Copy your transcript from Dictation history.")
             }
             (None, _) => message,
         };
@@ -795,7 +812,7 @@ mod tests {
     impl Inserter for FakeInserter {
         async fn insert(&self, text: &str) -> Result<InsertionResult, DictationError> {
             if self.fails {
-                return Err(DictationError::Insertion("no foreground window".to_owned()));
+                return Err(DictationError::Insertion(InsertionFailure::Destination));
             }
             self.inserted.lock().unwrap().push(text.to_owned());
             Ok(InsertionResult {
@@ -1266,6 +1283,9 @@ mod tests {
                 }
             ));
             assert!(!format!("{outcome:?}").contains("PRIVATE SENTENCE"));
+            assert!(
+                matches!(&outcome, Outcome::Failed {message, ..} if message.contains("partial insertion") && !message.contains("history"))
+            );
             assert!(h.history.rows.lock().unwrap().is_empty());
             let (id, text) = h.dictation.pending_paste(None).unwrap();
             assert_eq!(text, "PRIVATE SENTENCE");

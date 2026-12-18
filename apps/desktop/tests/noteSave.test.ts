@@ -86,3 +86,34 @@ test("renaming tidies the original heading once only when the body still matches
   await saver.save({ title: "New name", content: "- one" });
   assert.deepEqual(row, { title: "New name", content: "External" });
 });
+
+test("undo after editing and renaming a legacy body never resurrects its discarded title", async () => {
+  const row: NoteText = { title: "Kickoff", content: "# Kickoff\n\nbody" };
+  const saver = new NoteSaver(row, {
+    async read() { return { ...row }; },
+    async write({ title, content, expectedContent }) {
+      if (title !== undefined) row.title = title;
+      if (content !== undefined) {
+        assert.equal(expectedContent, row.content);
+        row.content = content;
+      }
+      return true;
+    },
+  });
+  saver.ready("body", true);
+  await saver.save({ content: "body!" });
+  await saver.save({ title: "Launch", content: "body!" });
+  await saver.save({ content: "body" });
+  assert.deepEqual(row, { title: "Launch", content: "body" });
+});
+
+test("a replacement is authorized for one conflict only, even after a lost reply", async () => {
+  const { saver, row, lose } = fixture();
+  row.title = "Conflict";
+  await assert.rejects(saver.save({ title: "Draft" }), e => writeCode(e) === "conflict");
+  lose("after");
+  await assert.rejects(saver.save({ title: "Draft" }, true));
+  row.title = "Changed again";
+  await assert.rejects(saver.save({ title: "Draft" }, true), e => writeCode(e) === "conflict");
+  assert.equal(row.title, "Changed again");
+});

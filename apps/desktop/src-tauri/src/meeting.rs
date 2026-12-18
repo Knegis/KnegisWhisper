@@ -1621,10 +1621,7 @@ impl MeetingRuntime {
         let Some(live) = self.live.lock().await.take() else {
             return;
         };
-        // Asked for first, briefly: the meeting window may hold an edit it has
-        // not sent yet, and nothing can be written once the notes are closed.
-        // An exit cannot wait long or ask again, so a window that does not
-        // answer costs that last edit and nothing else.
+        // Send Finish before asking the panel for its last edit.
         let closing = close_recorder(&live.commands);
         if let Err(reason) = self
             .shell
@@ -1633,9 +1630,25 @@ impl MeetingRuntime {
         {
             tracing::warn!(%reason, "typed notes could not be collected while exiting");
         }
-        // Closed and flushed, so the last words typed are in the sidecar.
-        let _ = self.notes.take();
-        self.notes.flush().await;
+        // A bounded sidecar failure must not make RAM the last copy on exit.
+        let typed = self.notes.take();
+        if !self.notes.flush().await && !typed.trim().is_empty() {
+            let note = kw_notes_core::notes::NewNote {
+                title: note_title(live.plan.title.as_deref(), live.started_at),
+                content: typed,
+                note_type: Some("meeting".into()),
+                recording_details: Some("Saved while exiting. Recover this recording in Meetings to add the transcript.".into()),
+                ..Default::default()
+            };
+            if save::save_pending_note(&self.db, &live.plan, note, &live.recording_path)
+                .await
+                .is_some()
+            {
+                self.notes.settled(&live.recording_path);
+            } else {
+                tracing::error!("The last meeting draft could not be saved to the sidecar or the local database.");
+            }
+        }
 
         let closed = closing.await;
         let _ = live.cancel_pump.send(());

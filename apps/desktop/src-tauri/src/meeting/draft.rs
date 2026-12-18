@@ -166,25 +166,29 @@ impl NotesDraft {
     }
 
     /// The WAV and SQLite save must still finish if a sidecar write stalls.
-    pub(super) async fn flush(&self) {
+    pub(super) async fn flush(&self) -> bool {
         let (session, revision) = match self.inner.lock() {
             Ok(inner) if !inner.open => (inner.session.clone(), inner.revision),
-            _ => return,
+            _ => return false,
         };
         let write = self.persist(&session, revision, false);
-        match tokio::time::timeout(std::time::Duration::from_secs(2), write).await {
-            Ok(Ok(())) => {
-                self.pending(Some(&session));
-            }
-            _ => tracing::warn!(
+        let saved = matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), write).await,
+            Ok(Ok(()))
+        );
+        if saved {
+            self.pending(Some(&session));
+        } else {
+            tracing::warn!(
                 "Meeting draft backup unavailable. Keeping the last edit in memory until saved."
-            ),
+            );
         }
         if let Ok(mut inner) = self.inner.lock() {
             if !inner.open && inner.session == session {
                 inner.markdown.clear();
             }
         }
+        saved
     }
 
     #[cfg(test)]
@@ -237,6 +241,7 @@ pub(super) fn prepare_sidecar(
         .tempfile_in(parent)
         .map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
     Ok(file)
 }
 

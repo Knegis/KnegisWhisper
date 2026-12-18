@@ -118,6 +118,14 @@ pub trait Clipboard: Send + Sync + fmt::Debug {
 
 /// Deliver the platform's paste keystroke to whatever window has focus.
 pub trait PasteKeystroke: Send + Sync + fmt::Debug {
+    /// Capture the destination before inspecting the clipboard.
+    fn destination(&self) -> Option<usize> {
+        None
+    }
+    /// Only available before any clipboard mutation or keystroke.
+    fn direct(&self, _text: &str, _destination: Option<usize>) -> Result<(), PlatformError> {
+        Err(PlatformError::DirectInputUnavailable)
+    }
     fn send(&self) -> Result<(), PlatformError>;
     /// What this actually sends, for logs and diagnostics.
     fn describe(&self) -> &'static str;
@@ -185,7 +193,18 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
             });
         }
 
-        let (original, sequence) = self.clipboard.stage(text)?;
+        let destination = self.keystroke.destination();
+        let (original, sequence) = match self.clipboard.stage(text) {
+            Err(PlatformError::PreserveImage) => {
+                self.keystroke.direct(text, destination)?;
+                return Ok(Insertion {
+                    keystroke_sent: true,
+                    clipboard: ClipboardRestore::NothingToRestore,
+                    method: "Direct Unicode input",
+                });
+            }
+            result => result?,
+        };
         let mut loan = ClipboardLoan {
             clipboard: &self.clipboard,
             original,
@@ -193,6 +212,11 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
             pasted: text,
             active: true,
         };
+        if destination.is_some() && self.keystroke.destination() != destination {
+            return Err(PlatformError::TextInsertion(
+                "The focused window changed.".into(),
+            ));
+        }
         if let Err(error) = self.keystroke.send() {
             if let ClipboardRestore::Failed { error: restore } = loan.restore() {
                 return Err(PlatformError::TextInsertion(format!(

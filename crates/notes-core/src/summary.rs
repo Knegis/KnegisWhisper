@@ -154,12 +154,26 @@ pub async fn enqueue_automatic(
     connection: &mut SqliteConnection,
     id: i64,
 ) -> Result<(), sqlx::Error> {
+    enqueue_completed(connection, id, false).await
+}
+
+/// A completion raced by Trash may queue a snapshot, but claim() cannot
+/// start work or send anything to a provider until the note is restored.
+pub(crate) async fn enqueue_completed(
+    connection: &mut SqliteConnection,
+    id: i64,
+    defer_in_trash: bool,
+) -> Result<(), sqlx::Error> {
     let sql = format!("INSERT OR IGNORE INTO note_summary_jobs(note_id,status,automatic,settings_json,source_transcript,source_participants,source_speakers,expected_revision)
         SELECT n.id,'queued',1,s.value,n.transcript,n.participants,{},0 FROM notes n JOIN settings s ON s.key='reasoning.summaries'
-        WHERE n.id=? AND n.trashed_at IS NULL AND n.note_type IN ('meeting','import') AND n.transcript IS NOT NULL AND length(trim(n.transcript))>2
+        WHERE n.id=? AND (n.trashed_at IS NULL OR ?) AND n.note_type IN ('meeting','import') AND n.transcript IS NOT NULL AND length(trim(n.transcript))>2
         AND n.enhanced_content IS NULL AND CASE WHEN json_valid(s.value)
         THEN json_type(s.value,'$.enabled')='true' ELSE 0 END", speakers_sql("n.id"));
-    sqlx::query(&sql).bind(id).execute(connection).await?;
+    sqlx::query(&sql)
+        .bind(id)
+        .bind(defer_in_trash)
+        .execute(connection)
+        .await?;
     Ok(())
 }
 
@@ -450,7 +464,7 @@ pub async fn recover(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE note_summary_jobs SET status='cancelled',generation=generation+1
         WHERE status IN ('queued','processing') AND (
-            NOT EXISTS (SELECT 1 FROM notes n WHERE n.id=note_id AND n.trashed_at IS NULL)
+            NOT EXISTS (SELECT 1 FROM notes n WHERE n.id=note_id AND (n.trashed_at IS NULL OR (automatic=1 AND note_summary_jobs.status='queued')))
             OR (automatic=1 AND NOT EXISTS (SELECT 1 FROM settings WHERE key='reasoning.summaries'
             AND CASE WHEN json_valid(value) THEN json_type(value,'$.enabled')='true' ELSE 0 END)))",
     )

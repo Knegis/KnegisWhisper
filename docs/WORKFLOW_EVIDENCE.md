@@ -144,6 +144,20 @@ a shared 5-second Stop drain. Final processing gets 10 seconds by default,
 utterance succeeds in the latter fixture. These are policy bounds under
 synthetic load. Real model and device performance still needs measurement.
 
+## Independent review checkpoints
+
+The review used selected source and tests at frozen commits. It did not
+exercise a desktop or a user's clipboard. Each item below was rechecked
+against the calling code and tested locally.
+
+| Snapshot and lead | Change and regression coverage |
+|---|---|
+| Dictation and Windows insertion after 1a00346 through 006822d | A registered image format outside the safe copy list blocked insertion. The private window station test now keeps both opaque data and DIB bytes untouched, with one simulated direct recipient call. Separate tests check the UTF-16 keyboard events. Windows CI runs the private station test explicitly. Actual target behavior and snipping tools still need native checks. |
+| Dictation delivery status at 006822d | Test a rejected confirmation update. Retry the guarded history update only, read back a lost reply and preserve the unconfirmed text. Report safe cause categories. Check unsupported platforms without promising history. |
+| Meeting recovery after b64b9ec through 006822d | Exit with a blocked notes backup now uses a provisional row. Recovery must preserve the newer typed edit. Work attached during Trash waits for Restore. Speaker jobs retain deletion intent. A conflicting discard marker is reported even next to healthy recoveries. |
+| Deletion at 006822d | Hold a WAL reader open through Discard and keep the marker until checkpoint. Hold each Windows file open without delete sharing and ensure the complete family survives a refused purge. The filesystem cannot roll back a later I/O failure. |
+| Editor changes after f1b76a7 through 851c687 | Reproduced two failures in `noteSave.test.ts`. Undo after a rename must not bring back a removed heading. Retry after a failed explicit replacement must check for another external edit. Edge fixture `note-changed-elsewhere` covers the buttons and stored title. |
+
 ## Meeting runtime baseline
 
 The production runtime harness is adapted from local commits 7b62f49 and

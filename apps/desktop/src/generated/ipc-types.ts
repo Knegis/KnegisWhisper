@@ -1039,7 +1039,12 @@ unwrittenSeconds: number, } | { "outcome": "nothing-transcribed", recordingPath:
  */
 reconnects: number, } | { "outcome": "cancelled", noteId: number | null, } | { "outcome": "failed", message: string, };
 
-export type RecoverableRecording = { storageKey: string, hasNotes: boolean,
+export type RecoverableRecording = { storageKey: string,
+/**
+ * A separate discard needs attention. Carried once, on the first row,
+ * so the original list response remains compatible with older clients.
+ */
+cleanupWarning?: string, hasNotes: boolean,
 /**
  * The note that holds this meeting's typed notes and running transcript,
  * saved when it was stopped (KNEG-562). `None` for a recording with no note.

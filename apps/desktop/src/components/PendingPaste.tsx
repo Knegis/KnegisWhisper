@@ -30,7 +30,7 @@ export function PendingPaste() {
     return () => { request.current++; window.removeEventListener("focus", read); };
   }, [refresh]);
 
-  return <div className="unsaved-notices"><PendingMeetingDraft />{(item || failed) && <DictationRecovery item={item} failed={failed} copy={copy} setCopy={setCopy} refresh={refresh} />}</div>;
+  return <div className="unsaved-notices"><PendingMeetingDraft />{(item || failed) && <DictationRecovery key={item?.[0]} item={item} failed={failed} copy={copy} setCopy={setCopy} refresh={refresh} />}</div>;
 }
 
 function DictationRecovery({ item, failed, copy, setCopy, refresh }: {

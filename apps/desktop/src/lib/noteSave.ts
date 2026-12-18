@@ -21,18 +21,25 @@ export class NoteSaver {
   private confirmed: NoteText;
   private initial: string;
   private readyValue: string | null = null;
+  private strippedTitle = false;
 
   constructor(initial: NoteText, private readonly io: Storage) {
     this.confirmed = { title: initial.title, content: initial.content };
     this.initial = initial.content;
   }
 
-  ready(content: string) { this.readyValue ??= content; }
+  ready(content: string, strippedTitle = false) {
+    if (this.readyValue !== null) return;
+    this.readyValue = content;
+    this.strippedTitle = strippedTitle;
+  }
   needsReadBack() { return this.uncertain !== null; }
 
   async save(patch: Changes, replace = false): Promise<Changes> {
     const latest = { ...patch };
-    if (latest.content === this.readyValue) latest.content = this.initial;
+    // Permission to replace applies only to the conflict being resolved. A
+    // later uncertain write must still detect intervening edits on read-back.
+    replace = replace && this.conflictFields !== null;
     if (this.conflictFields && !replace) conflict();
 
     const applied: Changes = {};
@@ -57,6 +64,11 @@ export class NoteSaver {
       }
       this.uncertain = null;
       this.conflictFields = null;
+    }
+    // An ordinary Markdown normalization is reversible. A heading removed
+    // by the editor must never be written back after an actual body edit.
+    if (latest.content === this.readyValue && (!this.strippedTitle || this.confirmed.content === this.initial)) {
+      latest.content = this.initial;
     }
     const change: Changes = {};
     const request: GuardedChanges = {};

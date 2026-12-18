@@ -7,9 +7,7 @@ use clipboard_win::{formats::*, raw};
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
 
 fn unsupported() -> PlatformError {
-    PlatformError::Clipboard(
-        "This clipboard item can't be safely restored. It was left untouched.".into(),
-    )
+    PlatformError::PreserveImage
 }
 
 fn registered(id: u32) -> Option<String> {
@@ -60,7 +58,9 @@ pub(super) fn snapshot() -> Result<Option<ClipboardSnapshot>, PlatformError> {
         .map(|id| (id, registered(id)))
         .collect::<Vec<_>>();
     if raw::count_formats() != Some(formats.len()) {
-        return Err(unsupported());
+        return Err(PlatformError::Clipboard(
+            "The clipboard changed while it was inspected.".into(),
+        ));
     }
     let Some(ids) = image_formats(&formats)? else {
         return Ok(None);

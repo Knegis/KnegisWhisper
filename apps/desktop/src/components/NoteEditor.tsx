@@ -31,7 +31,7 @@ type NoteEditorProps = {
   summary?: boolean;
   readOnly?: boolean;
   legacyTitle?: string;
-  onReady?: (markdown: string) => void;
+  onReady?: (markdown: string, strippedTitle: boolean) => void;
 };
 
 export function NoteEditor({
@@ -105,11 +105,12 @@ export function NoteEditor({
         stopMarginDrop = installEditorMarginDrop(view, root.closest<HTMLElement>(".notes-main") ?? root);
         stopGutter = installEditorGutter(view, root.closest<HTMLElement>(".notes-main") ?? root);
         const first = view.state.doc.firstChild;
-        if (legacyTitle !== undefined && first?.type.name === "heading" && first.attrs.level === 1 && first.textContent.trim() === legacyTitle.trim()) {
+        const strippedTitle = legacyTitle !== undefined && first?.type.name === "heading" && first.attrs.level === 1 && first.textContent.trim() === legacyTitle.trim();
+        if (strippedTitle) {
           view.dispatch(view.state.tr.delete(0, first.nodeSize).setMeta("addToHistory", false));
         }
         lastMarkdown = ctx.get(serializerCtx)(view.state.doc);
-        onReadyRef.current?.(lastMarkdown);
+        onReadyRef.current?.(lastMarkdown, strippedTitle);
         initializing = false;
       });
     });

@@ -419,7 +419,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
       if (Object.keys(confirmed).length) await onSaved(note.id, confirmed);
     } catch (cause) {
       const code = writeCode(cause);
-      if (code === "conflict") setChangedElsewhere(true);
+      setChangedElsewhere(code === "conflict");
       if (code === "trashed" || code === "missing") {
         const next = code === "trashed" ? "trashed" : "deleted";
         blockedRef.current = next;
@@ -789,7 +789,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
                 {...(seed.generation === 0 ? { legacyTitle: note.title } : {})}
                 // Only the first editor's body is the stored text as it opened: Start from transcript
                 // builds a new editor around a body that is an edit, and must be saved.
-                onReady={content => { draft.current.content = content; saver.ready(content); setEmpty(!content.trim()); setReady(true); }}
+                onReady={(content, strippedTitle) => { draft.current.content = content; saver.ready(content, strippedTitle); setEmpty(!content.trim()); setReady(true); }}
                 onChange={content => { draft.current.content = content; setEmpty(!content.trim()); autosave.schedule({ content }); }} />
             </div>
             <h2 className="note-section-heading note-summary-heading">ai summary</h2>

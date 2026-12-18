@@ -242,13 +242,14 @@ export function Meetings({
         getMeetingProviders(),
         getMeetingStatus(),
         getMeetingProvider(),
-        getRecoverableRecordings(),
+        getRecoverableRecordings().then(rows => ({ rows, warning: rows[0]?.cleanupWarning ?? null }))
+          .catch((cause: unknown) => ({ rows: [] as RecoverableRecording[], warning: String(cause) })),
         getMeetingLanguage(),
         getMeetingKeyterms(),
         getSummarySettings(),
         getMeetingDeleteRecordings(),
       ]);
-    return { providers, status, provider, recoverable, language, keyterms, summaries, deleteRecordings };
+    return { providers, status, provider, recoverable: recoverable.rows, recoveryWarning: recoverable.warning, language, keyterms, summaries, deleteRecordings };
   }, []);
 
   const { data, error, reload, guard, fail, clearError } = useRefresh(load);
@@ -915,7 +916,8 @@ export function Meetings({
         </div>
       ) : null}
       {recent === null && recentRead.error === null ? <p className="history-note">Loading recent meetings…</p> : null}
-      {recent !== null && recent.length === 0 && recoverable.length === 0 ? <p className="history-note">No meetings saved yet.</p> : null}
+      {data.recoveryWarning && <p className="caveat warn" role="alert">{data.recoveryWarning} <button type="button" className="pill" onClick={() => { void reload(); }}>Retry recovery check</button></p>}
+      {!data.recoveryWarning && recent !== null && recent.length === 0 && recoverable.length === 0 ? <p className="history-note">No meetings saved yet.</p> : null}
       {/*
         Recordings with no note, first, as KNEG-562 ruled: one is the thing to
         act on, and after twenty saved meetings it was below everything else.
