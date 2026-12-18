@@ -436,13 +436,17 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
             return Err(fault.into_error(PROVIDER_ID));
         }
 
+        Ok(self.take_retained())
+    }
+
+    fn take_retained(&mut self) -> MeetingTranscript {
         let kept = self.utterances.finish();
 
         let duration = self
             .started
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
 
-        Ok(deepgram::transcript(kept.events, duration, kept.gaps))
+        deepgram::transcript(kept.events, duration, kept.gaps)
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {

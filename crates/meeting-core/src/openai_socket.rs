@@ -507,6 +507,10 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
             return Err(fault.into_error(PROVIDER_ID));
         }
 
+        Ok(self.take_retained())
+    }
+
+    fn take_retained(&mut self) -> MeetingTranscript {
         let kept = self.utterances.finish();
 
         let duration = self
@@ -516,7 +520,7 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
 
         let mut transcript = openai::transcript(kept.events, duration, reconnects);
         transcript.gaps = transcript.gaps.saturating_add(kept.gaps);
-        Ok(transcript)
+        transcript
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {

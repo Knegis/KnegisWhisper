@@ -602,7 +602,7 @@ mod tests {
     // are about the seam between them.
     use super::super::{
         close_recorder, failed_message, is_this_session, live_state, live_transcript_ended,
-        pump_result, MeetingState,
+        pump_result, MeetingState, PumpFailure, PumpResult,
     };
     use kw_meeting_core::{MeetingError, MeetingTranscript};
 
@@ -804,7 +804,12 @@ mod tests {
         };
 
         let announced = live_transcript_ended(Err(&fault), None);
-        let at_stop = pump_result(Ok(Err(fault))).unwrap_err();
+        let at_stop = pump_result(Ok(Err(Box::new(PumpFailure {
+            error: fault,
+            retained: MeetingTranscript::default(),
+        }))))
+        .1
+        .unwrap();
         assert_eq!(announced, at_stop);
         assert!(announced.contains("Realtime Beta API"), "{announced}");
     }
@@ -894,7 +899,7 @@ mod tests {
             reconnects: 1,
             ..MeetingTranscript::default()
         };
-        assert_eq!(pump_result(Ok(Ok(transcript.clone()))).unwrap(), transcript);
+        assert_eq!(pump_result(Ok(Ok(transcript.clone()))), (transcript, None));
     }
 
     #[tokio::test]
@@ -906,13 +911,17 @@ mod tests {
         // rendered and Start is disabled. Only a restart cleared it.
         //
         // The words are the real ones, from the meeting of 2026-08-28.
-        let reason = pump_result(Ok(Err(MeetingError::ProviderFault {
-            provider: "openai-realtime".to_owned(),
-            detail: "on the system audio stream the provider reported: The Realtime Beta API \
+        let reason = pump_result(Ok(Err(Box::new(PumpFailure {
+            retained: MeetingTranscript::default(),
+            error: MeetingError::ProviderFault {
+                provider: "openai-realtime".to_owned(),
+                detail: "on the system audio stream the provider reported: The Realtime Beta API \
                      is no longer supported."
-                .to_owned(),
-        })))
-        .unwrap_err();
+                    .to_owned(),
+            },
+        }))))
+        .1
+        .unwrap();
 
         assert!(reason.contains("openai-realtime"), "{reason}");
         assert!(reason.contains("Realtime Beta API"), "{reason}");
@@ -924,9 +933,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_pump_that_panicked_is_a_sentence_too_rather_than_a_stuck_screen() {
-        let handle: tokio::task::JoinHandle<Result<MeetingTranscript, MeetingError>> =
+        let handle: tokio::task::JoinHandle<PumpResult> =
             tokio::spawn(async { panic!("the pump panicked") });
-        let reason = pump_result(handle.await).unwrap_err();
+        let reason = pump_result(handle.await).1.unwrap();
         assert!(reason.contains("the transcription task failed"), "{reason}");
     }
 

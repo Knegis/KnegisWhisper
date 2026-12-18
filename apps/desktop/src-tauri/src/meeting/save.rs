@@ -255,9 +255,8 @@ pub(super) fn compose_stopped(
     let mut recording_details = String::new();
     if from_partials && !segments.is_empty() {
         recording_details.push_str(
-            "\n\n(The whole-recording pass did not complete, so this is the running \
-             transcript from during the meeting rather than a single pass over the \
-             finished audio.)",
+            "\n\n(The whole-recording pass produced no usable text. This is the running \
+             transcript from during the meeting and may be incomplete.)",
         );
     }
     if let Some(reason) = live_failure.filter(|_| !segments.is_empty()) {

@@ -204,7 +204,8 @@ pub async fn release(
 /// still claimed and its body is empty. Returns whether it was deleted.
 pub async fn discard(pool: &SqlitePool, note_id: i64) -> Result<bool, StorageError> {
     Ok(sqlx::query(
-        "DELETE FROM notes WHERE id=? AND trim(content)='' AND EXISTS
+        "DELETE FROM notes WHERE id=? AND trashed_at IS NULL AND trim(content)=''
+         AND trim(COALESCE(transcript,'')) IN ('','[]') AND EXISTS
          (SELECT 1 FROM meeting_provisional_notes p WHERE p.note_id=notes.id)",
     )
     .bind(note_id)
@@ -707,6 +708,7 @@ mod tests {
         let db = Db::open_in_memory().await.unwrap();
         let mut initial = note();
         initial.content = "  ".into();
+        initial.transcript = None;
         let id = create(db.pool(), &initial, "meeting.wav").await.unwrap();
         let unclaimed = crate::notes::create(db.pool(), &initial).await.unwrap();
         assert!(!discard(db.pool(), unclaimed).await.unwrap());

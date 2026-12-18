@@ -154,12 +154,24 @@ pub(super) async fn select_transcript(
     }
 
     match offline.await {
-        Ok((segments, speaker_note)) => SavedTranscript {
-            segments,
-            speaker_note,
-            from_partials: false,
-            used_streaming: false,
-        },
+        Ok((mut segments, speaker_note)) => {
+            segments.retain(|segment| !segment.text.trim().is_empty());
+            if segments.is_empty() {
+                let live = running_segments(transcript);
+                return SavedTranscript {
+                    from_partials: !live.is_empty(),
+                    segments: live,
+                    speaker_note: None,
+                    used_streaming: false,
+                };
+            }
+            SavedTranscript {
+                segments,
+                speaker_note,
+                from_partials: false,
+                used_streaming: false,
+            }
+        }
         Err(error) => {
             tracing::warn!(%error, "the whole-recording pass failed; keeping the live transcript");
             SavedTranscript {

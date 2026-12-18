@@ -242,6 +242,10 @@ pub trait MeetingTranscriptionProvider: Send + Sync {
     /// Close the session and return everything transcribed.
     async fn finish(&mut self) -> Result<MeetingTranscript, MeetingError>;
 
+    /// Take already assembled utterances before fault cleanup. Never wait for
+    /// a network operation or re-append display revisions.
+    fn take_retained(&mut self) -> MeetingTranscript;
+
     /// Abandon the session and discard the transcript.
     async fn cancel(&mut self) -> Result<(), MeetingError>;
 

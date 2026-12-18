@@ -746,7 +746,7 @@ impl SessionLifecycle {
 struct Live {
     provider_id: String,
     commands: sync_mpsc::Sender<RecorderCommand>,
-    pump: tokio::task::JoinHandle<Result<MeetingTranscript, MeetingError>>,
+    pump: tokio::task::JoinHandle<PumpResult>,
     cancel_pump: oneshot::Sender<()>,
     /// Where the WAV is being written.
     ///
@@ -1602,8 +1602,13 @@ impl MeetingRuntime {
                 // On normal completion the audio channel has closed and the
                 // recorder guard has run. Explicit cancellation can end sooner;
                 // that path already took Live, so no failure is announced.
-                let reason =
-                    live_transcript_ended(result.as_ref().map(|_| ()), ended.get().copied());
+                let reason = live_transcript_ended(
+                    result
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|failure| &failure.error),
+                    ended.get().copied(),
+                );
                 announce_transcript_ended(&live, shell.as_ref(), &mine, reason).await;
                 result
             }
@@ -1726,7 +1731,7 @@ impl MeetingRuntime {
         &self,
         provider_id: &str,
         commands: &sync_mpsc::Sender<RecorderCommand>,
-        pump: tokio::task::JoinHandle<Result<MeetingTranscript, MeetingError>>,
+        pump: tokio::task::JoinHandle<PumpResult>,
         recording_path: &std::path::Path,
         stream_lease: Option<crate::sherpa_stream::StreamLease>,
         save: &SaveAs,
@@ -1793,26 +1798,9 @@ impl MeetingRuntime {
             }
         };
 
-        match live_transcript {
-            Ok(transcript) => {
-                self.keep(provider_id, finished, transcript, None, save)
-                    .await
-            }
-            Err(reason) => {
-                // Still `keep`, rather than returning here: a failed live
-                // session needs whole-recording recovery. A cloud provider that
-                // died at second zero must not cost the recording too.
-                tracing::error!(provider = provider_id, %reason, "the live transcription failed");
-                self.keep(
-                    provider_id,
-                    finished,
-                    MeetingTranscript::default(),
-                    Some(&reason),
-                    save,
-                )
-                .await
-            }
-        }
+        let (transcript, failure) = live_transcript;
+        self.keep(provider_id, finished, transcript, failure.as_deref(), save)
+            .await
     }
 
     /// Abandon the meeting and delete the recording.
@@ -2380,19 +2368,13 @@ fn close_recorder(commands: &sync_mpsc::Sender<RecorderCommand>) -> Result<Finis
     }
 }
 
-/// What awaiting the pump produced: the live transcript, or one sentence saying
-/// why there is not one.
-///
-/// A free function so the sentence can be checked with no `AppHandle`, no `Db`
-/// and no `NetworkPolicy` in sight -- the same reason `resolve_key_ref` is one,
-/// and the reason there is no fake `MeetingTranscriptionProvider` here. `pump`
-/// itself already propagates its `Err` correctly; what was wrong was what
-/// `stop` did with it.
+/// A failed provider can still supply usable text. Report both together so
+/// Stop can identify the fallback and retain the original audio.
 fn pump_result(
-    joined: Result<Result<MeetingTranscript, MeetingError>, tokio::task::JoinError>,
-) -> Result<MeetingTranscript, String> {
+    joined: Result<PumpResult, tokio::task::JoinError>,
+) -> (MeetingTranscript, Option<String>) {
     match joined {
-        Ok(Ok(transcript)) => Ok(transcript),
+        Ok(Ok(transcript)) => (transcript, None),
         // The provider's own words. Since `MeetingError::ProviderFault` exists
         // that includes what the provider said was wrong, rather than what our
         // own send call complained about afterwards. Through
@@ -2400,10 +2382,16 @@ fn pump_result(
         // mid-meeting and the sentence the outcome ends with are the same one.
         // The recorder is irrelevant on this arm: the error came from the
         // provider, and it is what the user needs to read.
-        Ok(Err(err)) => Err(live_transcript_ended(Err(&err), None)),
+        Ok(Err(failure)) => (
+            failure.retained,
+            Some(live_transcript_ended(Err(&failure.error), None)),
+        ),
         // A panic in the pump, or the task being aborted. Neither should happen;
         // both used to leave the screen stuck on "Recording" for ever.
-        Err(err) => Err(format!("the transcription task failed: {err}.")),
+        Err(err) => (
+            MeetingTranscript::default(),
+            Some(format!("the transcription task failed: {err}.")),
+        ),
     }
 }
 
@@ -2579,6 +2567,13 @@ async fn cancel_provider(provider: &mut dyn MeetingTranscriptionProvider) {
     }
 }
 
+struct PumpFailure {
+    error: MeetingError,
+    retained: MeetingTranscript,
+}
+
+type PumpResult = Result<MeetingTranscript, Box<PumpFailure>>;
+
 async fn pump(
     mut provider: Box<dyn MeetingTranscriptionProvider>,
     session_rate: u32,
@@ -2586,7 +2581,7 @@ async fn pump(
     events: mpsc::UnboundedReceiver<TranscriptEvent>,
     shell: Arc<dyn MeetingShell>,
     cancellation: oneshot::Receiver<()>,
-) -> Result<MeetingTranscript, MeetingError> {
+) -> PumpResult {
     let result = until_cancelled(
         pump_audio(
             provider.as_mut(),
@@ -2604,10 +2599,14 @@ async fn pump(
             detail: "cancelled by the user".to_owned(),
         })
     });
-    if result.is_err() {
-        cancel_provider(provider.as_mut()).await;
+    match result {
+        Ok(transcript) => Ok(transcript),
+        Err(error) => {
+            let retained = provider.take_retained();
+            cancel_provider(provider.as_mut()).await;
+            Err(Box::new(PumpFailure { error, retained }))
+        }
     }
-    result
 }
 
 /// Feed the provider what the recorder forwards, emitting transcript as it comes.
@@ -4216,7 +4215,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_whole_pass_discards_only_an_unedited_provisional_note() {
+    async fn an_empty_whole_pass_never_discards_stored_live_speech() {
         for edited in [false, true] {
             let db = Db::open_in_memory().await.unwrap();
             let directory = tempfile::tempdir().unwrap();
@@ -4228,22 +4227,18 @@ mod tests {
                     .await
                     .unwrap();
             }
-            assert_eq!(
-                kw_notes_core::provisional::discard(db.pool(), provisional.note_id)
+            assert!(
+                !kw_notes_core::provisional::discard(db.pool(), provisional.note_id)
                     .await
-                    .unwrap(),
-                !edited
+                    .unwrap()
             );
             let listed = recovery::scan(&db, directory.path()).await.unwrap();
             assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].note_id, edited.then_some(provisional.note_id));
-            assert_eq!(
-                kw_notes_core::notes::get(db.pool(), provisional.note_id)
-                    .await
-                    .unwrap()
-                    .is_some(),
-                edited
-            );
+            assert_eq!(listed[0].note_id, Some(provisional.note_id));
+            assert!(kw_notes_core::notes::get(db.pool(), provisional.note_id)
+                .await
+                .unwrap()
+                .is_some());
         }
     }
 

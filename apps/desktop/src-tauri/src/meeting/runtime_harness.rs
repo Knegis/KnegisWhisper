@@ -657,6 +657,13 @@ impl MeetingTranscriptionProvider for FakeProvider {
         })
     }
 
+    fn take_retained(&mut self) -> MeetingTranscript {
+        MeetingTranscript {
+            events: std::mem::take(&mut self.accepted),
+            ..Default::default()
+        }
+    }
+
     async fn cancel(&mut self) -> Result<(), MeetingError> {
         self.rig.note(Step::ProviderCancel);
         self.rig.gates.cancel.pass_async().await;
@@ -1271,10 +1278,10 @@ async fn todays_live_audio_waits_in_memory_for_as_long_as_the_provider_stalls() 
     assert!((duration_seconds - 17.0).abs() < 1e-9, "{duration_seconds}");
 }
 
-/// A provider that accepted words, showed them, and then failed: today the
-/// words are in no note when the whole-recording pass fails too.
+/// A provider that accepted words, showed them, and then failed must hand
+/// over the retained text even when the offline pass also fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn todays_shown_live_words_are_lost_when_the_provider_and_the_whole_pass_fail() {
+async fn shown_live_words_survive_when_the_provider_and_the_whole_pass_fail() {
     let h = Harness::new().await;
     h.rig.edit(|script| {
         script.finals = vec![(1, "words the screen showed")];
@@ -1303,23 +1310,54 @@ async fn todays_shown_live_words_are_lost_when_the_provider_and_the_whole_pass_f
         .is_some_and(|reason| reason.contains("the scripted provider failed")));
 
     let outcome = within(h.runtime.stop()).await.unwrap();
-    let MeetingOutcome::Failed { message } = outcome else {
+    let MeetingOutcome::Saved {
+        transcript_is_partials: true,
+        ..
+    } = outcome
+    else {
         panic!("{outcome:?}");
     };
-    assert!(
-        message.contains("the scripted provider failed"),
-        "{message}"
-    );
-    // Today (plan 2, T6): the provider accepted them and the screen showed
-    // them, and no note and no outcome has them.
-    assert!(!message.contains("words the screen showed"));
-    assert!(h.rows().await.is_empty());
+    let rows = h.rows().await;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0]
+        .2
+        .as_deref()
+        .unwrap()
+        .contains("words the screen showed"));
     assert!(h.rig.steps().contains(&Step::WholePass));
     assert_eq!(h.rig.count(|step| *step == Step::ProviderFinish), 0);
-    // The recording is kept, and offered as one with no note.
-    let listed = recovery::scan(&h.db, &h.root).await.unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].note_id, None);
+    assert!(recovery::scan(&h.db, &h.root).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_final_results_preserve_live_text_with_or_without_typed_notes() {
+    for (typed, final_text) in [("", ""), ("typed draft", " \n\t ")] {
+        let h = Harness::new().await;
+        h.rig.edit(|script| {
+            script.finals = vec![(1, "kept live speech")];
+            script.whole = Whole::Text(final_text);
+        });
+        within(h.start(false)).await.unwrap();
+        if !typed.is_empty() {
+            h.type_notes(typed).await;
+        }
+        h.drain(2).await;
+        let outcome = within(h.runtime.stop()).await.unwrap();
+        assert!(
+            matches!(
+                outcome,
+                MeetingOutcome::Saved {
+                    transcript_is_partials: true,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let rows = h.rows().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, typed);
+        assert!(rows[0].2.as_deref().unwrap().contains("kept live speech"));
+    }
 }
 
 /// Trash hides pending audio. The whole pass completes the same note, which

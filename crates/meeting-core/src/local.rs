@@ -619,13 +619,17 @@ impl MeetingTranscriptionProvider for LocalWindowProvider {
 
         self.state = State::Finished;
 
-        Ok(MeetingTranscript {
+        Ok(self.take_retained())
+    }
+
+    fn take_retained(&mut self) -> MeetingTranscript {
+        MeetingTranscript {
             events: std::mem::take(&mut self.events),
             duration_seconds: self.duration_seconds(),
             // Nothing to reconnect to.
             reconnects: 0,
             gaps: self.gaps,
-        })
+        }
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {
