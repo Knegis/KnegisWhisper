@@ -646,6 +646,7 @@ pub fn run() -> anyhow::Result<()> {
             dictation::dictation_set_local_language,
             dictation::dictation_set_cloud_provider,
             dictation::dictation_toggle,
+            dictation::dictation_pending_paste,
             dictation::overlay_toggle,
             persistent_overlay::overlay_preferences,
             persistent_overlay::overlay_preferences_set,

@@ -1,5 +1,6 @@
 import { SettingsDraftsProvider, useSettingsNavigation } from "./components/SettingsDrafts";
 import { TitleBar } from "./components/TitleBar";
+import { PendingPaste } from "./components/PendingPaste";
 import type { SummarySetupTarget } from "./lib/ipc";
 import { LanguagePopup } from "./components/LanguagePopup";
 /**
@@ -362,6 +363,7 @@ function Shell() {
       <main className="card">{card}</main>
     </div>
     {cutShortNotice}
+    <PendingPaste />
     <SettingsSheet open={sheetOpen} view={view} version={diagnostics?.appVersion ?? null} onSelect={selectFromSheet} onHide={() => setSheetOpen(false)} onDismiss={dismissSheet} /></>
   );
 

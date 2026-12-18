@@ -257,6 +257,9 @@ struct RecordingState {
     phase: SessionState,
     generation: u64,
     started_route: Option<Transport>,
+    // Kept only until acknowledged or process exit. Never include these in events,
+    // diagnostics or settings, and never replace an earlier failure with a later one.
+    pending: std::collections::VecDeque<(u64, String)>,
 }
 
 impl std::fmt::Debug for Dictation {
@@ -287,6 +290,7 @@ impl Dictation {
                 phase: SessionState::Idle,
                 generation: 0,
                 started_route: None,
+                pending: Default::default(),
             }),
             operation: tokio::sync::Mutex::new(()),
         }
@@ -295,6 +299,21 @@ impl Dictation {
     #[must_use]
     pub fn state(&self) -> SessionState {
         self.snapshot().0
+    }
+
+    /// Only the main window can retrieve the oldest undelivered dictation.
+    /// An acknowledgement from a stale window cannot clear the next item.
+    #[must_use]
+    pub fn pending_paste(&self, dismiss: Option<u64>) -> Option<(u64, String)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .pending
+            .front()
+            .is_some_and(|(id, _)| Some(*id) == dismiss)
+        {
+            state.pending.pop_front();
+        }
+        state.pending.front().cloned()
     }
 
     /// A control taking action after an await must still refer to this recording.
@@ -552,6 +571,7 @@ impl Dictation {
             None => None,
         };
 
+        let undelivered = provider.is_some().then(|| text.clone());
         let history_id = self
             .write_history(HistoryEntry {
                 text,
@@ -569,6 +589,18 @@ impl Dictation {
 
         tracing::warn!(error = %message, "dictation failed");
 
+        let message = match (undelivered, history_id) {
+            (Some(text), None) => {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let id = state.generation;
+                state.pending.push_back((id, text));
+                "Couldn’t paste. Open KnegisWhisper to copy your unsaved transcript before quitting.".into()
+            }
+            (Some(_), Some(_)) => {
+                "Couldn’t paste. Copy your transcript from Dictation history.".into()
+            }
+            (None, _) => message,
+        };
         Outcome::Failed {
             message,
             history_id,
@@ -755,6 +787,7 @@ mod tests {
     struct FakeHistory {
         on: AtomicBool,
         keep_raw: AtomicBool,
+        fail_write: bool,
         rows: Mutex<Vec<HistoryEntry>>,
     }
 
@@ -778,6 +811,9 @@ mod tests {
         }
 
         async fn record(&self, entry: HistoryEntry) -> Option<i64> {
+            if self.fail_write {
+                return None;
+            }
             let mut rows = self.rows.lock().unwrap();
             rows.push(entry);
             Some(rows.len() as i64)
@@ -1180,6 +1216,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_paste_without_a_row_is_recoverable_until_explicit_dismissal() {
+        for history in [
+            FakeHistory::default(),
+            FakeHistory {
+                fail_write: true,
+                ..FakeHistory::enabled()
+            },
+        ] {
+            let h = harness(
+                FakeRecorder::with(speech()),
+                FakeTranscriber::saying("private sentence"),
+                FakeInserter {
+                    fails: true,
+                    ..Default::default()
+                },
+                history,
+                FakeCleanup { uppercase: true },
+                true,
+            );
+            h.dictation.start().await.unwrap();
+            let outcome = h.dictation.finish(&route()).await;
+            assert!(matches!(
+                outcome,
+                Outcome::Failed {
+                    history_id: None,
+                    ..
+                }
+            ));
+            assert!(!format!("{outcome:?}").contains("PRIVATE SENTENCE"));
+            assert!(h.history.rows.lock().unwrap().is_empty());
+            let (id, text) = h.dictation.pending_paste(None).unwrap();
+            assert_eq!(text, "PRIVATE SENTENCE");
+            assert_eq!(h.dictation.pending_paste(Some(id + 1)), Some((id, text)));
+            assert!(h.dictation.pending_paste(Some(id)).is_none());
+            assert!(h.dictation.pending_paste(None).is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_paste_keeps_the_transcript_in_history() {
         // The text exists and only the paste failed, so the user must be able to
         // recover what they said rather than losing it.
@@ -1199,6 +1274,7 @@ mod tests {
         let outcome = h.dictation.finish(&route()).await;
         assert!(matches!(outcome, Outcome::Failed { .. }));
 
+        assert!(h.dictation.pending_paste(None).is_none());
         let rows = h.history.rows.lock().unwrap();
         assert_eq!(
             rows[0].text, "important sentence",

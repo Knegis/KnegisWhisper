@@ -2473,6 +2473,10 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .app-titlebar-buttons button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* A meeting that was cut short, said from any screen but Meetings: under the title bar, at the end, as the window's own notices are. */
 .interrupted-notice { position: fixed; top: calc(var(--titlebar-height) + 8px); right: 12px; z-index: 1000; width: min(26rem, calc(100vw - 24px)); padding: 14px 16px 12px; background: var(--panel); color: var(--text); border-radius: var(--r-card); box-shadow: var(--card-shadow); font-size: 13px; line-height: 20px; animation: kw-enter .5s var(--ease-enter) both; }
+.interrupted-notice.paste-recovery { top: auto; bottom: 16px; max-height: 55vh; overflow-y: auto; overflow-wrap: anywhere; }
+.paste-recovery details { margin-top: 6px; }
+.paste-recovery details p { user-select: text; white-space: pre-wrap; }
+.paste-recovery summary { cursor: pointer; }
 .interrupted-notice p { margin: 0; }
 .interrupted-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .interrupted-notice button { margin: 0; height: 28px; padding: 0 12px; font-size: 13px; }

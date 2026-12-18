@@ -2574,6 +2574,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   /* dictation */
   dictation_state: () => "idle" satisfies SessionState,
   overlay_toggle: () => undefined,
+  dictation_pending_paste: () => null,
   dictation_toggle: () =>
     ({
       outcome: "inserted",

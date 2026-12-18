@@ -1255,6 +1255,10 @@ export async function pickImportFile(
 
 /* ---------------------------------------------------------------- dictation */
 
+export function pendingPaste(dismiss: number | null = null): Promise<[number, string] | null> {
+  return invoke("dictation_pending_paste", { dismiss });
+}
+
 export async function getDictationState(): Promise<SessionState> {
   return invoke<SessionState>("dictation_state");
 }

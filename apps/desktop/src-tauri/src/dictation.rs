@@ -571,7 +571,7 @@ impl Inserter for ClipboardInserter {
         let Some(inserter) = &self.inserter else {
             return Err(DictationError::Insertion(
                 "this platform has no synthetic paste, so dictated text cannot be placed at the \
-                 cursor. The transcript is in your history."
+                 cursor."
                     .to_owned(),
             ));
         };
@@ -1318,6 +1318,15 @@ async fn toggle_and_report(
             Ok(outcome)
         }
     }
+}
+
+/// Main window only. Read without consuming so reloading or hiding the UI is safe.
+#[tauri::command]
+pub fn dictation_pending_paste(
+    runtime: tauri::State<'_, Arc<DictationRuntime>>,
+    dismiss: Option<u64>,
+) -> Option<(u64, String)> {
+    runtime.session.pending_paste(dismiss)
 }
 
 /// Abandon the recording.
