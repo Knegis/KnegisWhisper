@@ -22,7 +22,7 @@ import type {
   UsedFor,
   VerifiedBy,
 } from "./ipc.js";
-import { useForDetail, useForLabel, whisperModelHint } from "./labels.js";
+import { modelPurposeDetail, modelPurposeLabel, whisperModelHint } from "./labels.js";
 
 /** Which engine a model runs on: whisper.cpp, or sherpa-onnx (Parakeet and Nemotron). */
 export type ModelEngine = "whisper" | "parakeet";
@@ -241,13 +241,13 @@ export function localModelLine(row: LocalModelRow): string {
  * A Whisper model serves meetings and imports as well as dictation (KNEG-407).
  */
 export function localModelDetail(row: LocalModelRow): string {
-  const purpose = row.engine === "whisper" ? "For dictation, imports and meetings" : useForDetail(row.usedFor);
+  const purpose = row.engine === "whisper" ? "For dictation, imports and meetings" : modelPurposeDetail(row.usedFor);
   return `${purpose} · ${row.installed ? "Installed" : "Not installed"}`;
 }
 
 /** The row's button: Install until it is installed, then what choosing it does. */
 export function localModelAction(row: LocalModelRow): string {
-  return row.installed ? useForLabel(row.usedFor, row.inUse) : "Install";
+  return row.installed ? modelPurposeLabel(row.usedFor, row.inUse) : "Install";
 }
 
 /** One chip on a model's row. */
@@ -267,7 +267,7 @@ export function localModelChips(row: LocalModelRow): ModelChip[] {
   const chips: ModelChip[] = [];
   if (row.sizeMb !== null) chips.push({ text: `${row.sizeMb} MB`, tone: "plain" });
   chips.push({ text: modelLanguageLabel(row.languages), tone: "plain" });
-  if (row.engine !== "whisper") chips.push({ text: useForDetail(row.usedFor), tone: "plain" });
+  if (row.engine !== "whisper") chips.push({ text: modelPurposeDetail(row.usedFor), tone: "plain" });
   if (row.recommended) chips.push({ text: "recommended", tone: "recommended" });
   if (row.hint !== null) chips.push({ text: row.hint, tone: "plain" });
   chips.push(row.installed ? { text: "Installed", tone: "installed" } : { text: "Not installed", tone: "plain" });

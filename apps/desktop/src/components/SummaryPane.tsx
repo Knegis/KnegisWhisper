@@ -76,7 +76,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     if (!visible) return;
     void refreshReadiness().catch(() => undefined);
     const timer = setInterval(() => { if (!document.hidden) void refreshReadiness().catch(() => undefined); }, 2000);
-    return () => { ++readinessGeneration.current; clearInterval(timer); };
+    return () => { readinessGeneration.current += 1; clearInterval(timer); };
   }, [visible, refreshReadiness]);
   // Every save writes the latest editor value against what storage was last seen to hold, and
   // judges the reply; a lost reply is read back before anything settles (plan 1 T2, `summarySave.ts`).
@@ -102,15 +102,16 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
   }, [saver]);
   const autosave = useAutosave<{ content: string }>({ save, paused: readOnly, onFailureWithNewerEdit: () => saver.continuesAfterFailure() });
   useEffect(() => { onSaveStatus?.(autosave.status); }, [autosave.status, onSaveStatus]);
-  const flush = useCallback(async () => { await autosave.flush(); if (saveFailure.current) throw new Error(saveFailure.current); }, [autosave.flush]);
+  const { flush: flushChanges, discard: discardChanges } = autosave;
+  const flush = useCallback(async () => { await flushChanges(); if (saveFailure.current) throw new Error(saveFailure.current); }, [flushChanges]);
   const reload = useRef<(() => Promise<void>) | null>(null);
   const discardDraft = useCallback(() => {
     ++editVersion.current;
-    autosave.discard(); saver.discard(); dirty.current = false; saveFailure.current = null;
+    discardChanges(); saver.discard(); dirty.current = false; saveFailure.current = null;
     // The editor goes back to the stored text, and storage is read again in case it moved on.
     if (current.current !== null) { saver.rebase(current.current); summaryDraft.current = current.current.content ?? ""; setEditorKey(key => key + 1); }
     void reload.current?.();
-  }, [autosave.discard, saver]);
+  }, [discardChanges, saver]);
   useImperativeHandle(ref, () => ({ flush, draft: () => summaryDraft.current, discardDraft, unsaved: autosave.hasPending, settle: autosave.settle }), [flush, discardDraft, autosave.hasPending, autosave.settle]);
   useEffect(() => {
     let active = true;
@@ -131,7 +132,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     }, cause => setError(String(cause)));
     return () => {
       active = false;
-      ++operation.current;
+      operation.current += 1;
       running.current = false;
       reload.current = null;
       stop();
@@ -141,12 +142,12 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     // A changed source can invalidate links and section headings without
     // sending a summary event. Hidden tabs still need that one read.
     void reload.current?.();
-    if (!visible) return () => { ++readSequence.current; };
+    if (!visible) return () => { readSequence.current += 1; };
     const refresh = () => { if (!document.hidden) void reload.current?.(); };
     const timer = setInterval(refresh, 2000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      ++readSequence.current;
+      readSequence.current += 1;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };

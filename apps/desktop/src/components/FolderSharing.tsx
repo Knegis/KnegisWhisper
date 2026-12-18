@@ -28,11 +28,11 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
   const opener = useRef<HTMLElement | null>(null);
   const callbacks = useRef({ imported, close, flush });
   callbacks.current = { imported, close, flush };
-  const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
-  const run = async (action: () => Promise<unknown>) => {
+  const fail = useCallback((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)), []);
+  const run = useCallback(async (action: () => Promise<unknown>) => {
     setError(null); setPending(true);
     try { await action(); } catch (cause) { fail(cause); } finally { setPending(false); }
-  };
+  }, [fail]);
   useEffect(() => {
     setOptions(presets["Summary only"]);
     setSelected(new Set());
@@ -45,13 +45,13 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
       setSelected(new Set(value.notes.map(note => note.id)));
     }).catch(cause => { if (live) fail(cause); });
     return () => { live = false; };
-  }, [folder]);
+  }, [folder, fail]);
   useEffect(() => {
     if (!importRequest || importStarted.current === importRequest) return;
     importStarted.current = importRequest;
     setMinimized(false);
     void run(async () => { await folderSharePickImport(); setStatus(await folderShareStatus()); });
-  }, [importRequest]);
+  }, [importRequest, run]);
   const poll = useCallback(async () => {
     try {
       const value = await folderShareStatus();
@@ -61,7 +61,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
         await callbacks.current.imported(value.folderId);
       }
     } catch (cause) { fail(cause); }
-  }, []);
+  }, [fail]);
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -69,7 +69,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
     void tick();
     return () => { live = false; clearTimeout(timer); };
   }, [poll]);
-  useEffect(() => { if (status?.stage === "awaiting-confirmation") setName(status.preview?.folderName ?? "Shared folder"); }, [status?.operationId, status?.stage]);
+  useEffect(() => { if (status?.stage === "awaiting-confirmation") setName(status.preview?.folderName ?? "Shared folder"); }, [status?.operationId, status?.stage, status?.preview?.folderName]);
   const visible = (folder !== null || status !== null || pending || error !== null) && !(minimized && status && sharingActive(status.stage) && status.stage !== "awaiting-confirmation");
   useEffect(() => {
     const node = dialog.current;
@@ -78,7 +78,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
       opener.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
       node.showModal();
     } else if (!visible && node.open) { node.close(); }
-  }, [visible]);
+  }, [visible, trigger]);
   const dismiss = async () => {
     if (status && sharingActive(status.stage)) { await folderShareCancel(status.operationId); await poll(); return; }
     if (status) await folderShareDismiss(status.operationId);

@@ -1486,7 +1486,7 @@ export async function installSherpaModel(modelId: string): Promise<void> {
 }
 
 /** Send dictation to one installed sherpa model. */
-export async function useSherpaModel(modelId: string): Promise<void> {
+export async function selectSherpaModel(modelId: string): Promise<void> {
   return invoke<void>("sherpa_use_model", { modelId });
 }
 
@@ -1494,7 +1494,7 @@ export async function useSherpaModel(modelId: string): Promise<void> {
  * Record meetings with one installed streaming model.
  *
  * A separate call writing a separate setting, not a second use of
- * {@link useSherpaModel}: the two engines run different models, and one
+ * {@link selectSherpaModel}: the two engines run different models, and one
  * selection would mean choosing a Parakeet model for dictation silently
  * changed what a meeting recorded with.
  *
@@ -1502,7 +1502,7 @@ export async function useSherpaModel(modelId: string): Promise<void> {
  * 630 MB model loaded by a settings click is a cost the click did not
  * advertise.
  */
-export async function useSherpaStreamModel(modelId: string): Promise<void> {
+export async function selectSherpaStreamModel(modelId: string): Promise<void> {
   return invoke<void>("sherpa_use_stream_model", { modelId });
 }
 
@@ -1667,7 +1667,7 @@ export async function getDictationRoute(): Promise<RouteReport> {
 }
 
 /** Point dictation at the local model, or back at the configured provider. */
-export async function useLocalModel(useLocal: boolean): Promise<void> {
+export async function setLocalModelEnabled(useLocal: boolean): Promise<void> {
   return invoke<void>("dictation_use_local", { useLocal });
 }
 

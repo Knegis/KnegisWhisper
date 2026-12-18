@@ -49,7 +49,7 @@ export function MeetingRecap({ outcome, onOpenNote, onReviewSummary, children }:
     tick();
     return () => {
       active = false;
-      navigation.current++;
+      navigation.current += 1;
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", tick);
       dispose();

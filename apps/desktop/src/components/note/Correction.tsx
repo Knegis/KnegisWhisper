@@ -87,7 +87,7 @@ function Review({ noteId, disabled, close, flush, onReplaced }: Props & { close:
     void refresh(true);
     return () => {
       alive.current = false;
-      sequence.current++;
+      sequence.current += 1;
       node.close();
     };
   }, [refresh]);

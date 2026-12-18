@@ -200,7 +200,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   const playerTime = useCallback(() => playerRef.current?.time() ?? null, []);
   // The Transcript at row `index`, selected and in view, and nothing else. False when the save
   // failed or the note has gone.
-  const openRow = async (index: number): Promise<boolean> => {
+  const openRow = useCallback(async (index: number): Promise<boolean> => {
     try {
       await flush();
       if (!alive.current) return false;
@@ -210,7 +210,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
       setSelection({ rows: new Set([index]), anchor: index }); setSourceRequest({ index, nonce: Date.now() });
       return true;
     } catch (cause) { setError(message(cause)); return false; }
-  };
+  }, [flush, renderedWide, setTab, setError]);
   // A summary's source link: the row, played, with Follow on.
   const showSource = async (index: number) => {
     if (!(await openRow(index))) return;
@@ -227,9 +227,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     revealed.current = revealRow;
     if (playing) setFollow(false);
     void openRow(revealRow.index);
-    // Only the request: `openRow` is redefined each render and reads refs and setters, and
-    // `playing` is read as it is when the request arrives.
-  }, [revealRow]);
+  }, [revealRow, playing, openRow]);
   const startFromTranscript = () => {
     if (!ready || draft.current.content.trim() || !transcript?.rows.length) return;
     const content = transcriptToMarkdown(transcript.rows);

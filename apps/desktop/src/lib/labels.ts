@@ -1228,7 +1228,7 @@ export function diarizationBlocker(status: {
  * Exhaustive with no `default`, so a third engine is a build failure here
  * rather than a button that silently says the wrong thing.
  */
-export function useForLabel(used: UsedFor, inUse: boolean): string {
+export function modelPurposeLabel(used: UsedFor, inUse: boolean): string {
   switch (used) {
     case "dictation":
       return inUse ? "In use for dictation" : "Use for dictation";
@@ -1242,7 +1242,7 @@ export function useForLabel(used: UsedFor, inUse: boolean): string {
  * "offline model" and "streaming model", which is how it runs rather than what
  * it is for (KNEG-343).
  */
-export function useForDetail(used: UsedFor): string {
+export function modelPurposeDetail(used: UsedFor): string {
   switch (used) {
     case "dictation":
       return "For dictation";

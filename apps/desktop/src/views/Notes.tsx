@@ -49,6 +49,7 @@
  * Back to where it was open, and either way it shows as in Trash.
  */
 
+import { useLatest } from "../lib/useLatest";
 import {
   useCallback,
   useEffect,
@@ -214,7 +215,9 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   // Each group's read stands alone: one that fails is shown with Retry and keeps nothing else back.
   type Completed = { revision: number; lists: Map<number | null, readonly NoteListItem[]>; failed: Set<number | null> };
   const [completed, setCompleted] = useState<Completed>(() => ({ revision: -1, lists: new Map(), failed: new Set() }));
-  const current = completed.revision === revision ? completed : { revision, lists: new Map<number | null, readonly NoteListItem[]>(), failed: new Set<number | null>() };
+  const current = useMemo<Completed>(() => completed.revision === revision
+    ? completed
+    : { revision, lists: new Map(), failed: new Set() }, [completed, revision]);
   // Reads in flight, by revision and group: a folder toggled meanwhile doesn't start them again or
   // throw their answers away. An answer for a revision that has passed is dropped.
   const pendingReads = useRef(new Set<string>());
@@ -246,7 +249,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
           });
         });
     }
-  }, [data, revision, collapsed, completed]);
+  }, [data, revision, collapsed, current]);
   const retryGroup = (key: number | null) => setCompleted(prev => {
     const failed = new Set(prev.failed);
     failed.delete(key);
@@ -310,6 +313,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const [exportFormat, setExportFormat] = useState<ExportFormat>("txt");
   const [exportedTo, setExportedTo] = useState<string | null>(null);
   const [openNoteId, setOpenNoteId] = useState<number | null>(initialNoteId);
+  const selectedNote = useLatest(openNoteId);
   const workspaceRef = useRef<NoteWorkspaceHandle>(null);
   const [requestedNote, setRequestedNote] = useState<WorkspaceNote | null>(null);
   /** Bumped by Reload note, so the workspace starts over from the stored version (KNEG-598). */
@@ -409,9 +413,9 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     onOpenNote?.(id, transcriptRow);
   };
   useEffect(() => {
-    if (openNoteId === null) return;
+    const selected = selectedNote.current;
+    if (selected === null) return;
     acknowledged.current.clear();
-    const selected = openNoteId;
     const token = selectionGeneration.current;
     const update = beginUpdate();
     let cancelled = false;
@@ -420,7 +424,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     }).catch(fail);
     return () => { cancelled = true; };
     // Selection already reads the document; only a structural reload needs another read.
-  }, [revision, fail, beginUpdate, isCurrent]);
+  }, [revision, fail, beginUpdate, isCurrent, selectedNote]);
 
   const savedNote = useCallback(async (id: number, patch: { title?: string; content?: string }) => {
     clearError();

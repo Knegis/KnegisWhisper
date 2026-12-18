@@ -103,6 +103,8 @@ jobs:
         run: |
           node tools/release/contracts.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix apps/desktop run lint:hooks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix apps/desktop test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix apps/desktop run build
@@ -110,6 +112,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          node tools/ci/rust-edges.mjs
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --profile ci --locked -- -D warnings
           cargo test --workspace --profile ci --locked

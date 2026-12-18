@@ -191,7 +191,7 @@ impl NotesDraft {
         saved
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "tauri-test"))]
     pub(super) async fn hold_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.writes.lock().await
     }

@@ -3514,7 +3514,6 @@ const devConsole = {
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var kw: typeof devConsole | undefined;
 }
 

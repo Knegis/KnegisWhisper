@@ -19,7 +19,7 @@ function LiveTranscriptList({ rows, container, active, nearBottom }: { rows: Liv
     const element = container.current;
     if (!element || !active) return;
     if (nearBottom.current) element.scrollTop = element.scrollHeight;
-  }, [rows, container, active]);
+  }, [rows, container, active, nearBottom]);
   return <ol className="transcript-rows">{rows.map(row => <li key={row.id} className={row.committed ? undefined : "transcript-row-muted"}>
     <span className="transcript-clock">{clock(row.startSeconds)}</span>
     <span className="transcript-line">{row.speaker && <span className="transcript-speaker">{row.speaker}</span>}{row.speaker ? " " : null}<span dir="auto">{row.text}</span></span>
@@ -78,18 +78,19 @@ export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcr
     if (patch.edit) await updateMeetingNotes(patch.edit);
   }, []);
   const autosave = useAutosave<{ edit: MeetingEdit }>({ save });
+  const { flush } = autosave;
   useEffect(() => {
     let active = true;
     const stop = listenUntilDisposed(onMeetingNotesFlush, requestId => {
       void (async () => {
         let error: string | null = null;
-        try { await autosave.flush(); }
+        try { await flush(); }
         catch (cause) { error = String(cause); }
         if (active) await confirmMeetingNotesFlush(requestId, error);
       })().catch(cause => { if (active) onProblem(String(cause)); });
     }, cause => onProblem(String(cause)));
     return () => { active = false; stop(); };
-  }, [autosave.flush, onProblem]);
+  }, [flush, onProblem]);
   // Take notes in the main window (KNEG-369): the notes tab, and the keyboard in the editor, or on
   // the button that shows the notes when they are covered for a screen share. Never uncovered from
   // here: that stays the person's own press in this window. A request made while the notes are

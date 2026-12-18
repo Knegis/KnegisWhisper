@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "lint:hooks": "node --test scripts/hooks.test.mjs && eslint src --max-warnings 0",
     "test": "node scripts/test.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
@@ -26,7 +27,10 @@
     "@types/node": "^22.20.1",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@typescript-eslint/parser": "8.73.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "eslint": "10.15.0",
+    "eslint-plugin-react-hooks": "7.1.1",
     "patch-package": "^8.0.1",
     "typescript": "^5.9.0",
     "vite": "^7.1.0"

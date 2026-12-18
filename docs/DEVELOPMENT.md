@@ -79,6 +79,7 @@ the current assets. `npm ci` applies the checked-in dependency patches through `
 ```sh
 # Frontend: strict typechecking, TypeScript behavior tests and production assets
 npm --prefix apps/desktop ci
+npm --prefix apps/desktop run lint:hooks
 npm --prefix apps/desktop test
 npm --prefix apps/desktop run build
 node tools/domain-scanner/scan.mjs
@@ -174,25 +175,49 @@ The complete KNEG-422/424 disposition and evidence are in
 
 ## CI and delivery
 
-`dev` is the integration branch. Pull requests always run Contracts; changed-file selection
-adds frontend and Windows Rust checks as appropriate. Frontend inputs also select Windows
-because the desktop embeds them. Documentation-only PRs run Contracts. Manual dispatch
-retains Windows, macOS and Linux coverage. Caches and superseded-run cancellation are enabled.
+`dev` is the integration branch. [CI](../.github/workflows/ci.yml) runs on
+pull requests and manual dispatch. The **Select checks** job compares both
+sides of renames and prints a rule and local command for each selected
+check. See the [classifier](../tools/ci/changes.mjs) and its
+[workflow tests](../tools/ci/changes.test.mjs).
 
-There is no automatic push trigger, so a direct push to `dev` does not run CI. The earlier
-Actions budget pause remains part of the engineering history; selective PR checks have since
-been restored. Workflow configuration and passing local Windows checks do not establish a
-successful hosted Windows run.
+| Changed inputs | Checks on a pull request |
+|---|---|
+| All, including documentation and the PR template | Contracts, including IPC parity, generated types, settings, capabilities, audit tests and the CI selection tests |
+| Desktop TypeScript, assets, frontend configuration or dependency files | Frontend typecheck, React hook rules, frontend tests, production build and bundle audits, plus Windows Rust and notices |
+| Rust, workspace crates or desktop native configuration | Windows formatting, direct dependency rules, Clippy, workspace and Tauri IPC tests, native WebViews, isolated screenshot paste, performance samples, uninstall helper checks and bundled notices |
+| Shared tools, workflows, vendor files, shared build and dependency inputs | Both frontend and Windows paths plus notices |
+| Standalone license, notice or attribution inputs | Bundled notices alongside Contracts |
 
-[Release](../.github/workflows/release.yml) is manually dispatched. The separate
-[sidecar-pin verifier](../.github/workflows/pin-verify.yml) has a weekly schedule and manual dispatch;
-it is not triggered by pushes. So does [Browser checks](../.github/workflows/visual-checks.yml)
-(KNEG-579): every fixture check in `tools/visual-check`, through `run-all.mjs`, in headless Edge on
-a hosted Windows runner, with each check's report and log kept as an artifact for 14 days. A
-dispatch can name a subset (`only`). Until it has run once on GitHub, whether the runner image's
-Edge suits the checks is believed, not seen. Publishing, signing configuration and installed-release
-validation are not implied by a successful development build. See
-[SECURITY.md](SECURITY.md) for updater signing.
+`npm --prefix apps/desktop run lint:hooks` checks hook order and effect
+dependencies. It first verifies that both intentional violations fail and a
+valid typed component passes. Use `node tools/release/contracts.mjs` to run
+the contract checks locally. `node tools/ci/rust-edges.mjs` checks direct
+dependencies against the [architecture map](ARCHITECTURE.md).
+The Windows CI job adds the following isolated checks after compilation.
+
+```powershell
+cargo test --profile ci -p kw-platform --test screenshot_clipboard -- --ignored
+node tools/ci/native-windows.mjs
+node tools/ci/performance.mjs --samples 11 --runner local --baselines tools/ci/performance-baselines
+```
+
+[Native instructions](WORKFLOW_EVIDENCE.md) cover optional installed-model
+checks. Hosted measurements use `--runner windows-ci`. An unknown machine
+records measurements and warns. A regression against a matching
+[reviewed reference](../tools/ci/performance-baselines/README.md) fails.
+Manual CI includes macOS and Linux. A direct push does not start CI.
+
+[Release](../.github/workflows/release.yml) is manually dispatched. The
+[sidecar verifier](../.github/workflows/pin-verify.yml) and
+[browser checks](../.github/workflows/visual-checks.yml) run weekly and on
+request. The latter runs the full headless Edge fixture suite, or the
+requested `only` subset. Each workflow attempt retains its evidence for
+30 days, excluding Edge profiles. Inspect the first attempt even after a
+successful retry. Use `node tools/ci/reliability.mjs` with an authenticated
+GitHub CLI to review comparable runs. See the
+[dated investigations](evidence/2026-12-18-ci.md). Installed validation
+and [updater signing](SECURITY.md) have separate release checks.
 
 ## Release tooling
 

@@ -247,7 +247,7 @@ impl MeetingRuntime {
     }
 
     /// Abandon the meeting and delete the recording.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "tauri-test"))]
     pub(super) async fn cancel(self: &Arc<Self>) -> Result<(), String> {
         self.cancel_session(None).await
     }

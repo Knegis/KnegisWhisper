@@ -345,7 +345,7 @@ pub(super) struct PendingRecorder {
 }
 
 impl PendingRecorder {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "tauri-test"))]
     pub(super) fn stats(&self) -> feed::Stats {
         self.audio.stats()
     }

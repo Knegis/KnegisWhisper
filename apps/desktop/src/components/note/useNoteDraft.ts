@@ -82,25 +82,26 @@ export function useNoteDraft(note: WorkspaceNote, onSaved: (id: number, patch: P
     const text = `# ${draft.current.title}\n\n${draft.current.content}\n\n${summaryRef.current?.draft() ?? ""}`;
     void navigator.clipboard.writeText(text).then(() => setDraftNotice("Draft copied")).catch(cause => setError(message(cause)));
   };
+  const { schedule, hasPending, flush: flushChanges } = autosave;
   const normalizeTitle = useCallback(() => {
     if (blockedRef.current) return;
     const normalized = draft.current.title.trim() || "Untitled note";
     if (normalized !== draft.current.title) {
       draft.current.title = normalized; setTitle(normalized);
       // The pending patch already carries the trimmed title; blur (including showModal) must not retry a failed draft (KNEG-587).
-      if (!autosave.hasPending()) autosave.schedule({ title: normalized, content: draft.current.content });
+      if (!hasPending()) schedule({ title: normalized, content: draft.current.content });
     }
-  }, [autosave.hasPending, autosave.schedule]);
+  }, [hasPending, schedule]);
   const flush = useCallback(async () => {
-    normalizeTitle(); await autosave.flush(); await summaryRef.current?.flush();
-  }, [normalizeTitle, autosave.flush]);
+    normalizeTitle(); await flushChanges(); await summaryRef.current?.flush();
+  }, [normalizeTitle, flushChanges]);
   useUnsavedWork({
     label: `Note “${title.trim() ? title : "Untitled note"}”`,
     dirty: () => autosave.hasPending() || summaryRef.current?.unsaved() === true,
     settle: async () => { await autosave.settle(); await summaryRef.current?.settle(); },
     save: flush,
     discard: () => { autosave.discard(); summaryRef.current?.discardDraft(); },
-  }, [autosave.status, title, summarySave]);
+  }, autosave.status, summarySave);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let active = true;

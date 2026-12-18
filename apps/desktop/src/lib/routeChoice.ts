@@ -20,7 +20,7 @@
  */
 
 import type { RouteChoice } from "./dictationRoute.js";
-import { setCloudProvider, startLocalServer, useLocalModel, useSherpaModel } from "./ipc.js";
+import { setCloudProvider, startLocalServer, setLocalModelEnabled, selectSherpaModel } from "./ipc.js";
 
 /**
  * Dictation to a cloud provider and model. Not Corti: Rust refuses Corti
@@ -42,16 +42,16 @@ export async function chooseWhisperRoute(
   start: (id: string) => Promise<unknown> = startLocalServer,
 ): Promise<void> {
   await start(id);
-  await useLocalModel(true);
+  await setLocalModelEnabled(true);
 }
 
 /** Dictation to a Parakeet model: select it, then point the route at the local engine. */
 export async function chooseParakeetRoute(
   id: string,
-  select: (id: string) => Promise<unknown> = useSherpaModel,
+  select: (id: string) => Promise<unknown> = selectSherpaModel,
 ): Promise<void> {
   await select(id);
-  await useLocalModel(true);
+  await setLocalModelEnabled(true);
 }
 
 /** Apply one of the route menu's choices. */

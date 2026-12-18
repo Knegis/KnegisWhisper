@@ -18,10 +18,11 @@ export function useFinalisationProgress(initial: FinalisationUpdate | null) {
   useTauriEvent(onMeetingProgress, accept);
   useEffect(() => { accept(initial); }, [initial]);
   const progress = snapshot?.update.progress ?? null;
+  const operationId = progress?.operationId;
   useEffect(() => {
-    if (!progress) return;
+    if (operationId === undefined) return;
     const timer = window.setInterval(() => setNow(performance.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [progress?.operationId]);
+  }, [operationId]);
   return progress && snapshot ? { ...progress, elapsedSeconds: progress.elapsedSeconds + Math.max(0, now - snapshot.received) / 1000 } : null;
 }

@@ -44,6 +44,7 @@ if (isEntryPoint(import.meta.url)) {
   const failures = violations(metadata);
   if (failures.length) {
     console.error(failures.join("\n"));
+    console.error("Reproduce with node tools/ci/rust-edges.mjs");
     console.error("See docs/ARCHITECTURE.md for the responsibilities of each layer.");
     process.exitCode = 1;
   } else {

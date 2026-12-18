@@ -27,7 +27,7 @@ export function PendingPaste() {
     const read = () => { void refresh(); };
     read();
     window.addEventListener("focus", read);
-    return () => { request.current++; window.removeEventListener("focus", read); };
+    return () => { request.current += 1; window.removeEventListener("focus", read); };
   }, [refresh]);
 
   return <div className="unsaved-notices"><PendingMeetingDraft />{(item || failed) && <DictationRecovery key={item?.[0]} item={item} failed={failed} copy={copy} setCopy={setCopy} refresh={refresh} />}</div>;
@@ -94,7 +94,7 @@ function PendingMeetingDraft() {
     const focus = () => { void read(); };
     focus();
     window.addEventListener("focus", focus);
-    return () => { request.current++; window.clearTimeout(timer.current); window.removeEventListener("focus", focus); };
+    return () => { request.current += 1; window.clearTimeout(timer.current); window.removeEventListener("focus", focus); };
   }, [read]);
   if (!item && !failed) return null;
   return <aside className="interrupted-notice paste-recovery" aria-label="Meeting draft recovery">

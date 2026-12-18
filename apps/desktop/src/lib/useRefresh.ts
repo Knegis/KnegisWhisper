@@ -35,12 +35,12 @@ export type Refreshed<T> = {
 };
 
 /**
- * Read `load()` on mount and after every mutation.
+ * Read `load()` on mount, when an external refresh key changes and after every mutation.
  *
  * `load` must be memoised by the caller — `useCallback` with the dependencies
  * that actually change what it fetches. An inline lambda re-reads forever.
  */
-export function useRefresh<T>(load: () => Promise<T>): Refreshed<T> {
+export function useRefresh<T>(load: () => Promise<T>, refreshKey?: string): Refreshed<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,8 +59,8 @@ export function useRefresh<T>(load: () => Promise<T>): Refreshed<T> {
 
   useEffect(() => {
     void reload();
-    return () => { readGeneration.current++; mutationGeneration.current++; };
-  }, [reload]);
+    return () => { readGeneration.current += 1; mutationGeneration.current += 1; };
+  }, [reload, refreshKey]);
 
   const guard = useCallback(
     async (work: () => Promise<unknown>) => {

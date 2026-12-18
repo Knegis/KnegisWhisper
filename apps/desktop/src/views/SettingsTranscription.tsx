@@ -51,9 +51,9 @@ import {
   setCloudProvider,
   startLocalServer,
   stopLocalServer,
-  useLocalModel,
-  useSherpaModel,
-  useSherpaStreamModel,
+  setLocalModelEnabled,
+  selectSherpaModel,
+  selectSherpaStreamModel,
   type Dispatch,
   type ProviderSummary,
 } from "../lib/ipc";
@@ -229,12 +229,12 @@ export function SettingsTranscription({
         // Dictation route menu's too (`lib/routeChoice.ts`).
         await chooseWhisperRoute(row.id, startLocalServer);
       } else if (row.usedFor === "meetings") {
-        // No `useLocalModel` beside it: choosing a meeting model says nothing
+        // No `setLocalModelEnabled` beside it: choosing a meeting model says nothing
         // about where dictation goes, and flipping the dictation route here
         // would be the silent cross-setting this split exists to prevent.
-        await useSherpaStreamModel(row.id);
+        await selectSherpaStreamModel(row.id);
       } else {
-        await chooseParakeetRoute(row.id, useSherpaModel);
+        await chooseParakeetRoute(row.id, selectSherpaModel);
       }
     });
   };
@@ -678,7 +678,7 @@ export function SettingsTranscription({
                 // nothing changed. In the other order the route had
                 // already moved to a provider beside a "Not now".
                 await stopLocalServer();
-                await useLocalModel(false);
+                await setLocalModelEnabled(false);
               });
             }}
           >
