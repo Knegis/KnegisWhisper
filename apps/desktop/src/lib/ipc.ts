@@ -485,11 +485,19 @@ export async function onMeetingPlanChanged(handler: () => void): Promise<Unliste
   return listen("meeting-plan-changed", () => handler());
 }
 
-export async function stopMeeting(): Promise<MeetingOutcome> {
-  return invoke<MeetingOutcome>("meeting_stop");
+export type MeetingEdit = { sessionId: string; revision: number; markdown: string };
+export async function stopMeeting(sessionId: string | null, edit?: MeetingEdit): Promise<MeetingOutcome> {
+  const lastEdit = edit?.sessionId === sessionId ? [edit.revision, edit.markdown] : null;
+  return invoke<MeetingOutcome>("meeting_stop", { sessionId, lastEdit });
 }
-export async function updateMeetingNotes(markdown: string): Promise<void> { return invoke("meeting_notes_update", { markdown }); }
-export async function getMeetingNotes(): Promise<string> { return invoke<string>("meeting_notes_get"); }
+export async function updateMeetingNotes(edit: MeetingEdit, stageOnly = false): Promise<void> {
+  if (stageOnly) return invoke("meeting_notes_stage", edit);
+  return invoke("meeting_notes_update", edit);
+}
+export async function pendingMeetingDraft(dismiss: string | null = null): Promise<[string, string] | null> {
+  return invoke("meeting_pending_draft", { dismiss });
+}
+export async function getMeetingNotes(sessionId: string): Promise<string> { return invoke<string>("meeting_notes_get", { sessionId }); }
 
 type MeetingNotesFlush = { requestId: string; error: string | null };
 let nextMeetingNotesFlush = 0;

@@ -16,7 +16,8 @@ test("a same-revision snapshot can advance elapsed time, never move it backwards
 });
 test("stage labels cover real stages and the clock is elapsed processing time", () => {
   // Four: speakers are analysed after the note is saved, not while it is made.
-  assert.equal(Object.keys(FINALISATION_LABELS).length, 4);
+  assert.equal(Object.keys(FINALISATION_LABELS).length, 5);
+  assert.match(FINALISATION_LABELS["stop-unconfirmed"], /capture may still be active/i);
   assert.equal(processingClock(61.9), "Processing 1:01");
   assert.equal(processingClock(3601), "Processing 1:00:01");
 });

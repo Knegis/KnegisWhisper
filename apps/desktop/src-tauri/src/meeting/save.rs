@@ -159,11 +159,20 @@ pub(super) async fn save_provisional(
     provider_id: &str,
 ) -> Option<Provisional> {
     let note = compose_provisional(save, finished, transcript, provider_id)?;
-    let Some(storage_key) = crate::recordings::storage_key_for(&finished.path) else {
+    save_pending_note(db, &save.plan, note, &finished.path).await
+}
+
+pub(super) async fn save_pending_note(
+    db: &Db,
+    plan: &MeetingPlan,
+    note: kw_notes_core::notes::NewNote,
+    recording: &std::path::Path,
+) -> Option<Provisional> {
+    let Some(storage_key) = crate::recordings::storage_key_for(recording) else {
         tracing::warn!("could not save the provisional meeting note: invalid recording key");
         return None;
     };
-    match create_meeting_note_inner(db, note, &save.plan, None, None, Some(&storage_key)).await {
+    match create_meeting_note_inner(db, note, plan, None, None, Some(&storage_key)).await {
         Ok((note_id, folder_missing)) => Some(Provisional {
             storage_key,
             note_id,

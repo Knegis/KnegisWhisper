@@ -7,6 +7,7 @@ use ts_rs::TS;
 #[serde(rename_all = "kebab-case")]
 pub enum Stage {
     PreparingRecording,
+    StopUnconfirmed,
     FinishingLiveTranscript,
     TranscribingRecording,
     SavingNote,

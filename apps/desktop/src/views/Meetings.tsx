@@ -360,6 +360,7 @@ export function Meetings({
   const [sources, setSources] = useState<Sources | null>(null);
   const [transcript, setTranscript] = useState(emptyLiveTranscript);
   const [outcome, setOutcome] = useState<MeetingOutcome | null>(null);
+  const stopPending = useRef(false);
   const [notesFlushFailed, setNotesFlushFailed] = useState(false);
   /** A provider or language write is in flight: Start waits for it. */
   const [writing, setWriting] = useState(false);
@@ -738,17 +739,13 @@ export function Meetings({
       setPickerOpen(false);
     }).finally(() => { startPending.current = false; setStarting(false); });
   };
-  // Stop and Discard first ask the meeting window to save what was typed in
-  // it, so the note Stop saves has the last edit; a flush that fails says so
-  // and offers "Stop recording anyway" and "Discard anyway" rather than
-  // leaving the meeting recording with no way to end it (KNEG-418).
   const stop = () => {
+    if (stopPending.current) return;
+    stopPending.current = true;
     void guard(async () => {
-      try { await flushMeetingPanelNotes(); }
-      catch (cause) { setNotesFlushFailed(true); throw cause; }
       setNotesFlushFailed(false);
-      setOutcome(await stopMeeting());
-    });
+      setOutcome(await stopMeeting(status.sessionId));
+    }).finally(() => { stopPending.current = false; });
   };
   // Discard asks first, with what is about to be lost (KNEG-394): it sat
   // beside Stop and save and deleted the recording on one click. True only
@@ -777,9 +774,6 @@ export function Meetings({
       setNotesFlushFailed(false);
       await cancelMeeting();
     });
-  };
-  const stopAnyway = () => {
-    void guard(async () => { setOutcome(await stopMeeting()); setNotesFlushFailed(false); });
   };
   // Discard without asking the meeting window again: it already didn't
   // answer. `cancel` still keeps the notes Rust holds (`notes.take()`,
@@ -867,7 +861,7 @@ export function Meetings({
           lines below.
         </p>
       ) : null}
-      {recording && notesFlushFailed && <p className="caveat">The meeting window didn't confirm it saved your latest notes. Stop recording anyway saves the meeting; Discard anyway deletes the recording. Either way, notes the app already has are kept, and your most recent edit may be missing.</p>}
+      {recording && notesFlushFailed && <p className="caveat">The meeting window couldn't confirm your latest edit. Stop and save will keep the current draft. Discard anyway deletes the recording.</p>}
       {outcome && outcome.outcome !== "saved" ? <OutcomeCaveat outcome={outcome} /> : null}
     </>
   );
@@ -1292,10 +1286,7 @@ export function Meetings({
                 {recording ? (
                   <div className="live-actions">
                     {notesFlushFailed ? (
-                      <>
-                        <button type="button" className="glass-plain" onClick={stopAnyway}>Stop recording anyway</button>
-                        <button type="button" className="glass-plain" onClick={discardAnyway}>Discard anyway</button>
-                      </>
+                      <button type="button" className="glass-plain" onClick={discardAnyway}>Discard anyway</button>
                     ) : null}
                     {/* Notes are typed in the meeting window, so this brings it forward on
                         them rather than opening a second editor here (KNEG-369). */}

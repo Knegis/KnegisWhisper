@@ -124,8 +124,8 @@ export function MeetingNotification() {
           if (disposed || requested !== revision) return;
           enterState(status.state);
           setCalendarStatus(status);
-          if (meetingIsLive(status.state) && !notesReady) {
-            void getMeetingNotes().then((draft) => {
+          if (meetingIsLive(status.state) && status.sessionId && !notesReady) {
+            void getMeetingNotes(status.sessionId).then((draft) => {
               if (disposed || requested !== revision || !currentState || !meetingIsLive(currentState)) return;
               notesReady = true;
               setNotes(draft);

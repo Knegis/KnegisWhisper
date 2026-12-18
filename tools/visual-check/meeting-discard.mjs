@@ -38,7 +38,7 @@ const ACTION = ".live-actions button";
 /** How long `flushMeetingPanelNotes` waits for the meeting window (`lib/ipc.ts`). */
 const FLUSH_TIMEOUT_MS = 5000;
 /** The caveat Meetings shows once that wait has run out (`views/Meetings.tsx`). */
-const CAVEAT = "The meeting window didn't confirm it saved your latest notes. Stop recording anyway saves the meeting; Discard anyway deletes the recording. Either way, notes the app already has are kept, and your most recent edit may be missing.";
+const CAVEAT = "The meeting window couldn't confirm your latest edit. Stop and save will keep the current draft. Discard anyway deletes the recording.";
 /** Discard anyway's question, for a meeting the page has timed at under a minute (`discardQuestion(…, true)`). */
 const ANYWAY_QUESTION = "Discard this meeting? The recording so far (under a minute) will be deleted and can't be recovered. Notes the app already has are kept as a separate note; your latest edit may be missing.";
 /** Discard's own question, likewise (`discardQuestion(…)`). */
@@ -54,7 +54,7 @@ const field = (snippet, path) => `(${snippet})?.${path}`;
 const LIVE = "Boolean(document.querySelector('.meeting-live'))";
 const IDLE = "Boolean(document.querySelector('.control-start')) && !document.querySelector('.meeting-live')";
 const START_ENABLED = "(() => { const start = document.querySelector('.control-start'); return Boolean(start) && !start.disabled && start.textContent.trim() === 'Start recording'; })()";
-const ANYWAY_SHOWN = `${field(snippets.meetingPageState(), "actions")}.includes('Stop recording anyway')`;
+const ANYWAY_SHOWN = `${field(snippets.meetingPageState(), "actions")}.includes('Discard anyway')`;
 
 
 
@@ -92,13 +92,14 @@ async function recordingMeeting(cdp, { silent }) {
 }
 
 /**
- * Stop and save with the meeting window silent, and the page's wait for its
+ * Discard with the meeting window silent, and the page's wait for its
  * answer running out. Returns how long that took, measured from here.
  */
-async function unansweredStop(cdp) {
+async function unansweredDiscard(cdp) {
   await cdp.evaluate(snippets.clearStubCalls());
   const at = Date.now();
-  await pressText(cdp, ACTION, "Stop and save");
+  await cdp.evaluate(snippets.scriptConfirm(true));
+  await pressText(cdp, ACTION, "Discard");
   await waitFor(cdp, ANYWAY_SHOWN, "the meeting window's answer to run out", FLUSH_TIMEOUT_MS + 5000);
   const waitedMs = Date.now() - at;
   await delay(250);
@@ -110,10 +111,10 @@ async function unansweredStop(cdp) {
   };
 }
 
-/** A recording meeting whose Stop went unanswered, the call log emptied after it. */
+/** A recording meeting whose Discard went unanswered, the call log emptied after it. */
 async function anywayButtons(cdp) {
   await recordingMeeting(cdp, { silent: true });
-  const stopped = await unansweredStop(cdp);
+  const stopped = await unansweredDiscard(cdp);
   await cdp.evaluate(snippets.clearStubCalls());
   return stopped;
 }
@@ -157,15 +158,15 @@ export async function runMeetingDiscard(options) {
 
     await check({
       id: "1",
-      claim: "With the meeting window silent, Stop and save waits out the meeting window's answer, then shows the caveat and both Stop recording anyway and Discard anyway, and stops nothing.",
+      claim: "With the meeting window silent, Discard keeps the meeting open on a failed flush. Stop stays available.",
       expectation: [
-        `kw.meetingWindowSilent(true), then Stop and save: after at least ${FLUSH_TIMEOUT_MS}ms the live view is still up with the caveat "${CAVEAT}"`,
-        "and the buttons Stop recording anyway, Discard anyway, Discard and Stop and save;",
+        `kw.meetingWindowSilent(true), then Discard: after at least ${FLUSH_TIMEOUT_MS}ms the live view is still up with the caveat "${CAVEAT}"`,
+        "and the buttons Discard anyway, Discard and Stop and save,",
         "exactly one plugin:event|emit_to, to the meeting window's meeting-notes-flush, and no meeting_stop or meeting_cancel",
       ].join(" "),
     }, async () => {
       await recordingMeeting(cdp, { silent: true });
-      const stopped = await unansweredStop(cdp);
+      const stopped = await unansweredDiscard(cdp);
       const shot = "01-unanswered-flush-1000x720.png";
       await cdp.screenshot(resolve(out, shot));
       const { page, calls } = stopped;
@@ -173,7 +174,7 @@ export async function runMeetingDiscard(options) {
         measured: stopped,
         matches: stopped.waitedMs >= FLUSH_TIMEOUT_MS - 250
           && page.live && page.caveats.includes(CAVEAT)
-          && ["Stop recording anyway", "Discard anyway", "Discard", "Stop and save"].every((name) => page.actions.includes(name))
+          && ["Discard anyway", "Discard", "Stop and save"].every((name) => page.actions.includes(name))
           && count(calls, "plugin:event|emit_to") === 1 && stopped.flushes.length === 1
           && count(calls, "meeting_stop") === 0 && count(calls, "meeting_cancel") === 0,
         screenshots: [shot],
@@ -187,7 +188,7 @@ export async function runMeetingDiscard(options) {
         "after check 1's state, Discard anyway with the confirmation dialog answering false: one question, exactly",
         `"${ANYWAY_QUESTION}";`,
         "the meeting's status read, then the question; no meeting_cancel and no plugin:event|emit_to;",
-        "the live view still up with both anyway buttons",
+        "the live view still up with both Stop and Discard anyway",
       ].join(" "),
     }, async () => {
       await anywayButtons(cdp);
@@ -204,7 +205,7 @@ export async function runMeetingDiscard(options) {
         matches: questions.length === 1 && questions[0] === ANYWAY_QUESTION
           && JSON.stringify(calls.slice(0, 2)) === JSON.stringify(GUARD.slice(0, 2))
           && count(calls, "meeting_cancel") === 0 && count(calls, "plugin:event|emit_to") === 0
-          && page.live && page.actions.includes("Stop recording anyway") && page.actions.includes("Discard anyway"),
+          && page.live && page.actions.includes("Stop and save") && page.actions.includes("Discard anyway"),
       };
     });
 
@@ -251,7 +252,7 @@ export async function runMeetingDiscard(options) {
       claim: "If, while Discard anyway's question is open, the meeting running becomes another one, a yes deletes nothing.",
       expectation: [
         "after check 1's state, with meeting_status stubbed to elapsedSeconds 600, and the scripted question switching it to 1 before answering true:",
-        "the status read, the question, the status read again, and no meeting_cancel; the live view still up with both anyway buttons.",
+        "the status read, the question, the status read again, and no meeting_cancel; the live view still up with both Stop and Discard anyway.",
         "Check 3 is the same press with the meeting unchanged, which does delete",
       ].join(" "),
     }, async () => {
@@ -277,13 +278,13 @@ export async function runMeetingDiscard(options) {
 
     await check({
       id: "5",
-      claim: "With the meeting window answering, Stop and save asks it to save its notes once and saves the meeting, without waiting out the timeout.",
+      claim: "Stop and save ends the meeting immediately even when the meeting window is silent.",
       expectation: [
-        "Stop and save: exactly one plugin:event|emit_to, to the meeting window's meeting-notes-flush, then one meeting_stop and no meeting_cancel;",
+        "Exactly one meeting_stop and no meeting_cancel or notes handshake.",
         `the page saying so in under ${FLUSH_TIMEOUT_MS}ms, in a notice reading a sentence starting "Saved as a note", no error, and not the caveat`,
       ].join(" "),
     }, async () => {
-      await recordingMeeting(cdp, { silent: false });
+      await recordingMeeting(cdp, { silent: true });
       await cdp.evaluate(snippets.clearStubCalls());
       const at = Date.now();
       await pressText(cdp, ACTION, "Stop and save");
@@ -298,8 +299,7 @@ export async function runMeetingDiscard(options) {
       return {
         measured: { idleAfterMs, calls, flushes: sent, page },
         matches: idleAfterMs < FLUSH_TIMEOUT_MS
-          && count(calls, "plugin:event|emit_to") === 1 && sent.length === 1
-          && calls.indexOf("plugin:event|emit_to") < calls.indexOf("meeting_stop")
+          && count(calls, "plugin:event|emit_to") === 0 && sent.length === 0
           && count(calls, "meeting_stop") === 1 && count(calls, "meeting_cancel") === 0
           && (page.saved ?? "").startsWith("Saved as a note")
           && page.errors.length === 0 && !page.caveats.includes(CAVEAT),

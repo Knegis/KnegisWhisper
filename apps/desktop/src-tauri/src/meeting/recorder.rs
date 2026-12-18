@@ -46,7 +46,7 @@ pub(super) struct Drained {
 pub(super) enum RecorderCommand {
     /// Stop, patch the WAV header, and report the recording.
     Finish {
-        reply: sync_mpsc::Sender<Result<Finished, String>>,
+        reply: tokio::sync::oneshot::Sender<Result<Finished, String>>,
     },
     /// Stop and delete the recording.
     Cancel {
@@ -528,6 +528,9 @@ fn record<D: Devices>(
                     &mut system_delivered,
                     &mut write_error,
                 );
+                // Release both devices before closing the WAV or acknowledging Stop.
+                drop(system);
+                drop(mic);
                 let tail = mixer.flush();
                 if let Err(error) = writer.append(&tail) {
                     keep_first_error(&error, &mut write_error);
@@ -555,6 +558,8 @@ fn record<D: Devices>(
                 return;
             }
             Ok(RecorderCommand::Cancel { reply }) => {
+                drop(system);
+                drop(mic);
                 drop(writer);
                 devices.before_discard();
                 let result = super::draft::remove_discarded_audio(&path).map_err(|e| e.to_string());
@@ -954,14 +959,14 @@ mod tests {
         assert!(message.contains("stopped transcribing"), "{message}");
     }
 
-    #[test]
-    fn a_recorder_that_has_already_stopped_is_reported_rather_than_waited_for() {
+    #[tokio::test]
+    async fn a_recorder_that_has_already_stopped_is_reported_rather_than_waited_for() {
         // The channel's receiver is dropped with the thread, which is what a
         // recorder that died looks like from here. This was the first of `stop`'s
         // three `?`s.
         let (commands, receiver) = sync_mpsc::channel::<RecorderCommand>();
         drop(receiver);
-        let reason = close_recorder(&commands).unwrap_err();
+        let reason = close_recorder(&commands).await.unwrap_err();
         assert!(reason.contains("already stopped"), "{reason}");
     }
 }

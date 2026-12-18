@@ -1,14 +1,5 @@
 #!/usr/bin/env node
-/**
- * Measures what a failed notes save costs in the meeting window (KNEG-592), against invented
- * fixtures, never the application. With `meeting_notes_update` refused, a note typed in the
- * window stays on screen with the failure and Retry. The window's own Stop does not stop the
- * meeting while the latest edit is unsaved: it says so and offers Stop recording anyway, as the
- * Meetings page does (KNEG-418), which stops without asking the window again.
- *
- * Each window is its own page here, so Stop pressed on the Meetings page, which asks this window
- * over an event, is not reached; that path is the Meetings page's own and is not measured here.
- */
+/** KNEG-652. Press Stop once while the meeting window has an unsaved draft. Uses synthetic fixtures only. */
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseShellArgs, shellUsage } from "./args.mjs";
@@ -76,44 +67,38 @@ export async function runMeetingWindowSave(options) {
       return { measured: state, matches: (state.editor ?? "").includes(TYPED) && state.alerts.some(a => a.includes("Retry save")) };
     });
 
-    await run({ id: "2", claim: "The window's Stop does not stop the meeting while the latest edit is unsaved, and says what Stop recording anyway costs.",
-      expectation: "Stop pressed: no meeting_stop call, the meeting still recording, the text still in the editor, and a Stop recording anyway button beside a sentence saying the most recent edit may be missing.",
-      note: "Same page; Stop pressed in the window's header." }, async () => {
+    await run({ id: "2", claim: "Stop includes the unsaved draft even after a rejected save.",
+      expectation: "The first press sends the latest edit with its session, without a second save attempt." }, async () => {
       await cdp.evaluate(snippets.clearStubCalls());
       await pressStop(cdp);
-      await waitFor(cdp, `Boolean(${ANYWAY})`, "Stop recording anyway", 5000);
-      const state = await cdp.evaluate(STATE);
-      const stops = await cdp.evaluate(snippets.stubCalls("meeting_stop"));
-      return { measured: { ...state, stops: stops.length },
-        matches: stops.length === 0 && (state.editor ?? "").includes(TYPED) && state.anyway
-          && state.alerts.some(a => a.includes("most recent edit may be missing")) };
-    });
-
-    await run({ id: "3", claim: "Stop recording anyway stops the meeting without trying the failed save first.",
-      expectation: "One meeting_stop call after the press, and no meeting_notes_update before it. A save after it, from the window's unmount, is expected and refused by Rust.",
-      note: "Same page; Stop recording anyway pressed." }, async () => {
-      await cdp.evaluate(snippets.clearStubCalls());
-      await cdp.evaluate(`(${ANYWAY}).click(); true`);
       await waitFor(cdp, `${snippets.stubCalls("meeting_stop")}.length > 0`, "the stop", 5000);
-      await delay(300);
       const stops = await cdp.evaluate(snippets.stubCalls("meeting_stop"));
       const order = await cdp.evaluate("window.__chipStub.log.map(c => c.cmd).filter(c => c === 'meeting_stop' || c === 'meeting_notes_update')");
-      const savedFirst = order.indexOf("meeting_notes_update") !== -1 && order.indexOf("meeting_notes_update") < order.indexOf("meeting_stop");
-      return { measured: { stops: stops.length, order }, matches: stops.length === 1 && !savedFirst };
+      const sent = stops[0]?.lastEdit?.[1]?.includes(TYPED);
+      return { measured: { stops: stops.length, order, sent },
+        matches: stops.length === 1 && order[0] === "meeting_stop" && !!stops[0].sessionId && sent };
     });
-
-    await run({ id: "4", claim: "A retry that succeeds takes the Stop recording anyway offer away again.",
-      expectation: "With the refusal lifted, Retry save saves, the failure and Stop recording anyway are gone, and Stop then stops the meeting.",
-      note: "A fresh meeting window page; refused save, Stop pressed, then the refusal lifted and Retry save pressed." }, async () => {
+    await run({ id: "3", claim: "A stalled save and repeated presses still lead to one immediate Stop.",
+      expectation: "One stop request arrives within a second while notes replies are held." }, async () => {
+      await recordingWithNotes(cdp, options.url);
+      await cdp.evaluate(snippets.stubInvoke({ delay: { meeting_notes_update: 6000, meeting_stop: 500 } }));
+      await typeNote(cdp);
+      await waitFor(cdp, `${snippets.stubCalls("meeting_notes_update")}.length > 0`, "the slow disk write", 5000);
+      await cdp.evaluate("(() => { const b = document.querySelector('.notify-record'); b.click(); b.click(); return true; })()");
+      await waitFor(cdp, `${snippets.stubCalls("meeting_stop")}.length > 0`, "the stop", 1000);
+      await delay(700);
+      const stops = await cdp.evaluate(snippets.stubCalls("meeting_stop"));
+      return { measured: { stops: stops.length }, matches: stops.length === 1 && stops[0].lastEdit[1].includes(TYPED) };
+    });
+    await run({ id: "4", claim: "Retry clears the save error while still recording.",
+      expectation: "Retry save succeeds, the error is gone and Stop works." }, async () => {
       await recordingWithNotes(cdp, options.url);
       await cdp.evaluate(snippets.stubInvoke({ reject: { meeting_notes_update: "Synthetic save failure" } }));
       await typeNote(cdp);
       await waitFor(cdp, "[...document.querySelectorAll('.notify-panel [role=alert]')].some(e => e.textContent.includes(\"Couldn't save\"))", "the save failure", 5000);
-      await pressStop(cdp);
-      await waitFor(cdp, `Boolean(${ANYWAY})`, "Stop recording anyway", 5000);
       await cdp.evaluate(snippets.stubInvoke({ reject: { meeting_notes_update: null } }));
       await cdp.evaluate("[...document.querySelectorAll('.notify-panel button')].find(b => b.textContent.trim() === 'Retry save').click(); true");
-      await waitFor(cdp, `!${ANYWAY}`, "the offer to go", 5000);
+      await waitFor(cdp, "!document.querySelector('.notify-panel [role=alert]')", "the save error to clear", 5000);
       const state = await cdp.evaluate(STATE);
       await cdp.evaluate(snippets.clearStubCalls());
       await pressStop(cdp);
@@ -121,19 +106,17 @@ export async function runMeetingWindowSave(options) {
       return { measured: state, matches: !state.anyway && !state.alerts.some(a => a.includes("Couldn't save")) };
     });
 
-    await run({ id: "5", claim: "A Stop that fails while the notes can't save says why, and keeps the draft and the offer.",
-      expectation: "With meeting_notes_update and meeting_stop both refused, Stop recording anyway shows the stop's error, the text stays in the editor, and the offer stays.",
+    await run({ id: "5", claim: "A Stop that fails while the notes can't save says why, and keeps the draft.",
+      expectation: "With meeting_notes_update and meeting_stop both refused, Stop shows its error and the text stays in the editor.",
       note: "A fresh meeting window page; both commands rejected by the invoke stub." }, async () => {
       await recordingWithNotes(cdp, options.url);
       await cdp.evaluate(snippets.stubInvoke({ reject: { meeting_notes_update: "Synthetic save failure", meeting_stop: "Synthetic stop failure" } }));
       await typeNote(cdp);
       await waitFor(cdp, "[...document.querySelectorAll('.notify-panel [role=alert]')].some(e => e.textContent.includes(\"Couldn't save\"))", "the save failure", 5000);
       await pressStop(cdp);
-      await waitFor(cdp, `Boolean(${ANYWAY})`, "Stop recording anyway", 5000);
-      await cdp.evaluate(`(${ANYWAY}).click(); true`);
       await waitFor(cdp, "[...document.querySelectorAll('.notify-panel [role=alert]')].some(e => e.textContent.includes('Synthetic stop failure'))", "the stop's error", 5000);
       const state = await cdp.evaluate(STATE);
-      return { measured: state, matches: (state.editor ?? "").includes(TYPED) && state.anyway && state.alerts.some(a => a.includes("Synthetic stop failure")) };
+      return { measured: state, matches: (state.editor ?? "").includes(TYPED) && !state.anyway && state.alerts.some(a => a.includes("Synthetic stop failure")) };
     });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });

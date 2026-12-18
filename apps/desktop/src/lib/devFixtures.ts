@@ -2753,11 +2753,16 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_status: () => meetingStatus,
   meeting_set_calendar: () => null,
   meeting_notes_get: () => meetingNotes,
+  meeting_pending_draft: () => null,
   // Rust refuses this unless a meeting is being recorded (`notes_can_open`).
   meeting_notes_focus: () => {
     if (!["recording", "recording-without-transcript", "stalled"].includes(meetingStatus.state)) {
       throw new Error("No meeting is being recorded, so there are no meeting notes to open.");
     }
+  },
+  meeting_notes_stage: (a) => {
+    meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
+    return null;
   },
   meeting_notes_update: (a) => {
     meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
@@ -2848,7 +2853,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // outcome is announced as well as returned, as Rust's `stop` announces it:
   // that is what makes the page read Recent again. Not the `idle` state, for
   // the reason `meeting_cancel` gives.
-  meeting_stop: () => {
+  meeting_stop: (a) => {
+    const lastEdit = arg<[number, string]>(a, "lastEdit");
+    if (lastEdit) meetingNotes = lastEdit[1];
     stopFakeLevels("meeting");
     const outcome = fixtureStop();
     windowMessage("meeting-outcome", outcome);
@@ -3250,6 +3257,7 @@ const devConsole = {
     meetingStatus = {
       ...meetingStatus,
       state,
+      sessionId: state === "idle" || state === "finishing" ? null : meetingStatus.sessionId ?? "fixture-session",
       offer: state === "idle" ? null : meetingStatus.offer,
       transcriptFailure:
         state === "recording-without-transcript"

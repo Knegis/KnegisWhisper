@@ -18,11 +18,16 @@ use super::MeetingPlan;
 pub struct NotesDraft {
     inner: Mutex<Inner>,
     writes: tokio::sync::Mutex<()>,
+    // Only failed or still-unconfirmed copies. Never put this in an event or log.
+    pending: Mutex<std::collections::VecDeque<(String, String)>>,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     open: bool,
+    session: String,
+    revision: u64,
+    saved: u64,
     markdown: String,
     sidecar: Option<PathBuf>,
 }
@@ -34,31 +39,81 @@ impl NotesDraft {
         remove_sidecar(recording);
         if let Ok(mut inner) = self.inner.lock() {
             inner.open = true;
+            inner.session = super::calendar_link::session_id(recording).unwrap_or_default();
+            inner.revision = 0;
+            inner.saved = 0;
             inner.markdown.clear();
             inner.sidecar = Some(sidecar);
         }
     }
 
-    /// Update memory before atomically replacing the sidecar.
+    /// A slow disk must never hold up the current draft or the recorder.
+    pub(super) fn stage(
+        &self,
+        session: &str,
+        revision: u64,
+        markdown: String,
+    ) -> Result<(), String> {
+        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
+        if !inner.open || inner.session != session {
+            return Err("This meeting has ended".into());
+        }
+        if revision < inner.revision || (revision == inner.revision && inner.markdown != markdown) {
+            return Err("A newer edit is already in this meeting".into());
+        }
+        inner.revision = revision;
+        inner.markdown = markdown;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub async fn update(&self, markdown: String) -> Result<(), String> {
-        let _guard = self.writes.lock().await;
-        let sidecar = {
-            let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-            if !inner.open {
-                return Err("No meeting is open".into());
-            }
-            inner.markdown = markdown.clone();
-            inner
-                .sidecar
-                .clone()
-                .ok_or("Meeting notes path unavailable")?
+        let (session, revision) = {
+            let inner = self.inner.lock().map_err(|e| e.to_string())?;
+            (inner.session.clone(), inner.revision + 1)
         };
-        tokio::task::spawn_blocking(move || write_private_sidecar(&sidecar, markdown.as_bytes()))
+        self.stage(&session, revision, markdown)?;
+        self.persist(&session, revision, true).await
+    }
+
+    async fn persist(&self, session: &str, revision: u64, open: bool) -> Result<(), String> {
+        let _guard = self.writes.lock().await;
+        let current = |inner: &Inner| {
+            inner.session == session && inner.open == open && inner.revision == revision
+        };
+        let (path, text) = {
+            let inner = self.inner.lock().map_err(|e| e.to_string())?;
+            if !current(&inner) || inner.saved == revision {
+                return Ok(());
+            }
+            (
+                inner
+                    .sidecar
+                    .clone()
+                    .ok_or("Meeting notes path unavailable")?,
+                inner.markdown.clone(),
+            )
+        };
+        // A cancelled or superseded write can only leave an uncommitted temp file.
+        let temp = tokio::task::spawn_blocking(move || prepare_sidecar(&path, text.as_bytes()))
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())??;
+        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
+        if current(&inner) {
+            temp.persist(
+                inner
+                    .sidecar
+                    .as_ref()
+                    .ok_or("Meeting notes path unavailable")?,
+            )
+            .map_err(|e| e.to_string())?;
+            inner.saved = revision;
+        }
+        Ok(())
     }
 
     /// Read the current session text, or an empty string when closed.
+    #[cfg(test)]
     pub fn text(&self) -> String {
         self.inner
             .lock()
@@ -68,20 +123,57 @@ impl NotesDraft {
             .unwrap_or_default()
     }
 
-    /// Close the session and return its text; the sidecar remains until removed.
     pub fn take(&self) -> String {
         match self.inner.lock() {
             Ok(mut inner) if inner.open => {
                 inner.open = false;
-                std::mem::take(&mut inner.markdown)
+                if inner.saved != inner.revision && !inner.markdown.trim().is_empty() {
+                    if let Ok(mut pending) = self.pending.lock() {
+                        pending.push_back((inner.session.clone(), inner.markdown.clone()));
+                    }
+                }
+                inner.markdown.clone()
             }
             _ => String::new(),
         }
     }
 
-    /// Wait for any update that wrote memory before `take` to finish its sidecar.
-    pub async fn flush(&self) {
-        let _guard = self.writes.lock().await;
+    pub(super) fn pending(&self, dismiss: Option<&str>) -> Option<(String, String)> {
+        let mut pending = self.pending.lock().ok()?;
+        pending.retain(|(session, _)| Some(session.as_str()) != dismiss);
+        pending.front().cloned()
+    }
+
+    pub(super) fn settled(&self, path: &Path) {
+        let session = super::calendar_link::session_id(path);
+        self.pending(session.as_deref());
+    }
+
+    /// The WAV and SQLite save must still finish if a sidecar write stalls.
+    pub(super) async fn flush(&self) {
+        let (session, revision) = match self.inner.lock() {
+            Ok(inner) if !inner.open => (inner.session.clone(), inner.revision),
+            _ => return,
+        };
+        let write = self.persist(&session, revision, false);
+        match tokio::time::timeout(std::time::Duration::from_secs(2), write).await {
+            Ok(Ok(())) => {
+                self.pending(Some(&session));
+            }
+            _ => tracing::warn!(
+                "Meeting draft backup unavailable. Keeping the last edit in memory until saved."
+            ),
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            if !inner.open && inner.session == session {
+                inner.markdown.clear();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn hold_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.writes.lock().await
     }
 }
 
@@ -110,6 +202,13 @@ use kw_notes_core::recordings::companions::{
 };
 
 fn write_private_sidecar(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    prepare_sidecar(target, bytes)?
+        .persist(target)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn prepare_sidecar(target: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
     let parent = target.parent().ok_or("Meeting sidecar has no directory")?;
     let prefix = sidecar_temp_prefix(target).map_err(|e| e.to_string())?;
@@ -119,8 +218,7 @@ fn write_private_sidecar(target: &Path, bytes: &[u8]) -> Result<(), String> {
         .tempfile_in(parent)
         .map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
-    file.persist(target).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(file)
 }
 
 /// The plan beside `recording`, or `None` when there is none to read: a
@@ -264,27 +362,63 @@ fn remove_quietly(path: &Path, what: &str) {
     }
 }
 
+// The WebView dispatches this fast in-memory update synchronously. A later
+// Stop cannot overtake it when Tokio is busy with other commands.
+#[tauri::command]
+pub fn meeting_notes_stage<R: Runtime>(
+    window: WebviewWindow<R>,
+    draft: State<'_, Arc<NotesDraft>>,
+    markdown: String,
+    session_id: String,
+    revision: u64,
+) -> Result<(), String> {
+    if window.label() != crate::meeting_window::LABEL {
+        return Err("Only the meeting window can edit the draft".into());
+    }
+    draft.stage(&session_id, revision, markdown)
+}
+
 #[tauri::command]
 pub async fn meeting_notes_update<R: Runtime>(
     window: WebviewWindow<R>,
     draft: State<'_, Arc<NotesDraft>>,
     markdown: String,
+    session_id: String,
+    revision: u64,
 ) -> Result<(), String> {
     if window.label() != crate::meeting_window::LABEL {
         return Err("Only the meeting window can update meeting notes".into());
     }
-    draft.update(markdown).await
+    draft.stage(&session_id, revision, markdown)?;
+    draft.persist(&session_id, revision, true).await
+}
+
+#[tauri::command]
+pub fn meeting_pending_draft<R: Runtime>(
+    window: WebviewWindow<R>,
+    draft: State<'_, Arc<NotesDraft>>,
+    dismiss: Option<String>,
+) -> Result<Option<(String, String)>, String> {
+    if window.label() != "main" {
+        return Err("Only the main window can recover meeting drafts".into());
+    }
+    Ok(draft.pending(dismiss.as_deref()))
 }
 
 #[tauri::command]
 pub async fn meeting_notes_get<R: Runtime>(
     window: WebviewWindow<R>,
     draft: State<'_, Arc<NotesDraft>>,
+    session_id: String,
 ) -> Result<String, String> {
     if window.label() != crate::meeting_window::LABEL {
         return Err("Only the meeting window can read meeting notes".into());
     }
-    Ok(draft.text())
+    let inner = draft.inner.lock().map_err(|e| e.to_string())?;
+    if !inner.open || inner.session != session_id {
+        return Err("The meeting changed. Refresh your notes.".into());
+    }
+    Ok(inner.markdown.clone())
 }
 
 #[cfg(test)]
@@ -322,6 +456,28 @@ mod tests {
         assert_eq!(draft.take(), "typed notes");
         assert_eq!(draft.text(), "");
         assert!(draft.update("late".into()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_sidecar_keeps_the_latest_unsaved_revision_across_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let recording = dir.path().join("first.wav");
+        let draft = NotesDraft::default();
+        draft.begin(&recording);
+        std::fs::create_dir(sidecar_path(&recording)).unwrap();
+        assert!(draft.update("editing".into()).await.is_err());
+        draft.stage("first", 3, "last".into()).unwrap();
+        assert!(draft.stage("first", 2, "stale".into()).is_err());
+        assert_eq!(draft.take(), "last");
+        draft.flush().await;
+        draft.begin(&dir.path().join("second.wav"));
+        assert!(draft.stage("first", 4, "late".into()).is_err());
+        assert_eq!(draft.text(), "");
+        assert_eq!(
+            draft.pending(Some("second")),
+            Some(("first".into(), "last".into()))
+        );
+        assert_eq!(draft.pending(Some("first")), None);
     }
 
     #[test]
@@ -494,8 +650,10 @@ mod ipc_tests {
         let app = tauri::test::mock_builder()
             .manage(Arc::clone(&draft))
             .invoke_handler(tauri::generate_handler![
+                meeting_notes_stage,
                 meeting_notes_update,
-                meeting_notes_get
+                meeting_notes_get,
+                meeting_pending_draft
             ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
@@ -505,14 +663,27 @@ mod ipc_tests {
         let meeting = WebviewWindowBuilder::new(&app, "meeting", Default::default())
             .build()
             .unwrap();
-        assert!(invoke(&main, "meeting_notes_update", json!({"markdown": "typed"})).is_err());
+        assert!(invoke(
+            &main,
+            "meeting_notes_update",
+            json!({"markdown": "typed", "sessionId": "x", "revision": 1})
+        )
+        .is_err());
         assert!(invoke(
             &meeting,
             "meeting_notes_update",
-            json!({"markdown": "typed"})
+            json!({"markdown": "typed", "sessionId": "x", "revision": 1})
         )
         .is_ok());
         assert_eq!(draft.text(), "typed");
-        assert!(invoke(&main, "meeting_notes_get", json!({})).is_err());
+        assert!(invoke(&main, "meeting_notes_get", json!({"sessionId":"x"})).is_err());
+        assert!(invoke(&meeting, "meeting_notes_get", json!({"sessionId":"wrong"})).is_err());
+        assert!(invoke(
+            &main,
+            "meeting_notes_stage",
+            json!({"sessionId":"x","revision":2,"markdown":"other"})
+        )
+        .is_err());
+        assert!(invoke(&meeting, "meeting_pending_draft", json!({})).is_err());
     }
 }

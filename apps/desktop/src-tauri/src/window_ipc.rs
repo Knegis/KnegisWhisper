@@ -60,6 +60,7 @@ fn allowed(label: &str, command: &str) -> bool {
             command,
             "meeting_status"
                 | "meeting_notes_get"
+                | "meeting_notes_stage"
                 | "meeting_notes_update"
                 | "meeting_notification_placement_save"
                 | "meeting_accept_offer"

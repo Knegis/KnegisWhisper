@@ -19,6 +19,23 @@ bad outcome is a baseline, never a successful delivery result.
 | KNEG-657, KNEG-659 | Search, recent items and recap open the right note | Stored note and source recording when retained | Search after rename, follow evidence to playback, trash, restore and reopen. |
 | KNEG-678 | Supported upgrades preserve all relationships | Documented backup or transactional rollback | Interrupt an upgrade on a temporary fixture. Compare identifiers, playback references, Trash and pending work. |
 
+## Capture shutdown
+
+The recorder receives Finish before any sidecar, window or provider wait.
+The panel stages edits against the recording identity and sends its last edit
+on Stop. Main-window Stop and Quit use the latest staged revision. Recorder
+confirmation follows both device drops. If the reply is late the UI warns
+that capture may still be active and keeps ownership until release.
+
+The runtime harness holds the notes writer past a successful SQLite save,
+races redundant Stop and exit, loses the recorder reply after a provider
+failure and reopens the pending note. The browser checks are
+`meeting-discard`, `meeting-window-save` and `meeting-take-notes` in
+`tools/visual-check/run-all.mjs`. They use synthetic inputs. These tests
+cannot establish physical hardware release or detect acoustic leakage.
+An edit with neither a committed note nor a sidecar is available to copy
+in the main window until dismissal or process exit.
+
 ## Meeting runtime baseline
 
 The production runtime harness is adapted from local commits 7b62f49 and

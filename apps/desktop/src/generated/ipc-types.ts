@@ -882,7 +882,7 @@ export type CalendarLinkNotice = "overlap" | "choice-unavailable" | "calendar-un
  */
 export type RecordingRemoval = "deleted" | "kept-incomplete" | "kept-untranscribed" | "deleted-update-failed" | "delete-failed";
 
-export type Stage = "preparing-recording" | "finishing-live-transcript" | "transcribing-recording" | "saving-note";
+export type Stage = "preparing-recording" | "stop-unconfirmed" | "finishing-live-transcript" | "transcribing-recording" | "saving-note";
 
 export type Kind = "stop" | "recovery";
 

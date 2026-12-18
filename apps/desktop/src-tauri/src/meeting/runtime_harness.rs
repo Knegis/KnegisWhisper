@@ -13,20 +13,14 @@
 //! one [`Trace`]. The trace holds no audio and no typed text: only steps,
 //! counts, and the synthetic words a test chose for its provider.
 //!
-//! **The tests pin today's behaviour, defects included.** Each passes on
-//! `dev` at `fcf9898`. An assertion that describes a defect says so ("Today")
-//! and names the issue or the plan task that changes it; that task changes
-//! the assertion with the behaviour, so which assertion moved is the evidence
-//! of what the change did.
+//! The original assertions reproduced the faults at fcf9898. Each fix changes
+//! its assertion, retaining the ordering and fault controls.
 //!
 //! **Nothing here can hang the suite.** Every wait a test makes is bounded
 //! ([`LIMIT`]); a test that fails drops its [`Harness`], which lets every gate
 //! go and tells the recorder thread its session is gone, so no thread or task
-//! is left blocked behind it. The runtime's own synchronous waits on the
-//! recorder (`spawn_recorder` for readiness, `close_recorder` for Finish) block
-//! a worker thread, so the tests run on a multi-threaded runtime, where the
-//! timer still fires; one test measures that blocking on purpose, on a
-//! single-threaded runtime, with the gate let go from a plain thread.
+//! is left blocked behind it. The heartbeat test explicitly checks which
+//! waits free up the executor on a single-threaded runtime.
 
 #![allow(
     clippy::unwrap_used,
@@ -297,6 +291,7 @@ struct Script {
     finals: Vec<(usize, &'static str)>,
     /// The provider's nth send fails, as a provider fault.
     fail_on_send: Option<usize>,
+    lose_finish_reply: bool,
     whole: Whole,
     /// What the meeting window answers when exit asks for its notes.
     flush: Result<(), String>,
@@ -311,6 +306,7 @@ impl Default for Script {
             system_per_drain: SECOND,
             finals: Vec::new(),
             fail_on_send: None,
+            lose_finish_reply: false,
             whole: Whole::Text("the whole recording, transcribed"),
             flush: Ok(()),
         }
@@ -556,6 +552,9 @@ impl Devices for FakeDevices {
 
     fn before_reply(&mut self) {
         self.rig.gates.reply.pass();
+        if self.rig.script().lose_finish_reply {
+            panic!("synthetic fault closing the recorder");
+        }
         self.rig.note(Step::Replied);
     }
 }
@@ -1046,9 +1045,9 @@ async fn a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order()
     let at = |step: Step| h.rig.first(&step);
     assert!(at(Step::State(MeetingState::Finishing)) < at(Step::PlacementRemembered));
     assert!(at(Step::PlacementRemembered) < at(Step::Window(WindowChange::Show(Mode::Compact))));
-    assert!(at(Step::Window(WindowChange::Show(Mode::Compact))) < at(Step::Finish));
-    assert!(at(Step::Finish) < at(Step::Replied));
-    assert!(at(Step::Replied) < at(Step::SystemReleased));
+    assert!(at(Step::Replied) < at(Step::PlacementRemembered));
+    assert!(at(Step::Finish) < at(Step::SystemReleased));
+    assert!(at(Step::MicReleased) < at(Step::Replied));
     assert!(at(Step::SystemReleased) < at(Step::MicReleased));
     assert!(at(Step::Replied) < at(Step::ProviderFinish));
     assert!(at(Step::ProviderFinish) < at(Step::WholePass));
@@ -1084,11 +1083,9 @@ async fn a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order()
     assert_eq!(h.runtime.state().await, MeetingState::Idle);
 }
 
-/// A recorder that has not said it is ready holds Start, and one that has not
-/// answered Finish holds Stop, for as long as they take: there is no deadline
-/// on either wait.
+/// A pending answer is never proof that the recorder started or stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn todays_start_and_stop_wait_without_a_deadline_for_the_recorder() {
+async fn start_and_stop_do_not_announce_success_before_the_recorder_answers() {
     let h = Harness::new().await;
 
     h.rig.gates.ready.hold();
@@ -1142,11 +1139,9 @@ async fn todays_start_and_stop_wait_without_a_deadline_for_the_recorder() {
     );
 }
 
-/// The two waits are synchronous: the worker thread that runs Start or Stop
-/// does nothing else until the recorder answers. On a single-threaded runtime
-/// that is every task, so a heartbeat stops while either answer is withheld.
+/// A single-threaded runtime makes a blocking wait visible in the heartbeat.
 #[test]
-fn todays_waits_for_the_recorder_block_the_thread_that_starts_and_stops() {
+fn stop_waits_asynchronously_while_start_still_blocks_the_executor() {
     const HELD: Duration = Duration::from_millis(300);
     /// Beats strictly inside the hold, away from its edges.
     fn beats_during(beats: &Mutex<Vec<Instant>>, from: Instant) -> usize {
@@ -1221,10 +1216,9 @@ fn todays_waits_for_the_recorder_block_the_thread_that_starts_and_stops() {
             matches!(outcome, MeetingOutcome::Saved { .. }),
             "{outcome:?}"
         );
-        assert_eq!(
-            beats_during(&beats, from),
-            0,
-            "today the heartbeat cannot run while Stop waits for Finish (plan 2, T4)"
+        assert!(
+            beats_during(&beats, from) > 0,
+            "Stop frees the executor during device release"
         );
         heartbeat.abort();
     });
@@ -1280,6 +1274,36 @@ async fn todays_live_audio_waits_in_memory_for_as_long_as_the_provider_stalls() 
 
 /// A provider that accepted words, showed them, and then failed must hand
 /// over the retained text even when the offline pass also fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_and_recorder_failure_keep_a_recoverable_snapshot() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| {
+        script.finals = vec![(1, "live words")];
+        script.fail_on_send = Some(3);
+        script.lose_finish_reply = true;
+    });
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.type_notes("last edit").await;
+    h.rig
+        .until("provider failure", |steps| {
+            steps.contains(&Step::ProviderCancel)
+        })
+        .await;
+    assert!(matches!(
+        within(h.runtime.stop()).await.unwrap(),
+        MeetingOutcome::Failed { .. }
+    ));
+    let rows = h.restarted().rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "last edit");
+    assert!(rows[0].2.as_deref().unwrap().contains("live words"));
+    assert_eq!(
+        recovery::scan(&h.db, &h.root).await.unwrap()[0].note_id,
+        Some(rows[0].0)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shown_live_words_survive_when_the_provider_and_the_whole_pass_fail() {
     let h = Harness::new().await;
@@ -1460,6 +1484,79 @@ async fn discard_deletes_the_recording_and_keeps_the_typed_notes_as_a_note() {
 /// Exit keeps the recording, the typed notes, the plan and the unfinished
 /// marker, and makes no note; the application started again recovers them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_releases_both_devices_and_saves_the_last_draft_despite_a_held_write() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    let session = h.runtime.status().await.session_id.unwrap();
+    h.type_notes("earlier").await;
+    let write = h.notes.hold_writes().await;
+    h.notes.stage(&session, 2, "staged".into()).unwrap();
+    assert!(h
+        .runtime
+        .stop_session(Some("previous".to_owned()), None)
+        .await
+        .is_err());
+    assert_eq!(h.runtime.state().await, MeetingState::Recording);
+    h.drain(1).await;
+    let runtime = Arc::clone(&h.runtime);
+    let id = session.clone();
+    let stopping = tokio::spawn(async move {
+        runtime
+            .stop_session(Some(id), Some((3, "last edit".to_owned())))
+            .await
+    });
+    h.rig
+        .until("both inputs dropped", |steps| {
+            steps.contains(&Step::MicReleased)
+                && steps.contains(&Step::SystemReleased)
+                && steps.contains(&Step::State(MeetingState::Finishing))
+        })
+        .await;
+    assert_eq!(
+        h.notes.pending(None),
+        Some((session.clone(), "last edit".into()))
+    );
+    assert!(h.runtime.stop().await.is_err());
+    h.runtime.end_for_exit().await;
+    assert_eq!(h.rig.count(|step| *step == Step::Finish), 1);
+    // Keep the sidecar blocked even while waiting for the SQLite result.
+    let outcome = within(stopping).await.unwrap().unwrap();
+    assert!(
+        matches!(outcome, MeetingOutcome::Saved { .. }),
+        "{outcome:?}"
+    );
+    drop(write);
+    assert_eq!(h.rows().await[0].1, "last edit");
+    assert_eq!(h.notes.pending(None), None);
+    assert!(h.notes.stage(&session, 4, "late".into()).is_err());
+    assert!(!draft::sidecar_path(&h.root.join(h.recording())).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unconfirmed_stop_is_reported_without_claiming_capture_ended() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig.gates.reply.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let stopping = tokio::spawn(async move { runtime.stop().await });
+    h.rig
+        .until("stop warning", |steps| {
+            steps.contains(&Step::Progress(Some(Stage::StopUnconfirmed)))
+        })
+        .await;
+    assert_eq!(h.runtime.state().await, MeetingState::Finishing);
+    assert_eq!(
+        h.rig
+            .count(|step| *step == Step::Progress(Some(Stage::FinishingLiveTranscript))),
+        0
+    );
+    h.rig.gates.reply.release();
+    within(stopping).await.unwrap().unwrap();
+    assert_eq!(h.runtime.state().await, MeetingState::Idle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exit_keeps_the_recording_and_notes_and_a_restart_recovers_them() {
     let h = Harness::new().await;
     within(h.start(true)).await.unwrap();
@@ -1471,7 +1568,12 @@ async fn exit_keeps_the_recording_and_notes_and_a_restart_recovers_them() {
     let exiting = tokio::spawn(async move { runtime.end_for_exit().await });
     h.rig.gates.flush.arrivals(1).await;
     // The window is asked for its last notes before the recorder closes.
-    assert_eq!(h.rig.count(|step| *step == Step::Finish), 0);
+    h.rig
+        .until("devices released before the exit flush", |steps| {
+            steps.contains(&Step::MicReleased)
+        })
+        .await;
+    assert_eq!(h.rig.count(|step| *step == Step::Finish), 1);
     h.rig.gates.flush.release();
     within(exiting).await.unwrap();
 
