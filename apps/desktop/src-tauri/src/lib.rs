@@ -420,6 +420,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(calendars);
 
     // Off unless the user has switched it on. See local_api.rs.
+    tauri::async_runtime::block_on(kw_notes_core::correction::interrupt(db.pool()))?;
     tauri::async_runtime::block_on(kw_storage::activity::interrupt_downloads(db.pool()))?;
     tauri::async_runtime::block_on(kw_storage::jobs::interrupt_unfinished(db.pool()))?;
     tauri::async_runtime::block_on(media_import.recover_jobs())?;
@@ -716,6 +717,11 @@ pub fn run() -> anyhow::Result<()> {
             media::media_import_video,
             meeting::meeting_providers,
             activity::activity_snapshot,
+            meeting::correction::meeting_recognition_status,
+            meeting::correction::meeting_recognition_start,
+            meeting::correction::meeting_recognition_cancel,
+            meeting::correction::meeting_recognition_review,
+            meeting::correction::meeting_recognition_accept,
             meeting::meeting_status,
             meeting::meeting_recoverable_recordings,
             meeting::meeting_recover_recording,

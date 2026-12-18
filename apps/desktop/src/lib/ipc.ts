@@ -23,8 +23,18 @@ import { readTranscriptPages } from "./transcriptPages.js";
  */
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { RecognitionStatus, ReviewPage } from "../generated/ipc-types.js";
 import type { ActivitySnapshot } from "../generated/ipc-types.js";
 export const getActivity = () => invoke<ActivitySnapshot>("activity_snapshot");
+export const getRecognition = (noteId: number) => invoke<RecognitionStatus>("meeting_recognition_status", { noteId });
+export const startRecognition = (noteId: number, model: string, language: string, previous: string | null) =>
+  invoke<string>("meeting_recognition_start", { noteId, model, language, previous });
+export const reviewRecognition = (noteId: number, operation: string, offset: number) =>
+  invoke<ReviewPage>("meeting_recognition_review", { noteId, operation, offset });
+export const cancelRecognition = (noteId: number, operation: string) =>
+  invoke<void>("meeting_recognition_cancel", { noteId, operation });
+export const acceptRecognition = (noteId: number, operation: string, deleteAfter: boolean, confirmed: boolean) =>
+  invoke<void>("meeting_recognition_accept", { noteId, operation, confirmed, deleteAfter });
 import type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
 export type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
 export const folderSharePreview = (folderId: number) => invoke<SharePreview>("folder_share_preview", { folderId });

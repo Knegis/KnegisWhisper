@@ -101,6 +101,7 @@
 
 pub mod calendar_link;
 mod config;
+pub mod correction;
 mod detection;
 mod discard;
 pub mod draft;

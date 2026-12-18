@@ -28,6 +28,7 @@ synthetic. Features appear at their real schema boundary.
 | 0015 | Interrupted speaker processing |
 | 0020 | A distinct provisional note and its unclaimed audio |
 | 0027 | A speech model installation interrupted before completion |
+| 0028 | Interrupted re-transcription with the original note and recording preserved |
 
 Each database is opened twice through `kw_storage::Db::open`. Both passes
 check the migration ledger, integrity, foreign keys, data, search hits and

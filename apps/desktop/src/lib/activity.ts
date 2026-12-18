@@ -7,7 +7,7 @@ import type { ViewId } from "./navigation.js";
 export type Group = "attention" | "running" | "recent";
 export const labels = {
   import: "File import", meeting: "Meeting", speakers: "Speaker labels", summary: "Summary",
-  download: "Download", "recording-cleanup": "Recording deletion",
+  recognition: "Re-transcription", download: "Download", "recording-cleanup": "Recording deletion",
 } satisfies Record<ActivityRecord["kind"], string>;
 
 const downloads = {
@@ -24,7 +24,7 @@ export const meetingLabels: Record<MeetingState, string> = {
 const stages: Record<string, string> = {
   queued: "Queued", processing: "Processing", converting: "Converting media",
   preparing: "Preparing", saving: "Saving", transcribing: "Transcribing",
-  failed: "Failed", interrupted: "Interrupted", running: "Working", downloading: "Downloading",
+  ready: "Ready to review", failed: "Failed", interrupted: "Interrupted", running: "Working", downloading: "Downloading",
   extracting: "Unpacking", verifying: "Verifying", finishing: "Finishing", succeeded: "Finished",
 };
 
@@ -46,7 +46,7 @@ export function describeActivity(row: ActivityRecord): string {
 
 export function groupOfActivity(stage: string): Group {
   if (stage === "succeeded") return "recent";
-  if (stage === "failed" || stage === "interrupted" || stage === "awaiting-confirmation") return "attention";
+  if (stage === "failed" || stage === "interrupted" || stage === "awaiting-confirmation" || stage === "ready") return "attention";
   return "running";
 }
 
@@ -74,6 +74,10 @@ export function refreshInterval(snapshot: ActivitySnapshot | null, share: ShareS
 export function actionFor(row: ActivityRecord): { label: string; target: Destination } | null {
   const retry = groupOfActivity(row.stage) === "attention";
   if (row.noteId !== null) {
+    if (row.kind === "recognition" && row.stage !== "succeeded") return {
+      label: row.stage === "ready" ? "Review transcript" : retry ? "Review and retry" : "View progress",
+      target: { view: "notes", noteId: row.noteId, recognitionFocus: true },
+    };
     if (row.kind === "summary") return {
       label: retry ? "Review and retry" : "Open summary",
       target: { view: "notes", noteId: row.noteId, summaryFocus: true },

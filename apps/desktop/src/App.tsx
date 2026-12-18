@@ -172,7 +172,7 @@ function renderView(
   view: ViewId,
   diagnostics: Diagnostics,
   select: (id: ViewId) => void,
-  searchNoteRequest: { id: number; transcriptRow: number | null; summaryFocus?: boolean } | null,
+  searchNoteRequest: { id: number; transcriptRow: number | null; summaryFocus?: boolean; recognitionFocus?: boolean } | null,
   openNote: (id: number, transcriptRow?: number) => void,
   openSummarySetup: (id: number, target: SummarySetupTarget) => void,
   summaryFocus: number | undefined,
@@ -257,7 +257,7 @@ function Shell() {
   // `PAGES[view]`.
   const page = PAGES[view];
   // A new request for each destination, so a row chosen again is shown again (KNEG-406).
-  const searchNoteRequest = useMemo(() => destination.noteId === undefined ? null : { id: destination.noteId, transcriptRow: destination.transcriptRow ?? null, ...(destination.summaryFocus ? { summaryFocus: true } : {}) }, [destination]);
+  const searchNoteRequest = useMemo(() => destination.noteId === undefined ? null : { id: destination.noteId, transcriptRow: destination.transcriptRow ?? null, ...(destination.summaryFocus ? { summaryFocus: true } : {}), ...(destination.recognitionFocus ? { recognitionFocus: true } : {}) }, [destination]);
   const openNote = useCallback((id: number, transcriptRow?: number) => navigate({ type: "visit", destination: { view: "notes", noteId: id, ...(transcriptRow === undefined ? {} : { transcriptRow }) } }), [navigate]);
 
   /*

@@ -15,6 +15,7 @@
 //! [`trash`] is where a deleted note waits until it is emptied (KNEG-401).
 
 pub mod activity;
+pub mod correction;
 pub mod document;
 pub mod notes;
 pub mod people;

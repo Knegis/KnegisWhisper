@@ -121,6 +121,11 @@ async fn historical(path: &Path, version: i64) {
             .await
             .unwrap();
     }
+    if version >= 28 {
+        sqlx::query("INSERT INTO note_recognition_jobs(note_id,operation,storage_key,model,language,delete_after,stage)
+                 SELECT note_id,'test-recognition',storage_key,'base','sv',0,'processing' FROM note_recordings LIMIT 1")
+            .execute(&pool).await.unwrap();
+    }
     pool.close().await;
 }
 
@@ -227,6 +232,7 @@ async fn verify(path: &Path, version: i64, already_recovered: bool) {
         assert!(path.with_file_name("pending.wav").is_file());
     }
     verify_jobs(pool, version, already_recovered).await;
+    kw_notes_core::correction::interrupt(pool).await.unwrap();
     kw_storage::activity::interrupt_downloads(pool)
         .await
         .unwrap();
@@ -243,6 +249,22 @@ async fn verify_jobs(pool: &SqlitePool, version: i64, recovered: bool) {
     } else {
         "processing"
     };
+    if version >= 28 {
+        let stage: String = sqlx::query_scalar(
+            "SELECT stage FROM note_recognition_jobs WHERE operation='test-recognition'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stage,
+            if recovered {
+                "interrupted"
+            } else {
+                "processing"
+            }
+        );
+    }
     if version >= 27 {
         let stage: String = sqlx::query_scalar(
             "SELECT stage FROM activity_downloads WHERE operation_id='test-attempt'",

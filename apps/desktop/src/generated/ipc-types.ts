@@ -900,11 +900,19 @@ export type Stage = "preparing-recording" | "stop-unconfirmed" | "closing-record
 
 export type Kind = "stop" | "recovery";
 
-export type ActivityKind = "import" | "summary" | "speakers" | "meeting" | "download" | "recording-cleanup";
+export type ActivityKind = "import" | "summary" | "speakers" | "meeting" | "download" | "recording-cleanup" | "recognition";
 
 export type ActivityRecord = { kind: ActivityKind, operation: string, stage: string, noteId: number | null, title: string | null, destination: string | null, completed: number | null, total: number | null, updatedAt: string, };
 
 export type ActivitySnapshot = { records: Array<ActivityRecord>, meeting: MeetingState, finalisation: FinalisationUpdate, };
+
+export type RecognitionJob = { operation: string, stage: string, model: string, language: string, reason: string | null, deleteAfter: boolean, };
+
+export type ReviewLine = { start: number, text: string, };
+
+export type ReviewPage = { rows: Array<ReviewLine>, total: number, };
+
+export type RecognitionStatus = { job: RecognitionJob | null, unavailable: string | null, deleteAfter: boolean, };
 
 export type FinalisationProgress = { operationId: number, kind: Kind, stage: Stage, elapsedSeconds: number, };
 

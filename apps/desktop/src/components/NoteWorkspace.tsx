@@ -18,6 +18,7 @@ import { speakerLabelLine } from "../lib/speakerLabels";
 import { FailureLine } from "./FailureLine";
 import { Icon } from "./Icon";
 import { NoteEditor } from "./NoteEditor";
+import { Correction } from "./note/Correction";
 import { NotePeople } from "./NotePeople";
 import { PlayerHeader } from "./PlayerHeader";
 import { SummaryPane } from "./SummaryPane";
@@ -116,7 +117,8 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   moreOpen: boolean;
   onSummarySetup: (target: SummarySetupTarget) => Promise<void>;
   focusSummary: boolean;
-}>(function NoteWorkspace({ note, revealRow = null, reload, reopen, onSaved, onExport, onMore, moreOpen, onSummarySetup, focusSummary }, ref) {
+  focusRecognition: boolean;
+}>(function NoteWorkspace({ note, revealRow = null, reload, reopen, onSaved, onExport, onMore, moreOpen, onSummarySetup, focusSummary, focusRecognition }, ref) {
   const { title, setTitle, draft, saver, seed, setSeed, ready, setReady, empty, setEmpty, blocked,
     draftNotice, copyDraft, restore, retain, discard, error, setError, autosave, flush, normalizeTitle,
     changedElsewhere, setChangedElsewhere, reloading, setReloading, overwrite, summaryRef, summarySave, setSummarySave } =
@@ -312,7 +314,16 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
             <NotePeople disabled={blocked !== null} noteId={note.id} participants={note.participants} onSaved={reload} />
           </ul>
           {/* Where the transcript was made (KNEG-368). Notes saved before it was recorded say nothing. */}
-          {transcribed === null ? null : <p className="note-where"><Icon name="computer" size={18} />{transcribed}</p>}
+          {(transcribed !== null || note.noteType === "meeting") && <div className="note-transcription-actions">
+            {transcribed !== null && <p className="note-where"><Icon name="computer" size={18} />{transcribed}</p>}
+            {note.noteType === "meeting" && <Correction noteId={note.id} initiallyOpen={focusRecognition}
+              disabled={blocked !== null} flush={flush} onReplaced={async () => {
+                setSourceRequest(null);
+                setSelection(NO_SELECTION);
+                setSummary(null);
+                await Promise.all([loadTranscript(true), reload()]);
+              }} />}
+          </div>}
         </header>
         <div className="note-controls">
           <NoteTabs noteId={note.id} active={tab} shown={shown} onChange={(next, focus) => { void switchTab(next, focus); }} />

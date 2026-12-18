@@ -247,6 +247,33 @@ were supplied. Verification and changes are local.
   recovery. Retry reuses the relevant setup or review screen. An import
   requires a fresh picker grant, and policy checks still run at execution.
 
+## Correcting a saved meeting (KNEG-696)
+
+The **Re-transcribe** action in Notes uses an installed Whisper model on
+this computer. It never uses the original meeting's cloud service. The
+review lives outside the searchable note until a person approves replacement.
+Approval invalidates old speaker labels, note-specific voice associations
+and pending summary work. Saved voice profiles, personal notes and any edited
+summary remain. Older summary sources are checked against the new transcript.
+A previous delete-after-transcription choice needs explicit confirmation.
+If removal fails, Replay keeps the retry.
+
+- `cargo test --profile ci --locked -p kw-notes-core --test correction`
+  covers two reopens, competing retries, empty output, cancellation,
+  unavailable recordings, changed speaker and transcript edits, personal
+  edits, failed commit with rollback, indexed text and stale summary jobs.
+- `node tools/visual-check/run-all.mjs --only recognition` uses simulated
+  IPC at 720 and 1280 pixels. It includes a lost reply after commit.
+- To reproduce the native recognition check on Windows, install a Swedish
+  and an English speech voice, FFmpeg and the local Base model with its
+  server. Run `tools/ci/meeting-speech.ps1` in Windows PowerShell, then
+  `cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test installed_swedish_correction -- --ignored --nocapture`.
+  It uses a fresh loopback port and temporary process records. With the local
+  multilingual Base model, the English setting yielded “next month” and the
+  Swedish setting yielded “nästa möte blir på fredag” on the same fictional
+  recording. The native test checks the recognition result, timing bounds,
+  review and explicit replacement. It does not record physical devices.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.

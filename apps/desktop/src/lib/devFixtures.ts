@@ -2828,6 +2828,14 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_panel_register: () => "fixture-panel",
   meeting_indicator_ack: () => undefined,
   meeting_notes_flush_ack: () => undefined,
+  meeting_recognition_status: args => ({
+    job: null, deleteAfter: false,
+    unavailable: noteRecordings.has(arg<number>(args, "noteId") ?? -1) ? null : "There is no recording attached to this meeting.",
+  }),
+  meeting_recognition_start: () => { throw Error("Speech recognition needs the installed app."); },
+  meeting_recognition_review: () => { throw Error("No replacement is ready."); },
+  meeting_recognition_cancel: () => null,
+  meeting_recognition_accept: () => { throw Error("No replacement is ready."); },
   activity_snapshot: () => ({
     records: [],
     meeting: meetingStatus.state,

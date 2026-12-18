@@ -59,6 +59,7 @@ export const CHECKS = [
   { name: "notes-loading", args: sharedArgs },
   { name: "people", args: sharedArgs },
   { name: "privacy-settings", args: sharedArgs },
+  { name: "recognition", args: sharedArgs },
   { name: "screen-sweep", args: ({ url, out }) => [url, out, "1280", "800"],
     note: "judges nothing: a line per screen and a contact sheet to read; it fails only when a screen cannot be reached" },
   { name: "scrollbars", args: sharedArgs },

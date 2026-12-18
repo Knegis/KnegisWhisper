@@ -135,7 +135,7 @@ type FocusTarget = "undo" | "title" | "trash";
  */
 type ContextMenu = { x: number; y: number; anchor: HTMLButtonElement; fromButton?: boolean } & ({ kind: "note"; note: NoteListItem | Note } | { kind: "folder"; folder: Folder } | { kind: "import" });
 
-export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, onImport, onSummarySetup }: { initialNoteId?: number | null; openRequest?: { id: number; transcriptRow: number | null; summaryFocus?: boolean } | null; onOpenNote?: (id: number, transcriptRow?: number) => void; onImport: () => void; onSummarySetup: (id: number, target: SummarySetupTarget) => void }) {
+export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, onImport, onSummarySetup }: { initialNoteId?: number | null; openRequest?: { id: number; transcriptRow: number | null; summaryFocus?: boolean; recognitionFocus?: boolean } | null; onOpenNote?: (id: number, transcriptRow?: number) => void; onImport: () => void; onSummarySetup: (id: number, target: SummarySetupTarget) => void }) {
   const [context, setContext] = useState<ContextMenu | null>(null);
   const [shareFolder, setShareFolder] = useState<Folder | null>(null);
   const [shareImportRequest, setShareImportRequest] = useState(0);
@@ -937,6 +937,7 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
         ) : (openNote ? (
           <NoteWorkspace
             focusSummary={openRequest?.id === openNote.id && openRequest.summaryFocus === true}
+            focusRecognition={openRequest?.id === openNote.id && openRequest.recognitionFocus === true}
             onSummarySetup={async target => { await workspaceRef.current?.flush(); onSummarySetup(openNote.id, target); }}
             key={`${openNote.id}:${reopened}`}
             ref={workspaceRef}

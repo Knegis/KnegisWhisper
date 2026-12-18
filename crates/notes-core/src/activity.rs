@@ -15,6 +15,7 @@ pub enum ActivityKind {
     Meeting,
     Download,
     RecordingCleanup,
+    Recognition,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow, Serialize, TS)]
@@ -62,6 +63,10 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<ActivityRecord>, StorageError
         SELECT 'recording-cleanup',CAST(r.note_id AS TEXT),'failed',n.id,n.title,NULL,NULL,NULL,n.updated_at
           FROM note_recording_state r JOIN notes n ON n.id=r.note_id
           WHERE n.trashed_at IS NULL AND r.status='delete-failed'
+        UNION ALL
+        SELECT 'recognition',j.operation,j.stage,n.id,n.title,j.language,NULL,NULL,j.updated_at
+          FROM note_recognition_jobs j JOIN notes n ON n.id=j.note_id
+          WHERE n.trashed_at IS NULL AND j.stage<>'cancelled'
         UNION ALL
         SELECT 'download',operation_id,stage,NULL,asset_id,kind,NULL,NULL,updated_at
           FROM activity_downloads
