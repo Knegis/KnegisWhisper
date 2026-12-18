@@ -55,6 +55,8 @@ use super::{
 };
 use crate::meeting_window::Mode;
 
+mod sustained;
+
 /// The longest any one wait may take before the test fails rather than hangs.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -299,6 +301,7 @@ struct Script {
     /// The provider's nth send fails, as a provider fault.
     fail_on_send: Option<usize>,
     live_switch: bool,
+    rotate_clock: bool,
     lose_finish_reply: bool,
     whole: Whole,
     /// What the meeting window answers when exit asks for its notes.
@@ -317,6 +320,7 @@ impl Default for Script {
             finals: Vec::new(),
             fail_on_send: None,
             live_switch: false,
+            rotate_clock: false,
             lose_finish_reply: false,
             whole: Whole::Text("the whole recording, transcribed"),
             flush: Ok(()),
@@ -620,6 +624,7 @@ struct FakeProvider {
     events: mpsc::UnboundedSender<TranscriptEvent>,
     capabilities: &'static MeetingProviderCapabilities,
     sends: usize,
+    rotation: Option<(Instant, kw_meeting_core::openai::SessionClock)>,
     /// What it accepted, which is what `finish` hands back.
     accepted: Vec<TranscriptEvent>,
 }
@@ -627,6 +632,16 @@ struct FakeProvider {
 #[async_trait::async_trait]
 impl MeetingTranscriptionProvider for FakeProvider {
     async fn connect(&mut self, _config: MeetingProviderConfig) -> Result<(), MeetingError> {
+        if self.rig.script().rotate_clock {
+            let start = Instant::now();
+            let limit = kw_meeting_core::capabilities("openai-realtime")
+                .unwrap()
+                .session_limit;
+            self.rotation = Some((
+                start,
+                kw_meeting_core::openai::SessionClock::new(limit, start),
+            ));
+        }
         self.rig.note(Step::Connect);
         self.rig.gates.connect.pass_async().await;
         Ok(())
@@ -635,6 +650,13 @@ impl MeetingTranscriptionProvider for FakeProvider {
     async fn send_audio(&mut self, chunk: AudioChunk) -> Result<(), MeetingError> {
         self.sends += 1;
         let sent = self.sends;
+        if let Some((start, clock)) = &mut self.rotation {
+            // The sustained fixture submits one second on each of two inputs.
+            let now = *start + Duration::from_secs(u64::try_from((sent - 1) / 2).unwrap());
+            if clock.should_reconnect(now) {
+                clock.reconnected(now);
+            }
+        }
         self.rig.note(Step::Sending(chunk.source));
         self.rig.gates.send.pass_async().await;
         if chunk.source == AudioSource::Mic
@@ -701,6 +723,10 @@ impl MeetingTranscriptionProvider for FakeProvider {
         self.rig.gates.finish.pass_async().await;
         Ok(MeetingTranscript {
             events: self.accepted.clone(),
+            reconnects: self
+                .rotation
+                .as_ref()
+                .map_or(0, |(_, clock)| clock.reconnects()),
             ..MeetingTranscript::default()
         })
     }
@@ -741,6 +767,7 @@ impl BuildProvider for FakeProviders {
                 events,
                 capabilities: kw_meeting_core::capabilities(id).unwrap(),
                 sends: 0,
+                rotation: None,
                 accepted: Vec::new(),
             },
         )))

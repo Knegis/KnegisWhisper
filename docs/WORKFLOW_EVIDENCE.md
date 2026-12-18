@@ -379,6 +379,39 @@ Opening Notes or another page can expose content in a screen share.
   Compare time, help and wrong turns for the same recording and reopening
   tasks before considering a different default.
 
+## Sustained recording and cleanup (KNEG-680)
+
+Run on Windows from the repository root with Rust and the desktop build
+prerequisites. Use a disposable working directory with at least 1 GiB free
+in addition to build dependencies. These checks never select a real
+microphone, clipboard, provider account or personal database.
+
+- `cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test sustained_smoke`
+  exercises a short version during normal CI. The same runtime drives a
+  real recorder, WAV writer, note store, summary queue and dictation history
+  with scripted devices, text, paste target and session clock.
+- `cargo test --profile ci --locked -p kw-meeting-core --lib openai_socket::tests`
+  rotates both WebSockets over loopback, checks caption continuity and
+  verifies teardown when the second connection fails. The endpoints use
+  synthetic frames and skip TLS and the service handshake.
+- `./tools/ci/sustained.ps1` runs two hours of accelerated input. Add
+  `-Realtime -Seconds 3900` for 65 minutes of wall pacing. Add `-Offline`
+  to use an existing Cargo cache. The test checks each mixed sample,
+  expects no gaps, switches languages twice and requires a rotation.
+  It repeats 120 start/stop, cancel and provider-failure cycles, 600
+  dictations including cancelled and refused deliveries, and checks
+  recovery after exit. Warm-up cycles are additional.
+
+Keep the timestamped `target/ci-evidence/sustained/*/result.json` with
+the candidate record. It contains the binary digest, source revision,
+build cleanliness, OS, wall time, queue bounds, milestones and sampled
+process counters. Review every growth trend. The script flags increases
+above 32 MiB of private memory, 32 handles or 8 threads between the
+five-minute and final recording samples or from warm-up to shutdown.
+These coarse limits catch leaks in the fixture. They cannot establish
+production memory use. Record actual device release and service reconnect
+behavior separately during installed Windows checks.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.
