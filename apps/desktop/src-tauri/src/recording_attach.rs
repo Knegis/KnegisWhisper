@@ -6,34 +6,33 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use kw_notes_core::{notes, recordings, NoteRecording};
+use kw_notes_core::{notes, recordings, write_error::WriteError, NoteRecording};
 use kw_storage::Db;
 
-pub(crate) async fn ensure_available(db: &Db, id: i64) -> Result<(), String> {
-    let Some(note) = notes::get(db.pool(), id)
+pub(crate) async fn ensure_available(db: &Db, id: i64) -> Result<(), WriteError> {
+    let unavailable =
+        |_| WriteError::rejected("Could not check the note. The original recording is unchanged.");
+    let note = notes::get(db.pool(), id)
         .await
-        .map_err(|e| format!("Could not read the note: {e}"))?
-    else {
-        return Err("This note no longer exists.".to_owned());
-    };
-    // A note in Trash is read-only until it is restored (KNEG-401).
+        .map_err(unavailable)?
+        .ok_or_else(WriteError::missing)?;
     if note.trashed_at.is_some() {
-        return Err("This note is in Trash. Restore it to attach a recording.".to_owned());
+        return Err(WriteError::trashed());
     }
     if kw_notes_core::provisional::claimed(db.pool(), id)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(unavailable)?
     {
-        return Err("This note has a pending recording. Finish processing or recover it in Meetings before attaching another recording.".into());
+        return Err(WriteError::conflict("This note has a pending recording. Finish processing or recover it in Meetings before attaching another recording."));
     }
     if recordings::get(db.pool(), id)
         .await
-        .map_err(|e| format!("Could not read the recording: {e}"))?
+        .map_err(unavailable)?
         .is_some()
     {
-        return Err(
-            "This note already has a recording. Existing recordings are not replaced.".to_owned(),
-        );
+        return Err(WriteError::conflict(
+            "This note already has a recording. Existing recordings are not replaced.",
+        ));
     }
     Ok(())
 }
@@ -218,22 +217,38 @@ pub(crate) async fn from_selection(
     id: i64,
     selected: Option<PathBuf>,
     directory: PathBuf,
-) -> Result<Option<NoteRecording>, String> {
+) -> Result<Option<NoteRecording>, WriteError> {
     let Some(source) = selected else {
         return Ok(None);
     };
     tokio::spawn(async move {
         ensure_available(&db, id).await?;
         let mut pending = tokio::task::spawn_blocking(move || prepare_copy(&source, &directory))
-            .await.map_err(|e| format!("Recording copy failed: {e}"))??;
-        // Foreign key and unique constraints enforce eligibility again after
-        // the copy, including simultaneous attachment and note deletion.
-        let recording = recordings::attach_and_get(db.pool(), id, &pending.key,
-            Some(pending.duration), Some(&pending.original_name)).await
-            .map_err(|e| format!("Could not attach the recording. The note may have been deleted or already attached: {e}"))?;
+            .await.map_err(|_| WriteError::rejected("Recording copy failed. The original file is unchanged."))?
+            .map_err(WriteError::rejected)?;
+        let result = recordings::attach_and_get(db.pool(), id, &pending.key,
+            Some(pending.duration), Some(&pending.original_name)).await;
+        let recording = match result {
+            Ok(row) => row,
+            Err(_) => {
+                // Commit may have succeeded. Do not remove the file on the
+                // strength of a lost acknowledgement or a failed read-back.
+                match recordings::get(db.pool(), id).await {
+                    Ok(Some(row)) if row.storage_key == pending.key => row,
+                    Ok(_) => {
+                        ensure_available(&db, id).await?;
+                        return Err(WriteError::rejected("Could not attach the recording. The original file is unchanged."));
+                    }
+                    Err(_) => {
+                        pending.committed = true;
+                        return Err(WriteError::unknown("Attachment could not be confirmed. Reopen this note before trying again."));
+                    }
+                }
+            }
+        };
         pending.committed = true;
         Ok(Some(recording))
-    }).await.map_err(|e| format!("Recording attachment failed: {e}"))?
+    }).await.map_err(|_| WriteError::unknown("Check this note for a recording before retrying attachment."))?
 }
 
 #[cfg(test)]
@@ -346,8 +361,8 @@ mod tests {
             .is_some());
         assert!(copy.exists(), "in Trash, the note keeps its recording");
         assert_eq!(
-            ensure_available(&db, id).await.unwrap_err(),
-            "This note is in Trash. Restore it to attach a recording."
+            ensure_available(&db, id).await.unwrap_err().code,
+            kw_notes_core::write_error::WriteCode::Trashed
         );
 
         assert!(invoke("notes_delete_forever"));

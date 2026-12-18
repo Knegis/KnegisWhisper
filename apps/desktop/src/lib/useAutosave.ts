@@ -55,7 +55,6 @@ export function useAutosave<T extends object>({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef(false);
   const failureRef = useRef<string | null>(null);
-  const rerunRef = useRef(false);
   const activeSaveRef = useRef<Promise<void> | null>(null);
   const [status, setStatus] = useState<AutosaveStatus>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +73,6 @@ export function useAutosave<T extends object>({
     clearTimer();
     if (pausedRef.current) return Promise.resolve();
     if (inFlightRef.current) {
-      rerunRef.current = true;
       return activeSaveRef.current ?? Promise.resolve();
     }
 
@@ -82,7 +80,6 @@ export function useAutosave<T extends object>({
     if (patch === null) return Promise.resolve();
     pendingRef.current = null;
     inFlightRef.current = true;
-    rerunRef.current = false;
     setStatus("saving");
     setError(null);
 
@@ -90,7 +87,7 @@ export function useAutosave<T extends object>({
       try {
         await saveRef.current(patch);
         failureRef.current = null;
-        if (pendingRef.current !== null || rerunRef.current) {
+        if (pendingRef.current !== null) {
           inFlightRef.current = false;
           await run();
           return;
@@ -141,7 +138,7 @@ export function useAutosave<T extends object>({
     await flush();
   }, [flush]);
 
-  const hasPending = useCallback(() => pendingRef.current !== null, []);
+  const hasPending = useCallback(() => inFlightRef.current || pendingRef.current !== null, []);
   const settle = useCallback(async () => {
     // Only new debounced edits save on navigation; failed drafts await a decision (KNEG-587).
     try { if (timerRef.current !== null) await flush(); else await activeSaveRef.current; }

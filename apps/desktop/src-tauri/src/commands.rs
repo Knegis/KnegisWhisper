@@ -6,15 +6,15 @@
 //! in the crate, not here — so this file stays readable and the behaviour stays
 //! testable without a running application.
 //!
-//! Errors cross the boundary as strings, because that is all the frontend can
-//! use. They are constructed from `Display`, which for every error type in this
-//! workspace is redacted where it needs to be.
+//! Editor writes and recording attachment return structured failures. Other
+//! commands still return a redacted display string.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use kw_notes_core::{
-    notes, people, recordings as note_recordings, speakers, transcript, trash, NoteRecording,
+    notes, people, recordings as note_recordings, speakers, transcript, trash,
+    write_error::WriteError, NoteRecording,
 };
 use kw_platform::hotkey::{self, Binding, HotkeyAction, HotkeyMode};
 use kw_provider_probe::{ProbeAudio, ProbeReport};
@@ -2191,35 +2191,40 @@ pub async fn notes_update(
     state: State<'_, AppState>,
     id: i64,
     request: NoteUpdateRequest,
-) -> CmdResult<bool> {
+) -> Result<bool, WriteError> {
     update_note(&state, id, request).await
 }
 
 /// `notes_update`'s work, apart from Tauri's `State` so a test can run it.
-async fn update_note(state: &AppState, id: i64, request: NoteUpdateRequest) -> CmdResult<bool> {
-    let change = request.validate()?;
-
-    // The editor says what it read, so a change made elsewhere since -- an
-    // edit through the local API -- is not overwritten (KNEG-598). Without it,
-    // the save is unconditional, as the local API's own is.
-    if request.expected_title.is_some() || request.expected_content.is_some() {
-        let expected = notes::Expected {
-            title: request.expected_title,
-            content: request.expected_content,
-        };
-        let outcome = notes::update_if_unchanged(state.db().pool(), id, &change, &expected)
-            .await
-            .map_err(|e| fail("could not save the note", e))?;
-        return match outcome {
-            notes::Guarded::Updated => Ok(true),
-            notes::Guarded::Changed => Err(CHANGED_ELSEWHERE.to_owned()),
-            notes::Guarded::Missing => unless_in_trash(state, id, false).await,
-        };
-    }
-    let changed = notes::update(state.db().pool(), id, &change)
+async fn update_note(
+    state: &AppState,
+    id: i64,
+    request: NoteUpdateRequest,
+) -> Result<bool, WriteError> {
+    let change = request.validate().map_err(WriteError::rejected)?;
+    let expected = notes::Expected {
+        title: request.expected_title,
+        content: request.expected_content,
+    };
+    let pool = state.db().pool();
+    let outcome = notes::update_if_unchanged(pool, id, &change, &expected)
         .await
-        .map_err(|e| fail("could not save the note", e))?;
-    unless_in_trash(state, id, changed).await
+        .map_err(|_| {
+            WriteError::unknown(
+                "The note save could not be confirmed. Retry to check what was saved.",
+            )
+        })?;
+    match outcome {
+        notes::Guarded::Updated => Ok(true),
+        notes::Guarded::Changed => Err(WriteError::conflict(CHANGED_ELSEWHERE)),
+        notes::Guarded::Missing => match trash::is_trashed(pool, id).await {
+            Ok(true) => Err(WriteError::trashed()),
+            Ok(false) => Err(WriteError::missing()),
+            Err(_) => Err(WriteError::rejected(
+                "Could not check Trash. Copy the draft or try again.",
+            )),
+        },
+    }
 }
 
 /* -------------------------------------------------------------- trash */
@@ -2372,7 +2377,7 @@ pub async fn note_recording_attach_from_dialog(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
-) -> CmdResult<Option<NoteRecording>> {
+) -> Result<Option<NoteRecording>, WriteError> {
     use tauri_plugin_dialog::DialogExt as _;
     crate::recording_attach::ensure_available(state.db(), id).await?;
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2385,11 +2390,11 @@ pub async fn note_recording_attach_from_dialog(
         });
     let selected = rx
         .await
-        .map_err(|e| fail("the open dialog closed unexpectedly", e))?
+        .map_err(|_| WriteError::rejected("The file picker closed. Choose a recording again."))?
         .map(|chosen| {
-            chosen
-                .into_path()
-                .map_err(|e| fail("could not resolve the chosen recording", e))
+            chosen.into_path().map_err(|_| {
+                WriteError::rejected("The recording could not be opened. Choose a local WAV file.")
+            })
         })
         .transpose()?;
     crate::recording_attach::from_selection(
@@ -3449,8 +3454,8 @@ mod tests {
         };
 
         assert_eq!(
-            update_note(&s, id, retitle()).await.unwrap_err(),
-            "This note is in Trash. Restore it to edit it."
+            update_note(&s, id, retitle()).await.unwrap_err().code,
+            kw_notes_core::write_error::WriteCode::Trashed
         );
         assert_eq!(
             save_participants(&s, id, vec![participant(None, Some("maja@example.com"))])
@@ -3458,7 +3463,10 @@ mod tests {
                 .unwrap_err(),
             IN_TRASH
         );
-        assert_eq!(update_note(&s, 404, retitle()).await, Ok(false));
+        assert_eq!(
+            update_note(&s, 404, retitle()).await.unwrap_err().code,
+            kw_notes_core::write_error::WriteCode::Missing
+        );
         let kept = notes::get(pool, id).await.unwrap().unwrap();
         assert_eq!(kept.title, "Kickoff");
         assert_eq!(
@@ -3512,8 +3520,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            update_note(&s, id, typed("first draft")).await.unwrap_err(),
-            CHANGED_ELSEWHERE
+            update_note(&s, id, typed("first draft"))
+                .await
+                .unwrap_err()
+                .code,
+            kw_notes_core::write_error::WriteCode::Conflict
         );
         assert_eq!(
             notes::get(pool, id).await.unwrap().unwrap().content,

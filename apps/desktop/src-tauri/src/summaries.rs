@@ -460,7 +460,7 @@ pub async fn note_summary_update(
     id: i64,
     revision: i64,
     content: String,
-) -> Result<SummaryState, String> {
+) -> Result<SummaryState, kw_notes_core::write_error::WriteError> {
     // The reply is what this edit committed, read in its own transaction, never
     // a later writer's revision: the pane judges its writes by it (plan 1 T2).
     let committed = summary::edit_and_state(state.db().pool(), id, revision, &content).await?;

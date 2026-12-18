@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { NoteSaver, type NoteText } from "../src/lib/noteSave.js";
+import { writeCode, writeFailure } from "../src/lib/writeError.js";
+
+function fixture() {
+  const row: NoteText = { title: "Initial", content: "* one" };
+  const ops: string[] = [];
+  let loss: "before" | "after" | null = null;
+  let unreadable = false;
+  const saver = new NoteSaver(row, {
+    async read() {
+      ops.push("read");
+      if (unreadable) throw new Error("Offline");
+      return { ...row };
+    },
+    async write(request) {
+      ops.push("write");
+      const drop = loss;
+      loss = null;
+      if (drop === "before") throw new Error("IPC lost");
+      if ((request.title !== undefined && request.expectedTitle !== row.title) ||
+          (request.content !== undefined && request.expectedContent !== row.content)) {
+        writeFailure({ code: "conflict", message: "Annan version", recovery: "review", reference: "opaque" });
+      }
+      if (request.content !== undefined) row.content = request.content;
+      if (request.title !== undefined) row.title = request.title;
+      if (drop === "after") throw new Error("IPC lost");
+      return true;
+    },
+  });
+  saver.ready("- one");
+  return { saver, row, ops, lose: (when: typeof loss) => { loss = when; }, offline: (value: boolean) => { unreadable = value; } };
+}
+
+for (const stage of ["before", "after"] as const) {
+  test(`an intercepted ${stage}-commit reply is read back before retry`, async () => {
+    const { saver, row, ops, lose } = fixture();
+    lose(stage);
+    await assert.rejects(saver.save({ title: "Draft" }), /IPC/);
+    await saver.save({ title: "Draft" });
+    assert.equal(row.title, "Draft");
+    assert.deepEqual(ops, stage === "after" ? ["write", "read"] : ["write", "read", "write"]);
+  });
+}
+
+test("undo after a lost reply writes the exact original markdown after read-back", async () => {
+  const { saver, row, ops, lose, offline } = fixture();
+  lose("after");
+  await assert.rejects(saver.save({ content: "B" }));
+  offline(true);
+  await assert.rejects(saver.save({ content: "- one" }));
+  assert.ok(saver.needsReadBack());
+  offline(false);
+  await saver.save({ content: "- one" });
+  assert.equal(row.content, "* one");
+  assert.deepEqual(ops, ["write", "read", "read", "write"]);
+});
+
+test("a conflicting write needs explicit replacement and never rewrites another field", async () => {
+  const { saver, row, ops } = fixture();
+  row.title = "Renamed";
+  row.content = "Other editor";
+  await assert.rejects(saver.save({ title: "Draft", content: "- one" }), e => writeCode(e) === "conflict");
+  await assert.rejects(saver.save({ title: "Draft 2" }), e => writeCode(e) === "conflict");
+  assert.deepEqual(ops, ["write"]);
+  await saver.save({ title: "Draft 2" }, true);
+  assert.deepEqual(row, { title: "Draft 2", content: "Other editor" });
+  assert.deepEqual(ops, ["write", "read", "write"]);
+});
+
+test("an intervening edit after an unconfirmed save is preserved", async () => {
+  const { saver, row, lose } = fixture();
+  lose("after");
+  await assert.rejects(saver.save({ content: "B" }));
+  row.content = "External";
+  await assert.rejects(saver.save({ content: "C" }), e => writeCode(e) === "conflict");
+  assert.equal(row.content, "External");
+});
+
+test("renaming tidies the original heading once only when the body still matches", async () => {
+  const { saver, row } = fixture();
+  await saver.save({ title: "Next", content: "- one" });
+  assert.equal(row.content, "- one");
+  row.content = "External";
+  await saver.save({ title: "New name", content: "- one" });
+  assert.deepEqual(row, { title: "New name", content: "External" });
+});

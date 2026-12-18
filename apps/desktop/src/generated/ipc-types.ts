@@ -512,6 +512,16 @@ model: string | null, references: Array<SummaryReference>,
  */
 topics: Array<SummaryTopic>, };
 
+export type WriteCode = "conflict" | "missing" | "trashed" | "rejected" | "unknown-commit";
+
+export type WriteRecovery = "review" | "copy" | "restore" | "retry" | "read-back";
+
+export type WriteError = { code: WriteCode, message: string, recovery: WriteRecovery,
+/**
+ * False means the caller must read storage before deciding what survived.
+ */
+unchanged: boolean, reference: string, };
+
 /**
  * What a note shows of its speaker labels. `None` for a note that never
  * asked for them.

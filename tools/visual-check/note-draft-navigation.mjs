@@ -46,6 +46,11 @@ try {
       if (command === 'notes_update') {
         window.__noteWriteAttempts++;
         if (window.__failNoteWrites) throw Error('Synthetic note write failure');
+        if (window.__loseNoteReply) {
+          window.__loseNoteReply = false;
+          await original(command, args);
+          throw { code: "unknown-commit", message: "Synthetic acknowledgement lost" };
+        }
       }
       return original(command, args);
     };
@@ -74,6 +79,18 @@ try {
   assert.equal(await c.evaluate("window.__draftDialogAppearances"), 0, "successful controls never open the dialog");
   await openNote(debounceTitle);
   results.push("navigation flushes a debounced edit without a dialog");
+
+  const beforeLost = await attempts();
+  await c.evaluate("window.__loseNoteReply = true");
+  const acknowledgedTitle = "Saved once despite losing the reply";
+  await editTitle(acknowledgedTitle);
+  await failed();
+  await c.evaluate(clickText(".save-status button", "Retry save"));
+  await waitFor(c, 'document.querySelector(".save-status[role=status]")?.textContent === "Saved"');
+  assert.equal(await attempts(), beforeLost + 1, "read-back confirms a committed edit without rewriting");
+  await pill("Dictation"); await page("Dictation"); await noDialog();
+  await openNote(acknowledgedTitle);
+  results.push("losing a committed reply does not duplicate or discard the edit");
 
   await c.evaluate("window.__failNoteWrites = true");
   const retryTitle = "Navigation fixture retained";

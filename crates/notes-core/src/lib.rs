@@ -29,6 +29,7 @@ pub mod speakers;
 pub mod transcript;
 pub mod transcript_page;
 pub mod trash;
+pub mod write_error;
 
 pub use notes::{
     escape_query, search, Folder, NewNote, Note, NoteUpdate, SearchHit, SearchHitRow, TranscribedBy,

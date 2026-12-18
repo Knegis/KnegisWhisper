@@ -19,6 +19,32 @@ bad outcome is a baseline, never a successful delivery result.
 | KNEG-657, KNEG-659 | Search, recent items and recap open the right note | Stored note and source recording when retained | Search after rename, follow evidence to playback, trash, restore and reopen. |
 | KNEG-678 | Supported upgrades preserve all relationships | Documented backup or transactional rollback | Interrupt an upgrade on a temporary fixture. Compare identifiers, playback references, Trash and pending work. |
 
+## Editor acknowledgements
+
+Only the latest edit may settle the save indicator. The title, personal notes
+and summary share one status line. The live meeting panel has a session-bound
+draft and a separate backup. An in-flight save, a newer queued patch, a
+failed write or a paused dirty editor must never announce Saved.
+
+The `notes_update`, `note_summary_update` and `note_recording_attach_from_dialog`
+commands return structured `WriteError` failures with an opaque reference.
+No note text is needed for the diagnostic. Older, plain-text clients are
+handled only at the compatibility boundary in `lib/writeError.ts`.
+
+| Code | What survived | Recovery |
+|---|---|---|
+| conflict | Stored revision and local draft | Review either version. Replacing it requires a specific action and a new guarded write. |
+| missing | Local draft only | Copy before leaving. Never recreate the note implicitly. |
+| trashed | Stored note in Trash and local draft | Restore, then save explicitly. |
+| rejected | Previous commit and draft | Correct the input or storage problem before retrying. |
+| unknown-commit | Draft and possibly the attempted write | Read back first. Settle a matching commit, guard an unchanged baseline, or show the conflict. |
+
+Use the Edge checks `summary-undo`, `note-draft-navigation` and
+`note-changed-elsewhere` with the Rust summary transaction tests. The
+delayed Cancel regression originally left revision 1 unchanged even though
+the editor still displayed new text. Both delayed action checks now require
+revision 2 and the exact new Markdown after flushing.
+
 ## Capture shutdown
 
 The recorder receives Finish before any sidecar, window or provider wait.

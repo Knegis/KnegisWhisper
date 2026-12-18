@@ -1,4 +1,5 @@
 //! Durable summary state. Generated prose never replaces the original note.
+use crate::write_error::WriteError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
@@ -311,7 +312,9 @@ pub async fn enqueue(
 
 pub async fn edit(pool: &SqlitePool, id: i64, revision: i64, content: &str) -> Result<(), String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    apply_edit(&mut tx, id, revision, content).await?;
+    apply_edit(&mut tx, id, revision, content)
+        .await
+        .map_err(|error| error.message)?;
     tx.commit().await.map_err(|e| e.to_string())
 }
 
@@ -324,11 +327,19 @@ pub async fn edit_and_state(
     id: i64,
     revision: i64,
     content: &str,
-) -> Result<SummaryState, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+) -> Result<SummaryState, WriteError> {
+    let mut tx = pool.begin().await.map_err(|_| {
+        WriteError::rejected("Could not write the summary. Your draft is still open.")
+    })?;
     apply_edit(&mut tx, id, revision, content).await?;
-    let state = state_in(&mut tx, id).await?;
-    tx.commit().await.map_err(|e| e.to_string())?;
+    let state = state_in(&mut tx, id).await.map_err(|_| {
+        WriteError::rejected("The summary could not be checked. Your edit remains in this window.")
+    })?;
+    tx.commit().await.map_err(|_| {
+        WriteError::unknown(
+            "Could not confirm the summary save. Retry to check the stored version.",
+        )
+    })?;
     Ok(state)
 }
 
@@ -337,12 +348,14 @@ async fn apply_edit(
     id: i64,
     revision: i64,
     content: &str,
-) -> Result<(), String> {
+) -> Result<(), WriteError> {
     sqlx::query("INSERT OR IGNORE INTO note_summary_meta(note_id) SELECT id FROM notes WHERE id=?")
         .bind(id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| {
+            WriteError::rejected("Could not write the summary. Your draft is still open.")
+        })?;
     // Nothing edits a note in Trash (KNEG-401): a save already on its way when
     // it went is refused. Read under the writer lock the insert above took, and
     // dropping the transaction takes that insert back.
@@ -351,9 +364,13 @@ async fn apply_edit(
             .bind(id)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(|e| e.to_string())?;
-    if trashed == Some(true) {
-        return Err("This note is in Trash. Restore it to edit it.".into());
+            .map_err(|_| {
+                WriteError::rejected("Could not write the summary. Your draft is still open.")
+            })?;
+    match trashed {
+        None => return Err(WriteError::missing()),
+        Some(true) => return Err(WriteError::trashed()),
+        Some(false) => {}
     }
     let changed = sqlx::query(
         "UPDATE note_summary_meta SET revision=revision+1,edited=1 WHERE note_id=? AND revision=?",
@@ -362,17 +379,21 @@ async fn apply_edit(
     .bind(revision)
     .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|_| WriteError::rejected("Could not write the summary. Your draft is still open."))?
     .rows_affected();
     if changed != 1 {
-        return Err("Summary changed. Reload before saving.".into());
+        return Err(WriteError::conflict(
+            "Summary changed. Reload before saving.",
+        ));
     }
     sqlx::query("UPDATE notes SET enhanced_content=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(content)
         .bind(id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| {
+            WriteError::rejected("Could not write the summary. Your draft is still open.")
+        })?;
     Ok(())
 }
 
@@ -781,6 +802,54 @@ mod tests {
     /// first come, first served. So with "ours" queued before "theirs", a
     /// reply read after the edit's commit would queue behind "theirs" and read
     /// its text.
+    #[tokio::test]
+    async fn edit_errors_distinguish_rejected_conflicting_trashed_and_missing_notes() {
+        use crate::write_error::WriteCode;
+        let (db, _, id) = fixture(false).await;
+        let pool = db.pool();
+        let first = edit_and_state(pool, id, 0, "One").await.unwrap();
+        assert_eq!(
+            edit_and_state(pool, id, 0, "Wrong revision")
+                .await
+                .err()
+                .unwrap()
+                .code,
+            WriteCode::Conflict
+        );
+        sqlx::query("CREATE TRIGGER reject_edit BEFORE UPDATE OF enhanced_content ON notes BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+            .execute(pool).await.unwrap();
+        let error = edit_and_state(pool, id, first.revision, "Do not log this text")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, WriteCode::Rejected);
+        assert!(error.unchanged);
+        assert!(!format!("{error:?}").contains("Do not log"));
+        let stored = state(pool, id).await.unwrap();
+        assert_eq!(
+            stored.revision, first.revision,
+            "the metadata change rolled back too"
+        );
+        assert_eq!(stored.content.as_deref(), Some("One"));
+        crate::trash::trash(pool, id).await.unwrap();
+        assert_eq!(
+            edit_and_state(pool, id, first.revision, "Trash")
+                .await
+                .err()
+                .unwrap()
+                .code,
+            WriteCode::Trashed
+        );
+        assert_eq!(
+            edit_and_state(pool, id + 99, 0, "Missing")
+                .await
+                .err()
+                .unwrap()
+                .code,
+            WriteCode::Missing
+        );
+    }
+
     #[tokio::test]
     async fn an_edit_replies_with_what_it_committed_while_another_writer_waits() {
         let (db, _, id) = fixture(false).await;

@@ -1,3 +1,4 @@
+import { writeCode, writeFailure } from "./writeError.js";
 import { readTranscriptPages } from "./transcriptPages.js";
 /**
  * Typed wrappers over the Tauri command boundary.
@@ -1014,18 +1015,13 @@ export async function createNote(request: NewNote): Promise<number> {
 }
 
 /** Returns whether the note existed. */
-/**
- * The sentence `notes_update` refuses an editor's save with when the note was changed elsewhere
- * since the editor read it, as `CHANGED_ELSEWHERE` in `commands.rs` writes it (KNEG-598).
- */
-export const NOTE_CHANGED_ELSEWHERE = "This note was changed outside this window since you opened it.";
-export const changedElsewhere = (error: unknown) => (error instanceof Error ? error.message : String(error)).includes(NOTE_CHANGED_ELSEWHERE);
+export const changedElsewhere = (cause: unknown) => writeCode(cause) === "conflict";
 
 export async function updateNote(
   id: number,
   request: NoteUpdate,
 ): Promise<boolean> {
-  return invoke<boolean>("notes_update", { id, request });
+  return invoke<boolean>("notes_update", { id, request }).catch(writeFailure);
 }
 
 /**
@@ -1115,7 +1111,7 @@ export async function getNoteRecording(
 
 /** Rust picks and copies the original WAV; cancellation returns null. */
 export async function attachNoteRecording(id: number): Promise<NoteRecording | null> {
-  return invoke<NoteRecording | null>("note_recording_attach_from_dialog", { id });
+  return invoke<NoteRecording | null>("note_recording_attach_from_dialog", { id }).catch(writeFailure);
 }
 
 /**
@@ -1825,7 +1821,7 @@ export async function setSummarySettings(settings: SummarySettings): Promise<voi
 export const getNoteSummary = (id: number) => invoke<SummaryState>("note_summary_get", { id });
 export const generateNoteSummary = (id: number, revision: number, replaceEdited: boolean, retry: boolean) => invoke<SummaryState>("note_summary_generate", { id, revision, replaceEdited, retry });
 export const cancelNoteSummary = (id: number) => invoke<void>("note_summary_cancel", { id });
-export const updateNoteSummary = (id: number, revision: number, content: string) => invoke<SummaryState>("note_summary_update", { id, revision, content });
+export const updateNoteSummary = (id: number, revision: number, content: string) => invoke<SummaryState>("note_summary_update", { id, revision, content }).catch(writeFailure);
 export const exportNoteSummary = (id: number, format: "md" | "txt") => invoke<string | null>("note_summary_export", { id, format });
 export const onNoteSummaryChanged = (handler: (id: number) => void) => listen<number>("note-summary-changed", event => handler(event.payload));
 
