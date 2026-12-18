@@ -116,6 +116,11 @@ async fn historical(path: &Path, version: i64) {
             INSERT INTO meeting_provisional_notes(storage_key,note_id) VALUES('pending.wav',203);")
             .execute(&pool).await.unwrap();
     }
+    if version >= 27 {
+        kw_storage::activity::begin_download(&pool, "speech", "test-model", "test-attempt")
+            .await
+            .unwrap();
+    }
     pool.close().await;
 }
 
@@ -222,6 +227,9 @@ async fn verify(path: &Path, version: i64, already_recovered: bool) {
         assert!(path.with_file_name("pending.wav").is_file());
     }
     verify_jobs(pool, version, already_recovered).await;
+    kw_storage::activity::interrupt_downloads(pool)
+        .await
+        .unwrap();
     jobs::interrupt_unfinished(pool).await.unwrap();
     speaker_labels::recover(pool).await.unwrap();
     summary::recover(pool).await.unwrap();
@@ -235,6 +243,15 @@ async fn verify_jobs(pool: &SqlitePool, version: i64, recovered: bool) {
     } else {
         "processing"
     };
+    if version >= 27 {
+        let stage: String = sqlx::query_scalar(
+            "SELECT stage FROM activity_downloads WHERE operation_id='test-attempt'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stage, if recovered { "interrupted" } else { "running" });
+    }
     if version >= 3 {
         let job = jobs::get(pool, "incomplete").await.unwrap().unwrap();
         assert_eq!(job.stage, if recovered { "failed" } else { "transcribing" });

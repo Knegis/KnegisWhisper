@@ -27,6 +27,7 @@ synthetic. Features appear at their real schema boundary.
 | 0011 | A trashed note that must stay out of search |
 | 0015 | Interrupted speaker processing |
 | 0020 | A distinct provisional note and its unclaimed audio |
+| 0027 | A speech model installation interrupted before completion |
 
 Each database is opened twice through `kw_storage::Db::open`. Both passes
 check the migration ledger, integrity, foreign keys, data, search hits and

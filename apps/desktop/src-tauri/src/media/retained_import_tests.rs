@@ -142,7 +142,7 @@ async fn native_audio_video_import_pipeline() {
             grants.grant(path).unwrap();
             let selected = grants.authorise(path.to_str().unwrap()).unwrap();
             let result = runtime
-                .import_picked(app.handle(), selected, kind)
+                .import_picked(app.handle(), selected, kind, None)
                 .await
                 .unwrap();
             assert!(!result.text.is_empty());

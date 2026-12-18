@@ -227,6 +227,26 @@ were supplied. Verification and changes are local.
   `onFocus` updates the roving tab stop. The Edge `privacy-settings` check
   now verifies the tab stop and re-entry following the Advanced jump.
 
+## Activity (KNEG-658)
+
+- `cargo test --profile ci --locked -p kw-notes-core --test activity --test upgrades`
+  exercises file-backed interruption and two reopens with interrupted
+  summaries, provisional meetings, downloads and imports. Competing retries
+  claim one successor. A deleted success cannot be retried through its parent.
+- Desktop `activity::tests` covers an aborted installation and a fresh retry
+  of the same model. Downloads keep byte counters per active file in memory.
+  Receipt rows contain a catalog id, operation id and outcome, never the URL.
+  A completed receipt describes the download, not current installation state.
+- `node tools/visual-check/run-all.mjs --only activity,search-controls,shell-title-bar`
+  uses Edge and synthetic IPC. It exercises keyboard navigation, counts in
+  the live region, real-size header layout, recovery, failed reads, import
+  consent and navigation during finalisation. Actual screen-reader speech
+  and an installed Windows interruption still require release observations.
+- The dashboard shows unfinished work and the most recent 40 saved results
+  from the underlying jobs and notes. Opening Activity performs no automatic
+  recovery. Retry reuses the relevant setup or review screen. An import
+  requires a fresh picker grant, and policy checks still run at execution.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.

@@ -814,68 +814,47 @@ pub async fn local_llm_install(
     let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
     let model = find_model(registry, &model_id)?;
 
-    let emit = |progress: LocalLlmProgress| {
-        let _ = app.emit(PROGRESS_EVENT, progress);
-    };
+    let download = crate::activity::Download::begin(&app, "text", &model_id).await?;
+    let result = async {
+        let emit = |progress: LocalLlmProgress| {
+            download.text(&progress);
+            let _ = app.emit(PROGRESS_EVENT, progress);
+        };
 
-    // --- the server binary ---
-    let sidecars = paths::sidecar_dir();
-    let installation = kw_sidecar::locate(
-        SIDECAR,
-        asset,
-        &kw_sidecar::SearchPath {
-            bundled: None,
-            downloaded: sidecars.path.clone(),
-        },
-        &kw_sidecar::RealFs,
-    );
+        // --- the server binary ---
+        let sidecars = paths::sidecar_dir();
+        let installation = kw_sidecar::locate(
+            SIDECAR,
+            asset,
+            &kw_sidecar::SearchPath {
+                bundled: None,
+                downloaded: sidecars.path.clone(),
+            },
+            &kw_sidecar::RealFs,
+        );
 
-    if installation.executable().is_none() {
-        kw_sidecar::install::install(&llm.policy, spec, asset, &sidecars.path, &mut |p| {
-            if let Some(progress) = server_progress(&p) {
-                emit(progress);
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
+        if installation.executable().is_none() {
+            kw_sidecar::install::install(&llm.policy, spec, asset, &sidecars.path, &mut |p| {
+                if let Some(progress) = server_progress(&p) {
+                    emit(progress);
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
 
-    // --- the weights ---
-    let dir = paths::model_cache_dir().path;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // --- the weights ---
+        let dir = paths::model_cache_dir().path;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let checked = download_gguf(
-        &llm.policy,
-        &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
-        &gguf_path(&model.file_name),
-        SizeCheck::of(model.size_bytes, model.size_measured),
-        &DigestCheck::of(model.sha256.as_deref(), model.sha256_measured),
-        &mut |written, total| {
-            emit(LocalLlmProgress::Model {
-                id: model_id.clone(),
-                written: written as f64,
-                total: total.map(|t| t as f64),
-            });
-        },
-        &mut || {
-            emit(LocalLlmProgress::Verifying {
-                id: model_id.clone(),
-            });
-        },
-    )
-    .await?;
-
-    // --- the drafter, if this model has one ---
-    let mut verdict = checked;
-    if let Some(draft) = &model.draft {
-        let draft_checked = download_gguf(
+        let checked = download_gguf(
             &llm.policy,
-            &gguf_url(&draft.hf_repo, &draft.revision, &draft.file_name),
-            &gguf_path(&draft.file_name),
-            SizeCheck::of(draft.size_bytes, draft.size_measured),
-            &DigestCheck::of(draft.sha256.as_deref(), draft.sha256_measured),
+            &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
+            &gguf_path(&model.file_name),
+            SizeCheck::of(model.size_bytes, model.size_measured),
+            &DigestCheck::of(model.sha256.as_deref(), model.sha256_measured),
             &mut |written, total| {
-                emit(LocalLlmProgress::Draft {
+                emit(LocalLlmProgress::Model {
                     id: model_id.clone(),
                     written: written as f64,
                     total: total.map(|t| t as f64),
@@ -889,22 +868,49 @@ pub async fn local_llm_install(
         )
         .await?;
 
-        // The install is as verified as its weakest half. `None` from either
-        // means that half was already on disk and this install checked nothing
-        // about it, so it cannot strengthen the verdict and must not weaken it
-        // either -- the other half's claim is still true.
-        verdict = match (verdict, draft_checked) {
-            (Some(model), Some(draft)) => Some(model.weaker(draft)),
-            (Some(one), None) | (None, Some(one)) => Some(one),
-            (None, None) => None,
-        };
-    }
+        // --- the drafter, if this model has one ---
+        let mut verdict = checked;
+        if let Some(draft) = &model.draft {
+            let draft_checked = download_gguf(
+                &llm.policy,
+                &gguf_url(&draft.hf_repo, &draft.revision, &draft.file_name),
+                &gguf_path(&draft.file_name),
+                SizeCheck::of(draft.size_bytes, draft.size_measured),
+                &DigestCheck::of(draft.sha256.as_deref(), draft.sha256_measured),
+                &mut |written, total| {
+                    emit(LocalLlmProgress::Draft {
+                        id: model_id.clone(),
+                        written: written as f64,
+                        total: total.map(|t| t as f64),
+                    });
+                },
+                &mut || {
+                    emit(LocalLlmProgress::Verifying {
+                        id: model_id.clone(),
+                    });
+                },
+            )
+            .await?;
 
-    emit(LocalLlmProgress::Done {
-        id: model_id,
-        verified_by: verdict,
-    });
-    Ok(())
+            // The install is as verified as its weakest half. `None` from either
+            // means that half was already on disk and this install checked nothing
+            // about it, so it cannot strengthen the verdict and must not weaken it
+            // either -- the other half's claim is still true.
+            verdict = match (verdict, draft_checked) {
+                (Some(model), Some(draft)) => Some(model.weaker(draft)),
+                (Some(one), None) | (None, Some(one)) => Some(one),
+                (None, None) => None,
+            };
+        }
+
+        emit(LocalLlmProgress::Done {
+            id: model_id,
+            verified_by: verdict,
+        });
+        Ok(())
+    }
+    .await;
+    download.finish(result).await
 }
 
 /// How strictly a finished download is held to the length the registry carries.
@@ -1519,6 +1525,8 @@ pub async fn local_llm_refresh_server(
 
     // Read before the stop: `stop` clears it, and this is the only record of
     // what has to be put back.
+    let download = crate::activity::Download::begin(&app, "text", "text-server").await?;
+    let result = async {
     let was_running = llm.running_model();
     llm.stop().await;
 
@@ -1526,8 +1534,10 @@ pub async fn local_llm_refresh_server(
     // the watcher below.
     let installed = {
         let app = app.clone();
+        let meter = &download;
         kw_sidecar::install::install(&llm.policy, spec, asset, &sidecars.path, &mut move |p| {
             if let Some(progress) = server_progress(&p) {
+                meter.text(&progress);
                 if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
                     tracing::debug!(error = %err, "could not report refresh progress");
                 }
@@ -1567,6 +1577,8 @@ pub async fn local_llm_refresh_server(
             &restart,
         )),
     }
+    }.await;
+    download.finish(result).await
 }
 
 #[tauri::command]

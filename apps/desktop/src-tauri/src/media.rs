@@ -444,10 +444,11 @@ impl MediaImportRuntime {
     async fn begin_import(
         &self,
         desktop: bool,
+        retry_of: Option<&str>,
     ) -> Result<(crate::media_job::ImportLease, PreparedImport), MediaImportError> {
         let lease = self.jobs.begin().map_err(MediaImportError::Busy)?;
         if desktop {
-            kw_storage::jobs::create_desktop(self.db.pool(), lease.id()).await
+            kw_storage::jobs::create_attempt(self.db.pool(), lease.id(), retry_of).await
         } else {
             kw_storage::jobs::create(self.db.pool(), lease.id()).await
         }
@@ -525,7 +526,7 @@ impl MediaImportRuntime {
         app: AppHandle,
         upload: kw_local_api::runtime::Upload,
     ) -> Result<serde_json::Value, kw_local_api::ApiError> {
-        let (lease, mut prepared) = self.begin_import(false).await.map_err(|e| match e {
+        let (lease, mut prepared) = self.begin_import(false, None).await.map_err(|e| match e {
             MediaImportError::Busy(_) => kw_local_api::ApiError::new(
                 kw_local_api::ErrorCode::Conflict,
                 "another import is running",
@@ -780,7 +781,7 @@ impl MediaImportRuntime {
         path: &Path,
         source: MediaImportSource,
     ) -> Result<MediaImportResult, MediaImportError> {
-        let (lease, prepared) = self.begin_import(true).await?;
+        let (lease, prepared) = self.begin_import(true, None).await?;
         self.run_import(app, ImportInput::Internal(path), source, lease, prepared)
             .await
     }
@@ -790,8 +791,9 @@ impl MediaImportRuntime {
         app: &AppHandle<R>,
         input: Arc<crate::picked_input::PickedInput>,
         source: MediaImportSource,
+        retry_of: Option<&str>,
     ) -> Result<MediaImportResult, MediaImportError> {
-        let (lease, prepared) = self.begin_import(true).await?;
+        let (lease, prepared) = self.begin_import(true, retry_of).await?;
         self.run_import(app, ImportInput::Picked(input), source, lease, prepared)
             .await
     }
@@ -951,10 +953,12 @@ pub async fn media_import_install_sidecar<R: Runtime>(
     runtime: State<'_, Arc<MediaImportRuntime>>,
     sidecar: MediaSidecar,
 ) -> Result<(), String> {
-    runtime
+    let download = crate::activity::Download::begin(&app, "media", sidecar.catalog_name()).await?;
+    let result = runtime
         .install_sidecar(&app, sidecar)
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string());
+    download.finish(result).await
 }
 
 /// Import a local audio file.
@@ -972,12 +976,13 @@ pub async fn media_import_audio<R: Runtime>(
     runtime: State<'_, Arc<MediaImportRuntime>>,
     grants: State<'_, crate::commands::DialogGrants>,
     path: String,
+    retry_of: Option<String>,
 ) -> Result<MediaImportResult, String> {
     let granted = grants.authorise(&path)?;
     let runtime = Arc::clone(runtime.inner());
     tokio::spawn(async move {
         runtime
-            .import_picked(&app, granted, MediaImportSource::Audio)
+            .import_picked(&app, granted, MediaImportSource::Audio, retry_of.as_deref())
             .await
     })
     .await
@@ -994,12 +999,13 @@ pub async fn media_import_video<R: Runtime>(
     runtime: State<'_, Arc<MediaImportRuntime>>,
     grants: State<'_, crate::commands::DialogGrants>,
     path: String,
+    retry_of: Option<String>,
 ) -> Result<MediaImportResult, String> {
     let granted = grants.authorise(&path)?;
     let runtime = Arc::clone(runtime.inner());
     tokio::spawn(async move {
         runtime
-            .import_picked(&app, granted, MediaImportSource::Video)
+            .import_picked(&app, granted, MediaImportSource::Video, retry_of.as_deref())
             .await
     })
     .await

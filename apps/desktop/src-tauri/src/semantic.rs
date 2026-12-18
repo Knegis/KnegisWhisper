@@ -641,6 +641,7 @@ pub async fn semantic_install(
         },
         &kw_sidecar::RealFs,
     );
+    let download = crate::activity::Download::begin(&app, "search", "meaning-search").await?;
     let result = async {
         if installation.executable().is_none() {
             kw_sidecar::install::install(
@@ -668,6 +669,7 @@ pub async fn semantic_install(
             SizeCheck::of(Some(model.size_bytes), true),
             &DigestCheck::of(Some(&model.sha256), model.sha256_measured),
             &mut |written, total| {
+                download.bytes(written, total);
                 if let Ok(mut held) = semantic.installing.lock() {
                     *held = Some((written, total));
                 }
@@ -688,7 +690,7 @@ pub async fn semantic_install(
     semantic.set_error(result.as_ref().err().cloned());
     semantic.wake.notify_one();
     let _ = app.emit(EVENT, ());
-    result
+    download.finish(result).await
 }
 
 /// Turn search by meaning off and free its space: the server stops, the

@@ -7,6 +7,7 @@ export const NAV = [
   { id: "dictation", label: "Dictation" },
   { id: "meetings", label: "Meetings" },
   { id: "notes", label: "Notes" },
+  { id: "activity", label: "Activity" },
   {
     id: "settings",
     label: "Settings",
@@ -180,7 +181,7 @@ export function eyebrowOf(view: ViewId): string | null {
  * here. The labels are still `NAV`'s: `NavPills.tsx` reads them from the tree.
  * The name is the rail's, which these pills replaced.
  */
-export const RAIL = ["dictation", "meetings", "notes", "settings"] as const;
+export const RAIL = ["dictation", "meetings", "notes", "activity", "settings"] as const;
 
 export type RailId = (typeof RAIL)[number];
 

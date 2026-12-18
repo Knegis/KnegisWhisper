@@ -22,6 +22,7 @@ pub struct AppState {
     recording_directory: std::path::PathBuf,
     #[cfg(test)]
     test_import_scratch: Option<Arc<tempfile::TempDir>>,
+    pub(crate) downloads: crate::activity::DownloadProgress,
     pub(crate) transcript_pages:
         Arc<tokio::sync::Mutex<kw_notes_core::transcript_page::PendingPages>>,
 }
@@ -78,6 +79,7 @@ impl AppState {
             recording_directory: kw_notes_core::recordings::recording_dir(),
             #[cfg(test)]
             test_import_scratch: None,
+            downloads: Default::default(),
             transcript_pages: Default::default(),
         })
     }
@@ -92,6 +94,7 @@ impl AppState {
             policy: kw_network_policy::NetworkPolicy::new()?,
             recording_directory: kw_notes_core::recordings::recording_dir(),
             test_import_scratch: Some(Arc::new(tempfile::tempdir()?)),
+            downloads: Default::default(),
             transcript_pages: Default::default(),
         })
     }

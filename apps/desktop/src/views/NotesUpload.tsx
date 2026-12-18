@@ -67,7 +67,13 @@ import {
 import { message, useRefresh } from "../lib/useRefresh";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
-export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }) {
+export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
+  onOpenNote: (id: number) => void;
+  retryOf: string | null;
+  onActivity: () => void;
+}) {
+  const [submittedRetry, setSubmittedRetry] = useState(false);
+  const [retryResultId, setRetryResultId] = useState<number | null>(null);
   const mounted = useRef(true);
   const importPending = useRef(false);
   useEffect(() => {
@@ -102,7 +108,8 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
     (error) => setSnapshotError(`Could not check import progress: ${message(error)}`)), []);
   const mediaBusy = pending || importActive(snapshot);
   const stages = importStages(snapshot);
-  const result = snapshot?.stage === "succeeded" ? snapshot.result : null;
+  const result = snapshot?.stage === "succeeded" && (!retryOf || snapshot.result?.noteId === retryResultId)
+    ? snapshot.result : null;
   const mediaResult = result ? { noteId: result.noteId, result } : null;
 
   // OpenWhispr database import.
@@ -116,19 +123,22 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
     if (path !== null) {
       setLocalPick({ kind, path });
       setMediaError(null);
-      setMediaError(null);
     }
   };
 
   const runLocalImport = async () => {
-    if (!localPick || importPending.current) return;
+    if (!localPick || importPending.current || submittedRetry) return;
+    if (retryOf) setSubmittedRetry(true);
     importPending.current = true;
     setPending(true);
     setMediaError(null);
     try {
-      if (localPick.kind === "audio") await importAudioFile(localPick.path);
-      else await importVideoFile(localPick.path);
-      if (mounted.current) setLocalPick(null);
+      const saved = localPick.kind === "audio" ? await importAudioFile(localPick.path, retryOf)
+        : await importVideoFile(localPick.path, retryOf);
+      if (mounted.current) {
+        setLocalPick(null);
+        if (retryOf) setRetryResultId(saved.noteId);
+      }
     } catch (e) {
       if (mounted.current) setMediaError(message(e));
     } finally {
@@ -215,17 +225,22 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
     <div className="view">
       {error ? <p className="error">{error}</p> : null}
 
+      {retryOf && <p className="control-note" role="status">{submittedRetry
+        ? "Return to Activity to check this attempt or retry again."
+        : "Choose the file again to retry. Check where it will be transcribed before you start."}{" "}
+        <button type="button" className="pill" onClick={onActivity}>View Activity</button>
+      </p>}
       <ProcessingDisclosure value={processingFor("import", data.processing)} />
       <section data-surface="notes.upload" className="import-file" aria-labelledby="import-file-title">
         <div className="picture-tile tile-streak import-tile" data-busy={mediaBusy}>
           <div className="tile-streak-art" aria-hidden="true" />
           <h2 id="import-file-title" className="tile-label">audio or video file</h2>
           <div className="tile-actions">
-            <button type="button" className="glass-action import-choose" disabled={mediaBusy} onClick={() => { void chooseLocalFile("audio"); }}>
+            <button type="button" className="glass-action import-choose" disabled={mediaBusy || submittedRetry} onClick={() => { void chooseLocalFile("audio"); }}>
               Choose an audio file…
               <span className="glass-action-end" aria-hidden="true"><Icon name="plus" size={16} /></span>
             </button>
-            <button type="button" className="glass-action import-choose" disabled={mediaBusy} onClick={() => { void chooseLocalFile("video"); }}>
+            <button type="button" className="glass-action import-choose" disabled={mediaBusy || submittedRetry} onClick={() => { void chooseLocalFile("video"); }}>
               Choose a video file…
               <span className="glass-action-end" aria-hidden="true"><Icon name="plus" size={16} /></span>
             </button>
@@ -246,7 +261,7 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
           <button
             type="button"
             className="primary"
-            disabled={!localPick || !ffmpegReady || mediaBusy}
+            disabled={!localPick || !ffmpegReady || mediaBusy || submittedRetry}
             onClick={() => {
               void runLocalImport();
             }}

@@ -25,6 +25,7 @@ const positionalArgs = ({ url, out }) => [url, out];
 
 /** One entry per fixture check, in the order they run (alphabetical by name). */
 export const CHECKS = [
+  { name: "activity", args: sharedArgs },
   { name: "calendar-settings", args: sharedArgs },
   { name: "chip-menus", args: sharedArgs },
   { name: "destructive-confirms", args: sharedArgs },

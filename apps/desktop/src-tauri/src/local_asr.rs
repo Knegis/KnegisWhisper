@@ -443,49 +443,55 @@ pub async fn sherpa_install_model(
     // read.
     let model = model_named(&model_id)?;
 
-    let installing = crate::speech_install::Installing::begin(&app, &model_id)?;
-    let emit = |progress: InstallProgress| {
-        installing.update(&progress);
-        if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
-            tracing::warn!(error = %err, "could not report install progress");
-        }
-    };
+    let download = crate::activity::Download::begin(&app, "speech", &model_id).await?;
+    let result = async {
+        let installing = crate::speech_install::Installing::begin(&app, &model_id)?;
+        let emit = |progress: InstallProgress| {
+            download.speech(&progress);
+            installing.update(&progress);
+            if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
+                tracing::warn!(error = %err, "could not report install progress");
+            }
+        };
 
-    if installed_cli().is_none() {
-        let (spec, asset) = asr
-            .catalog
-            .resolve(SIDECAR)
+        if installed_cli().is_none() {
+            let (spec, asset) = asr
+                .catalog
+                .resolve(SIDECAR)
+                .map_err(|err| err.to_string())?;
+            kw_sidecar::install(&asr.policy, spec, asset, &cli_root(), &mut |p| {
+                emit(match p {
+                    kw_sidecar::install::Progress::Downloading { written, total } => {
+                        InstallProgress::Server { written, total }
+                    }
+                    kw_sidecar::install::Progress::Verifying => InstallProgress::Verifying,
+                    kw_sidecar::install::Progress::Extracting => InstallProgress::Extracting,
+                });
+            })
+            .await
             .map_err(|err| err.to_string())?;
-        kw_sidecar::install(&asr.policy, spec, asset, &cli_root(), &mut |p| {
+        }
+
+        sherpa_models::install(&asr.policy, &model, &models_root(), &mut |p| {
             emit(match p {
-                kw_sidecar::install::Progress::Downloading { written, total } => {
-                    InstallProgress::Server { written, total }
-                }
-                kw_sidecar::install::Progress::Verifying => InstallProgress::Verifying,
-                kw_sidecar::install::Progress::Extracting => InstallProgress::Extracting,
+                sherpa_models::Progress::Downloading { written, total } => InstallProgress::Model {
+                    id: model_id.clone(),
+                    written,
+                    total,
+                },
+                sherpa_models::Progress::Extracting => InstallProgress::Extracting,
             });
         })
         .await
         .map_err(|err| err.to_string())?;
-    }
 
-    sherpa_models::install(&asr.policy, &model, &models_root(), &mut |p| {
-        emit(match p {
-            sherpa_models::Progress::Downloading { written, total } => InstallProgress::Model {
-                id: model_id.clone(),
-                written,
-                total,
-            },
-            sherpa_models::Progress::Extracting => InstallProgress::Extracting,
+        emit(InstallProgress::Done {
+            verified_by: crate::local_model::VerifiedBy::Digest,
         });
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-
-    emit(InstallProgress::Done {
-        verified_by: crate::local_model::VerifiedBy::Digest,
-    });
-    Ok(())
+        Ok(())
+    }
+    .await;
+    download.finish(result).await
 }
 
 /// Send dictation to one installed sherpa model.

@@ -900,6 +900,12 @@ export type Stage = "preparing-recording" | "stop-unconfirmed" | "closing-record
 
 export type Kind = "stop" | "recovery";
 
+export type ActivityKind = "import" | "summary" | "speakers" | "meeting" | "download" | "recording-cleanup";
+
+export type ActivityRecord = { kind: ActivityKind, operation: string, stage: string, noteId: number | null, title: string | null, destination: string | null, completed: number | null, total: number | null, updatedAt: string, };
+
+export type ActivitySnapshot = { records: Array<ActivityRecord>, meeting: MeetingState, finalisation: FinalisationUpdate, };
+
 export type FinalisationProgress = { operationId: number, kind: Kind, stage: Stage, elapsedSeconds: number, };
 
 export type FinalisationUpdate = { revision: number, progress: FinalisationProgress | null, };

@@ -23,6 +23,8 @@ import { readTranscriptPages } from "./transcriptPages.js";
  */
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { ActivitySnapshot } from "../generated/ipc-types.js";
+export const getActivity = () => invoke<ActivitySnapshot>("activity_snapshot");
 import type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
 export type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
 export const folderSharePreview = (folderId: number) => invoke<SharePreview>("folder_share_preview", { folderId });
@@ -1608,15 +1610,17 @@ export async function installMediaImportSidecar(
 /** Convert a local audio file with ffmpeg, then transcribe it. */
 export async function importAudioFile(
   path: string,
+  retryOf?: string | null,
 ): Promise<MediaImportResult> {
-  return invoke<MediaImportResult>("media_import_audio", { path });
+  return invoke<MediaImportResult>("media_import_audio", { path, retryOf: retryOf ?? null });
 }
 
 /** Convert a local video file with ffmpeg (which drops the video track), then transcribe it. */
 export async function importVideoFile(
   path: string,
+  retryOf?: string | null,
 ): Promise<MediaImportResult> {
-  return invoke<MediaImportResult>("media_import_video", { path });
+  return invoke<MediaImportResult>("media_import_video", { path, retryOf: retryOf ?? null });
 }
 
 /** Progress of installing a media-import sidecar, or of a running import. */

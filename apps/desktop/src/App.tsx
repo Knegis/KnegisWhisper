@@ -75,7 +75,7 @@ import { getDiagnostics, getRecoverableRecordings, onMeetingEditUnconfirmed, onM
 import { useMeetingSession } from "./lib/useMeetingSession";
 import { interruptedNotice } from "./lib/interruptedNotice";
 import { eyebrowOf, railOf, type ViewId } from "./lib/navigation";
-import { defaultDestination, initialHistory, navigationHistory, settingsReturnDestination } from "./lib/navigationHistory";
+import { defaultDestination, initialHistory, navigationHistory, settingsReturnDestination, type Destination } from "./lib/navigationHistory";
 import { PAGES } from "./lib/pages";
 import { currentSurface } from "./lib/surface";
 import { installIdleScrollbars } from "./lib/idleScrollbars";
@@ -94,6 +94,7 @@ import { IntegrationsMcp } from "./views/IntegrationsMcp";
 import { Meetings } from "./views/Meetings";
 import { Vocabulary } from "./views/Vocabulary";
 import { Notes } from "./views/Notes";
+import { Activity } from "./views/Activity";
 import { NotesUpload } from "./views/NotesUpload";
 import { SettingsPrivacy } from "./views/SettingsPrivacy";
 import { SettingsLanguages, SettingsMicrophone } from "./views/SettingsAudio";
@@ -175,6 +176,8 @@ function renderView(
   openNote: (id: number, transcriptRow?: number) => void,
   openSummarySetup: (id: number, target: SummarySetupTarget) => void,
   summaryFocus: number | undefined,
+  destination: Destination,
+  visit: (target: Destination) => void,
 ): ReactNode {
   switch (view) {
     case "dictation":
@@ -195,8 +198,10 @@ function renderView(
       return <Notes openRequest={searchNoteRequest} onOpenNote={openNote} onImport={() => select("notes-upload")} onSummarySetup={openSummarySetup} />;
     case "vocabulary":
       return <Vocabulary />;
+    case "activity":
+      return <Activity visit={visit} />;
     case "notes-upload":
-      return <NotesUpload onOpenNote={openNote} />;
+      return <NotesUpload onOpenNote={openNote} retryOf={destination.retryOf ?? null} onActivity={() => select("activity")} />;
     case "providers":
       return <SettingsProviders onGoTo={select} />;
     case "transcription":
@@ -396,7 +401,7 @@ function Shell() {
 
   const boundary = (
     <ViewBoundary view={view} onReset={() => select("diagnostics")}>
-      {renderView(view, diagnostics, select, searchNoteRequest, openNote, openSummarySetup, summarySetup?.nonce)}
+      {renderView(view, diagnostics, select, searchNoteRequest, openNote, openSummarySetup, summarySetup?.nonce, destination, target => navigate({ type: "visit", destination: target }, target.noteId === undefined))}
     </ViewBoundary>
   );
 

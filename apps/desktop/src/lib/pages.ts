@@ -51,6 +51,10 @@ export const PAGES = {
   dictation: null,
   meetings: null,
   notes: null,
+  activity: {
+    title: "Activity",
+    intro: "Check progress, recover interrupted work or open a saved result.",
+  },
   vocabulary: {
     title: "Vocabulary",
     intro: "Names and terms that help transcription spell them right.",

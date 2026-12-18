@@ -5,7 +5,7 @@ function labelOf(id: RailId): string {
   return NAV.find((entry) => entry.id === id)?.label ?? id;
 }
 
-/** The three jobs, in `RAIL`'s order; Settings is drawn on its own, at the other end of the bar. */
+/** The main screens, in `RAIL`'s order; Settings is drawn on its own, at the other end of the bar. */
 const JOBS = RAIL.filter((id): id is Exclude<RailId, "settings"> => id !== "settings");
 
 /**

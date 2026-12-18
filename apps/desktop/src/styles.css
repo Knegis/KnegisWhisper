@@ -2500,7 +2500,7 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .titlebar-search { position: relative; flex: 0 1 270px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
 .titlebar-search:focus-within { flex-basis: 360px; }
 .titlebar-search > .icon { position: absolute; left: 14px; top: 10px; pointer-events: none; }
-.app-titlebar .titlebar-search input { width: 100%; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--control); box-shadow: none; color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
+.app-titlebar .titlebar-search input { width: 100%; text-overflow: ellipsis; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--control); box-shadow: none; color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
 .app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
 .titlebar-search-key { position: absolute; top: 6px; right: 6px; height: 24px; padding: 0 9px; border-radius: var(--r-control); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); font: 12px/24px var(--font-mono); color: var(--text); pointer-events: none; }
 .titlebar-search input::-webkit-search-cancel-button {
@@ -2534,6 +2534,15 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
  * and gives up its key: at the 720px minimum there is room for the jobs, the
  * Settings pill and the window buttons, and what is left of the field.
  */
+@media (max-width: 1040px) {
+  .app-titlebar-start, .app-titlebar-end, .nav-pills { gap: 6px; }
+  .app-titlebar .nav-pill { padding-inline: 10px; }
+}
+@media (max-width: 800px) {
+  .app-titlebar { padding-inline: 10px; gap: 8px; }
+  .app-titlebar .nav-pill { padding-inline: 8px; letter-spacing: 0; }
+  .app-titlebar .nav-pills, .app-titlebar .titlebar-history, .app-titlebar-buttons { margin-left: 0; gap: 2px; }
+}
 @media (max-width: 900px) {
   .app-titlebar { grid-template-columns: max-content minmax(0, 1fr); }
   .app-titlebar-mark, .titlebar-search-key { display: none; }

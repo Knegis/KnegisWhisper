@@ -902,8 +902,11 @@ impl MeetingRuntime {
         microphone_under_way(self.lifecycle.lock().await.phase())
     }
 
-    /// What the meeting is doing, and nothing else.
-    ///
+    /// Current stop or recovery operation, without re-reading settings.
+    pub(crate) async fn finalisation_update(&self) -> FinalisationUpdate {
+        self.finalisation.lock().await.snapshot()
+    }
+
     /// The same answer as [`Self::status`] gives in `state`, without the
     /// settings read, the detection data and the window checks the screen
     /// needs and a caller that polls does not.

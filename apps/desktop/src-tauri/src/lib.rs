@@ -12,6 +12,7 @@
 //! tests are explicitly invoked by the user, never run at startup.
 //! See `docs/NETWORK_BOUNDARY.md`.
 
+mod activity;
 mod audio_level;
 mod automation;
 mod autostart;
@@ -419,6 +420,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(calendars);
 
     // Off unless the user has switched it on. See local_api.rs.
+    tauri::async_runtime::block_on(kw_storage::activity::interrupt_downloads(db.pool()))?;
     tauri::async_runtime::block_on(kw_storage::jobs::interrupt_unfinished(db.pool()))?;
     tauri::async_runtime::block_on(media_import.recover_jobs())?;
     tauri::async_runtime::block_on(automation::clean_job_scratch(
@@ -713,6 +715,7 @@ pub fn run() -> anyhow::Result<()> {
             media::media_import_audio,
             media::media_import_video,
             meeting::meeting_providers,
+            activity::activity_snapshot,
             meeting::meeting_status,
             meeting::meeting_recoverable_recordings,
             meeting::meeting_recover_recording,
