@@ -507,3 +507,38 @@ private sentinel text, failed report reads and a denied clipboard.
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.
+
+## Native Windows workflow checks (KNEG-673)
+
+From a Windows checkout with the Rust toolchain, WebView2, Node and `npm ci`
+in `apps/desktop`, run `node tools/ci/native-windows.mjs`. Attach the
+`target/ci-evidence/native/<timestamp>/results.json` report. It records
+the OS build, executable hash, revision, dirty state and each result. A
+failed run stays separate. Use `--only summaries` (or any row name below)
+to investigate, and `--offline` with a populated Cargo cache.
+
+| Check | Exercised on Windows | Synthetic inputs or exclusions |
+|---|---|---|
+| shortcut | React recorder, WebView2, native pause and resume | DOM key events in a non-activating offscreen window. No system shortcuts bound. |
+| windows | Five WebView2 labels, settings permission, private events and recording metadata playback | Generated silent WAV. No listening test. |
+| recovery | Native recovery and saved meeting contents | Injected provider and temporary data. |
+| progress | Real TypeScript progress listener, settings round trip and typed recovery | Loopback bundle. No microphone. |
+| deletion | Delete retry after closing and reopening the database | Temporary library. |
+| summaries | Setup refusal, generation, source links, failed replacement and cancellation | Prior consent for one ephemeral loopback origin in memory. |
+| restart | Two callers recover a stopped Base server and transcribe a fixture | Separate process records. No default app database. |
+| correction, switching | Local Base transcribes speech again, then switches languages twice during a meeting and on final transcription | Generated speech. No physical input or network service. |
+
+The last three checks require `--speech`, an already installed local
+Whisper runtime and multilingual Base, Windows voices for Swedish and
+English, and ffmpeg on PATH. First run
+`powershell -NoProfile -File tools/ci/meeting-speech.ps1`. The speech
+checks read the local runtime and model and start their own servers.
+Run `node tools/ci/workflows.mjs --layer rust` as well for the separate
+native Edit receiver, SQLite relaunch checks, synthetic first dictation,
+and full meeting controller with scripted devices. Each check runs
+independently, without the development server.
+
+These tests use the desktop test executable. The release rehearsal must
+still record the exact installed build, first-run downloads, global
+shortcut, real insertion destination, physical devices, audible playback,
+interrupted recording and relaunch on a disposable Windows account.

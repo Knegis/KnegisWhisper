@@ -804,6 +804,8 @@ mod meeting_progress_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]
 mod recording_state_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]
+mod shortcut_native_test;
+#[cfg(all(test, windows, feature = "tauri-test"))]
 mod summary_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]
 mod window_ipc_native_test;

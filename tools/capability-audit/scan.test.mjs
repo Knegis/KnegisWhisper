@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -50,7 +50,9 @@ test("the real tree is clean, and all parser inventories are live", () => {
   // Four production panels plus import, recording-deletion, vocabulary, placement, speaker-rename
   // (KNEG-318), meeting-provider (KNEG-317) and folder-sharing (KNEG-411) IPC mock webviews.
   // The security regressions add three mock windows and one real WebView per label.
-  assert.equal(real.builders.length, 24);
+  // Native workflow IPC exercises an isolated main window in MockRuntime.
+  assert.equal(real.builders.length, 25);
+  assert.equal(real.builders.filter(site => site.testOnly && site.file.endsWith("/workflow_ipc_tests.rs")).length, 1);
   assert.equal(real.builders.filter(site => site.testOnly && site.file.endsWith("/speaker_ipc_tests.rs")).length, 4);
   assert.equal(real.builders.filter(site => site.testOnly && site.file.endsWith("/media/tests.rs")).length, 1);
   assert.deepEqual(
@@ -60,6 +62,7 @@ test("the real tree is clean, and all parser inventories are live", () => {
       { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "update" },
       { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/commands/workflow_ipc_tests.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/media/tests.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/meeting/draft.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/meeting/draft.rs", arg: "meeting" },
@@ -92,7 +95,11 @@ test("the real tree is clean, and all parser inventories are live", () => {
   assert.equal(real.transparency.configFlag, true);
   // KNEG-258: the editor is mounted in exactly one place, and the window that
   // hosts it has given Tauri's own drag and drop up so the handle can drag.
-  assert.deepEqual(real.htmlDrag.sites, [{ file: "apps/desktop/src/components/NoteEditor.tsx", line: 74 }]);
+  const editor = "apps/desktop/src/components/NoteEditor.tsx";
+  const editorLines = readFileSync(resolve(REPO_ROOT, editor), "utf8").split(/\r?\n/);
+  const featureLine = editorLines.findIndex(line => line.includes(".addFeature(blockEdit,")) + 1;
+  assert.ok(featureLine > 0);
+  assert.deepEqual(real.htmlDrag.sites, [{ file: editor, line: featureLine }]);
   assert.deepEqual(real.htmlDrag.windows, [
     { label: "overlay", source: "apps/desktop/src-tauri/src/overlay.rs" },
     { label: "dictation-languages", source: "apps/desktop/src-tauri/src/persistent_overlay.rs" },
