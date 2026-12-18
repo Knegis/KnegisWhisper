@@ -232,9 +232,7 @@ impl MeetingRuntime {
             choice,
             &mut live.plan,
             &mut live.calendar_notice,
-            || {
-                let _ = self.app.emit(PLAN_CHANGED_EVENT, ());
-            },
+            || self.shell.plan_changed(),
         )
         .await
     }

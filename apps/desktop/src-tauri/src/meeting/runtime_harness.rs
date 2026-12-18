@@ -1,0 +1,1515 @@
+//! The meeting runtime harness: the real [`MeetingRuntime`] driven through
+//! Start, Stop, Discard, Recover and exit, with everything it does to the
+//! world under a test's control.
+//!
+//! **What runs is the application's own code**: the lifecycle and its locks,
+//! the recorder thread's loop with its writer and mix ([`super::recorder`]),
+//! the pump, the save policy, the SQL against a real database file, the file
+//! paths and the recovery scanner. What the harness supplies, through
+//! [`super::seams`] and [`super::shell`], is what a test can't have:
+//! microphones, a provider, a whole-recording engine and a window. Each of
+//! those stops at a named [`Gate`] that a test can hold and let go, so an
+//! ordering is asserted rather than hoped for, and each records what it did in
+//! one [`Trace`]. The trace holds no audio and no typed text: only steps,
+//! counts, and the synthetic words a test chose for its provider.
+//!
+//! **The tests pin today's behaviour, defects included.** Each passes on
+//! `dev` at `fcf9898`. An assertion that describes a defect says so ("Today")
+//! and names the issue or the plan task that changes it; that task changes
+//! the assertion with the behaviour, so which assertion moved is the evidence
+//! of what the change did.
+//!
+//! **Nothing here can hang the suite.** Every wait a test makes is bounded
+//! ([`LIMIT`]); a test that fails drops its [`Harness`], which lets every gate
+//! go and tells the recorder thread its session is gone, so no thread or task
+//! is left blocked behind it. The runtime's own synchronous waits on the
+//! recorder (`spawn_recorder` for readiness, `close_recorder` for Finish) block
+//! a worker thread, so the tests run on a multi-threaded runtime, where the
+//! timer still fires; one test measures that blocking on purpose, on a
+//! single-threaded runtime, with the gate let go from a plain thread.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as sync_mpsc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use kw_audio_core::{LevelMeter, LevelReader, Track};
+use kw_meeting_core::{
+    AudioChunk, AudioSource, Client, MeetingError, MeetingProviderCapabilities,
+    MeetingProviderConfig, MeetingTranscript, MeetingTranscriptionProvider, TranscriptEvent,
+};
+use kw_storage::Db;
+use tokio::sync::{mpsc, Notify};
+
+use super::finalisation::{FinalisationUpdate, Stage};
+use super::notes::WholePass;
+use super::recorder::{self, Devices, Levels, Recorder, RecorderCommand, Source};
+use super::seams::{BuildProvider, OpenRecorder, Seams, TranscribeWhole};
+use super::shell::{MeetingShell, WindowChange, WindowReport};
+use super::{
+    draft, recovery, CalendarLinkChoice, MeetingOutcome, MeetingPlan, MeetingRuntime, MeetingState,
+    Offer, ProviderBuild, Sources,
+};
+use crate::meeting_window::Mode;
+
+/// The longest any one wait may take before the test fails rather than hangs.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// One second of audio at the recorder's rate, which is what each scripted
+/// capture delivers per drain unless a test says otherwise.
+const SECOND: usize = 16_000;
+
+/// Bytes the recorder allocates for one drain's two blocks of `f32` samples,
+/// at one second from each capture.
+const DRAIN_BYTES: usize = 2 * SECOND * std::mem::size_of::<f32>();
+
+/* ------------------------------------------------------------------- gates */
+
+#[derive(Debug, Default)]
+struct GateState {
+    held: bool,
+    arrived: usize,
+    abandoned: bool,
+}
+
+/// A point where a fake waits for the test.
+///
+/// Open unless a test holds it. Held, it lets nothing through until
+/// [`Gate::release`]. Usable from the
+/// recorder's plain thread ([`Gate::pass`]) and from tasks
+/// ([`Gate::pass_async`]); a test waits for arrivals with [`Gate::arrivals`].
+#[derive(Debug, Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+    notify: Notify,
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wake(&self) {
+        self.changed.notify_all();
+        self.notify.notify_waiters();
+    }
+
+    fn set(&self, change: impl FnOnce(&mut GateState)) {
+        change(&mut self.lock());
+        self.wake();
+    }
+
+    fn hold(&self) {
+        self.set(|state| state.held = true);
+    }
+
+    fn release(&self) {
+        self.set(|state| state.held = false);
+    }
+
+    fn abandon(&self) {
+        self.set(|state| state.abandoned = true);
+    }
+
+    const fn through(state: &GateState) -> bool {
+        !state.held || state.abandoned
+    }
+
+    /// Arrive, then wait to be let through, on a plain thread.
+    fn pass(&self) {
+        let mut state = self.lock();
+        state.arrived += 1;
+        self.wake();
+        while !Self::through(&state) {
+            state = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Arrive, then wait to be let through, in a task.
+    async fn pass_async(&self) {
+        self.set(|state| state.arrived += 1);
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if Self::through(&self.lock()) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// For a test: wait until `n` have arrived in all.
+    async fn arrivals(&self, n: usize) {
+        within(async {
+            loop {
+                let notified = self.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.lock().arrived >= n {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await;
+    }
+
+    /// [`Self::arrivals`], from a plain thread.
+    fn arrivals_blocking(&self, n: usize) {
+        let deadline = Instant::now() + LIMIT;
+        let mut state = self.lock();
+        while state.arrived < n {
+            assert!(Instant::now() < deadline, "nothing arrived at the gate");
+            state = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(20))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// Every gate, by what it stands in front of.
+#[derive(Debug, Default)]
+struct Gates {
+    // The recorder thread.
+    mic_open: Gate,
+    mic_start: Gate,
+    system_open: Gate,
+    system_start: Gate,
+    /// Before the thread says it started.
+    ready: Gate,
+    /// Finish or Cancel, as the thread takes it.
+    command: Gate,
+    /// Before Cancel deletes the recording.
+    discard: Gate,
+    /// Before the thread answers Finish or Cancel.
+    reply: Gate,
+    /// Each capture, as the thread lets it go.
+    release: Gate,
+    // The provider.
+    connect: Gate,
+    send: Gate,
+    resume: Gate,
+    finish: Gate,
+    cancel: Gate,
+    // The meeting window.
+    flush: Gate,
+    // The whole-recording pass.
+    whole: Gate,
+}
+
+impl Gates {
+    fn all(&self) -> [&Gate; 16] {
+        [
+            &self.mic_open,
+            &self.mic_start,
+            &self.system_open,
+            &self.system_start,
+            &self.ready,
+            &self.command,
+            &self.discard,
+            &self.reply,
+            &self.release,
+            &self.connect,
+            &self.send,
+            &self.resume,
+            &self.finish,
+            &self.cancel,
+            &self.flush,
+            &self.whole,
+        ]
+    }
+}
+
+/* ------------------------------------------------------------------- trace */
+
+/// One thing a fake did or was asked to do, in the order it happened.
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    // The recorder thread.
+    MicOpened,
+    MicStarted,
+    SystemOpened,
+    SystemStarted,
+    Ready,
+    /// The nth drain was written to the recording and forwarded.
+    Drained(usize),
+    Finish,
+    Cancel,
+    Discarding,
+    Replied,
+    MicReleased,
+    SystemReleased,
+    // The provider.
+    Built,
+    Connect,
+    Resumes(AudioSource),
+    Sending(AudioSource),
+    Sent(AudioSource),
+    Accepted(&'static str),
+    ProviderFinish,
+    ProviderCancel,
+    // The shell.
+    State(MeetingState),
+    Window(WindowChange),
+    Transcript(String),
+    Outcome(serde_json::Value),
+    Progress(Option<Stage>),
+    PlanChanged,
+    NoteCompleted(i64),
+    Meters {
+        system: bool,
+    },
+    Offer(bool),
+    PlacementRemembered,
+    FlushAsked,
+    // The whole-recording pass.
+    WholePass,
+    WholePassDone,
+}
+
+/// What a fake's script says, read at the moment it acts.
+#[derive(Debug, Clone)]
+struct Script {
+    provider: &'static str,
+    /// The microphone fails to open, with these words.
+    mic_error: Option<&'static str>,
+    mic_per_drain: usize,
+    system_per_drain: usize,
+    /// The provider accepts these words as a final after its nth send
+    /// (counted from 1, across both captures).
+    finals: Vec<(usize, &'static str)>,
+    /// The provider's nth send fails, as a provider fault.
+    fail_on_send: Option<usize>,
+    whole: Whole,
+    /// What the meeting window answers when exit asks for its notes.
+    flush: Result<(), String>,
+}
+
+impl Default for Script {
+    fn default() -> Self {
+        Self {
+            provider: "local",
+            mic_error: None,
+            mic_per_drain: SECOND,
+            system_per_drain: SECOND,
+            finals: Vec::new(),
+            fail_on_send: None,
+            whole: Whole::Text("the whole recording, transcribed"),
+            flush: Ok(()),
+        }
+    }
+}
+
+/// What the whole-recording pass answers.
+#[derive(Debug, Clone)]
+enum Whole {
+    Text(&'static str),
+    Fails(&'static str),
+}
+
+/// Gates, trace, script and drain ticks, shared by every fake of one runtime.
+#[derive(Debug, Default)]
+struct Rig {
+    gates: Gates,
+    trace: Mutex<Vec<Step>>,
+    traced: Notify,
+    ticks: Mutex<usize>,
+    ticked: Condvar,
+    abandoned: AtomicBool,
+    script: Mutex<Script>,
+}
+
+impl Rig {
+    fn note(&self, step: Step) {
+        self.trace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(step);
+        self.traced.notify_waiters();
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        self.trace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn count(&self, matches: impl Fn(&Step) -> bool) -> usize {
+        self.steps().iter().filter(|step| matches(step)).count()
+    }
+
+    /// Where `step` first happened.
+    fn first(&self, step: &Step) -> usize {
+        self.steps()
+            .iter()
+            .position(|seen| seen == step)
+            .unwrap_or_else(|| panic!("{step:?} never happened: {:#?}", self.steps()))
+    }
+
+    /// Wait until the trace satisfies `done`.
+    async fn until(&self, what: &str, done: impl Fn(&[Step]) -> bool) {
+        let waited = tokio::time::timeout(LIMIT, async {
+            loop {
+                let notified = self.traced.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if done(&self.steps()) {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "never saw {what}: {:#?}", self.steps());
+    }
+
+    fn script(&self) -> Script {
+        self.script
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut Script)) {
+        change(&mut self.script.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn tick(&self, n: usize) {
+        *self.ticks.lock().unwrap_or_else(PoisonError::into_inner) += n;
+        self.ticked.notify_all();
+    }
+
+    /// Take one drain tick, waiting up to `wait` for one.
+    fn take_tick(&self, wait: Duration) -> bool {
+        let mut ticks = self.ticks.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ticks == 0 {
+            ticks = self
+                .ticked
+                .wait_timeout(ticks, wait)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if *ticks > 0 {
+            *ticks -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Let everything go: the test is over, however it ended.
+    fn abandon(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        for gate in self.gates.all() {
+            gate.abandon();
+        }
+        self.ticked.notify_all();
+    }
+}
+
+/// Fail rather than hang.
+async fn within<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(LIMIT, work)
+        .await
+        .expect("the harness waited longer than its limit")
+}
+
+/* ---------------------------------------------------------------- recorder */
+
+/// Captures the test controls, behind the recorder thread's own loop.
+struct FakeDevices {
+    rig: Arc<Rig>,
+    /// A drain tick was handed out and its drain has not been noted yet.
+    draining: bool,
+}
+
+/// One scripted capture: a block of constant level per drain.
+struct FakeCapture {
+    rig: Arc<Rig>,
+    source: AudioSource,
+    meter: LevelMeter,
+}
+
+impl Source for FakeCapture {
+    fn drain(&self) -> Track {
+        let script = self.rig.script();
+        let (samples, level) = match self.source {
+            AudioSource::Mic => (script.mic_per_drain, 0.25),
+            AudioSource::System => (script.system_per_drain, 0.1),
+        };
+        Track::mono(vec![level; samples])
+    }
+
+    fn level(&self) -> LevelReader {
+        self.meter.reader()
+    }
+
+    fn device_name(&self) -> Option<&str> {
+        matches!(self.source, AudioSource::Mic).then_some("Harness microphone")
+    }
+}
+
+impl Drop for FakeCapture {
+    fn drop(&mut self) {
+        self.rig.gates.release.pass();
+        self.rig.note(match self.source {
+            AudioSource::Mic => Step::MicReleased,
+            AudioSource::System => Step::SystemReleased,
+        });
+    }
+}
+
+impl Devices for FakeDevices {
+    type Microphone = FakeCapture;
+    type System = FakeCapture;
+
+    fn microphone(&mut self, _name: Option<&str>) -> Result<FakeCapture, String> {
+        self.rig.gates.mic_open.pass();
+        self.rig.note(Step::MicOpened);
+        if let Some(error) = self.rig.script().mic_error {
+            return Err(error.to_owned());
+        }
+        self.rig.gates.mic_start.pass();
+        self.rig.note(Step::MicStarted);
+        Ok(FakeCapture {
+            rig: Arc::clone(&self.rig),
+            source: AudioSource::Mic,
+            meter: LevelMeter::new(),
+        })
+    }
+
+    fn system(&mut self) -> Result<FakeCapture, String> {
+        self.rig.gates.system_open.pass();
+        self.rig.note(Step::SystemOpened);
+        self.rig.gates.system_start.pass();
+        self.rig.note(Step::SystemStarted);
+        Ok(FakeCapture {
+            rig: Arc::clone(&self.rig),
+            source: AudioSource::System,
+            meter: LevelMeter::new(),
+        })
+    }
+
+    fn next(
+        &mut self,
+        commands: &sync_mpsc::Receiver<RecorderCommand>,
+    ) -> Result<RecorderCommand, sync_mpsc::RecvTimeoutError> {
+        // Back here means the last drain was written and forwarded.
+        if std::mem::take(&mut self.draining) {
+            let n = self.rig.count(|step| matches!(step, Step::Drained(_))) + 1;
+            self.rig.note(Step::Drained(n));
+        }
+        loop {
+            if self.rig.abandoned.load(Ordering::SeqCst) {
+                // As if the session had been dropped: the thread closes the
+                // file and leaves.
+                return Err(sync_mpsc::RecvTimeoutError::Disconnected);
+            }
+            match commands.try_recv() {
+                Ok(command) => {
+                    self.rig.note(match &command {
+                        RecorderCommand::Finish { .. } => Step::Finish,
+                        RecorderCommand::Cancel { .. } => Step::Cancel,
+                    });
+                    self.rig.gates.command.pass();
+                    return Ok(command);
+                }
+                Err(sync_mpsc::TryRecvError::Disconnected) => {
+                    return Err(sync_mpsc::RecvTimeoutError::Disconnected)
+                }
+                Err(sync_mpsc::TryRecvError::Empty) => {}
+            }
+            if self.rig.take_tick(Duration::from_millis(2)) {
+                self.draining = true;
+                return Err(sync_mpsc::RecvTimeoutError::Timeout);
+            }
+        }
+    }
+
+    fn before_ready(&mut self) {
+        self.rig.gates.ready.pass();
+        self.rig.note(Step::Ready);
+    }
+
+    fn before_discard(&mut self) {
+        self.rig.gates.discard.pass();
+        self.rig.note(Step::Discarding);
+    }
+
+    fn before_reply(&mut self) {
+        self.rig.gates.reply.pass();
+        self.rig.note(Step::Replied);
+    }
+}
+
+struct FakeRecorder(Arc<Rig>);
+
+impl OpenRecorder for FakeRecorder {
+    fn open(
+        &self,
+        path: PathBuf,
+        system: bool,
+        microphone: Option<String>,
+    ) -> Result<Recorder, String> {
+        recorder::spawn_recorder_with(
+            FakeDevices {
+                rig: Arc::clone(&self.0),
+                draining: false,
+            },
+            path,
+            system,
+            microphone,
+        )
+    }
+}
+
+/* ---------------------------------------------------------------- provider */
+
+/// A provider that answers as its script says, once its gates let it.
+struct FakeProvider {
+    rig: Arc<Rig>,
+    events: mpsc::UnboundedSender<TranscriptEvent>,
+    capabilities: &'static MeetingProviderCapabilities,
+    sends: usize,
+    /// What it accepted, which is what `finish` hands back.
+    accepted: Vec<TranscriptEvent>,
+}
+
+#[async_trait::async_trait]
+impl MeetingTranscriptionProvider for FakeProvider {
+    async fn connect(&mut self, _config: MeetingProviderConfig) -> Result<(), MeetingError> {
+        self.rig.note(Step::Connect);
+        self.rig.gates.connect.pass_async().await;
+        Ok(())
+    }
+
+    async fn send_audio(&mut self, chunk: AudioChunk) -> Result<(), MeetingError> {
+        self.sends += 1;
+        let sent = self.sends;
+        self.rig.note(Step::Sending(chunk.source));
+        self.rig.gates.send.pass_async().await;
+        self.rig.note(Step::Sent(chunk.source));
+        let script = self.rig.script();
+        if script.fail_on_send == Some(sent) {
+            return Err(MeetingError::ProviderFault {
+                provider: "harness".to_owned(),
+                detail: "the scripted provider failed".to_owned(),
+            });
+        }
+        for (_, words) in script.finals.iter().filter(|(after, _)| *after == sent) {
+            #[allow(clippy::cast_precision_loss)]
+            let event = TranscriptEvent {
+                text: (*words).to_owned(),
+                is_final: true,
+                timestamp: sent as f64,
+                speaker: None,
+                source: chunk.source,
+            };
+            self.accepted.push(event.clone());
+            self.rig.note(Step::Accepted(words));
+            let _ = self.events.send(event);
+        }
+        Ok(())
+    }
+
+    async fn source_resumes(
+        &mut self,
+        source: AudioSource,
+        _at_seconds: f64,
+    ) -> Result<(), MeetingError> {
+        self.rig.note(Step::Resumes(source));
+        self.rig.gates.resume.pass_async().await;
+        Ok(())
+    }
+
+    async fn pause(&mut self) -> Result<(), MeetingError> {
+        Ok(())
+    }
+
+    async fn resume(&mut self) -> Result<(), MeetingError> {
+        Ok(())
+    }
+
+    async fn finish(&mut self) -> Result<MeetingTranscript, MeetingError> {
+        self.rig.note(Step::ProviderFinish);
+        self.rig.gates.finish.pass_async().await;
+        Ok(MeetingTranscript {
+            events: self.accepted.clone(),
+            ..MeetingTranscript::default()
+        })
+    }
+
+    async fn cancel(&mut self) -> Result<(), MeetingError> {
+        self.rig.note(Step::ProviderCancel);
+        self.rig.gates.cancel.pass_async().await;
+        Ok(())
+    }
+
+    fn capabilities(&self) -> &'static MeetingProviderCapabilities {
+        self.capabilities
+    }
+}
+
+struct FakeProviders(Arc<Rig>);
+
+#[async_trait::async_trait]
+impl BuildProvider for FakeProviders {
+    async fn build(
+        &self,
+        client: Client,
+        events: mpsc::UnboundedSender<TranscriptEvent>,
+    ) -> Result<ProviderBuild, String> {
+        let id = self.0.script().provider;
+        assert_eq!(kw_meeting_core::client(id), Some(client));
+        self.0.note(Step::Built);
+        Ok(ProviderBuild::without_stream_lease(Box::new(
+            FakeProvider {
+                rig: Arc::clone(&self.0),
+                events,
+                capabilities: kw_meeting_core::capabilities(id).unwrap(),
+                sends: 0,
+                accepted: Vec::new(),
+            },
+        )))
+    }
+}
+
+/* -------------------------------------------------- whole pass, and shell */
+
+struct FakeWholePass(Arc<Rig>);
+
+#[async_trait::async_trait]
+impl TranscribeWhole for FakeWholePass {
+    async fn transcribe(
+        &self,
+        _path: &Path,
+        _chosen_model: Option<&str>,
+    ) -> Result<Option<WholePass>, String> {
+        self.0.note(Step::WholePass);
+        self.0.gates.whole.pass_async().await;
+        let answer = match self.0.script().whole {
+            Whole::Text(text) => Ok(Some(WholePass {
+                text: text.to_owned(),
+                timings: Vec::new(),
+            })),
+            Whole::Fails(reason) => Err(reason.to_owned()),
+        };
+        self.0.note(Step::WholePassDone);
+        answer
+    }
+}
+
+#[derive(Debug)]
+struct FakeShell(Arc<Rig>);
+
+#[async_trait::async_trait]
+impl MeetingShell for FakeShell {
+    fn state(&self, state: MeetingState) {
+        self.0.note(Step::State(state));
+    }
+
+    fn transcript(&self, event: &TranscriptEvent) {
+        self.0.note(Step::Transcript(event.text.clone()));
+    }
+
+    fn outcome(&self, outcome: &MeetingOutcome) {
+        self.0
+            .note(Step::Outcome(serde_json::to_value(outcome).unwrap()));
+    }
+
+    fn offer(&self, offer: Option<&Offer>) -> Result<(), String> {
+        self.0.note(Step::Offer(offer.is_some()));
+        Ok(())
+    }
+
+    fn progress(&self, update: FinalisationUpdate) {
+        self.0.note(Step::Progress(
+            update.progress.map(|progress| progress.stage),
+        ));
+    }
+
+    fn plan_changed(&self) {
+        self.0.note(Step::PlanChanged);
+    }
+
+    fn note_completed(&self, note_id: i64) {
+        self.0.note(Step::NoteCompleted(note_id));
+    }
+
+    fn window(&self, change: WindowChange) {
+        self.0.note(Step::Window(change));
+    }
+
+    async fn remember_panel_placement(&self) {
+        self.0.note(Step::PlacementRemembered);
+    }
+
+    fn meters(&self, levels: Levels) {
+        self.0.note(Step::Meters {
+            system: levels.system.is_some(),
+        });
+    }
+
+    async fn flush_typed_notes(&self, _within: Duration) -> Result<(), String> {
+        self.0.note(Step::FlushAsked);
+        self.0.gates.flush.pass_async().await;
+        self.0.script().flush
+    }
+
+    fn window_report(&self) -> WindowReport {
+        WindowReport::default()
+    }
+}
+
+/* ----------------------------------------------------------------- harness */
+
+/// One runtime, its fakes, a real database file and a recordings directory,
+/// all in a temporary directory that no other test shares.
+struct Harness {
+    rig: Arc<Rig>,
+    runtime: Arc<MeetingRuntime>,
+    db: Db,
+    root: PathBuf,
+    notes: Arc<draft::NotesDraft>,
+    dir: Arc<tempfile::TempDir>,
+}
+
+impl Harness {
+    async fn new() -> Self {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let db = Db::open(&dir.path().join("knegiswhisper.db"))
+            .await
+            .unwrap();
+        Self::over(dir, db)
+    }
+
+    /// Another runtime over the same database and directory: the
+    /// application started again.
+    fn restarted(&self) -> Self {
+        Self::over(Arc::clone(&self.dir), self.db.clone())
+    }
+
+    fn over(dir: Arc<tempfile::TempDir>, db: Db) -> Self {
+        let rig = Arc::new(Rig::default());
+        let root = dir.path().join("meetings");
+        std::fs::create_dir_all(&root).unwrap();
+        let policy = kw_network_policy::NetworkPolicy::new().unwrap();
+        let local = Arc::new(
+            crate::local_model::LocalTranscription::in_directory(
+                policy.clone(),
+                &dir.path().join("local"),
+            )
+            .unwrap(),
+        );
+        let notes = Arc::new(draft::NotesDraft::default());
+        let seams = Seams {
+            recording_root: Some(root.clone()),
+            recorder: Some(Arc::new(FakeRecorder(Arc::clone(&rig)))),
+            provider: Some(Arc::new(FakeProviders(Arc::clone(&rig)))),
+            whole_pass: Some(Arc::new(FakeWholePass(Arc::clone(&rig)))),
+        };
+        let runtime = Arc::new(MeetingRuntime::assemble(
+            Arc::new(FakeShell(Arc::clone(&rig))),
+            seams,
+            db.clone(),
+            policy,
+            Arc::new(kw_security::MemoryCredentialStore::default()),
+            local.shared(),
+            crate::local_model::meeting_revive_handle(&local, &db),
+            crate::local_model::MeetingServer::new(&local, &db),
+            Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(crate::sherpa_stream::SherpaStream::new().unwrap()),
+            Arc::clone(&notes),
+        ));
+        Self {
+            rig,
+            runtime,
+            db,
+            root,
+            notes,
+            dir,
+        }
+    }
+
+    async fn start(&self, system_audio: bool) -> Result<Sources, String> {
+        self.runtime
+            .start_authorized(
+                self.rig.script().provider,
+                system_audio,
+                MeetingPlan::default(),
+                CalendarLinkChoice::default(),
+                None,
+                None,
+            )
+            .await
+    }
+
+    /// Let the recorder drain `n` more times, and wait until it has written
+    /// and forwarded each.
+    async fn drain(&self, n: usize) {
+        let drained = |steps: &[Step]| {
+            steps
+                .iter()
+                .filter(|step| matches!(step, Step::Drained(_)))
+                .count()
+        };
+        let target = drained(&self.rig.steps()) + n;
+        self.rig.tick(n);
+        self.rig
+            .until("the drains", |steps| drained(steps) >= target)
+            .await;
+    }
+
+    /// As the meeting panel types: into the draft, and so beside the WAV.
+    async fn type_notes(&self, text: &str) {
+        self.notes.update(text.to_owned()).await.unwrap();
+    }
+
+    /// Every note, Trash included: `(id, content, transcript, in Trash)`.
+    async fn rows(&self) -> Vec<(i64, String, Option<String>, bool)> {
+        sqlx::query_as::<_, (i64, String, Option<String>, Option<String>)>(
+            "SELECT id, content, transcript, trashed_at FROM notes ORDER BY id",
+        )
+        .fetch_all(self.db.pool())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, content, transcript, trashed)| (id, content, transcript, trashed.is_some()))
+        .collect()
+    }
+
+    /// What is in the recordings directory, by name.
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The one recording's storage key.
+    fn recording(&self) -> String {
+        let wavs: Vec<String> = self
+            .files()
+            .into_iter()
+            .filter(|name| name.ends_with(".wav"))
+            .collect();
+        assert_eq!(wavs.len(), 1, "{:?}", self.files());
+        wavs[0].clone()
+    }
+
+    /// Recorder-to-provider audio not yet handed to the provider, in
+    /// allocated sample bytes, the drain in service included: drains
+    /// forwarded, less drains whose both sends completed.
+    fn in_flight_bytes(&self) -> usize {
+        let drained = self.rig.count(|step| matches!(step, Step::Drained(_)));
+        let consumed = self.rig.count(|step| matches!(step, Step::Sent(_))) / 2;
+        drained.saturating_sub(consumed) * DRAIN_BYTES
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.rig.abandon();
+    }
+}
+
+fn outcome_of(value: &serde_json::Value) -> &str {
+    value["outcome"].as_str().unwrap_or_default()
+}
+
+/* ------------------------------------------------------------------- tests */
+
+/// A meeting that starts, records three drains with live words, and stops,
+/// saved whole: the order of every effect, and what is left on disk and in
+/// the database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| {
+        script.finals = vec![(1, "first live words"), (5, "second live words")];
+    });
+
+    let sources = within(h.start(true)).await.unwrap();
+    assert!(sources.microphone && sources.system_audio);
+    assert_eq!(
+        sources.microphone_name.as_deref(),
+        Some("Harness microphone")
+    );
+
+    // The first-open order. Today both captures are running, and the
+    // recorder has said it is ready, before the panel that indicates a
+    // recording is asked to show (plan 2, T4 and T5 change this).
+    assert_eq!(
+        h.rig.steps(),
+        [
+            Step::Built,
+            Step::Connect,
+            Step::MicOpened,
+            Step::MicStarted,
+            Step::SystemOpened,
+            Step::SystemStarted,
+            Step::Ready,
+            Step::Meters { system: true },
+            Step::State(MeetingState::Recording),
+            Step::Window(WindowChange::Show(Mode::Panel)),
+            Step::Window(WindowChange::Activatable(true)),
+        ]
+    );
+    let key = h.recording();
+    let wav = h.root.join(&key);
+    assert!(
+        draft::is_unfinished(&wav),
+        "marked unfinished from the start"
+    );
+    assert!(draft::plan_path(&wav).is_file(), "the plan is beside it");
+
+    h.type_notes("Typed during the meeting").await;
+    h.drain(3).await;
+    h.rig
+        .until("the second live words on screen", |steps| {
+            steps.contains(&Step::Transcript("second live words".to_owned()))
+        })
+        .await;
+    assert_eq!(h.runtime.state().await, MeetingState::Recording);
+
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Saved {
+        note_id,
+        duration_seconds,
+        recording_attached,
+        transcript_is_partials,
+        gaps,
+        unwritten_seconds,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(recording_attached);
+    assert!(!transcript_is_partials);
+    assert_eq!(gaps, 0);
+    assert!(unwritten_seconds.abs() < f64::EPSILON);
+    // Three drains and Finish's own: four seconds, mixed.
+    assert!((duration_seconds - 4.0).abs() < 1e-9, "{duration_seconds}");
+
+    let rows = h.rows().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (id, content, transcript, trashed) = &rows[0];
+    assert_eq!(*id, note_id);
+    assert_eq!(content, "Typed during the meeting");
+    assert!(transcript
+        .as_deref()
+        .is_some_and(|text| text.contains("the whole recording, transcribed")));
+    assert!(!trashed);
+    let attached = kw_notes_core::recordings::get(h.db.pool(), note_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attached.storage_key, key);
+    assert_eq!(
+        h.files(),
+        std::slice::from_ref(&key),
+        "only the attached WAV is left"
+    );
+
+    // The tail, in order. The recorder answers Finish before it lets its
+    // captures go (plan 2, T4 separates the two); the live provider finishes
+    // before the whole pass; Idle comes after the note.
+    let steps = h.rig.steps();
+    let at = |step: Step| h.rig.first(&step);
+    assert!(at(Step::State(MeetingState::Finishing)) < at(Step::PlacementRemembered));
+    assert!(at(Step::PlacementRemembered) < at(Step::Window(WindowChange::Show(Mode::Compact))));
+    assert!(at(Step::Window(WindowChange::Show(Mode::Compact))) < at(Step::Finish));
+    assert!(at(Step::Finish) < at(Step::Replied));
+    assert!(at(Step::Replied) < at(Step::SystemReleased));
+    assert!(at(Step::SystemReleased) < at(Step::MicReleased));
+    assert!(at(Step::Replied) < at(Step::ProviderFinish));
+    assert!(at(Step::ProviderFinish) < at(Step::WholePass));
+    assert!(at(Step::WholePassDone) < at(Step::NoteCompleted(note_id)));
+    assert!(at(Step::NoteCompleted(note_id)) < at(Step::State(MeetingState::Idle)));
+    assert!(at(Step::State(MeetingState::Idle)) < at(Step::Window(WindowChange::Hide)));
+    let progress: Vec<Option<Stage>> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Progress(stage) => Some(*stage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress,
+        [
+            Some(Stage::PreparingRecording),
+            Some(Stage::FinishingLiveTranscript),
+            Some(Stage::TranscribingRecording),
+            Some(Stage::SavingNote),
+            None,
+        ]
+    );
+    let outcomes: Vec<&serde_json::Value> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Outcome(value) => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcome_of(outcomes[0]), "saved");
+    assert_eq!(h.runtime.state().await, MeetingState::Idle);
+}
+
+/// A recorder that has not said it is ready holds Start, and one that has not
+/// answered Finish holds Stop, for as long as they take: there is no deadline
+/// on either wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn todays_start_and_stop_wait_without_a_deadline_for_the_recorder() {
+    let h = Harness::new().await;
+
+    h.rig.gates.ready.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let provider = h.rig.script().provider;
+    let starting = tokio::spawn(async move {
+        runtime
+            .start_authorized(
+                provider,
+                true,
+                MeetingPlan::default(),
+                CalendarLinkChoice::default(),
+                None,
+                None,
+            )
+            .await
+    });
+    h.rig.gates.ready.arrivals(1).await;
+    // Both captures are already running while the recorder is held.
+    assert!(h.rig.steps().contains(&Step::MicStarted));
+    assert!(h.rig.steps().contains(&Step::SystemStarted));
+    // Today Start holds the lifecycle lock across the wait, so even asking
+    // what the meeting is doing waits for the device (plan 2, T4).
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), h.runtime.state())
+            .await
+            .is_err(),
+        "the state was answered while Start waited for the recorder"
+    );
+    assert!(!starting.is_finished());
+    h.rig.gates.ready.release();
+    within(starting).await.unwrap().unwrap();
+    assert_eq!(h.runtime.state().await, MeetingState::Recording);
+
+    h.drain(1).await;
+    h.rig.gates.reply.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let stopping = tokio::spawn(async move { runtime.stop().await });
+    h.rig.gates.reply.arrivals(1).await;
+    // The recording is closed and the answer withheld. Stop's lock is
+    // released by now, so the state is answered: finishing. Today Stop itself
+    // waits for the answer for as long as it takes (plan 2, T4).
+    assert_eq!(within(h.runtime.state()).await, MeetingState::Finishing);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!stopping.is_finished());
+    h.rig.gates.reply.release();
+    let outcome = within(stopping).await.unwrap().unwrap();
+    assert!(
+        matches!(outcome, MeetingOutcome::Saved { .. }),
+        "{outcome:?}"
+    );
+}
+
+/// The two waits are synchronous: the worker thread that runs Start or Stop
+/// does nothing else until the recorder answers. On a single-threaded runtime
+/// that is every task, so a heartbeat stops while either answer is withheld.
+#[test]
+fn todays_waits_for_the_recorder_block_the_thread_that_starts_and_stops() {
+    const HELD: Duration = Duration::from_millis(300);
+    /// Beats strictly inside the hold, away from its edges.
+    fn beats_during(beats: &Mutex<Vec<Instant>>, from: Instant) -> usize {
+        let (start, end) = (
+            from + Duration::from_millis(30),
+            from + HELD - Duration::from_millis(30),
+        );
+        beats
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|beat| **beat > start && **beat < end)
+            .count()
+    }
+
+    let threaded = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    threaded.block_on(async {
+        let h = Harness::new().await;
+        let beats: Arc<Mutex<Vec<Instant>>> = Arc::default();
+        let heartbeat = tokio::spawn({
+            let beats = Arc::clone(&beats);
+            async move {
+                let mut every = tokio::time::interval(Duration::from_millis(5));
+                loop {
+                    every.tick().await;
+                    beats.lock().unwrap().push(Instant::now());
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(beats.lock().unwrap().len() >= 3, "the heartbeat runs");
+
+        // Start, with the recorder's ready withheld from a plain thread.
+        h.rig.gates.ready.hold();
+        let rig = Arc::clone(&h.rig);
+        let releaser = std::thread::spawn(move || {
+            rig.gates.ready.arrivals_blocking(1);
+            let from = Instant::now();
+            std::thread::sleep(HELD);
+            rig.gates.ready.release();
+            from
+        });
+        h.start(false).await.unwrap();
+        let from = releaser.join().unwrap();
+        assert_eq!(
+            beats_during(&beats, from),
+            0,
+            "today the heartbeat cannot run while Start waits for ready (plan 2, T4)"
+        );
+
+        h.drain(1).await;
+        let before = beats.lock().unwrap().len();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(beats.lock().unwrap().len() > before, "it runs again after");
+
+        // Stop, with the recorder's answer to Finish withheld.
+        h.rig.gates.reply.hold();
+        let rig = Arc::clone(&h.rig);
+        let releaser = std::thread::spawn(move || {
+            rig.gates.reply.arrivals_blocking(1);
+            let from = Instant::now();
+            std::thread::sleep(HELD);
+            rig.gates.reply.release();
+            from
+        });
+        let outcome = h.runtime.stop().await.unwrap();
+        let from = releaser.join().unwrap();
+        assert!(
+            matches!(outcome, MeetingOutcome::Saved { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            beats_during(&beats, from),
+            0,
+            "today the heartbeat cannot run while Stop waits for Finish (plan 2, T4)"
+        );
+        heartbeat.abort();
+    });
+}
+
+/// KNEG-620: the live audio between the recorder and the provider has no
+/// bound. While the provider is stalled every drain waits in memory, and the
+/// recording on disk is written regardless.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn todays_live_audio_waits_in_memory_for_as_long_as_the_provider_stalls() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.rig.gates.send.hold();
+
+    h.drain(8).await;
+    h.rig.gates.send.arrivals(1).await;
+    assert_eq!(h.rig.count(|step| matches!(step, Step::Sent(_))), 0);
+    // Eight seconds of both captures: 1,024,000 bytes of samples (plan 2,
+    // T7 bounds this).
+    assert_eq!(h.in_flight_bytes(), 8 * DRAIN_BYTES);
+    assert_eq!(h.in_flight_bytes(), 1_024_000);
+
+    h.drain(8).await;
+    assert_eq!(h.in_flight_bytes(), 16 * DRAIN_BYTES);
+    assert_eq!(
+        h.rig.count(|step| matches!(step, Step::Sending(_))),
+        1,
+        "only the first send is in progress; the rest wait in the channel"
+    );
+
+    // Let the provider go: the whole backlog is delivered, then Stop.
+    h.rig.gates.send.release();
+    h.rig
+        .until("the backlog delivered", |steps| {
+            steps
+                .iter()
+                .filter(|step| matches!(step, Step::Sent(_)))
+                .count()
+                >= 32
+        })
+        .await;
+    assert_eq!(h.in_flight_bytes(), 0);
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Saved {
+        duration_seconds, ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    // Sixteen drains and Finish's own, all of them on disk.
+    assert!((duration_seconds - 17.0).abs() < 1e-9, "{duration_seconds}");
+}
+
+/// A provider that accepted words, showed them, and then failed: today the
+/// words are in no note when the whole-recording pass fails too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn todays_shown_live_words_are_lost_when_the_provider_and_the_whole_pass_fail() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| {
+        script.finals = vec![(1, "words the screen showed")];
+        script.fail_on_send = Some(3);
+        script.whole = Whole::Fails("the whole-recording engine failed");
+    });
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig
+        .until("the live transcription ending", |steps| {
+            steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
+        })
+        .await;
+    let steps = h.rig.steps();
+    assert!(steps.contains(&Step::Accepted("words the screen showed")));
+    assert!(steps.contains(&Step::Transcript("words the screen showed".to_owned())));
+    assert!(steps.contains(&Step::ProviderCancel));
+    assert_eq!(
+        h.runtime.state().await,
+        MeetingState::RecordingWithoutTranscript
+    );
+    let status = h.runtime.status().await;
+    assert!(status
+        .transcript_failure
+        .as_deref()
+        .is_some_and(|reason| reason.contains("the scripted provider failed")));
+
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Failed { message } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        message.contains("the scripted provider failed"),
+        "{message}"
+    );
+    // Today (plan 2, T6): the provider accepted them and the screen showed
+    // them, and no note and no outcome has them.
+    assert!(!message.contains("words the screen showed"));
+    assert!(h.rows().await.is_empty());
+    assert!(h.rig.steps().contains(&Step::WholePass));
+    assert_eq!(h.rig.count(|step| *step == Step::ProviderFinish), 0);
+    // The recording is kept, and offered as one with no note.
+    let listed = recovery::scan(&h.db, &h.root).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].note_id, None);
+}
+
+/// A note moved to Trash while its meeting is being saved: today it is
+/// offered for recovery as a recording with no note, and the save makes a
+/// second note beside it. KNEG-631 too: once Stop has the meeting, Discard
+/// can't reach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn todays_a_note_trashed_during_its_save_is_left_in_trash_and_a_second_note_made() {
+    let h = Harness::new().await;
+    within(h.start(false)).await.unwrap();
+    h.type_notes("Typed before the pass").await;
+    h.drain(2).await;
+
+    h.rig.gates.whole.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let stopping = tokio::spawn(async move { runtime.stop().await });
+    h.rig.gates.whole.arrivals(1).await;
+    let key = h.recording();
+    let provisional = kw_notes_core::provisional::note_for(h.db.pool(), &key)
+        .await
+        .unwrap()
+        .expect("the note saved at Stop, before the whole pass");
+
+    // KNEG-631: nothing can end the save early.
+    assert_eq!(
+        h.runtime.cancel().await.unwrap_err(),
+        "no meeting is being recorded"
+    );
+    assert_eq!(h.runtime.state().await, MeetingState::Finishing);
+    assert!(h.runtime.recoverable_recordings().await.unwrap().is_empty());
+
+    assert!(kw_notes_core::trash::trash(h.db.pool(), provisional)
+        .await
+        .unwrap());
+    // Today (plan 2, T2): the claim of a note in Trash is not seen, so the
+    // recording is listed as one with no note while it is being saved.
+    let listed = recovery::scan(&h.db, &h.root).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].storage_key, key);
+    assert_eq!(listed[0].note_id, None);
+
+    h.rig.gates.whole.release();
+    let outcome = within(stopping).await.unwrap().unwrap();
+    let MeetingOutcome::Saved { note_id, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    // Today (plan 2, T3): a second note, and the first left in Trash.
+    assert_ne!(note_id, provisional);
+    let rows = h.rows().await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!((rows[0].0, rows[0].3), (provisional, true));
+    assert_eq!((rows[1].0, rows[1].3), (note_id, false));
+    assert_eq!(rows[1].1, "Typed before the pass");
+}
+
+/// Discard deletes the recording and everything beside it, and keeps what
+/// was typed as a note of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discard_deletes_the_recording_and_keeps_the_typed_notes_as_a_note() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.type_notes("Keep these words").await;
+    h.drain(2).await;
+
+    within(h.runtime.cancel()).await.unwrap();
+
+    assert!(h.files().is_empty(), "{:?}", h.files());
+    let rows = h.rows().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].1, "Keep these words");
+    assert_eq!(rows[0].2, None, "no transcript");
+    let at = |step: Step| h.rig.first(&step);
+    assert!(at(Step::Cancel) < at(Step::Discarding));
+    assert!(at(Step::Discarding) < at(Step::Replied));
+    let steps = h.rig.steps();
+    assert!(steps.contains(&Step::ProviderCancel));
+    assert!(!steps.contains(&Step::ProviderFinish));
+    assert!(!steps.contains(&Step::WholePass));
+    let outcome = steps
+        .iter()
+        .find_map(|step| match step {
+            Step::Outcome(value) => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(outcome_of(&outcome), "cancelled");
+    assert_eq!(outcome["noteId"].as_i64(), Some(rows[0].0));
+    assert_eq!(h.runtime.state().await, MeetingState::Idle);
+}
+
+/// Exit keeps the recording, the typed notes, the plan and the unfinished
+/// marker, and makes no note; the application started again recovers them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exit_keeps_the_recording_and_notes_and_a_restart_recovers_them() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.type_notes("Typed before exit").await;
+    h.drain(2).await;
+
+    h.rig.gates.flush.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let exiting = tokio::spawn(async move { runtime.end_for_exit().await });
+    h.rig.gates.flush.arrivals(1).await;
+    // The window is asked for its last notes before the recorder closes.
+    assert_eq!(h.rig.count(|step| *step == Step::Finish), 0);
+    h.rig.gates.flush.release();
+    within(exiting).await.unwrap();
+
+    let key = h.recording();
+    let stem = key.trim_end_matches(".wav");
+    let mut expected = vec![
+        key.clone(),
+        format!("{stem}.meeting.json"),
+        format!("{stem}.notes.md"),
+        format!("{stem}.unfinished"),
+    ];
+    expected.sort();
+    assert_eq!(h.files(), expected);
+    let wav = h.root.join(&key);
+    assert_eq!(
+        std::fs::read_to_string(draft::sidecar_path(&wav)).unwrap(),
+        "Typed before exit"
+    );
+    assert!(h.rows().await.is_empty());
+    assert!(!h.rig.steps().contains(&Step::WholePass));
+    // Left finishing on purpose: the process is ending.
+    assert_eq!(h.runtime.state().await, MeetingState::Finishing);
+    let listed = recovery::scan(&h.db, &h.root).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].has_notes && listed[0].unfinished);
+    assert_eq!(listed[0].note_id, None);
+
+    let after = h.restarted();
+    after
+        .rig
+        .edit(|script| script.whole = Whole::Text("recovered words"));
+    let offered = after.runtime.recoverable_recordings().await.unwrap();
+    assert_eq!(offered.len(), 1);
+    let outcome = within(after.runtime.recover_recording(&key)).await.unwrap();
+    let MeetingOutcome::Saved {
+        note_id,
+        duration_seconds,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    // Two drains and Finish's own.
+    assert!((duration_seconds - 3.0).abs() < 1e-9, "{duration_seconds}");
+    let rows = after.rows().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, note_id);
+    assert_eq!(rows[0].1, "Typed before exit");
+    assert!(rows[0]
+        .2
+        .as_deref()
+        .is_some_and(|text| text.contains("recovered words")));
+    assert!(recovery::scan(&after.db, &after.root)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// A microphone that can't be opened fails Start with its own words, closes
+/// the provider that was already connected, leaves nothing on disk, and
+/// leaves the runtime free to start again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_microphone_that_cannot_open_fails_start_and_leaves_nothing_behind() {
+    let h = Harness::new().await;
+    h.rig
+        .edit(|script| script.mic_error = Some("no such device"));
+    let refused = within(h.start(true)).await.unwrap_err();
+    assert_eq!(
+        refused,
+        "the microphone could not be opened: no such device"
+    );
+    assert_eq!(
+        h.rig.steps(),
+        [
+            Step::Built,
+            Step::Connect,
+            Step::MicOpened,
+            Step::ProviderCancel,
+        ]
+    );
+    assert!(h.files().is_empty(), "{:?}", h.files());
+    assert_eq!(h.runtime.state().await, MeetingState::Idle);
+
+    h.rig.edit(|script| script.mic_error = None);
+    within(h.start(false)).await.unwrap();
+    assert_eq!(h.runtime.state().await, MeetingState::Recording);
+    within(h.runtime.cancel()).await.unwrap();
+}

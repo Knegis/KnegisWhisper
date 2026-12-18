@@ -21,7 +21,7 @@ use std::sync::mpsc as sync_mpsc;
 use std::sync::{Arc, OnceLock};
 
 use kw_audio_core::meeting::MixFeed;
-use kw_audio_core::{wav, Capture, LevelReader, SystemCapture, WavWriter};
+use kw_audio_core::{wav, Capture, LevelReader, SystemCapture, Track, WavWriter};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -247,6 +247,85 @@ pub(super) struct Levels {
     pub(super) system: Option<LevelReader>,
 }
 
+/// One open capture, as the recorder thread uses it.
+///
+/// The real ones are [`Capture`] and [`SystemCapture`]. The trait exists so
+/// the runtime harness (`runtime_harness.rs`) can run this file's own thread
+/// loop -- the writer, the mix and the forwarding -- with captures it
+/// controls, rather than a second copy of the loop that would test the wrong
+/// program.
+pub(super) trait Source {
+    fn drain(&self) -> Track;
+    fn level(&self) -> LevelReader;
+    fn device_name(&self) -> Option<&str>;
+}
+
+impl Source for Capture {
+    fn drain(&self) -> Track {
+        Self::drain(self)
+    }
+    fn level(&self) -> LevelReader {
+        Self::level(self)
+    }
+    fn device_name(&self) -> Option<&str> {
+        Self::device_name(self)
+    }
+}
+
+impl Source for SystemCapture {
+    fn drain(&self) -> Track {
+        Self::drain(self)
+    }
+    fn level(&self) -> LevelReader {
+        Self::level(self)
+    }
+    fn device_name(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// What the recorder thread opens, and how it waits between drains.
+///
+/// [`Cpal`] is the application's: the real devices, and a drain every
+/// [`DRAIN_INTERVAL`]. The hooks exist for the runtime harness, which holds
+/// each step until a test lets it go; they do nothing here.
+pub(super) trait Devices: Send + 'static {
+    type Microphone: Source;
+    type System: Source;
+    /// Open, and start, the microphone. Errors are the device's own words.
+    fn microphone(&mut self, name: Option<&str>) -> Result<Self::Microphone, String>;
+    /// Open, and start, system audio.
+    fn system(&mut self) -> Result<Self::System, String>;
+    /// The next command, or a timeout when it is time to drain.
+    fn next(
+        &mut self,
+        commands: &sync_mpsc::Receiver<RecorderCommand>,
+    ) -> Result<RecorderCommand, sync_mpsc::RecvTimeoutError> {
+        commands.recv_timeout(DRAIN_INTERVAL)
+    }
+    /// Just before the thread says whether it started.
+    fn before_ready(&mut self) {}
+    /// Just before Cancel deletes the recording.
+    fn before_discard(&mut self) {}
+    /// Just before the thread answers Finish or Cancel.
+    fn before_reply(&mut self) {}
+}
+
+/// The real captures.
+#[derive(Debug)]
+pub(super) struct Cpal;
+
+impl Devices for Cpal {
+    type Microphone = Capture;
+    type System = SystemCapture;
+    fn microphone(&mut self, name: Option<&str>) -> Result<Capture, String> {
+        Capture::start(name).map_err(|err| err.to_string())
+    }
+    fn system(&mut self) -> Result<SystemCapture, String> {
+        SystemCapture::start().map_err(|err| err.to_string())
+    }
+}
+
 /// Start the capture thread.
 ///
 /// Returns the audio channel and the command channel. Both captures are started
@@ -256,6 +335,16 @@ pub(super) struct Levels {
 /// `None` for the system default; a choice that is not connected falls back to
 /// the default (`kw_audio_core::Capture::start`).
 pub(super) fn spawn_recorder(
+    path: std::path::PathBuf,
+    system: bool,
+    microphone: Option<String>,
+) -> Result<Recorder, String> {
+    spawn_recorder_with(Cpal, path, system, microphone)
+}
+
+/// [`spawn_recorder`] with the devices given.
+pub(super) fn spawn_recorder_with<D: Devices>(
+    devices: D,
     path: std::path::PathBuf,
     system: bool,
     microphone: Option<String>,
@@ -277,7 +366,7 @@ pub(super) fn spawn_recorder(
             let ended = Arc::clone(&ended);
             move || {
                 record(
-                    path, system, microphone, audio_tx, command_rx, ready_tx, &ended,
+                    devices, path, system, microphone, audio_tx, command_rx, ready_tx, &ended,
                 )
             }
         })
@@ -297,7 +386,9 @@ pub(super) fn spawn_recorder(
 }
 
 /// The recorder thread.
-fn record(
+#[allow(clippy::too_many_arguments)] // Each is a separate channel or resource the thread owns.
+fn record<D: Devices>(
+    mut devices: D,
     path: std::path::PathBuf,
     want_system: bool,
     microphone: Option<String>,
@@ -317,7 +408,7 @@ fn record(
             return;
         }
     };
-    let mic = match Capture::start(microphone.as_deref()) {
+    let mic = match devices.microphone(microphone.as_deref()) {
         Ok(capture) => capture,
         Err(err) => {
             let _ = ready.send(Err(format!("the microphone could not be opened: {err}")));
@@ -329,7 +420,7 @@ fn record(
     // meeting; one that refuses to start because the platform has no loopback
     // device is not an improvement.
     let (system, system_reason) = if want_system {
-        match SystemCapture::start() {
+        match devices.system() {
             Ok(capture) => (Some(capture), None),
             Err(err) => {
                 tracing::warn!(error = %err, "recording the microphone only");
@@ -353,8 +444,9 @@ fn record(
 
     let levels = Levels {
         microphone: mic.level(),
-        system: system.as_ref().map(SystemCapture::level),
+        system: system.as_ref().map(Source::level),
     };
+    devices.before_ready();
     let _ = ready.send(Ok((
         Sources {
             microphone: true,
@@ -427,7 +519,7 @@ fn record(
     };
 
     loop {
-        match commands.recv_timeout(DRAIN_INTERVAL) {
+        match devices.next(&commands) {
             Ok(RecorderCommand::Finish { reply }) => {
                 let _ = drain_once(
                     &mut writer,
@@ -458,12 +550,15 @@ fn record(
                         system_delivered,
                         unwritten,
                     });
+                devices.before_reply();
                 let _ = reply.send(result);
                 return;
             }
             Ok(RecorderCommand::Cancel { reply }) => {
                 drop(writer);
+                devices.before_discard();
                 let result = super::draft::remove_discarded_audio(&path).map_err(|e| e.to_string());
+                devices.before_reply();
                 let _ = reply.send(result);
                 return;
             }

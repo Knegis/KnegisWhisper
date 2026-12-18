@@ -107,9 +107,15 @@ mod plan;
 mod recorder;
 pub mod recovery;
 pub mod removal;
+#[cfg(all(test, feature = "tauri-test"))]
+mod runtime_harness;
 mod save;
+mod seams;
+mod shell;
 use plan::*;
 use save::*;
+use seams::Seams;
+use shell::{MeetingShell, TauriShell, WindowChange};
 mod watcher;
 
 use config::{draft_config, resolve_client, resolve_key_ref, resolve_provider_config};
@@ -131,7 +137,6 @@ use std::sync::mpsc as sync_mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::audio_level::{LevelSession, LevelSource};
 use kw_audio_core::{wav, LiveClock, SystemAudioSupport};
 use kw_meeting_core::local::LocalWindowProvider;
 use kw_meeting_core::{
@@ -144,7 +149,7 @@ use kw_platform::meeting_detect::{self, CallSignal, Detected, Lists};
 use kw_platform::microphone::MicrophoneSupport;
 use kw_storage::Db;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter as _, Manager as _, State};
+use tauri::{AppHandle, State};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use ts_rs::TS;
 
@@ -575,7 +580,12 @@ pub enum MeetingOutcome {
 
 /// One meeting at a time, and everything it needs.
 pub struct MeetingRuntime {
-    app: AppHandle,
+    /// The windows, events, tray and meters ([`shell`]). The application's
+    /// wraps its `AppHandle`.
+    shell: Arc<dyn MeetingShell>,
+    /// What the runtime harness replaces; all `None` in the application
+    /// ([`seams`]).
+    seams: Seams,
     db: Db,
     policy: NetworkPolicy,
     /// Resolved only at the moment a cloud socket is opened. Nothing in the
@@ -885,8 +895,40 @@ impl MeetingRuntime {
         stream: Arc<crate::sherpa_stream::SherpaStream>,
         notes: Arc<draft::NotesDraft>,
     ) -> Self {
+        Self::assemble(
+            Arc::new(TauriShell::new(app)),
+            Seams::default(),
+            db,
+            policy,
+            credentials,
+            local,
+            local_revive,
+            meeting_server,
+            sherpa,
+            stream,
+            notes,
+        )
+    }
+
+    /// [`Self::new`] with the shell and seams given: the application's
+    /// constructor and the runtime harness's are this one function.
+    #[allow(clippy::too_many_arguments)] // As `new`, plus the two seams.
+    fn assemble(
+        shell: Arc<dyn MeetingShell>,
+        seams: Seams,
+        db: Db,
+        policy: NetworkPolicy,
+        credentials: Arc<dyn kw_security::CredentialStore>,
+        local: crate::local_model::SharedLocal,
+        local_revive: Arc<dyn crate::local_model::Revive>,
+        meeting_server: crate::local_model::MeetingServer,
+        sherpa: crate::local_asr::Selection,
+        stream: Arc<crate::sherpa_stream::SherpaStream>,
+        notes: Arc<draft::NotesDraft>,
+    ) -> Self {
         Self {
-            app,
+            shell,
+            seams,
             db,
             policy,
             credentials,
@@ -905,19 +947,28 @@ impl MeetingRuntime {
 
     async fn begin_progress(&self, id: u64, kind: FinalisationKind) {
         let update = self.finalisation.lock().await.begin(id, kind);
-        let _ = self.app.emit("meeting-progress", update);
+        self.shell.progress(update);
     }
     async fn progress_stage(&self, stage: FinalisationStage) {
         let update = self.finalisation.lock().await.stage(stage);
         if let Some(update) = update {
-            let _ = self.app.emit("meeting-progress", update);
+            self.shell.progress(update);
         }
     }
     async fn end_progress(&self, id: u64) {
         let update = self.finalisation.lock().await.end(id);
         if let Some(update) = update {
-            let _ = self.app.emit("meeting-progress", update);
+            self.shell.progress(update);
         }
+    }
+
+    /// Where recordings are written and looked for: the application's
+    /// directory, read at each use as before, unless the harness gave one.
+    fn recording_root(&self) -> std::path::PathBuf {
+        self.seams
+            .recording_root
+            .clone()
+            .unwrap_or_else(crate::recordings::recording_dir)
     }
 
     /// Poll for meetings and offer to record one, once per meeting.
@@ -980,27 +1031,18 @@ impl MeetingRuntime {
         match transition {
             Transition::Offer(offer) => {
                 tracing::info!("meeting detected; recording offered");
-                if let Err(err) = crate::window_ipc::deliver(
-                    &self.app,
-                    crate::meeting_window::LABEL,
-                    OFFER_EVENT,
-                    &offer,
-                ) {
+                if let Err(err) = self.shell.offer(Some(&offer)) {
                     tracing::warn!(error = %err, "could not deliver the recording offer");
                 }
-                crate::meeting_window::show(&self.app, crate::meeting_window::Mode::Compact);
+                self.shell
+                    .window(WindowChange::Show(crate::meeting_window::Mode::Compact));
             }
             Transition::Withdraw => {
                 tracing::info!("the meeting behind the recording offer ended");
-                if let Err(err) = crate::window_ipc::deliver(
-                    &self.app,
-                    crate::meeting_window::LABEL,
-                    OFFER_EVENT,
-                    &Option::<Offer>::None,
-                ) {
+                if let Err(err) = self.shell.offer(None) {
                     tracing::warn!(error = %err, "could not withdraw the recording offer");
                 }
-                crate::meeting_window::hide(&self.app);
+                self.shell.window(WindowChange::Hide);
             }
             Transition::None => {}
         }
@@ -1013,7 +1055,8 @@ impl MeetingRuntime {
             held.watcher.outstanding_offer().is_some()
         };
         let has_something_to_say = window_has_something_to_say(lifecycle.phase, offer_outstanding);
-        crate::meeting_window::reconcile(&self.app, has_something_to_say);
+        self.shell
+            .window(WindowChange::Reconcile(has_something_to_say));
     }
 
     /// Dismiss the outstanding offer without recording.
@@ -1032,13 +1075,8 @@ impl MeetingRuntime {
         }
         watch.watcher.dismiss();
         drop(watch);
-        crate::meeting_window::hide(&self.app);
-        if let Err(err) = crate::window_ipc::deliver(
-            &self.app,
-            crate::meeting_window::LABEL,
-            OFFER_EVENT,
-            &Option::<Offer>::None,
-        ) {
+        self.shell.window(WindowChange::Hide);
+        if let Err(err) = self.shell.offer(None) {
             tracing::warn!(error = %err, "could not clear the recording offer");
         }
     }
@@ -1190,7 +1228,7 @@ impl MeetingRuntime {
     }
 
     fn emit_state(&self, state: MeetingState) {
-        emit_state(&self.app, state);
+        self.shell.state(state);
     }
 
     /// Begin a meeting, to be saved as `plan` says.
@@ -1248,8 +1286,9 @@ impl MeetingRuntime {
                     "meeting started"
                 );
                 self.emit_state(MeetingState::Recording);
-                crate::meeting_window::show(&self.app, crate::meeting_window::Mode::Panel);
-                crate::meeting_window::set_activatable(&self.app, true);
+                self.shell
+                    .window(WindowChange::Show(crate::meeting_window::Mode::Panel));
+                self.shell.window(WindowChange::Activatable(true));
                 Ok(sources)
             }
             Err(err) => {
@@ -1266,7 +1305,7 @@ impl MeetingRuntime {
         if !self.lifecycle.lock().await.may_poll() {
             return Ok(Vec::new());
         }
-        recovery::scan(&self.db, &crate::recordings::recording_dir()).await
+        recovery::scan(&self.db, &self.recording_root()).await
     }
 
     /// Recover one interrupted recording using the normal whole-file engine.
@@ -1289,7 +1328,7 @@ impl MeetingRuntime {
     }
 
     async fn recover_recording_inner(&self, storage_key: &str) -> Result<MeetingOutcome, String> {
-        let directory = crate::recordings::recording_dir();
+        let directory = self.recording_root();
         let path = kw_notes_core::recordings::resolve(&directory, storage_key)
             .filter(|path| path.extension().is_some_and(|ext| ext == "wav"))
             .ok_or("Invalid meeting recording name")?;
@@ -1389,8 +1428,7 @@ impl MeetingRuntime {
         .await?;
         if let MeetingOutcome::Saved { note_id, .. } = &outcome {
             if Some(*note_id) == provisional_note_id {
-                let _ = self.app.emit(crate::speaker_labels::EVENT, note_id);
-                let _ = self.app.emit(crate::summaries::SUMMARY_EVENT, note_id);
+                self.shell.note_completed(*note_id);
             }
         }
         Ok(outcome)
@@ -1422,12 +1460,16 @@ impl MeetingRuntime {
         let key_ref = resolve_key_ref(provider_id, client, self.credentials.as_ref())?;
 
         let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let built = match &self.seams.provider {
+            Some(seam) => seam.build(client, events_tx).await,
+            None => self.provider(client, events_tx).await,
+        };
         let ProviderBuild {
             mut provider,
             stream_lease,
             server_use,
             model_loan,
-        } = self.provider(client, events_tx).await?;
+        } = built?;
 
         let caps = provider.capabilities();
         // The provider's own first declared rate, and the pump converts to it.
@@ -1482,14 +1524,17 @@ impl MeetingRuntime {
         }
 
         let (path, started_at) = recording_start(
-            &crate::recordings::recording_dir(),
+            &self.recording_root(),
             chrono::Utc::now(),
             uuid::Uuid::new_v4(),
         );
         // The microphone chosen on the Dictation page: one choice for both
         // tasks (KNEG-341). Until this a meeting always opened the default.
         let microphone = crate::dictation::load_device(&self.db).await;
-        let open = || spawn_recorder(path.clone(), system_audio, microphone);
+        let open = || match &self.seams.recorder {
+            Some(seam) => seam.open(path.clone(), system_audio, microphone),
+            None => spawn_recorder(path.clone(), system_audio, microphone),
+        };
         let recorder = match api_guard {
             Some(guard) => guard.while_active(open).unwrap_or_else(|| {
                 Err("Local API access was revoked before capture started.".into())
@@ -1512,22 +1557,8 @@ impl MeetingRuntime {
         };
 
         // The meters on the Meetings page: "You", and "Others" when system
-        // audio opened (KNEG-371). Each publisher ends by itself when the
-        // recorder thread drops its capture, however the meeting ends.
-        crate::audio_level::publish(
-            &self.app,
-            LevelSession::Meeting,
-            LevelSource::Microphone,
-            levels.microphone,
-        );
-        if let Some(system) = levels.system {
-            crate::audio_level::publish(
-                &self.app,
-                LevelSession::Meeting,
-                LevelSource::System,
-                system,
-            );
-        }
+        // audio opened (KNEG-371).
+        self.shell.meters(levels);
 
         self.notes.begin(&path);
         // Beside the recording from its first second, as the typed notes are,
@@ -1551,7 +1582,7 @@ impl MeetingRuntime {
         let transcript_failure = Arc::new(OnceLock::new());
         let (cancel_pump, cancellation) = oneshot::channel();
         let pump = tokio::spawn({
-            let app = self.app.clone();
+            let shell = Arc::clone(&self.shell);
             let live = Arc::clone(&self.live);
             let mine = Arc::clone(&transcript_failure);
             let ended = Arc::clone(&recorder_end);
@@ -1561,7 +1592,7 @@ impl MeetingRuntime {
                     session_rate,
                     audio,
                     events_rx,
-                    app.clone(),
+                    Arc::clone(&shell),
                     cancellation,
                 )
                 .await;
@@ -1573,7 +1604,7 @@ impl MeetingRuntime {
                 // that path already took Live, so no failure is announced.
                 let reason =
                     live_transcript_ended(result.as_ref().map(|_| ()), ended.get().copied());
-                announce_transcript_ended(&live, &app, &mine, reason).await;
+                announce_transcript_ended(&live, shell.as_ref(), &mine, reason).await;
                 result
             }
         });
@@ -1648,8 +1679,9 @@ impl MeetingRuntime {
             whole_pass_model: model_loan.as_ref().map(|loan| loan.model_id().to_owned()),
         };
 
-        crate::meeting_window::remember_panel_placement(&self.app).await;
-        crate::meeting_window::show(&self.app, crate::meeting_window::Mode::Compact);
+        self.shell.remember_panel_placement().await;
+        self.shell
+            .window(WindowChange::Show(crate::meeting_window::Mode::Compact));
 
         let outcome = self
             .finish_recording(
@@ -1674,13 +1706,13 @@ impl MeetingRuntime {
         self.end_progress(generation).await;
         if self.lifecycle.lock().await.finished(generation) {
             self.emit_state(MeetingState::Idle);
-            crate::meeting_window::hide(&self.app);
-            crate::meeting_window::set_activatable(&self.app, false);
+            self.shell.window(WindowChange::Hide);
+            self.shell.window(WindowChange::Activatable(false));
             // Recording one Zoom call must not stop the next being offered,
             // even if Zoom never quit in between.
             self.watch.lock().await.watcher.forget(&provider_id);
 
-            deliver_meeting_event(&self.app, OUTCOME_EVENT, &outcome);
+            self.shell.outcome(&outcome);
         }
         Ok(outcome)
     }
@@ -1818,8 +1850,8 @@ impl MeetingRuntime {
         draft::clear_unfinished(&recording_path);
         if self.lifecycle.lock().await.finished(generation) {
             self.emit_state(MeetingState::Idle);
-            crate::meeting_window::hide(&self.app);
-            crate::meeting_window::set_activatable(&self.app, false);
+            self.shell.window(WindowChange::Hide);
+            self.shell.window(WindowChange::Activatable(false));
             self.watch.lock().await.watcher.forget(&live.provider_id);
 
             let note_id = save_discarded(
@@ -1837,7 +1869,7 @@ impl MeetingRuntime {
                     message: "Recording deletion is pending. KnegisWhisper will retry it.".into(),
                 },
             };
-            deliver_meeting_event(&self.app, OUTCOME_EVENT, &outcome);
+            self.shell.outcome(&outcome);
         }
         deletion.map_err(|error| format!("Recording deletion is pending: {error}"))
     }
@@ -1867,8 +1899,10 @@ impl MeetingRuntime {
         // not sent yet, and nothing can be written once the notes are closed.
         // An exit cannot wait long or ask again, so a window that does not
         // answer costs that last edit and nothing else.
-        if let Err(reason) =
-            crate::quit::flush_typed_notes(&self.app, std::time::Duration::from_secs(2)).await
+        if let Err(reason) = self
+            .shell
+            .flush_typed_notes(std::time::Duration::from_secs(2))
+            .await
         {
             tracing::warn!(%reason, "typed notes could not be collected while exiting");
         }
@@ -1955,18 +1989,10 @@ impl MeetingRuntime {
 
         // Asked of the window rather than remembered, so the screen reports what
         // the platform actually did rather than what was attempted at startup.
-        let window = self.app.get_webview_window(crate::meeting_window::LABEL);
-        let notification_excluded = window
-            .as_ref()
-            .map(crate::meeting_window::capture_exclusion);
-        let notification_activatable = window
-            .as_ref()
-            .and_then(crate::overlay::native_handle)
-            .and_then(|handle| {
-                kw_platform::window::is_non_activating(handle)
-                    .ok()
-                    .map(|n| !n)
-            });
+        let shell::WindowReport {
+            excluded: notification_excluded,
+            activatable: notification_activatable,
+        } = self.shell.window_report();
         // Starting is excluded: activation is granted after the window is shown
         // at the end of start.
         let running = matches!(phase, SessionPhase::Recording | SessionPhase::Finishing);
@@ -2160,9 +2186,7 @@ impl MeetingRuntime {
         let completed = if let Some(provisional) = &provisional {
             match complete_stopped(&self.db, provisional, &note, &finished, removal, label_speakers).await {
                 Ok(Some(stopped)) => {
-                    let note_id = stopped.note_id;
-                    let _ = self.app.emit(crate::speaker_labels::EVENT, note_id);
-                    let _ = self.app.emit(crate::summaries::SUMMARY_EVENT, note_id);
+                    self.shell.note_completed(stopped.note_id);
                     Some(stopped)
                 }
                 Ok(None) => None,
@@ -2231,6 +2255,9 @@ impl MeetingRuntime {
     ) -> Result<Option<WholePass>, String> {
         self.progress_stage(FinalisationStage::TranscribingRecording)
             .await;
+        if let Some(seam) = &self.seams.whole_pass {
+            return seam.transcribe(path, chosen_model).await;
+        }
         use kw_transcription_core::local::Inference;
 
         // This pass's use of the whisper server, held until its one request is
@@ -2386,17 +2413,6 @@ fn failed_message(recording_path: &str, reason: &str) -> String {
     )
 }
 
-/// Tell the screens and the tray what the session is doing.
-///
-/// A free function because the pump's own task has to emit one too, and it has
-/// an `AppHandle` and nothing else. [`MeetingRuntime::emit_state`] is the same
-/// call with `self.app` filled in.
-fn emit_state(app: &AppHandle, state: MeetingState) {
-    crate::tray::meeting(app, state.is_running());
-
-    deliver_meeting_event(app, STATE_EVENT, &state);
-}
-
 /// Why the live transcription is no longer running, in the words a screen uses.
 ///
 /// One formatter for the two places that need the sentence -- the announcement
@@ -2514,7 +2530,7 @@ fn is_this_session(found: Option<&Arc<OnceLock<String>>>, mine: &Arc<OnceLock<St
 /// same one, delivered in an order the screen can follow.
 async fn announce_transcript_ended(
     live: &Mutex<Option<Live>>,
-    app: &AppHandle,
+    shell: &dyn MeetingShell,
     mine: &Arc<OnceLock<String>>,
     reason: String,
 ) {
@@ -2530,7 +2546,7 @@ async fn announce_transcript_ended(
         "the live transcription ended while the meeting was still recording"
     );
     let _ = mine.set(reason);
-    emit_state(app, MeetingState::RecordingWithoutTranscript);
+    shell.state(MeetingState::RecordingWithoutTranscript);
 }
 
 /// Interrupt even an in-flight provider operation. Dropping the sender (normal
@@ -2563,11 +2579,17 @@ async fn pump(
     session_rate: u32,
     audio: mpsc::UnboundedReceiver<Drained>,
     events: mpsc::UnboundedReceiver<TranscriptEvent>,
-    app: AppHandle,
+    shell: Arc<dyn MeetingShell>,
     cancellation: oneshot::Receiver<()>,
 ) -> Result<MeetingTranscript, MeetingError> {
     let result = until_cancelled(
-        pump_audio(provider.as_mut(), session_rate, audio, events, app),
+        pump_audio(
+            provider.as_mut(),
+            session_rate,
+            audio,
+            events,
+            shell.as_ref(),
+        ),
         cancellation,
     )
     .await;
@@ -2589,7 +2611,7 @@ async fn pump_audio(
     session_rate: u32,
     mut audio: mpsc::UnboundedReceiver<Drained>,
     mut events: mpsc::UnboundedReceiver<TranscriptEvent>,
-    app: AppHandle,
+    shell: &dyn MeetingShell,
 ) -> Result<MeetingTranscript, MeetingError> {
     // Where each source's audio sits in the session. An idle output device
     // delivers nothing at all (KNEG-38), so a client that times its transcript
@@ -2625,24 +2647,16 @@ async fn pump_audio(
         // Drained after sending, so a window transcribed during this call is
         // reported in this call rather than one tick later.
         while let Ok(event) = events.try_recv() {
-            deliver_meeting_event(&app, TRANSCRIPT_EVENT, &event);
+            shell.transcript(&event);
         }
     }
 
     let transcript = provider.finish().await?;
     while let Ok(event) = events.try_recv() {
-        deliver_meeting_event(&app, TRANSCRIPT_EVENT, &event);
+        shell.transcript(&event);
     }
 
     Ok(transcript)
-}
-
-fn deliver_meeting_event(app: &AppHandle, name: &'static str, payload: &impl Serialize) {
-    for label in ["main", crate::meeting_window::LABEL] {
-        if let Err(err) = crate::window_ipc::deliver(app, label, name, payload) {
-            tracing::warn!(error = %err, event = name, window = label, "could not deliver a meeting event");
-        }
-    }
 }
 
 /* ------------------------------------------------------------------ commands */
@@ -2772,7 +2786,10 @@ pub async fn meeting_set_calendar(
 /// Auxiliary content may request confirmation for a real, still-pending offer.
 /// It cannot choose a different provider or authorize capture on the user's behalf.
 #[tauri::command]
-pub async fn meeting_accept_offer(runtime: State<'_, Arc<MeetingRuntime>>) -> Result<(), String> {
+pub async fn meeting_accept_offer(
+    app: AppHandle,
+    runtime: State<'_, Arc<MeetingRuntime>>,
+) -> Result<(), String> {
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons};
     static CONFIRMATION: Mutex<()> = Mutex::const_new(());
     let _pending = CONFIRMATION
@@ -2791,9 +2808,7 @@ pub async fn meeting_accept_offer(runtime: State<'_, Arc<MeetingRuntime>>) -> Re
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| "local".into());
     let (send, received) = oneshot::channel();
-    runtime
-        .app
-        .dialog()
+    app.dialog()
         .message(format!(
             "Record microphone and available system audio using {provider}?"
         ))

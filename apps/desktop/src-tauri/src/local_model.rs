@@ -337,6 +337,19 @@ impl LocalTranscription {
         )
     }
 
+    /// For tests elsewhere in the crate, such as the meeting runtime harness:
+    /// scratch audio and process records in `dir`, and nothing under the
+    /// real data directory, which [`Self::new`] prepares on construction.
+    #[cfg(all(test, feature = "tauri-test"))]
+    pub(crate) fn in_directory(
+        policy: kw_network_policy::NetworkPolicy,
+        dir: &std::path::Path,
+    ) -> Result<Self, String> {
+        let mut local = Self::with_scratch(policy, None, dir.join("audio"))?;
+        local.pids = PidStore::new(dir);
+        Ok(local)
+    }
+
     fn with_scratch(
         policy: kw_network_policy::NetworkPolicy,
         vad_model: Option<std::path::PathBuf>,
