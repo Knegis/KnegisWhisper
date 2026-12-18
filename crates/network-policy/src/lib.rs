@@ -1411,6 +1411,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_speech_download_is_removed_and_can_be_retried() {
+        // Use the ordinary bounded downloader with the loopback purpose.
+        // Production model downloads still require approved public HTTPS.
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let interrupted = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.readable().await.unwrap();
+            let mut request = [0; 1024];
+            let _bytes = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.write_all(&[1; 2048]).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let asset = dir.path().join("model");
+        let policy = NetworkPolicy::new().unwrap();
+        let result = policy
+            .download_to_file_bounded(
+                SELF_HOSTED,
+                &format!("http://{addr}/model"),
+                &asset,
+                8192,
+                &mut |_, _| {},
+            )
+            .await;
+        interrupted.await.unwrap();
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let addr = serve_body(8192, true).await;
+        let download = policy
+            .download_to_file_bounded(
+                SELF_HOSTED,
+                &format!("http://{addr}/model"),
+                &asset,
+                8192,
+                &mut |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(download.bytes, 8192);
+        assert_eq!(std::fs::read(&asset).unwrap(), vec![b'x'; 8192]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn replacing_a_download_preserves_prior_contents_until_success() {
         let dir = tempfile::tempdir().unwrap();
         let destination = dir.path().join("asset");

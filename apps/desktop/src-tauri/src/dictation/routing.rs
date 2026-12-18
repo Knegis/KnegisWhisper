@@ -149,7 +149,7 @@ pub async fn dictation_local_language(
 ) -> Result<Vec<String>, String> {
     Ok(runtime.route_settings().await?.dictation_languages())
 }
-pub(super) fn validated_local_languages(languages: Vec<String>) -> Result<Vec<String>, String> {
+pub(crate) fn validated_local_languages(languages: Vec<String>) -> Result<Vec<String>, String> {
     if languages.len() > 2 {
         return Err("Choose at most two languages".into());
     }

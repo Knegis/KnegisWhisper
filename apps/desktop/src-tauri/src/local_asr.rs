@@ -216,20 +216,12 @@ impl LocalAsr {
     }
 }
 
-/// Clear the sherpa selection, in memory and on disk.
-///
-/// Called when a whisper model is chosen, so that exactly one local engine is
-/// ever selected. See the module doc.
-pub async fn clear_selection(db: &kw_storage::Db, selected: &Selection) {
-    if let Ok(mut held) = selected.write() {
-        if held.is_none() {
-            return;
-        }
-        *held = None;
-    }
-    if let Err(err) = kw_storage::settings::set(db.pool(), SHERPA_MODEL_KEY, &String::new()).await {
-        tracing::warn!(error = %err, "could not clear the remembered sherpa model");
-    }
+/// Mirror the transaction that saved a Whisper choice and cleared the
+/// competing offline selection. The caller holds the processing change guard.
+pub fn clear_selection(selected: &Selection) {
+    *selected
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Where sherpa models are kept: beside the whisper ones, under the same
@@ -504,18 +496,18 @@ pub async fn sherpa_install_model(
 #[tauri::command]
 pub async fn sherpa_use_model(
     state: State<'_, crate::state::AppState>,
+    runtime: State<'_, Arc<crate::dictation::DictationRuntime>>,
     asr: State<'_, Arc<LocalAsr>>,
     model_id: String,
 ) -> Result<(), String> {
+    let _route = crate::processing::edit(state.policy().processing(), &runtime)?;
     resolve_id(&model_id)?;
-
-    if let Ok(mut held) = asr.selected.write() {
-        *held = Some(model_id.clone());
-    }
     kw_storage::settings::set(state.db().pool(), SHERPA_MODEL_KEY, &model_id)
         .await
         .map_err(|err| err.to_string())?;
-
+    *asr.selected
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(model_id);
     Ok(())
 }
 

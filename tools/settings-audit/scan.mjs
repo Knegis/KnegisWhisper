@@ -426,6 +426,10 @@ export function violations({
   if (/\bsummary::save_settings\s*\(/.test(setSummary)) {
     writes(summaryCore, readSource(summaryCore) ?? "", "save_settings", "summary_settings_set");
   }
+  const start = bodyOf(backend["local_model.rs"] ?? "", "local_server_start", true);
+  if (/\bsetup::remember\s*\(/.test(start)) {
+    writes("local_model/setup.rs", backend["local_model/setup.rs"] ?? "", "remember", "local_server_start");
+  }
   const processing = backend["processing.rs"] ?? "";
   const command = "processing_set_local_only";
   if (/\bapply\s*\(/.test(bodyOf(processing, command, true))) {

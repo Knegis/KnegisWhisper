@@ -45,6 +45,13 @@ const readSource = (relative) => {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 };
 
+test("a missing setup transaction removes all three claims on local_server_start", () => {
+  const data = inputs();
+  data.backend["local_model.rs"] = data.backend["local_model.rs"].replace("setup::remember(", "missing(");
+  const missing = violations(data).filter(item => item.rule === "command-does-not-write-the-key").map(item => item.key);
+  assert.deepEqual(missing.sort(), ["transcription.localModel", "transcription.route", "transcription.sherpaModel"]);
+});
+
 test("privacy writer needs both the actual transaction and its summary write", () => {
   for (const [call, key] of [["apply(", "processing.localOnly"], ["summary::save_local_only(", "reasoning.summaries"]]) {
     const data = inputs();

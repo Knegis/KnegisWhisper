@@ -31,6 +31,7 @@ export const CHECKS = [
   { name: "dictation-cut-short", args: sharedArgs },
   { name: "editor-handles", args: sharedArgs },
   { name: "field-edges", args: sharedArgs },
+  { name: "first-dictation", args: sharedArgs },
   { name: "floating-windows", args: positionalArgs },
   { name: "folder-sharing", args: sharedArgs },
   { name: "follow-ups", args: sharedArgs },

@@ -100,6 +100,7 @@ import type {
   InstallProgress,
   SpeechInstall,
   SpeechInstallSnapshot,
+  SpeechSetupOptions,
   KeytermSupport,
   LevelSession,
   LevelSource,
@@ -257,6 +258,7 @@ export type {
   InstallProgress,
   SpeechInstall,
   SpeechInstallSnapshot,
+  SpeechSetupOptions,
   KeytermSupport,
   LevelSession,
   LevelSource,
@@ -1411,12 +1413,21 @@ export async function getLocalStatus(): Promise<LocalStatus> {
 }
 
 /** Download and verify the server and one model. Returns how it was verified. */
-export async function installLocalModel(modelId: string): Promise<string> {
-  return invoke<string>("local_model_install", { modelId });
+export async function installLocalModel(modelId: string, approvedBytes?: number): Promise<string> {
+  return invoke<string>("local_model_install", { modelId, approvedBytes });
 }
 
-export async function startLocalServer(modelId: string): Promise<number> {
-  return invoke<number>("local_server_start", { modelId });
+export async function getSpeechSetupOptions(): Promise<SpeechSetupOptions> {
+  return invoke("speech_setup_options");
+}
+
+/** After startup, store the engine, route and language in one transaction. */
+export async function activateSpeechSetup(modelId: string, setupLanguages: string[]): Promise<number> {
+  return startLocalServer(modelId, setupLanguages);
+}
+
+export async function startLocalServer(modelId: string, setupLanguages?: string[]): Promise<number> {
+  return invoke<number>("local_server_start", { modelId, setupLanguages });
 }
 
 export async function stopLocalServer(): Promise<void> {

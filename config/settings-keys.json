@@ -156,6 +156,7 @@
         "processing_set_local_only",
         "dictation_set_route",
         "dictation_use_local",
+        "local_server_start",
         "dictation_set_cloud_provider",
         "dictation_set_local_language"
       ],
@@ -173,7 +174,8 @@
     "transcription.sherpaModel": {
       "what": "The selected sherpa-onnx (Parakeet) model, or empty for none. A selected sherpa model wins over a running whisper server.",
       "writtenBy": [
-        "sherpa_use_model"
+        "sherpa_use_model",
+        "local_server_start"
       ],
       "ui": "Settings > Transcription > Local",
       "reachable": true

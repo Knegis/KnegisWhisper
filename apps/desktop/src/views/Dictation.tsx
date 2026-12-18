@@ -51,7 +51,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Chip } from "../components/Chip";
 import { ChipMenu } from "../components/ChipMenu";
 import { dictationProcessing } from "../lib/processing";
-import { getProcessingStatus } from "../lib/ipc";
+import { getProcessingStatus, getSpeechSetupOptions } from "../lib/ipc";
+import { localChoiceReady } from "../lib/speechSetup";
 import { ControlBar } from "../components/ControlBar";
 import { DictationHistory } from "../components/DictationHistory";
 import { Icon } from "../components/Icon";
@@ -173,6 +174,7 @@ export function DictationView({
       sherpa,
       setupPending,
       processing,
+      setupOptions,
     ] = await Promise.all([
       getHotkeys(),
       getDictationState(),
@@ -192,6 +194,7 @@ export function DictationView({
       // read shows no guide: the page works without it.
       isSetupGuidePending().catch(() => false),
       getProcessingStatus().catch(() => null),
+      getSpeechSetupOptions().catch(() => null),
     ]);
     // Every route but a Parakeet model's has languages to choose -- that model
     // uses its own -- so the languages are asked for unless it is in use.
@@ -215,6 +218,7 @@ export function DictationView({
       sherpa,
       setupPending,
       processing,
+      setupOptions,
     };
   }, []);
 
@@ -248,6 +252,7 @@ export function DictationView({
    */
   const [switching, setSwitching] = useState<RouteChoice | null>(null);
   /** The Tidy up write in flight; Start waits on it as on a switch. */
+  const [settingUp, setSettingUp] = useState(false);
   const [tidying, setTidying] = useState(false);
 
   // Subscribed once each, and removed when the page closes even before
@@ -341,19 +346,15 @@ export function DictationView({
   // The microphone chip and its menu, including one chosen earlier and
   // unplugged since (`microphoneMenu` says why it is listed as itself).
   const microphone = microphoneMenu(devices, device);
-  const readiness = dictationReadiness({ route, hotkeys, canInsert, providers });
-  // The backend pins the route at Start and
-  // cancels on failure (`toggle`, src-tauri/src/dictation.rs), so Start would
-  // record words that are then thrown away. A missing shortcut does not
-  // disable it -- the button needs none -- so only this case hands the
-  // page's one filled button to the hero's fix.
-  const startBlocked = !recording && route.problem !== null;
+  const localReady = localChoiceReady(local, sherpa, data.setupOptions?.remembered ?? null);
+  const readiness = dictationReadiness({ route, hotkeys, canInsert, providers, localReady });
+  const startBlocked = !recording && (route.problem !== null || (route.isLocal && !localReady));
   // Start, never Stop, waits for a route switch (see `switching`).
-  const startWaits = !recording && (switching !== null || tidying);
+  const startWaits = !recording && (switching !== null || tidying || settingUp);
   // The route and the language are held from Start until the dictation is
   // over (`routeHeld` says why); the chips keep saying what is in effect. The
   // microphone is not: it never was, as a select, before it became a menu.
-  const held = routeHeld(state);
+  const held = settingUp ? "Setting up speech…" : routeHeld(state);
   // The route chip's menu (`lib/dictationRoute.ts`): the installed models
   // and the providers, which one the route resolves to, and what choosing
   // each writes. A choice is written and everything is read back (`guard`),
@@ -488,7 +489,7 @@ export function DictationView({
   ) : readiness.state === "ready" ? (
     <>
       <h1 id="dictation-title" className="page-title page-title-keys">
-        <span className="title-ink">Press</span>{" "}
+        <span className="title-ink">{dictationBinding?.mode === "hold" ? "Hold" : "Press"}</span>{" "}
         <Keycaps accelerators={pressable} />{" "}
         <span className="title-ink">to dictate</span>
       </h1>
@@ -518,6 +519,16 @@ export function DictationView({
               route={route}
               providers={providers}
               choices={routes.choices}
+              local={local}
+              localReady={localReady}
+              localOnly={data.processing?.localOnly === true}
+              cleanupLine={dictationProcessing(data.processing, cleanup).lines[1] ?? ""}
+              options={data.setupOptions}
+              held={recording || mic.busy || switching !== null}
+              languages={languages}
+              holdShortcut={dictationBinding?.mode === "hold"}
+              onWorking={setSettingUp}
+              settingUp={settingUp}
               pressable={pressable}
               tried={lastInserted?.text ?? null}
               canInsert={canInsert}

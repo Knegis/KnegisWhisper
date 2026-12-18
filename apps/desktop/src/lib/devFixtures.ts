@@ -2046,7 +2046,20 @@ let setupGuidePending = new URLSearchParams(window.location.search).has("setup")
 // `?setup=new` is a profile with no keys at all, as a new install is: the
 // route still resolves to OpenAI, which is what the guide's first step and the
 // page's readiness have to say is not ready.
-if (new URLSearchParams(window.location.search).get("setup") === "new") {
+const setupProfile = new URLSearchParams(window.location.search).get("setup");
+let setupAttempts = 0;
+const setupDownloads: number[] = [];
+if (setupProfile === "interrupted") {
+  LOCAL_MODELS.serverInstalled = false;
+  LOCAL_MODELS.runningModel = null;
+  LOCAL_MODELS.port = null;
+  LOCAL_MODELS.models = ["base", "kb-whisper-base"].map(id => ({
+    id, name: id, installed: false, sizeMb: null, recommended: false, verifiedBy: "digest",
+  }));
+  SHERPA.selected = null;
+  dictationRoute.useLocal = true;
+}
+if (setupProfile === "new" || setupProfile === "interrupted") {
   for (const provider of PROVIDERS) provider.configured = false;
   for (const slot of CREDENTIAL_SLOTS) slot.stored = false;
 }
@@ -2742,7 +2755,22 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
   local_model_status: () => ({ ...LOCAL_MODELS }),
-  local_model_install: () => "whisper-large-v3-turbo-q5",
+  speech_setup_options: () => ({ cpuThreads: 6, runtimeBytes: 8_361_840, remembered: LOCAL_MODELS.runningModel }),
+  local_model_install: async a => {
+    if (setupProfile !== "interrupted") return "whisper-large-v3-turbo-q5";
+    const model = LOCAL_MODELS.models.find(m => m.id === arg<string>(a, "modelId"));
+    if (!model) throw new Error("Missing speech model.");
+    setupAttempts++;
+    setupDownloads.push(arg<number>(a, "approvedBytes") ?? -1);
+    LOCAL_MODELS.serverInstalled = true;
+    const progress: InstallProgress = { stage: "model", id: model.id, written: 22_000_000, total: 55_295_450 };
+    await emit("speech-installations", { revision: setupAttempts * 2, jobs: [{ id: model.id, progress }] });
+    await new Promise(resolve => setTimeout(resolve, 750));
+    await emit("speech-installations", { revision: setupAttempts * 2 + 1, jobs: [] });
+    if (setupAttempts === 1) throw new Error("Download interrupted.");
+    model.installed = true;
+    return "digest";
+  },
   // A second and a half before it answers, as a real server takes seconds to
   // load a model, so the route chip's "Starting …" and the held Start button
   // can be seen. The old server goes first, as `start_model` stops one
@@ -2760,6 +2788,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     LOCAL_MODELS.runtimeMessage = `Local model ${model.id} is ready on port 8178.`;
     LOCAL_MODELS.runtime = { state: "ready", model: model.id, port: 8178 };
     SHERPA.selected = null;
+    const languages = arg<string[]>(a, "setupLanguages");
+    if (languages) {
+      localLanguages = languages;
+      dictationRoute.useLocal = true;
+    }
     return 8178;
   },
   local_server_stop: () => {
@@ -3212,6 +3245,12 @@ A fixture summary of "${note.title}", written without a model.
  * eventually ships.
  */
 const devConsole = {
+  setupReceipts() { return { downloads: [...setupDownloads], route: resolvedRoute(), languages: localLanguages, model: LOCAL_MODELS.runningModel }; },
+  firstDictation() {
+    windowMessage("dictation-outcome", {
+      outcome: "inserted", text: "My first sentence.", clipboardRestored: true, historyId: null, keptMinutes: null,
+    } satisfies Outcome);
+  },
   dictationState(state: SessionState) {
     fixtureDictating = state === "recording";
     void emit("dictation-state", state);

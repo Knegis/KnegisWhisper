@@ -3765,8 +3765,8 @@ button.import-open:hover:not(:disabled) { background: #fff; color: #000; filter:
 h1[tabindex="-1"]:focus { outline: none; }
 
 /* What a settings screen's main action looks like where the design draws Iris. */
-.content button.action-iris { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 0 24px; border-radius: var(--r-control); background: var(--iris); background-size: 250% 250%; color: #000; font-size: 14px; letter-spacing: 0; transition: background-position .6s var(--ease-out); }
-.content button.action-iris:hover:not(:disabled) { background: var(--iris); background-size: 250% 250%; background-position: 100% 50%; color: #000; }
+:is(.content, .setup-guide) button.action-iris { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 0 24px; border-radius: var(--r-control); background: var(--iris); background-size: 250% 250%; color: #000; font-size: 14px; letter-spacing: 0; transition: background-position .6s var(--ease-out); }
+:is(.content, .setup-guide) button.action-iris:hover:not(:disabled) { background: var(--iris); background-size: 250% 250%; background-position: 100% 50%; color: #000; }
 .action-spinner { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid rgb(0 0 0 / 25%); border-top-color: #000; animation: kw-spin .8s linear infinite; }
 
 /* Row values that are not a plain sentence. */
@@ -4485,8 +4485,17 @@ button.calendar-settings-link { height: auto; min-height: 0; padding: 0; border-
 .setup-title { margin: 0; font-size: 17px; font-weight: 400; line-height: 1.6; }
 .setup-state { margin: 0; font-size: 15px; line-height: 1.5; color: var(--muted); }
 .setup-step[data-done="true"] .setup-state { color: var(--text); }
-.setup-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; width: 100%; }
+.setup-choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; width: 100%; }
 .setup-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 16px 18px; border-radius: 24px; background: var(--wash, var(--control)); }
+.setup-local .action-iris { min-height: 40px; padding: 0 18px; }
+.setup-language { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.setup-recommendation { display: grid; gap: 4px; }
+.setup-recommendation strong { font-weight: 500; }
+.setup-recommendation .setup-size { margin-top: 4px; }
+fieldset.setup-choice { margin: 8px 0 0; min-width: 0; border: 0; }
+.setup-choices summary { cursor: pointer; font-size: 15px; }
+.setup-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setup-local .action-iris:disabled { opacity: .7; }
 .setup-choice-name { margin: 0; font-size: 16px; }
 .setup-choice .muted { margin: 0; font-size: 14px; }
 .content .setup-choice select, .setup-choice select { margin: 0; max-width: 100%; }

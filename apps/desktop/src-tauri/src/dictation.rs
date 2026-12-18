@@ -213,6 +213,7 @@ const fn press_allowed(exiting: bool, state: SessionState) -> bool {
 /// The dictation session, assembled.
 pub struct DictationRuntime {
     processing: kw_network_policy::ProcessingPolicy,
+    recognition: Arc<RouteTranscriber>,
     session: Arc<kw_app_core::dictation::Dictation>,
     recorder: Arc<MicRecorder>,
     db: Db,
@@ -273,20 +274,21 @@ impl DictationRuntime {
         let state = Arc::new(RwLock::new(SessionState::Idle));
 
         let processing = policy.processing().clone();
+        let recognition = Arc::new(
+            RouteTranscriber::new(
+                policy.clone(),
+                Arc::clone(&credentials),
+                local_port,
+                local_model,
+                local_sherpa,
+                local_revive,
+                local_users,
+            )
+            .with_db(db.clone()),
+        );
         let session = kw_app_core::dictation::Dictation::new(
             Arc::clone(&recorder) as Arc<dyn Recorder>,
-            Arc::new(
-                RouteTranscriber::new(
-                    policy.clone(),
-                    Arc::clone(&credentials),
-                    local_port,
-                    local_model,
-                    local_sherpa,
-                    local_revive,
-                    local_users,
-                )
-                .with_db(db.clone()),
-            ),
+            recognition.clone(),
             Arc::new(ModelCleanup::new(
                 policy,
                 credentials,
@@ -301,6 +303,7 @@ impl DictationRuntime {
         Self {
             session: Arc::new(session),
             processing,
+            recognition,
             recorder,
             db,
             switching,
@@ -379,6 +382,9 @@ impl DictationRuntime {
                 self.processing
                     .ensure(route.on_device())
                     .map_err(|e| e.to_string())?;
+                if matches!(route, Transport::Local { .. }) {
+                    self.recognition.check_local_choice(&self.db).await?;
+                }
                 self.session
                     .start_recording_on(route)
                     .await

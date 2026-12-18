@@ -25,7 +25,8 @@ import { LocalLanguagePicker } from "../components/LocalLanguagePicker";
  * others.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { useSpeechInstallations } from "../lib/useSpeechInstallations";
 
 import { FailureLine } from "../components/FailureLine";
 import { LearnMore } from "../components/LearnMore";
@@ -45,9 +46,6 @@ import {
   installLocalModel,
   installSherpaModel,
   onInstallProgress,
-  getSpeechInstallations,
-  onSpeechInstallations,
-  type SpeechInstall,
   onLocalDictationLanguages,
   refreshLocalServer,
   setCloudProvider,
@@ -149,21 +147,7 @@ export function SettingsTranscription({
   }, []);
 
   const { data, error, reload, guard } = useRefresh(load);
-  const [jobs, setJobs] = useState<SpeechInstall[]>([]);
-  useEffect(() => {
-    let disposed = false;
-    let revision = -1;
-    let stop: (() => void) | undefined;
-    const accept = (next: Awaited<ReturnType<typeof getSpeechInstallations>>) => {
-      if (!disposed && next.revision >= revision) { revision = next.revision; setJobs(next.jobs); }
-    };
-    void onSpeechInstallations(accept).then(async unlisten => {
-      if (disposed) { unlisten(); return; }
-      stop = unlisten;
-      accept(await getSpeechInstallations());
-    }).catch(() => {});
-    return () => { disposed = true; stop?.(); };
-  }, []);
+  const jobs = useSpeechInstallations();
   const [installing, setInstalling] = useState<string | null>(null);
   /**
    * Which model's Install button started the run in progress.

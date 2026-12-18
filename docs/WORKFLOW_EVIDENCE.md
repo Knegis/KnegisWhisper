@@ -197,6 +197,15 @@ checks both search surfaces in Edge. The original resting ring failed
 visible keyboard focus indicator. The header's original expansion timing,
 search results, Ctrl+K and Notes filtering are covered.
 
+For KNEG-653 run `node tools/visual-check/run-all.mjs --only first-dictation,local-models,ux-review-items`.
+The synthetic Swedish setup case checks a 63,657,290-byte consent screen,
+an interrupted installation and 55,295,450 bytes on retry. It exercises keyboard
+activation, progress, microphone feedback and practice outcomes. The network
+policy test `interrupted_speech_download_is_removed_and_can_be_retried` drops
+a loopback connection during a real file transfer. The production URL policy
+is unchanged. Desktop tests under `local_model::setup` verify consent and
+transaction rollback. None of these measures first-time users' insertion time.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.

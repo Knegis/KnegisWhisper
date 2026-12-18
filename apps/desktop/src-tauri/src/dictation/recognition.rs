@@ -62,6 +62,24 @@ impl RouteTranscriber {
         self
     }
 
+    /// Cheap readiness check for global shortcuts as well as button presses.
+    /// Startup still verifies integrity before loading a model. Never hash
+    /// gigabytes or start a new server on the hotkey path.
+    pub(super) async fn check_local_choice(&self, db: &Db) -> Result<(), String> {
+        if let Some(selected) = crate::local_asr::resolve(&self.local_sherpa) {
+            return selected.map(|_| ());
+        }
+        if self
+            .local_port
+            .read()
+            .ok()
+            .is_some_and(|port| port.is_some())
+        {
+            return Ok(());
+        }
+        crate::local_model::check_remembered(db).await
+    }
+
     /// The whisper server to send audio to, starting a new one if the
     /// recorded server has gone.
     ///

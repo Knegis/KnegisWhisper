@@ -679,6 +679,7 @@ pub fn run() -> anyhow::Result<()> {
             microphone_check::microphone_check,
             dictation::insertion_supported,
             local_model::local_model_status,
+            local_model::setup::speech_setup_options,
             local_model::local_model_install,
             local_model::local_server_start,
             local_model::local_server_stop,

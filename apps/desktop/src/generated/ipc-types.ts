@@ -1826,6 +1826,8 @@ installDir: string, installDirFellBack: boolean,
  */
 runtime: LocalRuntime, };
 
+export type SpeechSetupOptions = { cpuThreads: number, runtimeBytes: number | null, remembered: string | null, };
+
 /**
  * What a refresh of a local server binary did.
  *
