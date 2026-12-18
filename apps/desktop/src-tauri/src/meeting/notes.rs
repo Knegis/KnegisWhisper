@@ -47,6 +47,7 @@ pub(super) struct SavedTranscript {
     pub(super) segments: Vec<kw_notes_core::transcript::Segment>,
     pub(super) speaker_note: Option<String>,
     pub(super) from_partials: bool,
+    pub(super) partial_note: Option<String>,
     pub(super) used_streaming: bool,
 }
 
@@ -138,6 +139,7 @@ pub(super) async fn select_transcript(
             segments,
             speaker_note: None,
             from_partials: false,
+            partial_note: None,
             used_streaming: true,
         };
     }
@@ -151,6 +153,7 @@ pub(super) async fn select_transcript(
                     from_partials: !live.is_empty(),
                     segments: live,
                     speaker_note: None,
+                    partial_note: None,
                     used_streaming: false,
                 };
             }
@@ -158,6 +161,7 @@ pub(super) async fn select_transcript(
                 segments,
                 speaker_note,
                 from_partials: false,
+                partial_note: None,
                 used_streaming: false,
             }
         }
@@ -167,6 +171,7 @@ pub(super) async fn select_transcript(
                 segments: running_segments(transcript),
                 speaker_note: None,
                 from_partials: true,
+                partial_note: None,
                 used_streaming: false,
             }
         }

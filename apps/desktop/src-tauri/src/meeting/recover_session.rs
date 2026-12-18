@@ -2,6 +2,27 @@
 
 use super::*;
 
+async fn provisional_captions(
+    db: &Db,
+    id: Option<i64>,
+) -> Result<Vec<kw_notes_core::Segment>, String> {
+    let Some(id) = id else { return Ok(Vec::new()) };
+    let previous = kw_notes_core::notes::get(db.pool(), id)
+        .await
+        .map_err(|_| "Could not read the previous meeting captions. The note is unchanged.")?
+        .ok_or("The previous meeting note is no longer available.")?;
+    let Some(raw) = previous.transcript.filter(|text| !text.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if raw.len() > kw_notes_core::transcript_page::MAX_RAW_BYTES {
+        return Err(
+            "The previous captions are too large to check safely. The note is unchanged.".into(),
+        );
+    }
+    serde_json::from_str(&raw)
+        .map_err(|_| "Could not verify the previous captions. The note is unchanged.".into())
+}
+
 impl MeetingRuntime {
     /// List only files with no saved recording relation, while idle.
     pub async fn recoverable_recordings(
@@ -84,14 +105,42 @@ impl MeetingRuntime {
         // not have been on the `local` provider at all.
         // Speaker labels are added once the note is saved, as for Stop.
         let speakers_wanted = crate::diarization::is_enabled(&self.db).await;
+        let loaded = language::checkpoint::load(&path);
+        let saved = loaded.as_ref().ok().and_then(Option::as_ref);
+        let timeline = saved.map_or(&[][..], |plan| plan.changes.as_slice());
+        let mut language_notice =
+            language::unconfirmed(saved.and_then(|plan| plan.requested.as_deref()));
+        if loaded.is_err() {
+            language_notice=Some("The saved language changes were unreadable. Recovery used automatic language detection. Check the transcript.".into());
+        }
+        let mut partial_note = None;
         let (segments, speaker_note, transcription_error) =
-            match self.transcribe_whole(&path, None, &[]).await {
-                Ok(Some(pass)) => {
-                    let (segments, speaker_note) = unlabelled(&pass, speakers_wanted);
-                    (segments, speaker_note, None)
+            if let Some(plan) = saved.filter(|_| timeline.len() > 1) {
+                let captions = provisional_captions(&self.db, provisional_note_id).await?;
+                let _loan = self
+                    .seams
+                    .whole_pass
+                    .is_none()
+                    .then(|| self.meeting_server.loan(plan.model.clone()));
+                match self
+                    .transcribe_changes(&path, &plan.model, timeline, captions)
+                    .await
+                {
+                    Ok((segments, notice)) => {
+                        partial_note = notice;
+                        (segments, None, None)
+                    }
+                    Err(message) => (Vec::new(), None, Some(message)),
                 }
-                Ok(None) => (Vec::new(), None, None),
-                Err(error) => (Vec::new(), None, Some(error)),
+            } else {
+                match self.transcribe_whole(&path, None, timeline).await {
+                    Ok(Some(pass)) => {
+                        let (segments, speaker_note) = unlabelled(&pass, speakers_wanted);
+                        (segments, speaker_note, None)
+                    }
+                    Ok(None) => (Vec::new(), None, None),
+                    Err(error) => (Vec::new(), None, Some(error)),
+                }
             };
         claimed_recovery_failure(
             &path,
@@ -99,7 +148,13 @@ impl MeetingRuntime {
             &segments,
             transcription_error.as_deref(),
         )?;
-        let label_speakers = speakers_wanted && speaker_note.is_none() && !segments.is_empty();
+        let recovery = if partial_note.is_some() || loaded.is_err() || language_notice.is_some() {
+            RecoveredAudio::Incomplete
+        } else if speakers_wanted && speaker_note.is_none() && !segments.is_empty() {
+            RecoveredAudio::LabelSpeakers
+        } else {
+            RecoveredAudio::Complete
+        };
         if segments.is_empty() && notes.trim().is_empty() {
             return Err(format!(
                 "No note was saved from {}: {}. The recording remains available for another attempt.",
@@ -112,6 +167,22 @@ impl MeetingRuntime {
         } else {
             "Recovered after an interrupted meeting. The recording may end abruptly, and the original capture-source details are unavailable."
         }.to_owned();
+        if let Some(note) = partial_note {
+            details = format!("Recovered after an interruption. {note}");
+        }
+        if matches!(loaded, Ok(None))
+            && draft::read_plan(&path)
+                .is_some_and(|plan| plan.live_provider_id.as_deref() == Some("local"))
+        {
+            details.push_str(" No saved language changes were available. Recovery used automatic language detection.");
+        }
+        let languages = language::describe(timeline, duration);
+        if !languages.is_empty() {
+            details.push_str(&format!(" {languages}."));
+        }
+        if let Some(notice) = &language_notice {
+            details.push_str(&format!(" {notice}"));
+        }
         if let Some(error) = transcription_error {
             details.push_str(&format!(
                 " The whole-recording transcription failed: {error}. Typed notes were preserved."
@@ -124,7 +195,7 @@ impl MeetingRuntime {
         }
         self.progress_stage(FinalisationStage::SavingNote).await;
         drop(lease);
-        let outcome = save_recovered_labelling(
+        let mut outcome = save_recovered_labelling(
             &self.db,
             &path,
             storage_key,
@@ -132,10 +203,17 @@ impl MeetingRuntime {
             &segments,
             &details,
             duration,
-            label_speakers,
+            recovery,
             provisional_note_id,
         )
         .await?;
+        if let MeetingOutcome::Saved {
+            language_notice: notice,
+            ..
+        } = &mut outcome
+        {
+            *notice = language_notice;
+        }
         if let MeetingOutcome::Saved { note_id, .. } = &outcome {
             if Some(*note_id) == provisional_note_id {
                 self.shell.note_completed(*note_id);

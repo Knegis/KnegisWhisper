@@ -343,7 +343,15 @@ impl MeetingRuntime {
         // the final frame ends the pump *during* `finish_recording`, which can
         // run for minutes, that is the common case rather than a rare race.
         // `announce_transcript_ended` decides it under the `live` lock.
-        let languages = language::Languages::new(client, language_model, initial_language, &audio);
+        let languages = language::Languages::new(
+            client,
+            language_model,
+            initial_language,
+            &audio,
+            &path,
+            Arc::clone(&self.shell),
+        );
+        let language_updates = languages.updates();
         let transcript_failure = Arc::new(OnceLock::new());
         let (cancel_pump, cancellation) = oneshot::channel();
         let pump = tokio::spawn({
@@ -360,6 +368,7 @@ impl MeetingRuntime {
                     events_rx,
                     Arc::clone(&shell),
                     cancellation,
+                    language_updates,
                 )
                 .await;
                 // No more live windows go to the server: a model change may

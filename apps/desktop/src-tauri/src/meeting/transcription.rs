@@ -55,36 +55,49 @@ impl MeetingRuntime {
         } else {
             save_provisional(&self.db, save, &finished, &transcript, provider_id).await
         };
-        let saved = select_transcript(provider_id, &transcript, live_failure, has_audio, async {
-            if save.languages.len() > 1 {
-                if finished.unwritten.is_some() {
-                    return Err(
-                        "Language timing cannot be verified after a recording write error.".into(),
-                    );
+        let mut partial_note = None;
+        let mut saved =
+            select_transcript(provider_id, &transcript, live_failure, has_audio, async {
+                if save.languages.len() > 1 {
+                    if finished.unwritten.is_some() {
+                        return Err(
+                            "Language timing cannot be verified after a recording write error."
+                                .into(),
+                        );
+                    }
+                    let model = save
+                        .whole_pass_model
+                        .as_deref()
+                        .ok_or("The live speech model is unavailable.")?;
+                    let (rows, warning) = self
+                        .transcribe_changes(
+                            &finished.path,
+                            model,
+                            &save.languages,
+                            notes::running_segments(&transcript),
+                        )
+                        .await?;
+                    partial_note = warning;
+                    return Ok((rows, None));
                 }
-                let model = save
-                    .whole_pass_model
-                    .as_deref()
-                    .ok_or("The live speech model is unavailable.")?;
-                let rows = self
-                    .transcribe_changes(&finished.path, model, &save.languages, &transcript)
-                    .await?;
-                return Ok((rows, None));
-            }
-            match self
-                .transcribe_whole(
-                    &finished.path,
-                    save.whole_pass_model.as_deref(),
-                    &save.languages,
-                )
-                .await?
-            {
-                Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
-                None => Ok((Vec::new(), None)),
-            }
-        })
-        .await;
+                match self
+                    .transcribe_whole(
+                        &finished.path,
+                        save.whole_pass_model.as_deref(),
+                        &save.languages,
+                    )
+                    .await?
+                {
+                    Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
+                    None => Ok((Vec::new(), None)),
+                }
+            })
+            .await;
         // The route of the text being saved, not of the live view (KNEG-368).
+        if partial_note.is_some() {
+            saved.from_partials = true;
+            saved.partial_note = partial_note;
+        }
         let made_by = transcribed_by(provider_id, &saved);
         drop(lease);
         let label_speakers = speakers_wanted && can_label(&saved);
@@ -175,6 +188,7 @@ impl MeetingRuntime {
                 gaps: if from_partials { transcript.gaps } else { 0 },
                 reconnects: transcript.reconnects,
                 transcript_is_partials: from_partials && !saved.segments.is_empty(),
+                language_notice: save.language_notice.clone(),
                 folder_missing: stopped.folder_missing,
                 recording_removal: stopped.recording_removal,
                 recording_removal_error: stopped.recording_removal_error,
@@ -198,21 +212,23 @@ impl MeetingRuntime {
 
     /// Transcribe the finished recording in one request, on `chosen_model` when
     /// one was chosen for this meeting.
-    async fn transcribe_changes(
+    pub(super) async fn transcribe_changes(
         &self,
         path: &std::path::Path,
         model: &str,
         changes: &[kw_meeting_core::language::Change],
-        live: &MeetingTranscript,
-    ) -> Result<Vec<kw_notes_core::Segment>, String> {
+        live: Vec<kw_notes_core::Segment>,
+    ) -> Result<(Vec<kw_notes_core::Segment>, Option<String>), String> {
         self.progress_stage(FinalisationStage::TranscribingRecording)
             .await;
         if let Some(seam) = &self.seams.whole_pass {
-            return Ok(seam
-                .transcribe(path, Some(model), changes)
-                .await?
-                .map(|pass| unlabelled(&pass, false).0)
-                .unwrap_or_default());
+            return Ok((
+                seam.transcribe(path, Some(model), changes)
+                    .await?
+                    .map(|pass| unlabelled(&pass, false).0)
+                    .unwrap_or_default(),
+                None,
+            ));
         }
         let _usage = self.meeting_server.begin_on(model).await?;
         let port = self
@@ -234,7 +250,7 @@ impl MeetingRuntime {
             correction::audio::open(path).map_err(|_| "Could not open the saved recording.")?;
         correction::audio::recognize_plan(file, &engine, changes, live)
             .await
-            .map(|(rows, _)| rows)
+            .map(|result| (result.segments, result.incomplete))
             .map_err(|err| format!("Could not verify every language interval ({err:?})."))
     }
 

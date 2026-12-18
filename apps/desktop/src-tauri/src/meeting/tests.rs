@@ -78,6 +78,7 @@ fn the_states_serialise_as_the_frontend_reads_them() {
         gaps: 2,
         reconnects: 1,
         transcript_is_partials: true,
+        language_notice: None,
         folder_missing: true,
         recording_removal: Some(RecordingRemoval::DeleteFailed),
         recording_removal_error: Some("could not delete C:/x.wav".to_owned()),
@@ -1077,7 +1078,7 @@ async fn recovery_completes_the_claimed_note_without_overwriting_its_edited_body
         &[segment("Recovered whole", 0.0, None)],
         details,
         12.0,
-        true,
+        RecoveredAudio::LabelSpeakers,
         Some(provisional.note_id),
     )
     .await
@@ -1137,7 +1138,7 @@ async fn recovery_that_cannot_attach_the_recording_leaves_the_claimed_note_and_s
         &[segment("Recovered whole", 0.0, None)],
         "Recovered from the whole recording.",
         12.0,
-        false,
+        RecoveredAudio::Complete,
         Some(provisional.note_id),
     )
     .await
@@ -1179,7 +1180,7 @@ async fn recovery_with_no_whole_transcript_leaves_the_claimed_note_and_sidecars_
         &[],
         "unused",
         12.0,
-        false,
+        RecoveredAudio::Complete,
         Some(provisional.note_id),
     )
     .await
@@ -1450,7 +1451,7 @@ async fn a_recovered_meeting_is_saved_before_its_speakers_are_analysed() {
         &segments,
         "Recovered.",
         12.0,
-        true,
+        RecoveredAudio::LabelSpeakers,
         None,
     )
     .await
@@ -1623,6 +1624,7 @@ fn save_as(delete_recording: bool, notes: &str) -> SaveAs {
         notes: notes.into(),
         whole_pass_model: None,
         languages: Vec::new(),
+        language_notice: None,
     }
 }
 
@@ -1728,6 +1730,7 @@ fn chosen(heard: bool, from_partials: bool, used_streaming: bool) -> SavedTransc
             Vec::new()
         },
         speaker_note: None,
+        partial_note: None,
         from_partials,
         used_streaming,
     }
@@ -1760,6 +1763,84 @@ fn composing_a_note_does_not_claim_ownership_before_attachment() {
             .unwrap()
             .contains("The recording was kept"));
     }
+}
+
+#[test]
+fn mixed_intervals_and_unconfirmed_changes_keep_the_audio_for_correction() {
+    let mut save = save_as(true, "typed");
+    let mut alternative = chosen(true, true, false);
+    alternative.partial_note = Some("Check the audio starting at 00:00:04.".into());
+    let (note, action) = compose_stopped(
+        &save,
+        &finished(),
+        &alternative,
+        0,
+        Some("provider ended"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(action, Some(RecordingRemoval::KeptIncomplete));
+    let details = note.recording_details.unwrap();
+    assert!(details.contains("00:00:04"));
+    assert!(!details.contains("no usable text"));
+
+    save.language_notice = language::unconfirmed(Some("de"));
+    let (note, action) = compose_stopped(
+        &save,
+        &finished(),
+        &chosen(true, false, false),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(action, Some(RecordingRemoval::KeptIncomplete));
+    assert!(note
+        .recording_details
+        .unwrap()
+        .contains("last language change"));
+}
+
+#[tokio::test]
+async fn uncertain_intervals_cannot_delete_a_recovered_recording() {
+    let db = kw_storage::Db::open_in_memory().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (wav, key) = interrupted(dir.path());
+    draft::write_plan(&wav, &told(true)).unwrap();
+    let segments = [
+        segment("final words", 0.0, None),
+        segment(
+            "live fallback",
+            4.0,
+            Some(kw_meeting_core::AudioSource::Mic),
+        ),
+    ];
+    let outcome = save_recovered_labelling(
+        &db,
+        &wav,
+        key,
+        "typed",
+        &segments,
+        "Check the audio at 00:00:04.",
+        12.0,
+        RecoveredAudio::Incomplete,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            MeetingOutcome::Saved {
+                transcript_is_partials: true,
+                recording_removal: Some(RecordingRemoval::KeptIncomplete),
+                speaker_labels_pending: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(wav.exists());
 }
 
 #[tokio::test]

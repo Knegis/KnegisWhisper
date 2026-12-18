@@ -525,6 +525,8 @@ mod tests {
             "meeting.json.tmp",
             "notes.md.tmp-A123456789ab",
             "meeting.json.tmp-A123456789ab",
+            "languages.json",
+            "languages.json.tmp-A123456789ab",
         ]
         .map(|suffix| {
             let prefix = if suffix.ends_with("A123456789ab") {

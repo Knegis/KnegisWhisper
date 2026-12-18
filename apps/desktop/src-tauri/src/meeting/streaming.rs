@@ -221,6 +221,7 @@ pub(super) async fn pump(
     mut events: mpsc::UnboundedReceiver<TranscriptEvent>,
     shell: Arc<dyn MeetingShell>,
     cancellation: oneshot::Receiver<()>,
+    language_updates: Option<tokio::sync::watch::Sender<bool>>,
 ) -> PumpResult {
     use futures::FutureExt;
     let stats = audio.stats();
@@ -234,7 +235,10 @@ pub(super) async fn pump(
             tokio::select! {
                 biased;
                 result = &mut work => break result,
-                () = stats.language_changed() => shell.plan_changed(),
+                () = stats.language_changed() => {
+                    if let Some(writer)=&language_updates {writer.send_replace(false);}
+                    shell.plan_changed();
+                },
                 event = events.recv(), if listening => match event {
                     Some(event) => shell.transcript(&event),
                     None => listening = false,

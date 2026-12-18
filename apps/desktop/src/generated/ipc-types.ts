@@ -914,7 +914,7 @@ export type ReviewPage = { rows: Array<ReviewLine>, total: number, };
 
 export type RecognitionStatus = { job: RecognitionJob | null, unavailable: string | null, deleteAfter: boolean, };
 
-export type LiveLanguage = { revision: number, current: string, requested: string | null, sinceSeconds: number, unavailable: string | null, };
+export type LiveLanguage = { revision: number, current: string, requested: string | null, sinceSeconds: number, unavailable: string | null, warning?: string, };
 
 export type FinalisationProgress = { operationId: number, kind: Kind, stage: Stage, elapsedSeconds: number, };
 
@@ -1025,7 +1025,7 @@ reconnects: number,
  * True when the whole-file pass failed and the overlapping live
  * partials were saved instead.
  */
-transcriptIsPartials: boolean,
+transcriptIsPartials: boolean, languageNotice?: string,
 /**
  * True when the folder chosen before Start was deleted before the
  * note was saved, so the note is in no folder (KNEG-365).

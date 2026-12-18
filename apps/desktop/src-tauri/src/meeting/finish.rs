@@ -142,7 +142,7 @@ impl MeetingRuntime {
             }
         };
         self.release_stream(stream_lease).await;
-        let (active_model, languages) = languages.recorded();
+        let (active_model, languages, pending) = languages.finish().await;
         let save = SaveAs {
             title: note_title(plan.title.as_deref(), started_at),
             plan,
@@ -150,13 +150,9 @@ impl MeetingRuntime {
             whole_pass_model: model_loan
                 .as_ref()
                 .map(|loan| loan.model_id().to_owned())
-                .or_else(|| {
-                    active_model.filter(|_| {
-                        languages.len() > 1
-                            || languages.first().is_some_and(|c| !c.language.is_empty())
-                    })
-                }),
+                .or_else(|| active_model.filter(|_| languages.len() > 1)),
             languages,
+            language_notice: language::unconfirmed(pending.as_deref()),
         };
         let outcome = self
             .finish_recording(&provider_id, closed, transcript, &recording_path, &save)
@@ -214,6 +210,7 @@ impl MeetingRuntime {
                 let partial = SavedTranscript {
                     segments: notes::running_segments(&live_transcript.0),
                     speaker_note: None,
+                    partial_note: None,
                     from_partials: true,
                     used_streaming: false,
                 };
@@ -304,6 +301,7 @@ impl MeetingRuntime {
         let _ = live.cancel_pump.send(());
         self.notes.flush().await;
         let _ = live.pump.await;
+        let _ = live.languages.finish().await;
         self.release_stream(live.stream_lease).await;
         if released.await.is_err() {
             while live.recorder_end.get().is_none() {
@@ -399,6 +397,7 @@ impl MeetingRuntime {
         if let Err(err) = live.pump.await {
             tracing::warn!(error = %err, "the transcription task failed while exiting");
         }
+        let _ = live.languages.finish().await;
         self.release_stream(live.stream_lease).await;
         match closed {
             Ok(_) => tracing::info!(

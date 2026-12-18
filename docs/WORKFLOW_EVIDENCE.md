@@ -279,11 +279,34 @@ If removal fails, Replay keeps the retry.
 The language control affects this meeting only. The recorder stamps the next
 accepted block after a request. Previously queued blocks retain the old language.
 The local recognizer drains both input windows, settles their text, and then
-acknowledges the sample where the next language starts. Normal finalisation
-uses those boundaries on the mixed recording. A failed or blank interval over
-live words keeps the live transcript and marks it incomplete. Interrupted
-recordings recovered after restarting still use automatic detection. A kept
-recording can also be re-transcribed in a single language from Notes.
+acknowledges the sample where the next language starts. Both finalisation
+and restart recovery use those boundaries on the mixed recording. The local
+worker checkpoints the model, initial hint, requested switch and confirmed
+sample offsets in an atomically replaced `.languages.json` companion.
+A failed checkpoint warns without holding either audio input. A switch
+unconfirmed at Stop is identified in the outcome and the saved note. These
+recordings are kept for correction. No switch leaves automatic engine
+selection intact. Legacy local recordings without metadata use automatic
+language detection on recovery.
+
+If a final interval fails, or comes back blank over known speech, its earlier
+captions survive alongside verified results from the other intervals. The
+note marks the affected times and keeps the recording. Explicit replacement
+from Notes still requires a successful candidate and approval. The review of
+the frozen source and tests at `f12fe33` identified the restart, engine choice,
+pending switch and interval cases. It excluded generated bindings and unrelated
+UI code. Regressions cover the live checkpoint before exit, recovery in a new
+runtime, refused changes, locked companions, bad metadata and partial results.
+
+A first full run timed out waiting for the two-entry checkpoint after a
+single audio block. Two interleavings were possible. The reader used by
+the test could deny file replacement on Windows, and copying the history
+could contend with the recorder's previous try-lock. The request revision is
+now atomic, a short sharing conflict retries the synced rename, and the test
+observer permits replacement. The exact race in that first run was not
+identified. A deterministic test covers each interleaving. The five concurrent
+Windows cases passed 25 local repetitions after the change. These repetitions
+do not count as separate CI runs.
 
 | Adapter | In-session change | Local evidence |
 | --- | --- | --- |

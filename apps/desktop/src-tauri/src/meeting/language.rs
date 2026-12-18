@@ -1,6 +1,7 @@
 //! The saved preference is for the next meeting. An active language request
 //! belongs to one session, one revision and a future audio boundary.
-use super::{calendar_link, correction, Client, MeetingRuntime, SessionPhase};
+pub(super) mod checkpoint;
+use super::{calendar_link, correction, Client, MeetingRuntime, MeetingShell, SessionPhase};
 use kw_meeting_core::{
     feed,
     language::{Change, Timeline},
@@ -18,10 +19,14 @@ pub struct LiveLanguage {
     pub requested: Option<String>,
     pub since_seconds: f64,
     pub unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub warning: Option<String>,
 }
 
 pub(super) struct Languages {
     timeline: Timeline,
+    writer: Option<checkpoint::Writer>,
     local_model: Option<String>,
     limitation: Option<&'static str>,
 }
@@ -45,11 +50,19 @@ impl Languages {
         model: Option<String>,
         initial: Option<String>,
         audio: &feed::Receiver,
+        path: &std::path::Path,
+        shell: Arc<dyn MeetingShell>,
     ) -> Self {
+        let timeline = audio.languages(initial);
+        let writer = model
+            .as_ref()
+            .filter(|id| limitation(client, Some(id)).is_none())
+            .map(|id| checkpoint::Writer::start(path, id.clone(), timeline.clone(), shell));
         Self {
             limitation: limitation(client, model.as_deref()),
             local_model: model.filter(|_| client == Client::LocalWindow),
-            timeline: audio.languages(initial),
+            timeline,
+            writer,
         }
     }
 
@@ -66,9 +79,27 @@ impl Languages {
         LiveLanguage {
             revision: snapshot.revision,
             current: snapshot.current,
-            requested: if stopped { None } else { snapshot.requested },
+            requested: if stopped {
+                None
+            } else {
+                snapshot.requested.clone()
+            },
             since_seconds,
             unavailable: unavailable.map(str::to_owned),
+            warning: if stopped && snapshot.requested.is_some() {
+                Some(
+                    "The last language change was not confirmed. Check the saved transcript."
+                        .into(),
+                )
+            } else if self
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.failed.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                Some("Could not save the language changes for crash recovery. The recording continues.".into())
+            } else {
+                None
+            },
         }
     }
 
@@ -85,15 +116,31 @@ impl Languages {
         }
         self.timeline
             .request(revision, language)
-            .map_err(str::to_owned)
+            .map_err(str::to_owned)?;
+        if let Some(writer) = &self.writer {
+            writer.signal.send_replace(false);
+        }
+        Ok(())
     }
 
-    pub(super) fn recorded(&self) -> (Option<String>, Vec<Change>) {
-        let Some(model) = &self.local_model else {
-            return (None, Vec::new());
-        };
-        (Some(model.clone()), self.timeline.history())
+    pub(super) fn updates(&self) -> Option<tokio::sync::watch::Sender<bool>> {
+        self.writer.as_ref().map(|writer| writer.signal.clone())
     }
+
+    pub(super) async fn finish(self) -> (Option<String>, Vec<Change>, Option<String>) {
+        if let Some(writer) = self.writer {
+            writer.finish().await;
+        }
+        if self.local_model.is_none() {
+            return (None, Vec::new(), None);
+        }
+        let (status, history) = self.timeline.recorded();
+        (self.local_model, history, status.requested)
+    }
+}
+
+pub(super) fn unconfirmed(requested: Option<&str>) -> Option<String> {
+    requested.map(|_|"The last language change was not confirmed. The transcript uses the previous language for that part. Check it in Notes.".to_owned())
 }
 
 impl MeetingRuntime {

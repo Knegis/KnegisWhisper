@@ -1179,7 +1179,13 @@ mod tests {
     #[tokio::test]
     async fn a_locked_file_keeps_the_entire_recording_family_for_retry() {
         use std::os::windows::fs::OpenOptionsExt;
-        for locked in ["wav", "meeting.json", "unfinished", "notes.md"] {
+        for locked in [
+            "wav",
+            "meeting.json",
+            "languages.json",
+            "unfinished",
+            "notes.md",
+        ] {
             let db = db().await;
             let dir = tempfile::tempdir().unwrap();
             let wav = dir.path().join("held.wav");
@@ -1191,7 +1197,13 @@ mod tests {
             .await
             .unwrap();
             crate::trash::trash(db.pool(), id).await.unwrap();
-            let files = ["wav", "notes.md", "meeting.json", "unfinished"];
+            let files = [
+                "wav",
+                "notes.md",
+                "meeting.json",
+                "languages.json",
+                "unfinished",
+            ];
             for extension in files {
                 std::fs::write(wav.with_extension(extension), extension).unwrap();
             }

@@ -11,6 +11,7 @@ pub(super) struct SaveAs {
     /// The model chosen for this meeting, for its whole-recording pass.
     pub(super) whole_pass_model: Option<String>,
     pub(super) languages: Vec<kw_meeting_core::language::Change>,
+    pub(super) language_notice: Option<String>,
 }
 
 #[cfg(test)]
@@ -135,6 +136,7 @@ pub(super) fn compose_provisional(
     let saved = SavedTranscript {
         segments: notes::running_segments(transcript),
         speaker_note: None,
+        partial_note: None,
         from_partials: true,
         used_streaming: false,
     };
@@ -145,6 +147,9 @@ pub(super) fn compose_provisional(
     }.to_owned();
     // The running transcript was sent the audio the file lost.
     let languages = language::describe(&save.languages, finished.duration_seconds);
+    if let Some(notice) = &save.language_notice {
+        details.push_str(&format!("\n\n{notice}"));
+    }
     if !languages.is_empty() {
         details.push_str("\n\n");
         details.push_str(&languages);
@@ -277,7 +282,12 @@ pub(super) fn compose_stopped(
     let segments = &saved.segments;
     let from_partials = saved.from_partials;
     let mut recording_details = language::describe(&save.languages, finished.duration_seconds);
-    if from_partials && !segments.is_empty() {
+    if let Some(notice) = &save.language_notice {
+        recording_details.push_str(&format!("\n\n{notice}"));
+    }
+    if let Some(reason) = &saved.partial_note {
+        recording_details.push_str(&format!("\n\n{reason}"));
+    } else if from_partials && !segments.is_empty() {
         recording_details.push_str(
             "\n\n(The whole-recording pass produced no usable text. This is the running \
              transcript from during the meeting and may be incomplete.)",
@@ -289,7 +299,9 @@ pub(super) fn compose_stopped(
         // how the reader expects should say so. This one is the good case --
         // the whole-recording pass ran afterwards over the complete audio,
         // so nothing is missing from what follows.
-        let recovery = if from_partials {
+        let recovery = if saved.partial_note.is_some() {
+            "The recording was only partially transcribed."
+        } else if from_partials {
             "The whole-recording recovery also failed; the saved live transcript may be incomplete."
         } else {
             "This note is the whole-recording pass, which ran afterwards over the complete audio."
@@ -329,7 +341,7 @@ pub(super) fn compose_stopped(
     let removal = removal::recording_removal(
         save.plan.delete_recording,
         !segments.is_empty(),
-        from_partials,
+        from_partials || save.language_notice.is_some(),
     );
 
     let note = compose_note(
@@ -497,13 +509,18 @@ pub(super) async fn save_recovered(
         segments,
         details,
         duration,
-        false,
+        RecoveredAudio::Complete,
         None,
     )
     .await
 }
 
-// Keeps the existing recovery inputs together with whether to label speakers.
+pub(super) enum RecoveredAudio {
+    Complete,
+    LabelSpeakers,
+    Incomplete,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_recovered_labelling(
     db: &Db,
@@ -513,7 +530,7 @@ pub(super) async fn save_recovered_labelling(
     segments: &[kw_notes_core::transcript::Segment],
     details: &str,
     duration: f64,
-    label_speakers: bool,
+    audio: RecoveredAudio,
     provisional_note_id: Option<i64>,
 ) -> Result<MeetingOutcome, String> {
     claimed_recovery_failure(recording, provisional_note_id, segments, None)?;
@@ -527,7 +544,8 @@ pub(super) async fn save_recovered_labelling(
     let started = recording_started_at(storage_key).unwrap_or_else(chrono::Local::now);
     // Recovery's transcript is always the whole-recording pass, over all the
     // audio there is: never the running one.
-    let removal = removal::recording_removal(plan.delete_recording, !segments.is_empty(), false);
+    let partial = matches!(audio, RecoveredAudio::Incomplete);
+    let removal = removal::recording_removal(plan.delete_recording, !segments.is_empty(), partial);
     let details = details.to_owned();
     // That pass is this computer's.
     let note = compose_note(
@@ -541,10 +559,12 @@ pub(super) async fn save_recovered_labelling(
     )
     .ok_or("The recovered meeting had no content")?;
     // Known voices are not matched on a recovered meeting, as before.
-    let speakers = label_speakers.then_some(kw_notes_core::speaker_labels::Request {
-        recognize: false,
-        delete_recording: removal == Some(RecordingRemoval::Deleted),
-    });
+    let speakers = matches!(audio, RecoveredAudio::LabelSpeakers).then_some(
+        kw_notes_core::speaker_labels::Request {
+            recognize: false,
+            delete_recording: removal == Some(RecordingRemoval::Deleted),
+        },
+    );
     let (note_id, folder_missing) = if let Some(id) = provisional_note_id {
         if let Some(recovered) = kw_notes_core::provisional::recover_conflict(
             db.pool(),
@@ -600,7 +620,8 @@ pub(super) async fn save_recovered_labelling(
         recording_attached: true,
         gaps: 0,
         reconnects: 0,
-        transcript_is_partials: false,
+        transcript_is_partials: partial,
+        language_notice: None,
         folder_missing,
         recording_removal,
         recording_removal_error,

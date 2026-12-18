@@ -200,14 +200,16 @@ async fn exercise_live_and_final(engine: WhisperServer, path: &std::path::Path) 
     assert_eq!(stats.gaps(), 0);
     assert_eq!(line.history().len(), 3);
     std::fs::write(path, wav::encode_wav(&mixed, 16_000)).unwrap();
-    let (rows, _) = audio::recognize_plan(
+    let result = audio::recognize_plan(
         audio::open(path).unwrap(),
         &engine.timed(),
         &line.history(),
-        &live,
+        crate::meeting::notes::running_segments(&live),
     )
     .await
     .unwrap();
+    assert!(result.incomplete.is_none());
+    let rows = result.segments;
     boundaries.push(mixed.len());
     for (times, word) in boundaries.windows(2).zip(["fredag", "monday", "vecka"]) {
         let range = f64::from(u32::try_from(*times.first().unwrap()).unwrap()) / 16_000.0

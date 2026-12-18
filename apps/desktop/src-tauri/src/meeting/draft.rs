@@ -348,6 +348,7 @@ pub fn remove_plan(recording: &Path) {
 
 /// Remove the plan, allowing deletion to stop if its meeting details remain.
 pub fn try_remove_plan(recording: &Path) -> std::io::Result<()> {
+    remove_sidecar_files(&recording.with_extension("languages.json"))?;
     remove_sidecar_files(&plan_path(recording))
 }
 

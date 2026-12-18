@@ -29,6 +29,7 @@ export function LiveLanguageControl({ status }: { status: Status }) {
     }
   };
   return <div className="live-language" data-tauri-drag-region="false">
+    {live.warning && <span role="alert">{live.warning}</span>}
     {unavailable ? <details>
       <summary><Icon name="language" size={16} />{spoken(live.current)} · Why can’t I switch?</summary>
       <div>{unavailable} {status.plan?.deleteRecording

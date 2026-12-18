@@ -3,7 +3,7 @@
 //! frame clock used for every row and word in the replacement.
 use super::super::notes::{unlabelled, WholePass};
 use kw_audio_core::wav;
-use kw_meeting_core::{language::Change, MeetingTranscript};
+use kw_meeting_core::language::Change;
 use kw_notes_core::{correction::Failure, Segment};
 use kw_transcription_core::local::{Inference, LocalTranscriber};
 use sha2::{Digest, Sha256};
@@ -182,7 +182,46 @@ pub(super) async fn recognize(
         sample: 0,
         language: language.to_owned(),
     };
-    recognize_plan(file, engine, &[change], &MeetingTranscript::default()).await
+    let candidate = recognize_plan(file, engine, &[change], Vec::new()).await?;
+    Ok((candidate.segments, candidate.digest))
+}
+
+/// At Stop, a doubtful piece may use its own live captions. A user-requested
+/// replacement must succeed in full before the original can ever be replaced.
+pub(in crate::meeting) struct Recognition {
+    pub(in crate::meeting) segments: Vec<Segment>,
+    digest: String,
+    pub(in crate::meeting) incomplete: Option<String>,
+}
+
+#[derive(Default)]
+struct Missing {
+    starts: Vec<String>,
+    total: usize,
+}
+
+impl Missing {
+    fn record(&mut self, start: f64) {
+        self.total += 1;
+        if self.starts.len() < 5 {
+            self.starts
+                .push(kw_notes_core::transcript::format_clock(start));
+        }
+    }
+
+    fn notice(self) -> Option<String> {
+        if self.total == 0 {
+            return None;
+        }
+        let remaining = self.total.saturating_sub(self.starts.len());
+        let more = if remaining == 0 {
+            String::new()
+        } else {
+            format!(" and {remaining} more")
+        };
+        let times = self.starts.join(", ");
+        Some(format!("Parts of the final transcription could not be verified. Live captions were kept where available. Check the audio starting at {times}{more}."))
+    }
 }
 
 /// Split at the exact sample where both live sources acknowledged the switch.
@@ -191,8 +230,8 @@ pub(in crate::meeting) async fn recognize_plan(
     file: File,
     engine: &dyn LocalTranscriber,
     changes: &[Change],
-    live: &MeetingTranscript,
-) -> Result<(Vec<Segment>, String), Failure> {
+    mut captions: Vec<Segment>,
+) -> Result<Recognition, Failure> {
     let (mut audio, hash) = tokio::task::spawn_blocking(move || {
         let (file, hash) = identify(file)?;
         Audio::new(file).map(|audio| (audio, hash))
@@ -211,13 +250,19 @@ pub(in crate::meeting) async fn recognize_plan(
     {
         return Err(Failure::Invalid);
     }
-    let mut live_starts: Vec<_> = live
-        .events
+    if captions
         .iter()
-        .filter(|e| !e.text.trim().is_empty())
-        .map(|e| e.timestamp)
-        .collect();
-    live_starts.sort_unstable_by(f64::total_cmp);
+        .any(|row| row.timestamp.is_none_or(|t| !t.is_finite() || t < 0.0))
+    {
+        return Err(Failure::Invalid);
+    }
+    captions.sort_by(|a, b| {
+        a.timestamp
+            .unwrap_or_default()
+            .total_cmp(&b.timestamp.unwrap_or_default())
+    });
+    let mut remaining = captions.as_slice();
+    let mut missing = Missing::default();
     let mut rows = Vec::new();
     let mut bytes = 0_usize;
     while audio.position < audio.reader.duration() {
@@ -241,16 +286,24 @@ pub(in crate::meeting) async fn recognize_plan(
         let result = engine
             .transcribe(piece.wav, (!code.is_empty()).then_some(code.as_str()), None)
             .await
-            .map_err(|_| Failure::Processing)?;
-        let next = timed(result, piece.start, piece.duration)?;
-        if next.is_empty() {
-            // A successful interval must not hide a blank pass over earlier live captions.
-            let index = live_starts.partition_point(|t| *t < piece.start);
-            let end = f64::from(audio.position) / f64::from(audio.reader.spec().sample_rate);
-            if live_starts.get(index).is_some_and(|t| *t < end) {
-                return Err(Failure::Empty);
+            .map_err(|_| Failure::Processing)
+            .and_then(|inference| timed(inference, piece.start, piece.duration));
+        let end = f64::from(audio.position) / f64::from(audio.reader.spec().sample_rate);
+        let count = if audio.position == audio.reader.duration() {
+            remaining.len()
+        } else {
+            remaining.partition_point(|row| row.timestamp.unwrap_or_default() < end)
+        };
+        let (earlier, rest) = remaining.split_at_checked(count).ok_or(Failure::Invalid)?;
+        remaining = rest;
+        let next = match result {
+            Err(error) if changes.len() == 1 => return Err(error),
+            Ok(rows) if !rows.is_empty() || earlier.is_empty() => rows,
+            _ => {
+                missing.record(piece.start);
+                earlier.to_vec()
             }
-        }
+        };
         bytes = bytes.saturating_add(
             serde_json::to_vec(&next)
                 .map_err(|_| Failure::Invalid)?
@@ -264,7 +317,11 @@ pub(in crate::meeting) async fn recognize_plan(
     if rows.is_empty() {
         return Err(Failure::Empty);
     }
-    Ok((rows, hash))
+    Ok(Recognition {
+        segments: rows,
+        digest: hash,
+        incomplete: missing.notice(),
+    })
 }
 
 #[cfg(test)]
@@ -291,6 +348,7 @@ mod tests {
                 .push((language.unwrap_or_default().into(), reader.duration()));
             Ok(match language {
                 None => Inference::Empty,
+                Some("de") => return Err("failed".into()),
                 Some(code) => Inference::Text(code.into()),
             })
         }
@@ -305,9 +363,13 @@ mod tests {
             sample,
             language: code.to_owned(),
         });
-        let mut live = MeetingTranscript::default();
+        let mut live = kw_meeting_core::MeetingTranscript::default();
         let engine = Capture::default();
-        let (rows, _) = recognize_plan(open(&path).unwrap(), &engine, &changes, &live)
+        let Recognition {
+            segments: rows,
+            incomplete,
+            ..
+        } = recognize_plan(open(&path).unwrap(), &engine, &changes, Vec::new())
             .await
             .unwrap();
         assert_eq!(
@@ -318,6 +380,7 @@ mod tests {
                 ("en".into(), 20_965)
             ]
         );
+        assert!(incomplete.is_none());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.last().unwrap().timestamp, Some(27_035.0 / 16_000.0));
         live.events.push(kw_meeting_core::TranscriptEvent {
@@ -327,9 +390,48 @@ mod tests {
             source: kw_meeting_core::AudioSource::System,
             speaker: None,
         });
+        let live = crate::meeting::notes::running_segments(&live);
+        let saved = recognize_plan(open(&path).unwrap(), &engine, &changes, live.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            saved
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["sv", "earlier words", "en"]
+        );
+        assert_eq!(
+            saved.segments.get(1).unwrap().source.as_deref(),
+            Some("system")
+        );
+        assert!(saved.incomplete.unwrap().contains("00:00:00"));
+
+        let mut rejected = changes.clone();
+        rejected.get_mut(1).unwrap().language = "de".into();
+        let recovered = recognize_plan(open(&path).unwrap(), &engine, &rejected, live)
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["sv", "earlier words", "en"]
+        );
+        assert!(recovered.incomplete.is_some());
+        // If that part has no live words either, flag it as incomplete and keep
+        // the surrounding words. Never return a partial candidate for review.
+        let missing = recognize_plan(open(&path).unwrap(), &engine, &rejected, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(missing.segments.len(), 2);
+        assert!(missing.incomplete.is_some());
         assert!(matches!(
-            recognize_plan(open(&path).unwrap(), &engine, &changes, &live).await,
-            Err(Failure::Empty)
+            recognize(open(&path).unwrap(), &engine, "de").await,
+            Err(Failure::Processing)
         ));
     }
 

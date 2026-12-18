@@ -88,7 +88,7 @@ pub(super) fn guard_delete(path: &Path) -> std::io::Result<Option<std::fs::File>
 
 pub(super) fn paths_for(recording: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut paths = Vec::new();
-    for extension in ["notes.md", "meeting.json"] {
+    for extension in ["notes.md", "meeting.json", "languages.json"] {
         paths.extend(sidecar_files(&recording.with_extension(extension))?);
     }
     paths.push(recording.with_extension("unfinished"));

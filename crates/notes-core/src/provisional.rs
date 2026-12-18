@@ -400,6 +400,8 @@ mod tests {
             for name in [
                 "owned.notes.md",
                 "owned.meeting.json",
+                "owned.languages.json",
+                ".owned.languages.json.tmp-AB12ab34CD56",
                 "owned.unfinished",
                 "owned.discarding",
                 "owned.notes.md.tmp",

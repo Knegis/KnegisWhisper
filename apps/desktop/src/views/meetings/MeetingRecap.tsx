@@ -74,6 +74,7 @@ export function MeetingRecap({ outcome, onOpenNote, onReviewSummary, children }:
       <h2 className="section-label live-label">Meeting recap</h2>
       <p className="recap-receipt">Note saved · {recordingReceipt(outcome)}</p>
     </header>
+    {outcome.languageNotice && <p className="live-note" role="alert">{outcome.languageNotice}</p>}
     <p className="live-note" role="status">{problem || recapStatus(summary, enabled)}</p>
     {problem && <button type="button" className="pill" onClick={() => refresh.current()}>Check again</button>}
     {summary && !problem && <RecapItems summary={summary} onSource={row => { void openSource(row); }} />}

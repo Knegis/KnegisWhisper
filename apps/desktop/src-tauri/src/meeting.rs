@@ -547,6 +547,9 @@ pub enum MeetingOutcome {
         /// True when the whole-file pass failed and the overlapping live
         /// partials were saved instead.
         transcript_is_partials: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        language_notice: Option<String>,
         /// True when the folder chosen before Start was deleted before the
         /// note was saved, so the note is in no folder (KNEG-365).
         folder_missing: bool,

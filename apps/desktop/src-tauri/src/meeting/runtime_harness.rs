@@ -269,6 +269,7 @@ enum Step {
     PlanChanged,
     Language(Option<String>),
     FinalLanguages(Vec<kw_meeting_core::language::Change>),
+    FinalHint(String, Option<String>),
     NoteCompleted(i64),
     Meters {
         system: bool,
@@ -755,11 +756,16 @@ impl TranscribeWhole for FakeWholePass {
     async fn transcribe(
         &self,
         _path: &Path,
-        _chosen_model: Option<&str>,
+        chosen_model: Option<&str>,
         changes: &[kw_meeting_core::language::Change],
     ) -> Result<Option<WholePass>, String> {
         if changes.len() > 1 {
             self.0.note(Step::FinalLanguages(changes.to_vec()));
+        } else if let Some(change) = changes.first().filter(|change| !change.language.is_empty()) {
+            self.0.note(Step::FinalHint(
+                change.language.clone(),
+                chosen_model.map(str::to_owned),
+            ));
         }
         self.0.note(Step::WholePass);
         self.0.gates.whole.pass_async().await;
@@ -1533,6 +1539,114 @@ async fn live_switches_keep_both_devices_and_reopen_with_the_same_timeline() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_language_change_survives_exit_and_recovery_with_the_exact_sample_offset() {
+    let h = Harness::new().await;
+    *h.runtime.local.model.write().unwrap() = Some("base".into());
+    kw_storage::settings::set(h.db.pool(), super::LANGUAGE_KEY, &"sv")
+        .await
+        .unwrap();
+    h.rig.edit(|s| s.live_switch = true);
+    within(h.start(true)).await.unwrap();
+    h.type_notes("still here").await;
+    let key = h.recording();
+    let path = h.root.join(&key);
+    let id = h.runtime.status().await.session_id.unwrap();
+    h.runtime.change_language(&id, 0, "en").await.unwrap();
+    h.drain(1).await;
+    // A kill during recording must already have a durable boundary. Waiting for
+    // end_for_exit alone would miss the crash case.
+    let saved = within(async {
+        loop {
+            // The test reader shares delete access so it does not itself block
+            // atomic replacement. Recovery uses the stricter local input handle.
+            if let Some(saved) = std::fs::read(path.with_extension("languages.json"))
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<super::language::checkpoint::Saved>(&bytes).ok()
+                })
+                .filter(|s| s.changes.len() == 2)
+            {
+                break saved;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(saved.model, "base");
+    assert_eq!(saved.changes[0].language, "sv");
+    assert_eq!(saved.changes[1].language, "en");
+    assert_eq!(saved.changes[1].sample, 16_000);
+    assert!(saved.requested.is_none());
+    h.drain(1).await;
+    within(h.runtime.end_for_exit()).await;
+    let after = h.restarted();
+    after.rig.edit(|s| s.whole = Whole::Text("one two"));
+    let outcome = within(after.runtime.recover_recording(&key)).await.unwrap();
+    let MeetingOutcome::Saved {
+        note_id,
+        language_notice: None,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(after
+        .rig
+        .steps()
+        .contains(&Step::FinalLanguages(saved.changes)));
+    let row = kw_notes_core::notes::get(after.db.pool(), note_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.content, "still here");
+    assert!(row.recording_details.unwrap().contains("0:00 sv, 0:01 en"));
+    assert!(!path.with_extension("languages.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fixed_language_hint_on_automatic_does_not_force_a_whisper_loan() {
+    let h = Harness::new().await;
+    *h.runtime.local.model.write().unwrap() = Some("base".into());
+    kw_storage::settings::set(h.db.pool(), super::LANGUAGE_KEY, &"sv")
+        .await
+        .unwrap();
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    within(h.runtime.stop()).await.unwrap();
+    assert!(h.rig.steps().contains(&Step::FinalHint("sv".into(), None)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unwritable_language_history_is_visible_and_does_not_hold_the_recorder() {
+    let h = Harness::new().await;
+    *h.runtime.local.model.write().unwrap() = Some("base".into());
+    h.rig.edit(|s| s.live_switch = true);
+    within(h.start(true)).await.unwrap();
+    let path = h.root.join(h.recording()).with_extension("languages.json");
+    std::fs::create_dir(&path).unwrap();
+    let id = h.runtime.status().await.session_id.unwrap();
+    h.runtime.change_language(&id, 0, "de").await.unwrap();
+    h.drain(1).await;
+    within(async {
+        loop {
+            let state = h.runtime.status().await.live_language.unwrap();
+            if state.current == "de" && state.warning.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    std::fs::remove_dir(&path).unwrap();
+    h.drain(1).await;
+    let result = within(h.runtime.stop()).await.unwrap();
+    assert!(matches!(result, MeetingOutcome::Saved { .. }), "{result:?}");
+    assert!(h.rig.steps().contains(&Step::MicReleased));
+    assert!(h.rig.steps().contains(&Step::SystemReleased));
+    assert!(!path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delayed_language_change_cannot_affect_another_session_or_interrupt_capture() {
     let h = Harness::new().await;
     *h.runtime.local.model.write().unwrap() = Some("base".into());
@@ -1584,12 +1698,27 @@ async fn a_delayed_language_change_cannot_affect_another_session_or_interrupt_ca
     assert_eq!(language.current, active.current);
     assert!(language.unavailable.is_some());
     assert!(language.requested.is_none());
+    assert!(language.warning.is_some());
     assert!(h
         .runtime
         .change_language(&session, requested.revision, "en")
         .await
         .is_err());
     let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Saved {
+        note_id,
+        language_notice: Some(ref notice),
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(notice.contains("last language change"));
+    let row = kw_notes_core::notes::get(h.db.pool(), note_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.recording_details.unwrap().contains(notice.as_str()));
     assert!(
         matches!(
             outcome,
