@@ -2493,9 +2493,8 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
  * bar's right, which turns white and widens a little while it has focus, as
  * oem.care's own search does. The icon and the "ctrl k" key sit over the
  * field's own padding with `pointer-events: none`, so a press on either lands
- * in the field. It shrinks rather than push the window buttons off a narrow
- * window. The results open directly under it at exactly its width (`left: 0;
- * right: 0`), so the two share both edges at any window size.
+ * in the field. The field shrinks before window controls move off screen.
+ * On smaller windows, results align to the right and keep enough room for a title.
  */
 .titlebar-search { position: relative; flex: 0 1 270px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
 .titlebar-search:focus-within { flex-basis: 360px; }
@@ -2538,15 +2537,19 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
   .app-titlebar-start, .app-titlebar-end, .nav-pills { gap: 6px; }
   .app-titlebar .nav-pill { padding-inline: 10px; }
 }
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .app-titlebar { padding-inline: 10px; gap: 8px; }
   .app-titlebar .nav-pill { padding-inline: 8px; letter-spacing: 0; }
   .app-titlebar .nav-pills, .app-titlebar .titlebar-history, .app-titlebar-buttons { margin-left: 0; gap: 2px; }
 }
 @media (max-width: 900px) {
   .app-titlebar { grid-template-columns: max-content minmax(0, 1fr); }
-  .app-titlebar-mark, .titlebar-search-key { display: none; }
+  .app-titlebar-mark { display: none; }
+}
+@media (max-width: 1100px) {
+  .titlebar-search-key { display: none; }
   .app-titlebar .titlebar-search input { padding-right: 10px; }
+  .titlebar-search-popup { min-width: 280px; left: auto; }
 }
 
 /*

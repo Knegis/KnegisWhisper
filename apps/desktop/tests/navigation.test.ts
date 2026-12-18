@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { eyebrowOf, NAV, INNER_VIEWS, DEFAULT_VIEW, RAIL, SETTINGS_PANEL, childrenOf, groupOf, isGroup, railOf, srSuffixOf } from "../src/lib/navigation.js";
 
-const topLevel = ["dictation", "meetings", "notes", "activity"];
+const topLevel = ["home", "dictation", "meetings", "notes", "activity"];
 const groups = {
   settings: ["microphone", "languages", "intelligence", "privacy", "shortcuts", "meeting-settings", "vocabulary", "calendar"],
   developer: ["transcription", "local-llm", "providers", "api", "cli", "mcp", "diagnostics"],
@@ -49,8 +49,8 @@ test("an inner view's id does not collide with any nav id", () => {
   }
 });
 
-test("the rail is the three jobs, Activity and Settings, in that order", () => {
-  assert.deepEqual(RAIL, ["dictation", "meetings", "notes", "activity", "settings"]);
+test("the rail keeps direct navigation from Home to all four workflows and Settings", () => {
+  assert.deepEqual(RAIL, ["home", "dictation", "meetings", "notes", "activity", "settings"]);
 });
 
 test("railOf maps every view to the rail entry that reads as current", () => {

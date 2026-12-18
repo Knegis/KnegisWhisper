@@ -9,7 +9,7 @@ function labelOf(id: RailId): string {
 const JOBS = RAIL.filter((id): id is Exclude<RailId, "settings"> => id !== "settings");
 
 /**
- * The three jobs as pills in the title bar: Dictation, Meetings, Notes.
+ * The main destinations in the title bar, including Home and Activity.
  *
  * They replace the rail. Exactly one reads as current when a job's screen is
  * showing -- `railOf(view)`, so Notes > Upload marks Notes -- and none does on

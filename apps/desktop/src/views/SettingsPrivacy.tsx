@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { HomePrivacy } from "../components/HomePrivacy";
 import { ProcessingDisclosure } from "../components/ProcessingDisclosure";
 import { useSettingsDraft } from "../components/SettingsDrafts";
 import { getLocalStatus, getProcessingStatus, getSherpaStatus, setLocalOnly } from "../lib/ipc";
@@ -53,6 +54,7 @@ export function SettingsPrivacy({ onGoTo }: { onGoTo: (id: ViewId) => void }) {
         <button type="button" onClick={() => onGoTo("local-llm")}>Local text models</button>
       </div>
     </section>
+    <HomePrivacy />
     <section className="privacy-workflows">
       <h2>where your content goes</h2>
       <p className="muted">Hybrid combines on-device and external processing. Cloud includes servers on your network.</p>

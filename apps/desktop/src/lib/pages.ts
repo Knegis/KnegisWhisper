@@ -48,6 +48,10 @@ export type Page = { title: string; intro: string };
  * type to the annotation.
  */
 export const PAGES = {
+  home: {
+    title: "Home",
+    intro: "Start a dictation or meeting, or pick up where you left off.",
+  },
   dictation: null,
   meetings: null,
   notes: null,

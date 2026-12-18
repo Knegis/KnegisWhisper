@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Runs repeatable title-bar, Settings-sheet and list-panel measurements against
- * dev fixtures: the five pills and the one that reads as current, the Settings
+ * dev fixtures: the six pills and the one that reads as current, the Settings
  * sheet and its Developer section, the list panel's own toggle, the 720x520
  * minimum window, keyboard focus, Ctrl+K, and Notes: the transcript column a
  * wide window gives a note, the 720x520 fit of a note beside its library, and
@@ -34,7 +34,7 @@ const TOGGLE = 'button.list-toggle[aria-controls="list-panel"]';
 const NAV_PILL = snippets.NAV_PILL;
 const BACK_TO_SHEET = ".page-back button.back-to-settings";
 // Every screen a pill or a tile reaches, in `lib/navigation.ts`' order.
-const PAGES = ["Dictation", "Meetings", "Notes", "Activity"];
+const PAGES = ["Home", "Dictation", "Meetings", "Notes", "Activity"];
 const TILES = ["Microphone", "Languages", "Cleanup & summaries", "Privacy", "Shortcuts", "Meetings", "Vocabulary", "Calendar", "Transcription", "Local text models", "Providers", "Local API", "CLI", "MCP", "Diagnostics"];
 // Fixture note 104 (`apps/desktop/src/lib/devFixtures.ts`), whose title is there to be too long.
 const LONG_TITLE = "A deliberately long title that exists so the notes list can be judged when someone types far more than the column was designed for";
@@ -159,10 +159,10 @@ export async function runShellTitleBar(options) {
     });
     addCheck(report, {
       id: "1",
-      claim: "The title bar carries the five pills and marks exactly one current.",
+      claim: "The title bar carries the six pills and marks exactly one current.",
       measured: initial,
-      expectation: "button.nav-pill reading Dictation, Meetings, Notes, Activity, Settings; exactly one [aria-current=page], Dictation",
-      matches: JSON.stringify(initial.items) === JSON.stringify(["Dictation", "Meetings", "Notes", "Activity", "Settings"])
+      expectation: "button.nav-pill reading Home, Dictation, Meetings, Notes, Activity, Settings; exactly one [aria-current=page], Dictation",
+      matches: JSON.stringify(initial.items) === JSON.stringify(["Home", "Dictation", "Meetings", "Notes", "Activity", "Settings"])
         && JSON.stringify(initial.current) === JSON.stringify(["Dictation"]),
       screenshots: [shot1],
       note: "Measured on the opening screen, before any navigation.",
@@ -324,7 +324,7 @@ export async function runShellTitleBar(options) {
       claim: "Tab reaches every pill and the search field. Each draws a 2px keyboard focus outline.",
       measured: { focused },
       expectation: [
-        "the five pills and input[role=combobox] each receive focus from Tab,",
+        "the six pills and input[role=combobox] each receive focus from Tab,",
         "each pill and the field with a 2px outline whose style is not none",
       ].join(" "),
       matches: railTexts.size === PAGES.length + 1
@@ -333,7 +333,7 @@ export async function runShellTitleBar(options) {
       screenshots: [shot6],
       note: [
         "Tab was dispatched from the document body, up to 30 times, stopping once",
-        "all five pills and the search field had been reached.",
+        "all six pills and the search field had been reached.",
       ].join(" "),
     });
 
@@ -585,7 +585,7 @@ export async function runShellTitleBar(options) {
       id: "12",
       claim: "No screen scrolls sideways at 720x520 or 1000x720.",
       measured: { overflowing, screens: sideways.length },
-      expectation: "for the three pages and all fifteen tiles, at both sizes: document and .split-main scrollWidth <= their client width",
+      expectation: "for the five pages and all fifteen tiles, at both sizes: document and .split-main scrollWidth <= their client width",
       matches: overflowing.length === 0,
       screenshots: [shot12],
       note: "Each screen is measured as it opens on fixture data; a state a screen only reaches after a press is not measured here.",

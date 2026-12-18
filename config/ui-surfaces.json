@@ -2,6 +2,12 @@
   "$comment": "Every UI surface a config/integration-manifest.json entry or a config/settings-keys.json entry may name, and whether it exists. `built` is mechanical: tools/integration-audit/verify-parity.mjs requires the named component to exist and to render data-surface=\"<surfaceId>\". The per-entry `reachable` in each of those two files is the claim that a user can actually reach that thing through the surface, and it may only be true where the surface is built. The two are separate because a surface can exist and still not configure everything it lists -- see Settings > Transcription below. tools/settings-audit/scan.mjs goes one step further for a settings key: the surface's component must call the IPC wrapper for the command that writes that key, so naming a screen is not enough.",
   "schemaVersion": 1,
   "surfaces": {
+    "Settings > Privacy > Home": {
+      "surfaceId": "settings.privacy.home",
+      "component": "apps/desktop/src/components/HomePrivacy.tsx",
+      "built": true,
+      "note": "The Home title visibility preference also has a shortcut on Home. Meeting capture hides titles independently."
+    },
     "Settings > Privacy": {
       "surfaceId": "settings.privacy",
       "component": "apps/desktop/src/views/SettingsPrivacy.tsx",

@@ -82,6 +82,26 @@ mod speaker_ipc_tests;
 /// mirroring every one of them into a Rust struct would be a second source of
 /// truth to keep in step. The credential-shaped-key rule still applies, because
 /// it is enforced in `kw_storage::settings`.
+const HOME_TITLES_HIDDEN_KEY: &str = "privacy.hideHomeTitles";
+
+#[tauri::command]
+pub async fn home_titles_hidden(state: State<'_, AppState>) -> CmdResult<bool> {
+    settings::get_strict::<bool>(state.db().pool(), HOME_TITLES_HIDDEN_KEY)
+        .await
+        .map(|hidden| hidden.unwrap_or_default())
+        .map_err(|_| "Could not check the Home privacy setting. Titles are hidden.".to_owned())
+}
+
+#[tauri::command]
+pub async fn home_set_titles_hidden(state: State<'_, AppState>, hidden: bool) -> CmdResult<()> {
+    settings::set(state.db().pool(), HOME_TITLES_HIDDEN_KEY, &hidden)
+        .await
+        .map_err(|_| {
+            "Could not save your Home privacy setting. Check Privacy before sharing your screen."
+                .to_owned()
+        })
+}
+
 #[tauri::command]
 pub async fn settings_get(
     state: State<'_, AppState>,
@@ -110,6 +130,9 @@ pub async fn settings_set(
         crate::processing::LOCAL_ONLY_KEY | crate::meeting::PROVIDER_KEY
     ) {
         return Err("Use Privacy or Meetings to change processing settings.".into());
+    }
+    if key == HOME_TITLES_HIDDEN_KEY {
+        return Err("Use Home or Privacy to change title visibility.".into());
     }
     if key == crate::known_voices::KNOWN_VOICES_ENABLED_KEY {
         return Err("Use the Known voices control to change this setting".into());

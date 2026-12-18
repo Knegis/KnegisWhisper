@@ -572,6 +572,8 @@ pub fn run() -> anyhow::Result<()> {
         })
         .invoke_handler(window_ipc::authorize(tauri::generate_handler![
             diagnostics::diagnostics,
+            commands::home_titles_hidden,
+            commands::home_set_titles_hidden,
             commands::settings_get,
             commands::settings_set,
             processing::processing_status,

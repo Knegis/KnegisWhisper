@@ -4,6 +4,7 @@
  * settings sheet presents everyday tasks before provider and runtime details.
  */
 export const NAV = [
+  { id: "home", label: "Home" },
   { id: "dictation", label: "Dictation" },
   { id: "meetings", label: "Meetings" },
   { id: "notes", label: "Notes" },
@@ -174,14 +175,14 @@ export function eyebrowOf(view: ViewId): string | null {
 }
 
 /**
- * The title bar's pills: the three jobs, then `Settings`.
+ * Home, the three jobs, Activity and Settings.
  *
  * Written out rather than derived from `NAV`, because it is not `NAV`'s
  * top level -- `developer` is a top-level group there and is not a pill
  * here. The labels are still `NAV`'s: `NavPills.tsx` reads them from the tree.
  * The name is the rail's, which these pills replaced.
  */
-export const RAIL = ["dictation", "meetings", "notes", "activity", "settings"] as const;
+export const RAIL = ["home", "dictation", "meetings", "notes", "activity", "settings"] as const;
 
 export type RailId = (typeof RAIL)[number];
 

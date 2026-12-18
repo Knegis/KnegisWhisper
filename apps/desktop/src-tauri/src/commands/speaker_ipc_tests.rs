@@ -123,6 +123,8 @@ async fn window_ipc_enforces_window_and_native_calendar_ownership() {
         .manage(state)
         .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
             settings_set,
+            home_titles_hidden,
+            home_set_titles_hidden,
             crate::processing::processing_status,
             settings_get
         ]))
@@ -145,6 +147,26 @@ async fn window_ipc_enforces_window_and_native_calendar_ownership() {
         invoke(&main, "settings_get", json!({"key":"appearance.theme"})).unwrap(),
         "dark"
     );
+    assert_eq!(
+        invoke(&main, "home_titles_hidden", json!({})).unwrap(),
+        false
+    );
+    assert!(invoke(&update, "home_set_titles_hidden", json!({"hidden":true})).is_err());
+    invoke(&main, "home_set_titles_hidden", json!({"hidden":true})).unwrap();
+    assert_eq!(
+        invoke(&main, "home_titles_hidden", json!({})).unwrap(),
+        true
+    );
+    assert!(invoke(
+        &main,
+        "settings_set",
+        json!({"key":HOME_TITLES_HIDDEN_KEY,"value":false})
+    )
+    .is_err());
+    kw_storage::settings::set(db.pool(), HOME_TITLES_HIDDEN_KEY, &"invalid")
+        .await
+        .unwrap();
+    assert!(invoke(&main, "home_titles_hidden", json!({})).is_err());
     let status = invoke(&main, "processing_status", json!({})).unwrap();
     assert_eq!(status["localOnly"], false);
     assert_eq!(status["cleanup"]["state"], "off");

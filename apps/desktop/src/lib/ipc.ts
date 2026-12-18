@@ -1256,6 +1256,11 @@ export async function exportNoteToFile(
 
 /* ------------------------------------------------------------------ settings */
 
+export const getHomeTitlesHidden = () => invoke<boolean>("home_titles_hidden");
+export async function setHomeTitlesHidden(hidden: boolean): Promise<void> {
+  return invoke<void>("home_set_titles_hidden", { hidden });
+}
+
 export async function getSetting(key: string): Promise<unknown> {
   return invoke<unknown>("settings_get", { key });
 }

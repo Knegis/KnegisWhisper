@@ -144,6 +144,12 @@
       "reachable": false,
       "note": "Not listed on Settings > Shortcuts since 2026-11-24 (KNEG-571): the screen shows only the actions commands::hotkeys does not report as unhandled, and nothing handles this one. hotkey_set and hotkey_set_mode still accept it, so the key is honoured and no screen changes it. It becomes reachable: true by itself the day the action is handled, because the list is HotkeyReport.unhandled and nothing in the frontend."
     },
+    "privacy.hideHomeTitles": {
+      "what": "Hide note and calendar titles on Home, including before sharing a screen. Titles stay hidden during capture.",
+      "writtenBy": ["home_set_titles_hidden"],
+      "ui": "Settings > Privacy > Home",
+      "reachable": true
+    },
     "processing.localOnly": {
       "what": "Prevent sending audio or text off this computer for dictation, imports, meetings, cleanup and summaries. Select local speech and turn off remote text processing together.",
       "writtenBy": ["processing_set_local_only"],

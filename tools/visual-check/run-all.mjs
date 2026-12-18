@@ -36,6 +36,7 @@ export const CHECKS = [
   { name: "floating-windows", args: positionalArgs },
   { name: "folder-sharing", args: sharedArgs },
   { name: "follow-ups", args: sharedArgs },
+  { name: "home", args: sharedArgs },
   { name: "known-voices", args: positionalArgs },
   { name: "level-meters", args: sharedArgs },
   { name: "list-panel-focus", args: sharedArgs },

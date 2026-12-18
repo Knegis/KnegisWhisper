@@ -95,6 +95,7 @@ import { Meetings } from "./views/Meetings";
 import { Vocabulary } from "./views/Vocabulary";
 import { Notes } from "./views/Notes";
 import { Activity } from "./views/Activity";
+import { Home } from "./views/Home";
 import { NotesUpload } from "./views/NotesUpload";
 import { SettingsPrivacy } from "./views/SettingsPrivacy";
 import { SettingsLanguages, SettingsMicrophone } from "./views/SettingsAudio";
@@ -199,6 +200,8 @@ function renderView(
       return <Notes openRequest={searchNoteRequest} onOpenNote={openNote} onImport={() => select("notes-upload")} onSummarySetup={openSummarySetup} />;
     case "vocabulary":
       return <Vocabulary />;
+    case "home":
+      return <Home onGoTo={select} onOpenNote={openNote} />;
     case "activity":
       return <Activity visit={visit} />;
     case "notes-upload":

@@ -74,6 +74,16 @@ try {
   assert.equal(status.speech.onDevice,true);
   await delay(400);
   await c.screenshot(resolve(out,"privacy.png"));
+  const homeSwitch = '[data-surface="settings.privacy.home"] [role=switch]';
+  await click(homeSwitch);
+  await wait('Boolean(document.querySelector(\'[data-surface="settings.privacy.home"] [role=switch]:checked:enabled\'))');
+  assert.equal(await invoke("home_titles_hidden"), true);
+  await go("Home");
+  await wait('document.querySelector(".home-privacy-toggle")?.textContent === "Show titles"');
+  assert.equal(await c.evaluate('document.querySelector(".home-view").outerHTML.includes("Platform standup")'), false);
+  await click(".home-privacy-toggle");
+  await wait('document.querySelector(".home-privacy-toggle")?.textContent === "Hide titles"');
+  assert.equal(await invoke("home_titles_hidden"),false);
   await go("Dictation");
   await mode("Fully local");
   results.push("Keyboard selection and Local only persist after navigation.");

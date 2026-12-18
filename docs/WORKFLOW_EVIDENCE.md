@@ -358,6 +358,27 @@ supply an assignment. A changed transcript invalidates the links.
   typing. Native WebView input, IME composition, physical capture and the
   quality of generated claims still require installed-candidate checks.
 
+## Home (KNEG-659)
+
+The title bar opens Home without changing the Dictation landing view. Home
+shows five recent note summaries, current Activity counts and up to three
+events from connected, selected calendars. It only reads cached calendars.
+The dashboard honors the saved title preference in Privacy and hides titles
+during a meeting, after Stop on the same visit and when privacy is uncertain.
+Opening Notes or another page can expose content in a screen share.
+
+- Run `node tools/visual-check/run-all.mjs --only home,privacy-settings,shell-title-bar,activity,search-controls,workflow-focus`.
+  The Home test uses keyboard activation to reach the workflows and the
+  expected saved note at 720 and 1280 pixels. It also checks the empty,
+  offline and disconnected cases and changes privacy during recording.
+  The first check at 801 pixels found too little space for search. The
+  tighter spacing now continues to 900 pixels and the results list stays
+  readable at narrow widths.
+- The mock Tauri command test checks typed preferences, malformed stored
+  data and dashboard-only access. Browser fixtures do not measure usability.
+  Compare time, help and wrong turns for the same recording and reopening
+  tasks before considering a different default.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.
