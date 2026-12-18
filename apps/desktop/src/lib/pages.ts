@@ -59,6 +59,18 @@ export const PAGES = {
     title: "Import audio or video",
     intro: "Turn a recording into a note with a transcript.",
   },
+  microphone: {
+    title: "Microphone",
+    intro: "Choose and test the input for dictation and meetings.",
+  },
+  languages: {
+    title: "Languages",
+    intro: "Choose how speech is recognised for dictation, imports and meetings.",
+  },
+  privacy: {
+    title: "Privacy",
+    intro: "Choose Local only or review which services receive your speech and text.",
+  },
   shortcuts: {
     title: "Shortcuts",
     intro: "Choose the keys that start dictation.",

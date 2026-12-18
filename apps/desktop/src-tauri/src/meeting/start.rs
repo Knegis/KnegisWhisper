@@ -148,6 +148,12 @@ impl MeetingRuntime {
             choices,
         } = resolved;
         let client = resolve_client(provider_id)?;
+        let processing = Arc::new(
+            self.policy
+                .processing()
+                .enter(crate::processing::meeting_on_device(provider_id))
+                .map_err(|e| e.to_string())?,
+        );
         let credentials = Arc::clone(&self.credentials);
         let id = provider_id.to_owned();
         let key_ref = attempt
@@ -336,6 +342,7 @@ impl MeetingRuntime {
         let pump = tokio::spawn({
             let shell = Arc::clone(&self.shell);
             let live = Arc::clone(&self.live);
+            let sending = Arc::clone(&processing);
             let mine = Arc::clone(&transcript_failure);
             let ended = Arc::clone(&recorder_end);
             async move {
@@ -350,6 +357,7 @@ impl MeetingRuntime {
                 .await;
                 // No more live windows go to the server: a model change may
                 // go ahead, whether this ended at Stop or on its own.
+                drop(sending);
                 drop(server_use);
                 // On normal completion the audio channel has closed and the
                 // recorder guard has run. Explicit cancellation can end sooner;
@@ -367,6 +375,7 @@ impl MeetingRuntime {
         });
 
         *held = Some(Live {
+            _processing: processing,
             provider_id: provider_id.to_owned(),
             commands,
             pump,

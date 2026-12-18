@@ -212,7 +212,7 @@ const LANGUAGE_KEY: &str = "meetings.language";
 /// outlives the screen. Absent until somebody picks one; the two meeting
 /// screens and the offer's Record button fall back to their own defaults until
 /// then.
-const PROVIDER_KEY: &str = "meetings.provider";
+pub(crate) const PROVIDER_KEY: &str = "meetings.provider";
 /// The Whisper model the `local` provider uses, or empty for Automatic: what's
 /// loaded, otherwise what dictation last chose. See
 /// `local_model::MeetingServer`.
@@ -651,6 +651,8 @@ use kw_meeting_core::session::{
 
 /// A meeting in progress.
 struct Live {
+    // Includes Stop, final transcription and the automatic summary decision.
+    _processing: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
     released: Arc<OnceLock<()>>,
     control: kw_meeting_core::session::CaptureControl,
     provider_id: String,

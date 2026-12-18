@@ -91,6 +91,8 @@ import type {
   ProbeReport,
   ProviderSummary,
   ReasoningStatus,
+  ProcessingStatus,
+  ProcessingStep,
   RecoverableRecording,
   RouteReport,
   SessionState,
@@ -2053,7 +2055,44 @@ function windowMessage(name: string, detail: unknown) {
   window.dispatchEvent(new CustomEvent(name, { detail }));
 }
 
+let localOnly = false;
+function fixtureProcessing(): ProcessingStatus {
+  const configured = (provider: string, onDevice: boolean): ProcessingStep =>
+    localOnly && !onDevice ? { state: "blocked" } : { state: "configured", provider, onDevice };
+  const meeting = MEETING_PROVIDERS.find(item => item.id === meetingProvider);
+  const cleanup = REASONING.route;
+  const summaryLocal = summarySettings.selfHostedUrl?.trim()
+    ? fixtureEndpointStaysOnDevice(summarySettings.selfHostedUrl)
+    : !summarySettings.enterprise && ["local", "lan"].includes(summarySettings.provider);
+  return {
+    localOnly,
+    speech: configured(dictationRoute.useLocal ? "local speech model" : dictationRoute.provider, dictationRoute.useLocal),
+    cleanup: cleanup.state === "off" ? { state: "off" } : cleanup.state === "ready"
+      ? configured(cleanup.destination, !cleanup.leavesDevice) : { state: "unknown" },
+    meeting: meeting ? configured(meeting.name, !meeting.audioLeavesDevice) : { state: "unknown" },
+    summary: summaryConfigured(summarySettings)
+      ? configured(summarySettings.selfHostedUrl ? "self-hosted server" : summarySettings.provider, summaryLocal)
+      : { state: "unknown" },
+    automaticSummaries: summarySettings.enabled,
+  };
+}
+
 const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
+  processing_status: () => fixtureProcessing(),
+  processing_set_local_only: (a) => {
+    localOnly = arg<boolean>(a, "localOnly") ?? false;
+    if (localOnly) {
+      dictationRoute.useLocal = true;
+      meetingProvider = MEETING_PROVIDERS.find(p => !p.audioLeavesDevice)?.id ?? "local";
+      const current = fixtureProcessing();
+      if (current.cleanup.state === "blocked") {
+        REASONING.settings = { ...REASONING.settings, enabled: false };
+        REASONING.route = { state: "off" };
+      }
+      if (current.summary.state === "blocked") summarySettings = { ...summarySettings, enabled: false };
+    }
+    return null;
+  },
   /* capabilities */
   diagnostics: () => DIAGNOSTICS,
 
@@ -2185,6 +2224,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
               : `no key is stored for ${provider!.credentialSlot ?? provider!.id}. Cleanup will leave the transcript as it is until one is, on the Providers screen.`,
           };
     }
+    if (localOnly && route.state === "ready" && route.leavesDevice) throw new Error("Local only is on.");
     REASONING.settings = { ...settings };
     REASONING.route = route;
     return route;
@@ -2623,6 +2663,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   insertion_supported: () => true,
   dictation_route: () => resolvedRoute(),
   dictation_use_local: (a) => {
+    if (localOnly && !arg<boolean>(a, "useLocal")) throw new Error("Local only is on.");
     dictationRoute.useLocal = arg<boolean>(a, "useLocal") ?? false;
     return null;
   },
@@ -2630,6 +2671,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // without its environment and tenant -- so a screen's error path can be
   // seen; otherwise stored, and the route is off local, as in Rust.
   dictation_set_cloud_provider: (a) => {
+    if (localOnly) throw new Error("Local only is on.");
     const provider = arg<string>(a, "provider") ?? "";
     const model = arg<string>(a, "model") ?? "";
     if (!PROVIDERS.some((p) => p.id === provider && p.models.includes(model))) {
@@ -2818,6 +2860,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     HANDLERS.meeting_start!({ provider: meetingProvider ?? "local", systemAudio: true });
   },
   meeting_start: (a) => {
+    if (localOnly && MEETING_PROVIDERS.find(p => p.id === a.provider)?.audioLeavesDevice !== false) throw new Error("Local only is on.");
     const wantsSystemAudio = arg<boolean>(a, "systemAudio") ?? false;
     const sources: Sources = {
       microphone: true,
@@ -2986,6 +3029,7 @@ A fixture summary of "${note.title}", written without a model.
   },
   meeting_provider: () => meetingProvider,
   meeting_set_provider: (a) => {
+    if (localOnly && MEETING_PROVIDERS.find(p => p.id === a.provider)?.audioLeavesDevice !== false) throw new Error("Local only is on.");
     meetingProvider = arg<string>(a, "provider") ?? meetingProvider;
     return null;
   },

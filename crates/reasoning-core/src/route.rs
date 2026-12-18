@@ -73,6 +73,19 @@ pub enum ChatRoute {
     Enterprise { id: String },
 }
 
+impl ChatRoute {
+    #[must_use]
+    pub fn on_device(&self) -> bool {
+        match self {
+            Self::Local => true,
+            Self::SelfHosted { base_url, .. } => {
+                kw_network_policy::self_hosted_stays_on_device(base_url)
+            }
+            Self::Provider { .. } | Self::Enterprise { .. } | Self::CortiModels => false,
+        }
+    }
+}
+
 /// Why a route could not be resolved.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChatRouteError {

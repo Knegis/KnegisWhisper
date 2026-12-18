@@ -426,6 +426,24 @@ pub(crate) async fn cancel_on(
     sqlx::query("UPDATE note_summary_jobs SET status='cancelled',generation=generation+1,error=NULL WHERE note_id=? AND status IN ('queued','processing')").bind(id).execute(connection).await?;
     Ok(())
 }
+/// Save the privacy switch in the same transaction as the other routes.
+/// A pre-existing job holds its own destination, including manual requests.
+/// Only an exact match to the verified local configuration can stay queued.
+pub async fn save_local_only(
+    connection: &mut SqliteConnection,
+    settings: &SummarySettings,
+    on_device: bool,
+) -> Result<(), kw_storage::StorageError> {
+    kw_storage::settings::set_on(&mut *connection, "reasoning.summaries", settings).await?;
+    let verified = on_device
+        .then(|| serde_json::to_string(settings).ok())
+        .flatten();
+    sqlx::query("UPDATE note_summary_jobs SET status='cancelled',generation=generation+1,error=NULL
+                 WHERE status IN ('queued','processing') AND (settings_json IS NOT ? OR (automatic=1 AND ?=0))")
+        .bind(verified).bind(settings.enabled).execute(connection).await?;
+    Ok(())
+}
+
 pub async fn save_settings(
     pool: &SqlitePool,
     settings: &SummarySettings,
@@ -640,6 +658,46 @@ mod tests {
         .unwrap();
         (db, settings, id)
     }
+    #[tokio::test]
+    async fn local_only_revokes_queued_manual_and_automatic_cloud_consent_across_restart() {
+        for automatic in [false, true] {
+            let (db, local, id) = fixture(automatic).await;
+            let cloud = SummarySettings {
+                provider: "openai".into(),
+                ..local.clone()
+            };
+            if automatic {
+                sqlx::query("UPDATE note_summary_jobs SET settings_json=? WHERE note_id=?")
+                    .bind(serde_json::to_string(&cloud).unwrap())
+                    .bind(id)
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+            } else {
+                enqueue(db.pool(), id, &cloud, 0, false, false)
+                    .await
+                    .unwrap();
+            }
+            let mut tx = db.pool().begin().await.unwrap();
+            save_local_only(&mut tx, &local, true).await.unwrap();
+            tx.commit().await.unwrap();
+            recover(db.pool()).await.unwrap();
+            assert!(claim(db.pool()).await.unwrap().is_none());
+            assert_eq!(
+                state(db.pool(), id).await.unwrap().status.as_deref(),
+                Some("cancelled")
+            );
+        }
+        let (db, local, _) = fixture(true).await;
+        let mut tx = db.pool().begin().await.unwrap();
+        save_local_only(&mut tx, &local, true).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            claim(db.pool()).await.unwrap().is_some(),
+            "verified local work can continue"
+        );
+    }
+
     #[tokio::test]
     async fn automatic_jobs_follow_enablement_and_ignore_personal_notes() {
         let (db, _, id) = fixture(true).await;

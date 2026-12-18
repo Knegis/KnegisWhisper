@@ -30,6 +30,10 @@ const today = () => new Date().getDate();
  */
 function TileArt({ id }: { id: SheetView }) {
   switch (id) {
+    case "microphone":
+    case "languages":
+    case "privacy":
+      return <Icon name={id === "privacy" ? "lock" : id === "languages" ? "language" : "microphone"} size={54} />;
     case "shortcuts":
       return <span className="art-keys"><span><kbd>ctrl</kbd><kbd>shift</kbd></span><kbd className="art-key-solid">space</kbd></span>;
     case "meeting-settings":
@@ -146,7 +150,11 @@ export function SettingsSheet({ open, view, version, onSelect, onHide, onDismiss
     >
       <div className="settings-sheet-body" onKeyDown={onGridKey}>
         <div className="settings-sheet-head">
-          <span />
+          <button type="button" className="sheet-advanced pill" onClick={() => {
+            const first = ref.current?.querySelector<HTMLButtonElement>('[data-view="transcription"]');
+            first?.scrollIntoView({ block: "center" });
+            first?.focus({ preventScroll: true });
+          }}>Advanced <span aria-hidden="true">↓</span></button>
           <KnegisMark />
           <button type="button" className="sheet-close" aria-label="Close settings" title="Close settings" onClick={dismiss}>
             <Icon name="close" size={18} />
@@ -156,7 +164,7 @@ export function SettingsSheet({ open, view, version, onSelect, onHide, onDismiss
           {SETTINGS_PANEL.map((section, group) => {
             const Heading = group === 0 ? "h2" : "h3";
             return (
-              <section key={section.heading} className="settings-sheet-section" aria-labelledby={`sheet-${section.heading}`}>
+              <section key={section.heading} className="settings-sheet-section" aria-labelledby={group === 0 ? "settings-sheet-title" : `sheet-${section.heading}`}>
                 <Heading id={group === 0 ? "settings-sheet-title" : `sheet-${section.heading}`} className="settings-sheet-label">{section.heading}</Heading>
                 <ul className="settings-sheet-grid">
                   {section.views.map((id, index) => {

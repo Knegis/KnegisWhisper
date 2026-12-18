@@ -49,6 +49,7 @@ mod microphone_check;
 mod overlay;
 mod persistent_overlay;
 mod picked_input;
+mod processing;
 mod quit;
 mod reasoning;
 mod recording_attach;
@@ -570,6 +571,8 @@ pub fn run() -> anyhow::Result<()> {
             diagnostics::diagnostics,
             commands::settings_get,
             commands::settings_set,
+            processing::processing_status,
+            processing::processing_set_local_only,
             commands::settings_keys,
             commands::hotkeys,
             commands::hotkey_set_portal,

@@ -182,6 +182,7 @@ impl<'a> Executor<'a> {
         transport: &Transport,
         wav: Vec<u8>,
     ) -> Result<Transcript, TranscriptionError> {
+        let _request = self.policy.processing().enter(transport.on_device())?;
         match transport {
             Transport::Local { languages } => self.transcribe_locally(wav, languages).await,
 
@@ -1107,6 +1108,30 @@ mod tests {
                 "{cloud}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_cloud_route_prepared_before_local_only_is_rechecked_when_sending() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let executor = Executor::new(&policy, &creds);
+        let transport = Transport::HttpBatch {
+            provider: "self-hosted".into(),
+            endpoint: "http://192.168.10.8/v1/audio/transcriptions".into(),
+            model: "fixture".into(),
+            auth: Auth::none(),
+            max_upload_bytes: None,
+            language: None,
+        };
+        assert!(!transport.on_device());
+        policy.processing().change().unwrap().commit(true);
+        let result = executor.transcribe(&transport, vec![0; 64]).await;
+        assert!(matches!(
+            result,
+            Err(TranscriptionError::Policy(
+                kw_network_policy::PolicyError::LocalOnly
+            ))
+        ));
     }
 
     #[tokio::test]

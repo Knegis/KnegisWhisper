@@ -50,6 +50,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Chip } from "../components/Chip";
 import { ChipMenu } from "../components/ChipMenu";
+import { dictationProcessing } from "../lib/processing";
+import { getProcessingStatus } from "../lib/ipc";
 import { ControlBar } from "../components/ControlBar";
 import { DictationHistory } from "../components/DictationHistory";
 import { Icon } from "../components/Icon";
@@ -67,7 +69,6 @@ import {
   languageLabel,
   languageNote,
   microphoneMenu,
-  privacyLines,
 } from "../lib/controlBar";
 import { timeOfDay } from "../lib/dayGroups";
 import { dictationStatus } from "../lib/dictationNotice";
@@ -171,6 +172,7 @@ export function DictationView({
       local,
       sherpa,
       setupPending,
+      processing,
     ] = await Promise.all([
       getHotkeys(),
       getDictationState(),
@@ -189,6 +191,7 @@ export function DictationView({
       // Whether the first-run guide is still to be shown (KNEG-329). A failed
       // read shows no guide: the page works without it.
       isSetupGuidePending().catch(() => false),
+      getProcessingStatus().catch(() => null),
     ]);
     // Every route but a Parakeet model's has languages to choose -- that model
     // uses its own -- so the languages are asked for unless it is in use.
@@ -211,6 +214,7 @@ export function DictationView({
       local,
       sherpa,
       setupPending,
+      processing,
     };
   }, []);
 
@@ -338,7 +342,7 @@ export function DictationView({
   // unplugged since (`microphoneMenu` says why it is listed as itself).
   const microphone = microphoneMenu(devices, device);
   const readiness = dictationReadiness({ route, hotkeys, canInsert, providers });
-  // Off on a broken route: the backend resolves the route only at Stop and
+  // The backend pins the route at Start and
   // cancels on failure (`toggle`, src-tauri/src/dictation.rs), so Start would
   // record words that are then thrown away. A missing shortcut does not
   // disable it -- the button needs none -- so only this case hands the
@@ -571,7 +575,7 @@ export function DictationView({
                 ) : null}
               </>
             }
-            privacy={privacyLines(route, cleanup)}
+            privacy={dictationProcessing(data.processing, cleanup)}
           >
             {error ? <p className="error">{error}</p> : null}
             {microphone.missing !== null ? (

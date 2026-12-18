@@ -27,7 +27,7 @@ const SCREENS = [
   ["Notes", [NAV("Notes")]],
   ["Import", [NAV("Notes"), `[...document.querySelectorAll('.list-panel button')].find(b => b.textContent.trim() === 'Import').click(); true`, `[...document.querySelectorAll('.notes-context-menu button')].find(b => b.textContent.trim() === 'Audio or video').click(); true`]],
   ["Sheet", [NAV("Settings")]],
-  ...["Shortcuts", "Meetings", "Vocabulary", "Transcription", "Cleanup & summaries", "Local text models", "Providers", "Calendar", "Local API", "CLI", "MCP", "Diagnostics"].map((t) => [`S-${t}`, [NAV("Settings"), TILE(t)]]),
+  ...["Microphone", "Languages", "Cleanup & summaries", "Privacy", "Shortcuts", "Meetings", "Vocabulary", "Calendar", "Transcription", "Local text models", "Providers", "Local API", "CLI", "MCP", "Diagnostics"].map((t) => [`S-${t}`, [NAV("Settings"), TILE(t)]]),
 ];
 
 try {

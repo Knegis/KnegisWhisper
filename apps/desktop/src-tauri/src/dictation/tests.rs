@@ -75,6 +75,26 @@ fn exit_refuses_a_start_but_allows_a_press_that_finishes() {
 /* ------------------------------------ the language a route sends (KNEG-370) */
 
 #[test]
+fn the_route_report_matches_actual_execution_on_lan_and_loopback_servers() {
+    for (host, leaves_device) in [
+        ("127.0.0.1", false),
+        ("localhost", false),
+        ("192.168.10.8", true),
+    ] {
+        let route = Transport::HttpBatch {
+            provider: "self-hosted".into(),
+            endpoint: format!("http://{host}/v1/audio/transcriptions"),
+            model: "fixture".into(),
+            auth: kw_transcription_core::route::Auth::none(),
+            language: None,
+            max_upload_bytes: None,
+        };
+        assert_eq!(!route.on_device(), leaves_device);
+        assert_eq!(route_report(Ok(route)).leaves_device, leaves_device);
+    }
+}
+
+#[test]
 fn the_route_report_names_the_language_sent_only_on_a_cloud_route() {
     use kw_transcription_core::{Auth, ProviderClientKind, RouteError};
 

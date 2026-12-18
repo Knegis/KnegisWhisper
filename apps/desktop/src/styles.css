@@ -598,6 +598,10 @@ button.chip-menu-footer:hover:not(:disabled) { background: var(--panel-hover); }
 .control-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 22px; padding: 18px 0 12px; border-bottom: 1px solid var(--rule); }
 .control-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
 .control-spacer { flex: 1 0 0; }
+.processing-route { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; min-width: 0; padding: 6px 0; color: var(--muted); font-size: 13px; line-height: 18px; }
+.processing-route strong { display: inline-flex; gap: 5px; align-items: center; color: var(--text); font-weight: 600; }
+.processing-route .control-privacy { padding: 0; }
+.processing-route .control-privacy li { min-width: 0; overflow-wrap: anywhere; }
 .control-privacy { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; min-width: 0; margin: 0; padding: 6px 8px; list-style: none; font-size: 13px; line-height: 18px; color: var(--muted); }
 .control-privacy li { display: inline-flex; align-items: center; gap: 6px; }
 .control-body { display: flex; flex-direction: column; gap: 14px; padding: 18px 26px 22px; }
@@ -2485,7 +2489,7 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .window-control-error { position: fixed; top: var(--titlebar-height); right: 12px; z-index: 1001; max-width: 32rem; padding: 12px 16px; background: var(--panel); color: var(--text); border-radius: var(--r-card); box-shadow: var(--card-shadow); animation: kw-enter .5s var(--ease-enter) both; }
 
 /*
- * The search field: always drawn, a 36px pill on the faint fill at the title
+ * The search field: always drawn, a 36px pill on the button fill at the title
  * bar's right, which turns white and widens a little while it has focus, as
  * oem.care's own search does. The icon and the "ctrl k" key sit over the
  * field's own padding with `pointer-events: none`, so a press on either lands
@@ -2496,8 +2500,8 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .titlebar-search { position: relative; flex: 0 1 270px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
 .titlebar-search:focus-within { flex-basis: 360px; }
 .titlebar-search > .icon { position: absolute; left: 14px; top: 10px; pointer-events: none; }
-.app-titlebar .titlebar-search input { width: 100%; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--wash); box-shadow: var(--field-ring); color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
-.app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
+.app-titlebar .titlebar-search input { width: 100%; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--control); box-shadow: none; color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
+.app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
 .titlebar-search-key { position: absolute; top: 6px; right: 6px; height: 24px; padding: 0 9px; border-radius: var(--r-control); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); font: 12px/24px var(--font-mono); color: var(--text); pointer-events: none; }
 .titlebar-search input::-webkit-search-cancel-button {
   -webkit-appearance: none;
@@ -3025,6 +3029,7 @@ dialog.settings-sheet[open] { display: flex; animation: kw-fade .35s var(--ease-
 dialog.settings-sheet::backdrop { background: radial-gradient(ellipse 60% 62% at 21% 100%, #9fcdb4 0 45%, rgb(159 205 180 / 0) 100%), radial-gradient(ellipse 44% 46% at 88% 102%, #cfe0c8 0 45%, rgb(207 224 200 / 0) 100%), radial-gradient(ellipse 36% 34% at 74% 3%, #e9ddf6 0 45%, rgb(233 221 246 / 0) 100%), var(--bg); }
 .settings-sheet-body { display: flex; flex-direction: column; flex: 1; min-height: min-content; padding: 8px 20px 40px; }
 .settings-sheet-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 20px 20px 0; }
+button.sheet-advanced { justify-self: start; white-space: nowrap; }
 button.sheet-close { justify-self: end; display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 36px; margin: 0; padding: 0; border-radius: var(--r-control); background: var(--control); }
 button.sheet-close:hover:not(:disabled) { background: var(--control-hover); }
 .settings-sheet-groups { display: flex; flex-direction: column; gap: 56px; width: 100%; max-width: 820px; margin: 0 auto; padding-top: 72px; }
@@ -3046,6 +3051,9 @@ button.sheet-tile[aria-current="page"] .sheet-tile-label::before { content: ""; 
 .art-keys > span { display: flex; gap: 6px; }
 .art-keys kbd { background: #fff; color: #000; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 16%); }
 .art-keys kbd.art-key-solid { padding: 0 34px; background: #000; color: #fff; box-shadow: none; }
+.sheet-tile-art[data-art="microphone"] { background: linear-gradient(135deg, #cdf2c8, #8cd8c5); color: #274938; }
+.sheet-tile-art[data-art="languages"] { background: linear-gradient(135deg, #ead7f5, #bba8ea); color: #473b76; }
+.sheet-tile-art[data-art="privacy"] { background: linear-gradient(135deg, #bad7fe, #e0ebfd); color: #204478; }
 .sheet-tile-art[data-art="meeting-settings"] { background: #7f6f8d; }
 .art-weather { position: absolute; left: 0; top: 0; width: 100%; height: 450%; background: var(--dusk); will-change: transform; animation: kw-weather 50s steps(150) infinite; }
 .art-label { position: relative; padding: 7px 14px; border-radius: var(--r-control); background: rgb(0 0 0 / 28%); color: #fff; font: 14px/1.3 var(--font-mono); }
@@ -3454,9 +3462,12 @@ button.panel-action > .icon { margin: 0 -3px; }
 .panel-list > button.panel-action { align-self: flex-start; }
 button.list-toggle { flex: none; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin: 0 0 0 auto; padding: 0; border-radius: 50%; background: transparent; color: var(--text); }
 button.list-toggle[data-collapsed="true"] { position: absolute; z-index: 2; top: 40px; left: 34px; margin: 0; background: var(--wash); animation: kw-fade .3s .2s var(--ease-out) both; }
-.panel-search { flex: none; gap: 9px; height: 40px; margin: 0; padding: 0 16px; background: var(--wash); box-shadow: var(--field-ring); color: var(--text); transition: background-color .3s ease, box-shadow .3s ease; }
-.panel-search:focus-within { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 5%); }
+.panel-search { flex: none; gap: 9px; height: 40px; margin: 0; padding: 0 16px; background: var(--control); box-shadow: none; color: var(--text); transition: background-color .3s ease, box-shadow .3s ease; }
+.panel-search:focus-within { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 5%); }
 .panel-search input[type="search"] { font-size: 14px; }
+.app-titlebar .titlebar-search input:hover:not(:focus), .panel-search:hover:not(:focus-within) { background: var(--control-hover); }
+:root[data-search-keyboard] .app-titlebar .titlebar-search input:focus,
+:root[data-search-keyboard] .panel-search:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 .panel-section { display: flex; flex-direction: column; gap: 4px; }
 .panel-label { padding: 6px 6px 4px; font: 400 13px/1.3 var(--font-mono); letter-spacing: 0; }
 .panel-list { gap: 4px; padding: 0; }

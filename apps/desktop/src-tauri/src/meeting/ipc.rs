@@ -327,6 +327,11 @@ pub async fn meeting_set_provider(
     provider: String,
 ) -> Result<(), String> {
     config::resolve_client(&provider)?;
+    let policy = state.policy().processing();
+    let _change = policy.change().map_err(|e| e.to_string())?;
+    policy
+        .ensure(crate::processing::meeting_on_device(&provider))
+        .map_err(|e| e.to_string())?;
     kw_storage::settings::set(state.db().pool(), PROVIDER_KEY, &provider)
         .await
         .map_err(|e| format!("could not save the provider setting: {e}"))

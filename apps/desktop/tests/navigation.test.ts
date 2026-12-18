@@ -4,8 +4,8 @@ import { eyebrowOf, NAV, INNER_VIEWS, DEFAULT_VIEW, RAIL, SETTINGS_PANEL, childr
 
 const topLevel = ["dictation", "meetings", "notes"];
 const groups = {
-  settings: ["shortcuts", "meeting-settings", "vocabulary", "transcription", "intelligence", "local-llm", "providers", "calendar"],
-  developer: ["api", "cli", "mcp", "diagnostics"],
+  settings: ["microphone", "languages", "intelligence", "privacy", "shortcuts", "meeting-settings", "vocabulary", "calendar"],
+  developer: ["transcription", "local-llm", "providers", "api", "cli", "mcp", "diagnostics"],
 };
 
 test("the tree retains the intended destinations, grouping, and order", () => {
@@ -19,7 +19,7 @@ test("the tree retains the intended destinations, grouping, and order", () => {
 
 test("every destination has one unique id, distinct from every group id", () => {
   const leaves = NAV.flatMap((entry) => isGroup(entry) ? [...childrenOf(entry)] : [entry]);
-  assert.equal(leaves.length, 15);
+  assert.equal(leaves.length, topLevel.length + groups.settings.length + groups.developer.length);
   const ids = [...leaves.map((leaf) => leaf.id), ...NAV.filter(isGroup).map((group) => group.id)];
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(DEFAULT_VIEW, "dictation");
@@ -33,7 +33,7 @@ test("group lookup finds the destination's actual group and leaves top-level vie
       assert.equal(groupOf(entry.id), null);
     }
   }
-  assert.equal(groupOf("providers"), "settings");
+  assert.equal(groupOf("providers"), "developer");
   assert.equal(groupOf("shortcuts"), "settings");
   assert.equal(groupOf("meeting-settings"), "settings");
   assert.equal(groupOf("vocabulary"), "settings");
@@ -92,8 +92,8 @@ test("the Settings child Meetings is named apart from the top-level Meetings, an
 });
 
 test("a page's eyebrow says which part of the application it belongs to", () => {
-  assert.equal(eyebrowOf("transcription"), "settings");
-  assert.equal(eyebrowOf("api"), "developer");
+  assert.equal(eyebrowOf("transcription"), "advanced");
+  assert.equal(eyebrowOf("api"), "advanced");
   assert.equal(eyebrowOf("notes-upload"), "notes");
   assert.equal(eyebrowOf("dictation"), null);
 });

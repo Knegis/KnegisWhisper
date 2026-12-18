@@ -10,13 +10,15 @@ import { Icon } from "../components/Icon";
 import { LearnMore } from "../components/LearnMore";
 import { LevelMeter } from "../components/LevelMeter";
 import { StatusNotice } from "../components/StatusNotice";
-import { languageLabel, privacyLines } from "../lib/controlBar";
+import { processingFor } from "../lib/processing";
+import { languageLabel } from "../lib/controlBar";
 import { timeOfDay } from "../lib/dayGroups";
 import {
   getFolders,
   getNoteSummaries,
   getRecoverableRecordings,
   getSummarySettings,
+  getProcessingStatus,
   getDiarizationStatus,
   setDiarizationEnabled,
   setMeetingLanguage,
@@ -41,7 +43,6 @@ import {
   privacyProvider,
   speakerLabelsChip,
   speakerLabelsNote,
-  summaryPrivacyLine,
 } from "../lib/meetingView";
 import { earlierRecordingsNotice, interruptedNotice } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
@@ -55,7 +56,7 @@ import { MeetingLive } from "./meetings/MeetingLive";
 import { UpcomingMeetings } from "./meetings/UpcomingMeetings";
 import { useRecordingControls } from "./meetings/useRecordingControls";
 import { useMeetingCalendar } from "./meetings/useMeetingCalendar";
-import { useMeetingInputs } from "./meetings/useMeetingInputs";
+import { useMicrophone } from "../lib/useMicrophone";
 
 /**
  * Meetings owns the next recording's name, location and input choices.
@@ -85,13 +86,14 @@ export function Meetings({
   const { status, state: current, problem: pollError, receivedAt, cycle, fresh } = useMeetingSession(true);
   const finalisation = useFinalisationProgress(status?.finalisation ?? null);
   const load = useCallback(async () => {
-    const [preferences, recoverable, summaries] = await Promise.all([
+    const [preferences, recoverable, summaries, processing] = await Promise.all([
       meetingPreferences(),
       getRecoverableRecordings().then(rows => ({ rows, warning: rows[0]?.cleanupWarning ?? null }))
         .catch((cause: unknown) => ({ rows: [] as RecoverableRecording[], warning: String(cause) })),
       getSummarySettings(),
+      getProcessingStatus().catch(() => null),
     ]);
-    return { ...preferences, recoverable: recoverable.rows, recoveryWarning: recoverable.warning, summaries };
+    return { ...preferences, recoverable: recoverable.rows, recoveryWarning: recoverable.warning, summaries, processing };
   }, []);
   const { data, error, reload, guard, fail, clearError } = useRefresh(load);
   // Take notes changes nothing this page shows, so it reports a refusal without guard's reload.
@@ -106,7 +108,7 @@ export function Meetings({
   const recentRead = useRefresh(loadRecent);
   const { candidates, chosenEvent, chosenEventId, candidatesRead, candidatesGuard, chooseForStart,
     setCalendarChoice, pickerOpen, setPickerOpen, syncError, upcomingRead } = useMeetingCalendar(current);
-  const { microphone, microphoneRefresh, checking, check, chooseMicrophone, testMicrophone } = useMeetingInputs(cycle);
+  const { microphone, microphoneRefresh, checking, check, chooseMicrophone, testMicrophone } = useMicrophone(cycle);
   const enginesRead = useRefresh(meetingEngines);
   const engines = enginesRead.data;
   const folderRead = useRefresh(getFolders);
@@ -232,30 +234,9 @@ export function Meetings({
   // have been named before the page was last mounted (KNEG-365).
   const liveTitle = status.plan?.title ?? "Meeting";
   const language = languageLabel(data.language.trim() === "" ? [] : [data.language.trim()]);
-  // The privacy fact, never hidden: whether this meeting's audio leaves this
-  // computer, from `audioLeavesDevice` -- the field Rust sets for exactly that
-  // question -- and, when an automatic summary will send the transcript
-  // somewhere, where (`summaryPrivacyLine`). With no provider nothing can
-  // start, so nothing is sent.
-  const summaryLine = summaryPrivacyLine(summaries);
-  // Not the fallback while Start waits on an unusable saved provider: nothing
-  // is sent until somebody chooses (`privacyProvider`).
-  const sentTo = privacyProvider(liveProvider, selectedProvider, savedUnusable !== null);
-  const privacy = [
-    ...privacyLines(
-      sentTo
-        ? {
-            isLocal: !sentTo.audioLeavesDevice,
-            leavesDevice: sentTo.audioLeavesDevice,
-            destination: sentTo.name,
-          }
-        : { isLocal: false, leavesDevice: false, destination: "", problem: "not set up" },
-      null,
-    ),
-    ...(summaryLine === null ? [] : [summaryLine]),
-  ];
-  // The card is for a call nobody is recording yet. While one is being
-  // recorded or transcribed there is nothing it could offer.
+  const sentTo = recording ? liveProvider : privacyProvider(null, selectedProvider, savedUnusable !== null);
+  const privacy = processingFor("meeting", data.processing, sentTo);
+
   const call = current === "idle" ? activeCall(status.detected) : null;
   const upcomingSection = <UpcomingMeetings upcomingRead={upcomingRead} syncError={syncError} onGoTo={onGoTo} />;
   const recentSection = (compact: boolean) => <MeetingHistory

@@ -45,6 +45,21 @@ const readSource = (relative) => {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 };
 
+test("privacy writer needs both the actual transaction and its summary write", () => {
+  for (const [call, key] of [["apply(", "processing.localOnly"], ["summary::save_local_only(", "reasoning.summaries"]]) {
+    const data = inputs();
+    data.backend["processing.rs"] = data.backend["processing.rs"].replace(call, "missing(");
+    assert.ok(violations(data).some(item => item.rule === "command-does-not-write-the-key" && item.key === key));
+  }
+});
+
+test("a settings page using the shared meeting writer loses reachability if the writer drops a call", () => {
+  const data = inputs();
+  data.readSource = path => path.endsWith("/meetingSetup.ts")
+    ? readSource(path).replace("setMeetingProvider(", "missing(") : readSource(path);
+  assert.ok(violations(data).some(item => item.rule === "unreachable-writer" && item.key === "meetings.provider"));
+});
+
 /** The real inputs, cloned so a test can mutate them freely. */
 function inputs() {
   const backend = backendSources(REPO_ROOT);

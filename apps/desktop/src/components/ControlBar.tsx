@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 
-import { Icon } from "./Icon";
+import type { Disclosure } from "../lib/processing";
+import { ProcessingDisclosure } from "./ProcessingDisclosure";
 
 /**
  * The bar at the foot of a task page: a strip of chips, the privacy lines,
  * and a body below them for the page's result and its one primary button.
  *
- * `privacy` comes from `lib/controlBar.ts`' `privacyLines` and is drawn
+ * `privacy` comes from `lib/processing.ts` and is drawn
  * whatever the page passes as `strip`, because the privacy line is never
  * hidden (the redesign's decision 5). When the strip is too narrow for chips
  * and sentences on one line -- the 720px minimum window -- the sentences wrap
@@ -25,7 +26,7 @@ export function ControlBar({
   children,
 }: {
   strip: ReactNode;
-  privacy: readonly string[];
+  privacy: Disclosure;
   /** A label over the strip, in the pixel voice; a card with one has no rule under its privacy line. */
   label?: string;
   children: ReactNode;
@@ -36,14 +37,7 @@ export function ControlBar({
       <div className="control-strip" role="group" aria-label="Settings in effect">
         <div className="control-chips">{strip}</div>
         <div className="control-spacer" />
-        <ul className="control-privacy">
-          {privacy.map((line) => (
-            <li key={line}>
-              <Icon name="lock" size={16} />
-              {line}
-            </li>
-          ))}
-        </ul>
+        <ProcessingDisclosure value={privacy} />
       </div>
       <div className="control-body">{children}</div>
     </div>

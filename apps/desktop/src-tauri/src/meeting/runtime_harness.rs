@@ -988,6 +988,22 @@ fn outcome_of(value: &serde_json::Value) -> &str {
 /// saved whole: the order of every effect, and what is left on disk and in
 /// the database.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_only_refuses_live_cloud_before_device_access_and_pins_an_active_meeting() {
+    let h = Harness::new().await;
+    let policy = h.runtime.policy.processing();
+    policy.change().unwrap().commit(true);
+    h.rig.edit(|script| script.provider = "openai-realtime");
+    let refusal = within(h.start(false)).await.unwrap_err();
+    assert!(refusal.contains("Local only"), "{refusal}");
+    assert!(h.files().is_empty());
+    h.rig.edit(|script| script.provider = "local");
+    within(h.start(false)).await.unwrap();
+    assert!(policy.change().is_err());
+    within(h.runtime.stop()).await.unwrap();
+    policy.change().unwrap().commit(false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order() {
     let h = Harness::new().await;
     h.rig.edit(|script| {

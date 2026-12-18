@@ -3,6 +3,8 @@ import { useFinalisationProgress } from "../../lib/useFinalisationProgress";
 import { MeetingProgress } from "../../components/MeetingProgress";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Chip } from "../../components/Chip";
+import type { Disclosure } from "../../lib/processing";
+import { ProcessingDisclosure } from "../../components/ProcessingDisclosure";
 import { Icon } from "../../components/Icon";
 import { LearnMore } from "../../components/LearnMore";
 import { LevelMeter } from "../../components/LevelMeter";
@@ -30,7 +32,7 @@ type LiveProps = {
   notices: ReactNode;
   chips: ReactNode;
   footer: ReactNode;
-  privacy: readonly string[];
+  privacy: Disclosure;
   transcriberName: string;
   language: string;
   speakerLabels: ReturnType<typeof speakerLabelsChip>;
@@ -173,14 +175,7 @@ export function MeetingLive({
                       {speakerLabels?.kind === "toggle" && speakerLabels.pressed ? <Chip icon="speakers" label="Speaker labels" /> : null}
                     </div>
                   )}
-                  <ul className="control-privacy">
-                    {privacy.map((line) => (
-                      <li key={line}>
-                        <Icon name="lock" size={16} />
-                        {line}
-                      </li>
-                    ))}
-                  </ul>
+                  <ProcessingDisclosure value={privacy} />
                 </div>
               )}
             </LiveTranscript>

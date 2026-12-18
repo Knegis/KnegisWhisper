@@ -1,7 +1,9 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { NoteEditor } from "./NoteEditor";
 import { askConfirm } from "./ConfirmDialog";
-import { getNoteSummary, getSummaryReadiness, generateNoteSummary, cancelNoteSummary, updateNoteSummary, exportNoteSummary, onNoteSummaryChanged, type SummaryState, type SummaryReadiness, type SummarySetupTarget } from "../lib/ipc";
+import { processingFor } from "../lib/processing";
+import { ProcessingDisclosure } from "./ProcessingDisclosure";
+import { getProcessingStatus, type ProcessingStatus, getNoteSummary, getSummaryReadiness, generateNoteSummary, cancelNoteSummary, updateNoteSummary, exportNoteSummary, onNoteSummaryChanged, type SummaryState, type SummaryReadiness, type SummarySetupTarget } from "../lib/ipc";
 import { summaryProgressText } from "../lib/summaryProgress";
 import { summaryModelName } from "../lib/meetingView";
 import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
@@ -45,6 +47,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
   const [editorKey, setEditorKey] = useState(0);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [processing, setProcessing] = useState<ProcessingStatus | null>(null);
   const [readiness, setReadiness] = useState<SummaryReadiness | null>(null);
   const [readinessError, setReadinessError] = useState<string | null>(null);
   const readinessGeneration = useRef(0);
@@ -57,11 +60,12 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
   const refreshReadiness = useCallback(async () => {
     const generation = ++readinessGeneration.current;
     try {
-      const next = await getSummaryReadiness();
+      const [next, report] = await Promise.all([getSummaryReadiness(), getProcessingStatus()]);
+      if (generation === readinessGeneration.current) setProcessing(report);
       if (generation === readinessGeneration.current) { setReadiness(next); setReadinessError(null); }
       return next;
     } catch (cause) {
-      if (generation === readinessGeneration.current) { setReadiness(null); setReadinessError(String(cause)); }
+      if (generation === readinessGeneration.current) { setProcessing(null); setReadiness(null); setReadinessError(String(cause)); }
       throw cause;
     }
   }, []);
@@ -193,6 +197,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     const source = state?.references.find(item => `#summary-source-${item.id}` === link.getAttribute("href"));
     if (source) onSource(source.rowIndex);
   }}>
+    {!busy && <ProcessingDisclosure value={processingFor("summary", processing)} />}
     <div className="summary-toolbar controls">
       <button ref={actionRef} type="button" className="primary" data-summary-action disabled={readOnly || pending || busy || !state || hasTranscript !== true || (readiness === null && readinessError === null)} onClick={() => {
         if (readinessError) void refreshReadiness().catch(() => undefined);

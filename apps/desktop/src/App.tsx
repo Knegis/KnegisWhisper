@@ -95,6 +95,8 @@ import { Meetings } from "./views/Meetings";
 import { Vocabulary } from "./views/Vocabulary";
 import { Notes } from "./views/Notes";
 import { NotesUpload } from "./views/NotesUpload";
+import { SettingsPrivacy } from "./views/SettingsPrivacy";
+import { SettingsLanguages, SettingsMicrophone } from "./views/SettingsAudio";
 import { SettingsMeetings } from "./views/SettingsMeetings";
 import { SettingsIntelligence } from "./views/SettingsIntelligence";
 import { SettingsIntelligenceLocal } from "./views/SettingsIntelligenceLocal";
@@ -177,6 +179,12 @@ function renderView(
   switch (view) {
     case "dictation":
       return <DictationView onGoTo={select} />;
+    case "privacy":
+      return <SettingsPrivacy onGoTo={select} />;
+    case "microphone":
+      return <SettingsMicrophone />;
+    case "languages":
+      return <SettingsLanguages />;
     case "shortcuts":
       return <SettingsShortcuts hook={diagnostics.modifierOnlyShortcuts} />;
     case "meetings":

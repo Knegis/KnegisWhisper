@@ -35,7 +35,7 @@ const NAV_PILL = snippets.NAV_PILL;
 const BACK_TO_SHEET = ".page-back button.back-to-settings";
 // Every screen a pill or a tile reaches, in `lib/navigation.ts`' order.
 const PAGES = ["Dictation", "Meetings", "Notes"];
-const TILES = ["Shortcuts", "Meetings", "Vocabulary", "Transcription", "Cleanup & summaries", "Local text models", "Providers", "Calendar", "Local API", "CLI", "MCP", "Diagnostics"];
+const TILES = ["Microphone", "Languages", "Cleanup & summaries", "Privacy", "Shortcuts", "Meetings", "Vocabulary", "Calendar", "Transcription", "Local text models", "Providers", "Local API", "CLI", "MCP", "Diagnostics"];
 // Fixture note 104 (`apps/desktop/src/lib/devFixtures.ts`), whose title is there to be too long.
 const LONG_TITLE = "A deliberately long title that exists so the notes list can be judged when someone types far more than the column was designed for";
 const NOTE_OPEN = "Boolean(document.querySelector('.note-detail textarea[aria-label=\"Title\"]:enabled'))";
@@ -173,15 +173,15 @@ export async function runShellTitleBar(options) {
     const shot2 = await screenshot(cdp, out, "02-settings-sheet.png");
     addCheck(report, {
       id: "2",
-      claim: "The Settings pill opens a modal sheet listing Providers under settings and a developer section, as one tab stop.",
+      claim: "The Settings pill opens a modal sheet listing everyday settings and an Advanced section for Providers and developer tools, as one tab stop.",
       measured: settings,
-      expectation: "dialog.settings-sheet open and modal; a tile reading Providers; .settings-sheet-label reading settings and developer; one tile with tabindex 0",
+      expectation: "dialog.settings-sheet open and modal; a tile reading Providers; .settings-sheet-label reading settings and advanced; one tile with tabindex 0",
       matches: settings.open
         && settings.modal
         && settings.visible
         && settings.tiles.includes("Providers")
         && settings.labels.includes("settings")
-        && settings.labels.includes("developer")
+        && settings.labels.includes("advanced")
         && settings.tabStops === 1,
       screenshots: [shot2],
       note: "Reached by clicking the Settings pill from the opening screen.",
@@ -321,17 +321,15 @@ export async function runShellTitleBar(options) {
     const railTexts = new Set(reached.filter((item) => item.kind === "pill").map((item) => item.text));
     addCheck(report, {
       id: "6",
-      claim: "Tab reaches every pill, each drawing a 2px outline, and the search field, which draws none.",
+      claim: "Tab reaches every pill and the search field. Each draws a 2px keyboard focus outline.",
       measured: { focused },
       expectation: [
         "the four pills and input[role=combobox] each receive focus from Tab,",
-        "each pill with a 2px outline whose style is not none, the field with outline-style none",
+        "each pill and the field with a 2px outline whose style is not none",
       ].join(" "),
       matches: railTexts.size === 4
         && reached.some((item) => item.kind === "search")
-        && reached.every((item) => item.kind === "search"
-          ? item.outlineStyle === "none"
-          : item.outlineWidth === "2px" && item.outlineStyle !== "none"),
+        && reached.every((item) => item.outlineWidth === "2px" && item.outlineStyle !== "none"),
       screenshots: [shot6],
       note: [
         "Tab was dispatched from the document body, up to 30 times, stopping once",
@@ -587,7 +585,7 @@ export async function runShellTitleBar(options) {
       id: "12",
       claim: "No screen scrolls sideways at 720x520 or 1000x720.",
       measured: { overflowing, screens: sideways.length },
-      expectation: "for the three pages and all twelve tiles, at both sizes: document and .split-main scrollWidth <= their client width",
+      expectation: "for the three pages and all fifteen tiles, at both sizes: document and .split-main scrollWidth <= their client width",
       matches: overflowing.length === 0,
       screenshots: [shot12],
       note: "Each screen is measured as it opens on fixture data; a state a screen only reaches after a press is not measured here.",

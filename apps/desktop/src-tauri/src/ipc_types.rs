@@ -181,6 +181,8 @@ fn render() -> String {
             crate::reasoning::EnterpriseField,
             crate::reasoning::EnterpriseStatus,
             crate::reasoning::CleanupRoute,
+            crate::processing::ProcessingStep,
+            crate::processing::ProcessingStatus,
             crate::reasoning::ReasoningStatus,
         ],
         "history" => [

@@ -658,6 +658,10 @@ leavesDevice: boolean,
  */
 caveat: string | null, } | { "state": "problem", reason: string, };
 
+export type ProcessingStep = { "state": "off" } | { "state": "unknown" } | { "state": "blocked" } | { "state": "configured", provider: string, onDevice: boolean, };
+
+export type ProcessingStatus = { localOnly: boolean, speech: ProcessingStep, cleanup: ProcessingStep, meeting: ProcessingStep, summary: ProcessingStep, automaticSummaries: boolean, };
+
 /**
  * Everything the Intelligence screen shows.
  */
@@ -1644,11 +1648,8 @@ destination: string,
  */
 isLocal: boolean,
 /**
- * Whether audio leaves the user's own control on this route. False for
- * the local model, and also for an `HttpBatch` endpoint on a private host
- * (`is_private_host`): that audio does leave this machine, for a server
- * on the user's network, so a screen must not read false as "stays on
- * this computer" without also checking `is_local` (KNEG-352).
+ * LAN servers receive audio off this device. Only loopback and managed
+ * on-device recognition keep audio on this computer.
  */
 leavesDevice: boolean,
 /**

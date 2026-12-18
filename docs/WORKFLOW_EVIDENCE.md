@@ -158,6 +158,28 @@ against the calling code and tested locally.
 | Deletion at 006822d | Hold a WAL reader open through Discard and keep the marker until checkpoint. Hold each Windows file open without delete sharing and ensure the complete family survives a refused purge. The filesystem cannot roll back a later I/O failure. |
 | Editor changes after f1b76a7 through 851c687 | Reproduced two failures in `noteSave.test.ts`. Undo after a rename must not bring back a removed heading. Retry after a failed explicit replacement must check for another external edit. Edge fixture `note-changed-elsewhere` covers the buttons and stored title. |
 
+## Settings and processing
+
+The shared state extraction was compared at 1120 × 690 and 1600 × 980 using
+`workflow-focus`. Keyboard order and measured control positions matched. Notes
+and Replay were pixel-identical. Meetings varied with the clock, generated
+appointment times and the animated tile. `workflow-races` delays reads and
+replies across navigation and hidden tabs. Rerun after changing these views.
+
+The privacy gate tests use a temporary profile, disposable credentials and
+local or refused requests. They cover a fresh reopen, local or external
+speech and text steps, missing credentials, a LAN endpoint, refused
+mid-session changes, and manual and automatic summary consent. The
+`privacy-settings` browser run uses synthetic input devices. It cannot
+establish system microphone access or independent usability results.
+
+```powershell
+cargo test --profile ci --locked -p knegiswhisper -p kw-notes-core -p kw-network-policy -p kw-reasoning-core -p kw-transcription-core --lib --features tauri-test
+node --test tools/settings-audit/scan.test.mjs
+node tools/settings-audit/scan.mjs
+node tools/visual-check/run-all.mjs --only privacy-settings,settings-return,chip-menus,shell-title-bar,summary-setup,summary-undo
+```
+
 ## Meeting runtime baseline
 
 The production runtime harness is adapted from local commits 7b62f49 and
@@ -168,6 +190,12 @@ implementation. It does not open a real microphone or validate window paint.
 ```powershell
 cargo test --profile ci -p knegiswhisper --lib --features tauri-test runtime_harness
 ```
+
+For KNEG-695, `node tools/visual-check/run-all.mjs --only field-edges,search-controls,shell-title-bar,list-panel-focus`
+checks both search surfaces in Edge. The original resting ring failed
+`search-controls`. Both surfaces now follow adjacent buttons while retaining a
+visible keyboard focus indicator. The header's original expansion timing,
+search results, Ctrl+K and Notes filtering are covered.
 
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.

@@ -33,11 +33,12 @@ test("a cloud route names where the audio goes", () => {
   assert.deepEqual(privacyLines(cloud, off), ["Audio is sent to OpenAI"]);
 });
 
-test("a self-hosted route on a private address says the audio is sent to a server on your network", () => {
+test("loopback is on this device and LAN services receive audio off device", () => {
   // It leaves this computer, so it says so (ruling R15): only "stays on this
   // computer" or "sent to X", never a third "stays" that is not this computer.
-  const lan = { isLocal: false, leavesDevice: false, destination: "self-hosted" };
-  assert.deepEqual(privacyLines(lan, off), ["Audio is sent to a server on your network"]);
+  const loopback = { isLocal: false, leavesDevice: false, destination: "self-hosted" };
+  assert.deepEqual(privacyLines(loopback, off), ["Audio is sent to a server on this computer"]);
+  assert.match(privacyLines({ ...loopback, leavesDevice: true }, off)[0]!, /sent to your self-hosted server/);
 });
 
 test("a route with a problem says the audio stays, since nothing can be sent", () => {

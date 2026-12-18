@@ -123,6 +123,7 @@ async fn window_ipc_enforces_window_and_native_calendar_ownership() {
         .manage(state)
         .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
             settings_set,
+            crate::processing::processing_status,
             settings_get
         ]))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -144,7 +145,13 @@ async fn window_ipc_enforces_window_and_native_calendar_ownership() {
         invoke(&main, "settings_get", json!({"key":"appearance.theme"})).unwrap(),
         "dark"
     );
+    let status = invoke(&main, "processing_status", json!({})).unwrap();
+    assert_eq!(status["localOnly"], false);
+    assert_eq!(status["cleanup"]["state"], "off");
+    assert!(invoke(&update, "processing_status", json!({})).is_err());
     for key in [
+        crate::processing::LOCAL_ONLY_KEY,
+        crate::meeting::PROVIDER_KEY,
         crate::reasoning::CLEANUP_SETTINGS_KEY,
         crate::dictation::ROUTE_SETTINGS_KEY,
         crate::summaries::SUMMARY_SETTINGS_KEY,

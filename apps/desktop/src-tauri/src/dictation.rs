@@ -212,6 +212,7 @@ const fn press_allowed(exiting: bool, state: SessionState) -> bool {
 
 /// The dictation session, assembled.
 pub struct DictationRuntime {
+    processing: kw_network_policy::ProcessingPolicy,
     session: Arc<kw_app_core::dictation::Dictation>,
     recorder: Arc<MicRecorder>,
     db: Db,
@@ -271,6 +272,7 @@ impl DictationRuntime {
         }));
         let state = Arc::new(RwLock::new(SessionState::Idle));
 
+        let processing = policy.processing().clone();
         let session = kw_app_core::dictation::Dictation::new(
             Arc::clone(&recorder) as Arc<dyn Recorder>,
             Arc::new(
@@ -298,6 +300,7 @@ impl DictationRuntime {
 
         Self {
             session: Arc::new(session),
+            processing,
             recorder,
             db,
             switching,
@@ -370,7 +373,12 @@ impl DictationRuntime {
                 if let Some(refusal) = start_refusal(self.switching.in_progress()) {
                     return Err(refusal);
                 }
+                // Transition to Recording under the same gate used by route writers.
+                let _starting = self.processing.enter(true).map_err(|e| e.to_string())?;
                 let route = resolve_saved_route(&self.db).await?;
+                self.processing
+                    .ensure(route.on_device())
+                    .map_err(|e| e.to_string())?;
                 self.session
                     .start_recording_on(route)
                     .await

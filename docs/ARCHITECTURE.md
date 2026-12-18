@@ -342,6 +342,31 @@ file gets an unrelated process killed after a crash.
 Versions are pinned and digests verified. The pinning is deliberate: an upstream whisper.cpp bump
 must not change transcription output between releases.
 
+## Processing choices
+
+The desktop creates one `NetworkPolicy` per profile. Its clones share a
+`ProcessingPolicy`. Startup reads `processing.localOnly` before constructing
+clients. An unreadable preference blocks external processing. In the desktop
+`processing/report.rs` resolves the same speech and chat routes as dispatch.
+Loopback endpoints stay on the device. A server elsewhere on the LAN receives
+content off the device.
+
+The settings command takes exclusive access, updates speech destinations,
+remote cleanup, automatic summaries and queue consent in one transaction,
+then publishes the cleanup slot and policy. A failed commit blocks remote
+processing until the user can verify the setting. Dictation takes a read
+permit during Start and disallows changes outside Idle. Streaming providers
+hold a permit through the socket pump and Stop. All transcription executors
+and chat requests recheck the resolved route, including retries. The HTTP
+builder also enforces the rule for provider requests. Model installation,
+updates, calendar access and explicit sharing are independent operations.
+
+The main renderer projects only steps used by that workflow. Manual summaries
+have a separate destination even with automatic summaries off. Active meeting
+provider information overrides the saved default. `processing.test.ts`,
+`processing/tests.rs`, the runtime harness and the private browser fixture
+`privacy-settings` cover changes, stale jobs and user-visible state.
+
 ## Security posture
 
 Detailed in `SECURITY.md`. In summary: strict CSP, least-privilege capabilities, typed command

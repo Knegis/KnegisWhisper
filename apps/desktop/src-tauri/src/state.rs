@@ -64,6 +64,9 @@ impl AppState {
         }
         tracing::info!(path = %path.display(), "opening the database");
         let db = open_database(&path).await?;
+        let policy = kw_network_policy::NetworkPolicy::new()
+            .context("could not set up the network policy")?;
+        crate::processing::restore(&db, &policy).await?;
         Ok(Self {
             db,
             credentials: if kw_storage::paths::debug_profile().is_some() {
@@ -71,8 +74,7 @@ impl AppState {
             } else {
                 Arc::new(OsCredentialStore::new())
             },
-            policy: kw_network_policy::NetworkPolicy::new()
-                .context("could not set up the network policy")?,
+            policy,
             recording_directory: kw_notes_core::recordings::recording_dir(),
             #[cfg(test)]
             test_import_scratch: None,

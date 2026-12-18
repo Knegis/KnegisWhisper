@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkMicrophone, getInputDevice, getInputDevices, setInputDevice, type MicrophoneCheck } from "../../lib/ipc";
-import { meetingMicrophone } from "../../lib/meetingView";
-import { message, useRefresh } from "../../lib/useRefresh";
+import { checkMicrophone, getInputDevice, getInputDevices, setInputDevice, type MicrophoneCheck } from "./ipc";
+import { meetingMicrophone } from "./meetingView";
+import { message, useRefresh } from "./useRefresh";
 
-export function useMeetingInputs(cycle: number) {
+export function useMicrophone(cycle: number, save: (id: string | null) => Promise<void> = setInputDevice) {
   const loadMicrophone = useCallback(async () => {
     const [devices, chosen] = await Promise.all([getInputDevices(), getInputDevice()]);
     return { devices, chosen };
@@ -29,7 +29,7 @@ export function useMeetingInputs(cycle: number) {
   useEffect(() => { checkGeneration.current++; setCheck(null); }, [cycle]);
   const chooseMicrophone = (id: string) => {
     checkGeneration.current++; setCheck(null);
-    void microphoneRefresh.guard(() => setInputDevice(id || null));
+    return microphoneRefresh.guard(() => save(id || null));
   };
   // "Test microphone": Rust opens the saved microphone for five seconds and
   // sends its level as `microphone-check` meanwhile (KNEG-364). Its refusals

@@ -105,6 +105,12 @@ pub async fn settings_set(
     if key.starts_with("calendar.") {
         return Err("Use the calendar controls to change calendar state".into());
     }
+    if matches!(
+        key.as_str(),
+        crate::processing::LOCAL_ONLY_KEY | crate::meeting::PROVIDER_KEY
+    ) {
+        return Err("Use Privacy or Meetings to change processing settings.".into());
+    }
     if key == crate::known_voices::KNOWN_VOICES_ENABLED_KEY {
         return Err("Use the Known voices control to change this setting".into());
     }

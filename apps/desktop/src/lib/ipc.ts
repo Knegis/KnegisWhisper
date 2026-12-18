@@ -150,6 +150,8 @@ import type {
   ProbeResult,
   ProviderStatus,
   ProviderSummary,
+  ProcessingStatus,
+  ProcessingStep,
   ReasoningDispatch,
   ReasoningModelSummary,
   ReasoningProviderSummary,
@@ -302,6 +304,8 @@ export type {
   ProbeResult,
   ProviderStatus,
   ProviderSummary,
+  ProcessingStatus,
+  ProcessingStep,
   ReasoningDispatch,
   ReasoningModelSummary,
   ReasoningProviderSummary,
@@ -1614,6 +1618,14 @@ export async function onMediaImportProgress(
 }
 
 /* ------------------------------------------------------------------- route */
+
+export async function getProcessingStatus(): Promise<ProcessingStatus> {
+  return invoke<ProcessingStatus>("processing_status");
+}
+
+export async function setLocalOnly(localOnly: boolean): Promise<void> {
+  return invoke<void>("processing_set_local_only", { localOnly });
+}
 
 export async function getDictationRoute(): Promise<RouteReport> {
   return invoke<RouteReport>("dictation_route");

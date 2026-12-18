@@ -19,11 +19,8 @@ pub struct RouteReport {
     /// the string `"local model"`: that phrase exists to be read by a person
     /// and rewording it must not silently change what a control does.
     pub is_local: bool,
-    /// Whether audio leaves the user's own control on this route. False for
-    /// the local model, and also for an `HttpBatch` endpoint on a private host
-    /// (`is_private_host`): that audio does leave this machine, for a server
-    /// on the user's network, so a screen must not read false as "stays on
-    /// this computer" without also checking `is_local` (KNEG-352).
+    /// LAN servers receive audio off this device. Only loopback and managed
+    /// on-device recognition keep audio on this computer.
     pub leaves_device: bool,
     /// Present when the route cannot be resolved at all.
     pub problem: Option<String>,
@@ -67,13 +64,7 @@ pub(super) fn route_report(
             // The endpoint matters: a self-hosted route on the user's own
             // network leaves this machine but not their control, and lumping it
             // in with a cloud provider would be misleading either way.
-            leaves_device: !kw_network_policy::is_private_host(
-                url::Url::parse(&endpoint)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_owned))
-                    .unwrap_or_default()
-                    .as_str(),
-            ),
+            leaves_device: !kw_network_policy::self_hosted_stays_on_device(&endpoint),
             destination: provider,
             is_local: false,
             problem: None,
@@ -93,10 +84,16 @@ pub(super) fn route_report(
 #[tauri::command]
 pub async fn dictation_set_route(
     state: tauri::State<'_, crate::state::AppState>,
+    runtime: tauri::State<'_, Arc<DictationRuntime>>,
     settings: kw_transcription_core::RouteSettings,
 ) -> Result<(), String> {
+    let _change = crate::processing::edit(&runtime.processing, &runtime)?;
     let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-    kw_transcription_core::route::resolve(registry, &settings, &Default::default())
+    let route = kw_transcription_core::route::resolve(registry, &settings, &Default::default())
+        .map_err(|e| e.to_string())?;
+    runtime
+        .processing
+        .ensure(route.on_device())
         .map_err(|e| e.to_string())?;
     kw_storage::settings::set(state.db().pool(), ROUTE_SETTINGS_KEY, &settings)
         .await
@@ -128,6 +125,11 @@ pub async fn dictation_use_local(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
     use_local: bool,
 ) -> Result<(), String> {
+    let _change = crate::processing::edit(&runtime.processing, &runtime)?;
+    runtime
+        .processing
+        .ensure(use_local)
+        .map_err(|e| e.to_string())?;
     let mut settings = runtime.route_settings().await?;
     settings.use_local_whisper = use_local;
     settings.transcription_mode = Some(if use_local { "local" } else { "providers" }.to_owned());
@@ -170,6 +172,7 @@ pub async fn dictation_set_local_language(
     languages: Vec<String>,
 ) -> Result<(), String> {
     let languages = validated_local_languages(languages)?;
+    let _change = crate::processing::edit(&runtime.processing, &runtime)?;
     let mut settings = runtime.route_settings().await?;
     settings.local_language = None;
     settings.local_languages.clone_from(&languages);
@@ -197,6 +200,11 @@ pub async fn dictation_set_cloud_provider(
     provider: String,
     model: String,
 ) -> Result<(), String> {
+    let _change = crate::processing::edit(&runtime.processing, &runtime)?;
+    runtime
+        .processing
+        .ensure(false)
+        .map_err(|e| e.to_string())?;
     if provider == "corti" {
         return Err(kw_transcription_core::clients::CORTI_BATCH_UNAVAILABLE.into());
     }

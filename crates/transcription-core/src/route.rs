@@ -164,6 +164,19 @@ pub enum Transport {
     },
 }
 
+impl Transport {
+    #[must_use]
+    pub fn on_device(&self) -> bool {
+        match self {
+            Self::Local { .. } => true,
+            Self::ProviderClient { .. } => false,
+            Self::HttpBatch { endpoint, .. } => {
+                kw_network_policy::self_hosted_stays_on_device(endpoint)
+            }
+        }
+    }
+}
+
 /// Why a route could not be resolved.
 ///
 /// Every variant is a refusal to send audio somewhere it should not go.

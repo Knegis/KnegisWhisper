@@ -33,12 +33,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { importActive, importProgressText, importStages, pollImport } from "../lib/importProgress";
+import { ProcessingDisclosure } from "../components/ProcessingDisclosure";
+import { processingFor } from "../lib/processing";
 import { Icon } from "../components/Icon";
 import { LearnMore } from "../components/LearnMore";
 import { Row } from "../components/Row";
 import { destinationName } from "../lib/controlBar";
 import {
   getDictationRoute,
+  getProcessingStatus,
   getMediaImportStatus,
   getMediaImportSnapshot,
   type ImportSnapshot,
@@ -72,11 +75,12 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
     return () => { mounted.current = false; };
   }, []);
   const load = useCallback(async () => {
-    const [sidecars, route] = await Promise.all([
+    const [sidecars, route, processing] = await Promise.all([
       getMediaImportStatus(),
       getDictationRoute(),
+      getProcessingStatus().catch(() => null),
     ]);
-    return { sidecars, route };
+    return { sidecars, route, processing };
   }, []);
   const { data, error, guard } = useRefresh(load);
 
@@ -211,6 +215,7 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
     <div className="view">
       {error ? <p className="error">{error}</p> : null}
 
+      <ProcessingDisclosure value={processingFor("import", data.processing)} />
       <section data-surface="notes.upload" className="import-file" aria-labelledby="import-file-title">
         <div className="picture-tile tile-streak import-tile" data-busy={mediaBusy}>
           <div className="tile-streak-art" aria-hidden="true" />
@@ -297,7 +302,7 @@ export function NotesUpload({ onOpenNote }: { onOpenNote: (id: number) => void }
                 ? "audio leaves this computer"
                 : route.isLocal
                   ? "audio stays on this computer"
-                  : "audio goes to a server on your network"
+                  : "audio goes to a server on this computer"
           }
         />
         <LearnMore summary="How transcription is chosen">
