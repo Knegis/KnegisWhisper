@@ -99,7 +99,7 @@ export class NoteSaver {
    * separately so an external body edit cannot reject or undo the rename. */
   private async tidyAfterRename(patch: Changes, applied: Changes): Promise<Changes> {
     const ready = this.readyValue;
-    if (applied.title === undefined || ready === null || patch.content !== ready ||
+    if (!this.strippedTitle || applied.title === undefined || ready === null || patch.content !== ready ||
         this.initial === ready || this.confirmed.content !== this.initial) return applied;
     let updated = false;
     try {

@@ -5,6 +5,7 @@
 import { launchEdge, killBrowser } from "./browser.mjs";
 import { connectCdp } from "./cdp.mjs";
 import { removeFixtureBanner } from "./snippets.mjs";
+import { reload, waitFor } from "./interactions.mjs";
 import { join, resolve } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 
@@ -19,14 +20,16 @@ const c = await connectCdp(edge.target.webSocketDebuggerUrl);
 const lines = [];
 const shots = [];
 
-const NAV = (label) => `[...document.querySelectorAll('button.nav-pill')].find(b => b.textContent.trim() === ${JSON.stringify(label)}).click(); true`;
-const TILE = (label) => `[...document.querySelectorAll('button.sheet-tile')].find(b => b.querySelector('.sheet-tile-label')?.firstChild?.textContent.trim() === ${JSON.stringify(label)}).click(); true`;
+const NAV = (label) => `[...document.querySelectorAll('button.nav-pill')].find(b => b.textContent.trim() === ${JSON.stringify(label)})`;
+const TILE = (label) => `[...document.querySelectorAll('button.sheet-tile')].find(b => b.querySelector('.sheet-tile-label')?.firstChild?.textContent.trim() === ${JSON.stringify(label)})`;
 const SCREENS = [
+  ["Home", [NAV("Home")]],
   ["Dictation", [NAV("Dictation")]],
   ["Meetings", [NAV("Meetings")]],
   ["Notes", [NAV("Notes")]],
-  ["Import", [NAV("Notes"), `[...document.querySelectorAll('.list-panel button')].find(b => b.textContent.trim() === 'Import').click(); true`, `[...document.querySelectorAll('.notes-context-menu button')].find(b => b.textContent.trim() === 'Audio or video').click(); true`]],
-  ["Sheet", [NAV("Settings")]],
+  ["Activity", [NAV("Activity")]],
+  ["Import", [NAV("Notes"), `[...document.querySelectorAll('.list-panel button')].find(b => b.textContent.trim() === 'Import')`, `[...document.querySelectorAll('.notes-context-menu button')].find(b => b.textContent.trim() === 'Audio or video')`]],
+  ["Settings", [NAV("Settings")]],
   ...["Microphone", "Languages", "Cleanup & summaries", "Privacy", "Shortcuts", "Meetings", "Vocabulary", "Calendar", "Transcription", "Local text models", "Providers", "Local API", "CLI", "MCP", "Diagnostics"].map((t) => [`S-${t}`, [NAV("Settings"), TILE(t)]]),
 ];
 
@@ -36,11 +39,14 @@ try {
   await c.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-motion", value: motion }] });
   for (const [name, steps] of SCREENS) {
     await c.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-    await c.send("Page.navigate", { url });
-    await delay(900);
+    // Loading the document doesn't guarantee that the app or the next
+    // menu has mounted. Wait for each target without repeating the click.
+    await reload(c, 30_000);
+    await waitFor(c, "Boolean(window.kw && document.querySelector('button.nav-pill'))", `${name} shell`, 30_000);
     await c.evaluate(removeFixtureBanner());
     for (const step of steps) {
-      await c.evaluate(step);
+      await waitFor(c, `Boolean(${step})`, `${name} control ${step}`);
+      await c.evaluate(`(${step}).click(); true`);
       await delay(450);
     }
     await delay(500);
@@ -71,7 +77,7 @@ try {
   writeFileSync(sheet, `<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:12px;background:#555;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;font:11px sans-serif;color:#eee}figure{margin:0}figcaption{margin-top:3px}</style>${cells}`);
   await c.send("Emulation.setDeviceMetricsOverride", { width: Math.round((width * 0.5 + 10) * 6 + 24), height: 1700, deviceScaleFactor: 1, mobile: false });
   await c.send("Page.navigate", { url: "file:///" + sheet.replace(/\\/g, "/") });
-  await delay(900);
+  await waitFor(c, `document.images.length === ${shots.length} && [...document.images].every(img => img.complete && img.naturalWidth > 0)`, "all contact sheet images");
   await c.screenshot(join(out, "sheet.png"));
 } finally {
   console.log(lines.join("\n"));

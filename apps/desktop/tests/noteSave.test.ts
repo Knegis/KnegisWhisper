@@ -3,8 +3,8 @@ import test from "node:test";
 import { NoteSaver, type NoteText } from "../src/lib/noteSave.js";
 import { writeCode, writeFailure } from "../src/lib/writeError.js";
 
-function fixture() {
-  const row: NoteText = { title: "Initial", content: "* one" };
+function fixture(strippedTitle = false) {
+  const row: NoteText = { title: "Initial", content: strippedTitle ? "# Initial\n\n* one" : "* one" };
   const ops: string[] = [];
   let loss: "before" | "after" | null = null;
   let unreadable = false;
@@ -29,7 +29,7 @@ function fixture() {
       return true;
     },
   });
-  saver.ready("- one");
+  saver.ready("- one", strippedTitle);
   return { saver, row, ops, lose: (when: typeof loss) => { loss = when; }, offline: (value: boolean) => { unreadable = value; } };
 }
 
@@ -78,8 +78,36 @@ test("an intervening edit after an unconfirmed save is preserved", async () => {
   assert.equal(row.content, "External");
 });
 
+test("renaming a note preserves the exact stored Markdown after editor normalization", async () => {
+  const { saver, row, ops } = fixture();
+  const patch = await saver.save({ title: "Next", content: "- one" });
+  assert.deepEqual(patch, { title: "Next" });
+  assert.deepEqual(row, { title: "Next", content: "* one" });
+  assert.deepEqual(ops, ["write"]);
+});
+
+test("a rename cannot remove a trailing blank line when the reopened editor collapses it", async () => {
+  const row: NoteText = { title: "Before", content: "Body\n\n" };
+  const writes: object[] = [];
+  const saver = new NoteSaver(row, {
+    async read() { return { ...row }; },
+    async write(request) { writes.push(request); return true; },
+  });
+  saver.ready("Body\n");
+  await saver.save({ title: "After", content: "Body\n" });
+  assert.deepEqual(writes, [{ title: "After", expectedTitle: "Before" }]);
+});
+
+test("renaming a note cannot strip the original heading from an intervening external edit", async () => {
+  const { saver, row } = fixture(true);
+  row.content = "# Initial\n\nExternal";
+  const patch = await saver.save({ title: "Next", content: "- one" });
+  assert.deepEqual(patch, { title: "Next" });
+  assert.deepEqual(row, { title: "Next", content: "# Initial\n\nExternal" });
+});
+
 test("renaming tidies the original heading once only when the body still matches", async () => {
-  const { saver, row } = fixture();
+  const { saver, row } = fixture(true);
   await saver.save({ title: "Next", content: "- one" });
   assert.equal(row.content, "- one");
   row.content = "External";

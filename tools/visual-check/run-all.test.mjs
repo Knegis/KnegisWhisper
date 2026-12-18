@@ -46,7 +46,8 @@ test("shared flags and positional arguments keep each check's contract", () => {
     assert.deepEqual(CHECKS.find(check => check.name === name).args(ctx), [ctx.url, ctx.out]);
   }
   const sweep = CHECKS.find(check => check.name === "screen-sweep");
-  assert.deepEqual(sweep.args(ctx), [ctx.url, ctx.out, "1280", "800"]);
+  assert.deepEqual(sweep.args(ctx), [ctx.url, ctx.out, "1280", "800", "light",
+    process.env.KW_VISUAL_REDUCED_MOTION === "1" ? "reduce" : "no-preference", "9240"]);
   assert.equal(sweep.note, "judges nothing: a line per screen and a contact sheet to read; it fails only when a screen cannot be reached");
 });
 
