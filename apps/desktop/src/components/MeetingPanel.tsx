@@ -1,3 +1,4 @@
+import { listenUntilDisposed } from "../lib/tauriEvents";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clock } from "../MeetingNotification";
 import { handoffMeetingEdit, onMeetingNotesHandoff, confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingEdit, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
@@ -78,17 +79,15 @@ export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcr
   const autosave = useAutosave<{ edit: MeetingEdit }>({ save });
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | undefined;
-    void onMeetingNotesFlush(requestId => {
+    const stop = listenUntilDisposed(onMeetingNotesFlush, requestId => {
       void (async () => {
         let error: string | null = null;
         try { await autosave.flush(); }
         catch (cause) { error = String(cause); }
         if (active) await confirmMeetingNotesFlush(requestId, error);
       })().catch(cause => { if (active) onProblem(String(cause)); });
-    }).then(stop => { if (active) unlisten = stop; else stop(); })
-      .catch(cause => { if (active) onProblem(String(cause)); });
-    return () => { active = false; unlisten?.(); };
+    }, cause => onProblem(String(cause)));
+    return () => { active = false; stop(); };
   }, [autosave.flush, onProblem]);
   // Take notes in the main window (KNEG-369): the notes tab, and the keyboard in the editor, or on
   // the button that shows the notes when they are covered for a screen share. Never uncovered from

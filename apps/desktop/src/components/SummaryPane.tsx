@@ -6,6 +6,7 @@ import { summaryProgressText } from "../lib/summaryProgress";
 import { summaryModelName } from "../lib/meetingView";
 import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
 import { SummarySaver } from "../lib/summarySave";
+import { listenUntilDisposed } from "../lib/tauriEvents";
 
 export type SummaryPaneHandle = { flush: () => Promise<void>; draft: () => string; discardDraft: () => void; unsaved: () => boolean; settle: () => Promise<void> };
 /**
@@ -13,10 +14,25 @@ export type SummaryPaneHandle = { flush: () => Promise<void>; draft: () => strin
  * toolbar's "Saved" can cover the summary too (KNEG-398). Pass a stable
  * function, such as a state setter.
  */
-export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visible: boolean; hasTranscript: boolean | null; focusOnReady: boolean; onSetup: (target: SummarySetupTarget) => Promise<void>; onSource: (row: number) => void; onSaveStatus?: (status: AutosaveStatus) => void; readOnly?: boolean }>(function SummaryPane({ noteId, visible, hasTranscript, focusOnReady, onSetup, onSource, onSaveStatus, readOnly = false }, ref) {
+export const SummaryPane = forwardRef<SummaryPaneHandle, {
+  noteId: number;
+  visible: boolean;
+  hasTranscript: boolean | null;
+  focusOnReady: boolean;
+  onSetup: (target: SummarySetupTarget) => Promise<void>;
+  onSource: (row: number) => void;
+  onSaveStatus?: (status: AutosaveStatus) => void;
+  readOnly?: boolean;
+  source: object;
+  onState: (summary: SummaryState | null) => void;
+}>(function SummaryPane({
+  noteId, visible, hasTranscript, focusOnReady, onSetup, onSource, onSaveStatus, readOnly = false, source, onState,
+}, ref) {
   const actionRef = useRef<HTMLButtonElement>(null);
   const focusedReturn = useRef(false);
   const [state, setState] = useState<SummaryState | null>(null);
+  // The transcript derives section headings from the very same revision.
+  useEffect(() => onState(state), [onState, state]);
   const current = useRef<SummaryState | null>(null);
   const dirty = useRef(false);
   const summaryDraft = useRef("");
@@ -52,7 +68,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
   useEffect(() => {
     if (!visible) return;
     void refreshReadiness().catch(() => undefined);
-    const timer = setInterval(() => { void refreshReadiness().catch(() => undefined); }, 2000);
+    const timer = setInterval(() => { if (!document.hidden) void refreshReadiness().catch(() => undefined); }, 2000);
     return () => { ++readinessGeneration.current; clearInterval(timer); };
   }, [visible, refreshReadiness]);
   // Every save writes the latest editor value against what storage was last seen to hold, and
@@ -103,12 +119,31 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, { noteId: number; visib
       } catch (cause) { if (active && read === readSequence.current) setError(String(cause)); }
     };
     reload.current = load;
-    void load();
-    const subscription = onNoteSummaryChanged(id => { if (id === noteId) void load(); });
-    // State is durable; polling also recovers events missed while views were hidden.
-    const timer = setInterval(() => { void load(); }, 2000);
-    return () => { active = false; ++operation.current; running.current = false; reload.current = null; clearInterval(timer); void subscription.then(stop => stop()).catch(() => undefined); };
+    const stop = listenUntilDisposed(onNoteSummaryChanged, id => {
+      if (id === noteId) void load();
+    }, cause => setError(String(cause)));
+    return () => {
+      active = false;
+      ++operation.current;
+      running.current = false;
+      reload.current = null;
+      stop();
+    };
   }, [noteId, saver, show]);
+  useEffect(() => {
+    // A changed source can invalidate links and section headings without
+    // sending a summary event. Hidden tabs still need that one read.
+    void reload.current?.();
+    if (!visible) return () => { ++readSequence.current; };
+    const refresh = () => { if (!document.hidden) void reload.current?.(); };
+    const timer = setInterval(refresh, 2000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      ++readSequence.current;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [source, visible]);
   const run = async (action: (fresh: (reply?: SummaryState) => boolean) => Promise<void>) => {
     if (running.current) return;
     running.current = true;

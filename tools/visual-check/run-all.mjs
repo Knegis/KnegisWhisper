@@ -75,6 +75,8 @@ export const CHECKS = [
   { name: "unfinished-review", args: sharedArgs },
   { name: "ux-review-items", args: sharedArgs },
   { name: "word-highlight", args: sharedArgs },
+  { name: "workflow-focus", args: sharedArgs },
+  { name: "workflow-races", args: sharedArgs },
 ];
 
 /** Every other .mjs file in this folder, with why the runner does not run it. */

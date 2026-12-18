@@ -1,108 +1,38 @@
-import { NoteSaver } from "../lib/noteSave";
-import { writeCode } from "../lib/writeError";
-import { enrollKnownVoice, getNote } from "../lib/ipc";
-import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { attachNoteRecording, getNoteRecording, getNoteRecordingState, getNoteMetadataForPeople, restoreNote, retryNoteRecordingDeletion, type NoteRecordingState, getNoteSpeakerLabels, retryNoteSpeakerLabels, dismissNoteSpeakerLabels, onNoteSpeakerLabelsChanged, type SpeakerLabelState, getNoteSpeakerSuggestions, getNoteTranscriptRows, renameNoteSpeaker, updateNote, type WorkspaceNote } from "../lib/ipc";
-import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
+import { retryNoteSpeakerLabels, dismissNoteSpeakerLabels, type WorkspaceNote } from "../lib/ipc";
 import { workspaceSaveText } from "../lib/saveStatus";
 import { transcriptToMarkdown } from "../lib/noteBody";
 import { noteMeta, noteWhen } from "../lib/noteMeta";
-import { lastStartedLine, NO_SELECTION, sectionMarks, selectionInterval, summaryTopics, transcriptSections, type LineSelection } from "../lib/transcriptLayout";
+import {
+  lastStartedLine,
+  NO_SELECTION,
+  sectionMarks,
+  selectionInterval,
+  summaryTopics,
+  transcriptSections,
+  type LineSelection,
+} from "../lib/transcriptLayout";
 import { message } from "../lib/useRefresh";
 import { speakerLabelLine } from "../lib/speakerLabels";
-import { askConfirm } from "./ConfirmDialog";
 import { FailureLine } from "./FailureLine";
 import { Icon } from "./Icon";
 import { NoteEditor } from "./NoteEditor";
 import { NotePeople } from "./NotePeople";
 import { PlayerHeader } from "./PlayerHeader";
-import { SummaryPane, type SummaryPaneHandle } from "./SummaryPane";
-import { useUnsavedWork } from "./SettingsDrafts";
-import type { SummarySetupTarget, SummaryTopic } from "../lib/ipc";
-import { getNoteSummary, onNoteSummaryChanged } from "../lib/ipc";
+import { SummaryPane } from "./SummaryPane";
+import type { SummarySetupTarget } from "../lib/ipc";
 import { RecordingPlayer, type RecordingPlayerHandle } from "./RecordingPlayer";
 import { ListToggle, PanelCollapsed } from "./SplitView";
 import { TranscriptHeading, TranscriptPanel } from "./TranscriptPanel";
+import type { SummaryState } from "../lib/ipc";
+import { useNoteLayout, type Tab } from "./note/useNoteLayout";
+import { useNoteDraft } from "./note/useNoteDraft";
+import { useNoteTranscript } from "./note/useNoteTranscript";
+import { NoteTabs } from "./note/NoteTabs";
+import { RecordingDisposition } from "./note/RecordingDisposition";
 
 export type NoteWorkspaceHandle = { flush: () => Promise<void> };
-const TABS = ["notes", "transcript", "replay"] as const;
-type Tab = typeof TABS[number];
-type Patch = { title: string; content: string };
-const TAB_LABELS: Record<Tab, string> = { notes: "Notes", transcript: "Transcript", replay: "Replay" };
-
-/**
- * The window width at and above which the transcript is a column beside the
- * note rather than a tab. Chosen beside the old rail, when at 1280 with the
- * list panel open the note kept about 590px beside the 340px column (1280
- * less the rail, the card's margin and border, and a narrower panel); any
- * narrower and the editor is squeezed below a readable measure to make room
- * for it. Without the rail the note has somewhat more room at the same width,
- * and the breakpoint has not been revisited.
- */
-const WIDE = "(min-width: 1280px)";
-
-/**
- * Whether the reader has hidden the transcript column, for as long as the app
- * is open. Held here rather than in the component because `Notes.tsx` mounts
- * a workspace per note: each note opens with the column as the last one left
- * it, as the list panel keeps its state from page to page (`App.tsx`).
- */
-let columnHiddenChoice = false;
-
-/**
- * What a switch between the two layouts carries across; see `NoteWorkspace`.
- * `anchor` is the reading position; `reading`, a plain offset down the note,
- * is kept for when the anchor itself was inside something that remounted.
- */
-type Flip = {
-  anchor: { element: Element; offset: number } | null;
-  reading: number;
-  focus: "notes-tab" | "selected-tab" | null;
-};
-
-/**
- * What the reader is looking at: the element at `edge`, the top of the note's
- * scroller, and how far below the edge it starts. Found the way scroll
- * anchoring finds its anchor -- the first child that reaches past the edge,
- * then the first of that one's children that does -- so hidden tab panels,
- * which have no height, are passed over. It stops at a block whose children
- * are inline: `<code>` inside a paragraph moves to another line when the
- * column changes width, and anchoring on it would move the paragraph.
- *
- * An element rather than a pixel offset, because the note does not remount
- * when the layout switches, it reflows: the same offset lands on different
- * text in a column of a different width, and by the time the media listener
- * runs the old layout has already reflowed at the new one.
- */
-function readingAnchor(body: HTMLElement, edge: number): Flip["anchor"] {
-  let element: Element = body;
-  for (;;) {
-    const next: Element | undefined = [...element.children].find(child => {
-      if (getComputedStyle(child).display === "inline") return false;
-      const rect = child.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > edge;
-    });
-    if (!next) break;
-    element = next;
-  }
-  return element === body ? null : { element, offset: element.getBoundingClientRect().top - edge };
-}
-/**
- * What remounts when the width is crossed, so that focus inside it would fall to `<body>`. Not
- * `.note-full-player`: Replay's player is in the note column in both layouts, and stays mounted.
- */
-const MOVING = '.note-side, .note-mini-player, [role="tabpanel"][id$="-panel-transcript"]';
-
-/**
- * Where the one player is drawn. `note` is the note column -- in full over Replay, and otherwise a
- * full player in Replay. `inline` is the narrow mini card below the stable transcript wrapper;
- * `side` is the wide transcript column's card.
- */
-type PlayerSlot = "note" | "side" | "inline";
-const playerSlotOf = (wide: boolean, tab: Tab): PlayerSlot => tab === "replay" ? "note" : wide ? "side" : "inline";
-
 /**
  * One open note: its title and meta row, and the Notes /
  * Transcript / Replay tabs.
@@ -187,44 +117,16 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   onSummarySetup: (target: SummarySetupTarget) => Promise<void>;
   focusSummary: boolean;
 }>(function NoteWorkspace({ note, revealRow = null, reload, reopen, onSaved, onExport, onMore, moreOpen, onSummarySetup, focusSummary }, ref) {
-  const [blocked, setBlocked] = useState<"trashed" | "deleted" | "restored" | null>(null);
-  const blockedRef = useRef(blocked); blockedRef.current = blocked;
-  const [draftNotice, setDraftNotice] = useState<string | null>(null);
-  useEffect(() => {
-    let disposed = false; let inFlight = false;
-    const read = async () => {
-      if (disposed || inFlight || document.visibilityState === "hidden") return;
-      inFlight = true;
-      try {
-        const metadata = await getNoteMetadataForPeople(note.id);
-        if (disposed) return;
-        if (!metadata || metadata.trashedAt !== null) {
-          const next = metadata ? "trashed" : "deleted";
-          blockedRef.current = next; setBlocked(next);
-        } else if (blockedRef.current === "trashed") { blockedRef.current = "restored"; setBlocked("restored"); }
-      } catch { /* A failed read is not proof of deletion; writes retain backend checks. */ }
-      finally { inFlight = false; }
-    };
-    const timer = setInterval(() => { void read(); }, 2000);
-    const focused = () => { void read(); };
-    window.addEventListener("focus", focused); document.addEventListener("visibilitychange", focused);
-    return () => { disposed = true; clearInterval(timer); window.removeEventListener("focus", focused); document.removeEventListener("visibilitychange", focused); };
-  }, [note.id]);
-  const [saver] = useState(() => new NoteSaver(note, {
-    read: () => getNote(note.id),
-    write: request => updateNote(note.id, request),
-  }));
-  const draft = useRef({ title: note.title, content: note.content });
-  const [title, setTitle] = useState(note.title);
-  const [empty, setEmpty] = useState(false);
-  const [ready, setReady] = useState(false);
-  const [seed, setSeed] = useState({ content: note.content, generation: 0 });
-  const summaryRef = useRef<SummaryPaneHandle>(null);
-  // The summary pane saves on its own; the toolbar's line covers both (KNEG-398).
-  const [summarySave, setSummarySave] = useState<AutosaveStatus>("idle");
+  const { title, setTitle, draft, saver, seed, setSeed, ready, setReady, empty, setEmpty, blocked,
+    draftNotice, copyDraft, restore, retain, discard, error, setError, autosave, flush, normalizeTitle,
+    changedElsewhere, setChangedElsewhere, reloading, setReloading, overwrite, summaryRef, summarySave, setSummarySave } =
+    useNoteDraft(note, onSaved);
+  useImperativeHandle(ref, () => ({ flush }), [flush]);
+  const { tab, setTab, articleRef, bodyRef, wide, windowWide, hasTranscript, columnHidden,
+    columnMove, endColumnMove, toggleColumn, renderedWide, playerSlot, playerHost, holdPlayer, holdObservedPlayer, shown } =
+    useNoteLayout(note);
   const playerRef = useRef<RecordingPlayerHandle>(null);
   const [mediaReady, setMediaReady] = useState(false);
-  const [tab, setTab] = useState<Tab>("notes");
   const [sourceRequest, setSourceRequest] = useState<{ index: number; nonce: number } | null>(null);
   // The transcript lines selected, here rather than in the panel so the player card can offer to
   // play them (KNEG-448).
@@ -244,312 +146,22 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     return due;
   }, []);
   const releaseFollow = useCallback(() => setFollow(false), []);
-  const [error, setError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [playbackStarted, setPlaybackStarted] = useState(false);
-  const [transcript, setTranscript] = useState<{
-    rows: Awaited<ReturnType<typeof getNoteTranscriptRows>>;
-    recording: Awaited<ReturnType<typeof getNoteRecording>>;
-    suggestions: string[];
-  } | null>(null);
-  const [transcriptError, setTranscriptError] = useState<string | null>(null);
-  const [attaching, setAttaching] = useState(false);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const alive = useRef(true);
-  const attachmentPending = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  const articleRef = useRef<HTMLElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const [windowWide, setWindowWide] = useState(() => window.matchMedia(WIDE).matches);
-  const [columnHidden, setColumnHidden] = useState(columnHiddenChoice);
-  // Read by the media listener, which is subscribed once per note, and set as the button is pressed.
-  const columnHiddenNow = useRef(columnHidden);
-  const hasTranscript = note.hasTranscript;
-  const hasTranscriptNow = useRef(hasTranscript);
-  useLayoutEffect(() => { hasTranscriptNow.current = hasTranscript; }, [hasTranscript]);
-  // The layout, rather than the width: a window at the width with the column hidden lays the note
-  // out as a narrower one does, Transcript tab and all, and so does a note with no transcript.
-  const wide = windowWide && !columnHidden && hasTranscript;
-  // The layout on screen, which the media listener reads: by the time it runs, `query.matches`
-  // already describes the width being moved to.
-  const renderedWide = useRef(wide);
-  const flip = useRef<Flip | null>(null);
-  // How far down the note the reader is, in either layout. Narrower than the width the note
-  // scrolls in `Notes.tsx`' `.notes-main`, below any notice above it; wide, in its own column.
-  const readingOffset = useCallback((inWide: boolean) => {
-    const body = bodyRef.current;
-    if (!body) return 0;
-    if (inWide) return body.scrollTop;
-    const main = body.closest<HTMLElement>(".notes-main");
-    return main ? main.getBoundingClientRect().top - body.getBoundingClientRect().top : 0;
-  }, []);
-  // The reading position as of the note's last scroll, kept up to date rather than measured when
-  // the width is crossed: by the time the media listener runs, the old layout has already reflowed
-  // at the new width, and Chromium's own scroll anchoring has moved it to suit that half-way
-  // layout. An ordinary resize that reflows the note scrolls it too, through that anchoring, so it
-  // is recorded like any other scroll.
-  const lastReading = useRef<Pick<Flip, "anchor" | "reading">>({ anchor: null, reading: 0 });
-  useEffect(() => {
-    const main = articleRef.current?.closest<HTMLElement>(".notes-main");
-    if (!main) return;
-    let frame = 0;
-    const record = () => {
-      frame = 0;
-      const body = bodyRef.current;
-      if (!body) return;
-      const scroller = renderedWide.current ? body : main;
-      lastReading.current = { anchor: readingAnchor(body, scroller.getBoundingClientRect().top), reading: readingOffset(renderedWide.current) };
-    };
-    // Recorded a frame later, never in the event. Animation-frame callbacks run after media-query
-    // change events in a rendering update, so a scroll that the crossing itself caused is recorded
-    // after the listener has already taken the reading from before it.
-    const scrolled = (event: Event) => {
-      if (event.target !== main && event.target !== bodyRef.current) return;
-      if (!frame) frame = requestAnimationFrame(record);
-    };
-    main.addEventListener("scroll", scrolled, { capture: true, passive: true });
-    return () => { main.removeEventListener("scroll", scrolled, { capture: true }); cancelAnimationFrame(frame); };
-  }, [readingOffset]);
-  // What the reader was doing, taken before a switch of layout renders; see `Flip`.
-  const takeFlip = useCallback((): Flip => {
-    const article = articleRef.current;
-    const active = document.activeElement;
-    return {
-      ...lastReading.current,
-      focus: active?.id === `note-${note.id}-tab-transcript` ? "notes-tab"
-        : active instanceof Element && article?.contains(active) && active.closest(MOVING) ? "selected-tab"
-        : null,
-    };
-  }, [note.id]);
-  useEffect(() => {
-    const query = window.matchMedia(WIDE);
-    const change = () => {
-      const next = query.matches && !columnHiddenNow.current && hasTranscriptNow.current;
-      // Taken on every change that moves the layout and cleared on one that does not, never kept
-      // from an earlier one: two changes before a render leave the layout where it was, and the next
-      // real switch must not carry a stale snapshot. With the column hidden, crossing the width
-      // moves nothing.
-      flip.current = next === renderedWide.current ? null : takeFlip();
-      setWindowWide(query.matches);
-      if (!next && articleRef.current?.querySelector(".transcript")?.contains(document.activeElement)) setTab("transcript");
-      if (next) setTab(current => current === "transcript" ? "notes" : current);
-    };
-    query.addEventListener("change", change);
-    return () => query.removeEventListener("change", change);
-  }, [takeFlip]);
-  // The column's button. The same switch of layout as crossing the width, carried across the same way.
-  const setColumn = (hide: boolean) => {
-    flip.current = takeFlip();
-    columnHiddenChoice = hide; columnHiddenNow.current = hide;
-    setColumnHidden(hide);
-    if (!hide) setTab(current => current === "transcript" ? "notes" : current);
-  };
-  // The button moves the column over a moment (`data-column`, `styles.css`). Opening lays out at
-  // once and the column grows into it. Closing is the other way about: the layout stays while the
-  // column shrinks, and switches when that is over -- switched first, there would be no column
-  // left to shrink.
-  const [columnMove, setColumnMove] = useState<"opening" | "closing" | null>(null);
-  const columnMoveNow = useRef(columnMove);
-  columnMoveNow.current = columnMove;
-  const endColumnMove = () => {
-    const move = columnMoveNow.current;
-    if (move === null) return;
-    columnMoveNow.current = null;
-    if (move === "closing") setColumn(true);
-    setColumnMove(null);
-  };
-  // The animation's end is what finishes a move. This is for an end that never comes: a column
-  // taken off screen mid-move, by the window narrowing or the note's transcript going.
-  useEffect(() => {
-    if (columnMove === null) return;
-    const late = window.setTimeout(endColumnMove, 700);
-    return () => window.clearTimeout(late);
-  }, [columnMove]);
-  const toggleColumn = () => {
-    if (columnMove !== null) return;
-    if (!columnHidden && wide) { setColumnMove("closing"); return; }
-    const opening = columnHidden;
-    setColumn(!columnHidden);
-    if (opening) setColumnMove("opening");
-  };
-  // The reading position and focus, before the new layout is painted.
-  useLayoutEffect(() => {
-    renderedWide.current = wide;
-    const carried = flip.current;
-    flip.current = null;
-    const body = bodyRef.current;
-    const main = body?.closest<HTMLElement>(".notes-main");
-    if (!carried || !body || !main) return;
-    // `.notes-main` stops scrolling in the wide layout, but an element with `overflow: hidden`
-    // keeps an offset it was given, and would hold the note up out of sight.
-    if (wide) main.scrollTop = 0;
-    const scroller = wide ? body : main;
-    const anchor = carried.anchor;
-    if (anchor && body.contains(anchor.element) && anchor.element.getClientRects().length > 0) {
-      scroller.scrollTop += anchor.element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset;
-    } else if (wide) {
-      body.scrollTop = carried.reading;
-    } else {
-      main.scrollTop += body.getBoundingClientRect().top - main.getBoundingClientRect().top + carried.reading;
-    }
-    const article = articleRef.current;
-    const active = document.activeElement;
-    // The Transcript tab goes to `display: none`, which does not always move focus off it at
-    // once; anything else that remounted has already dropped focus to `<body>`.
-    if (carried.focus === "notes-tab") document.getElementById(`note-${note.id}-tab-notes`)?.focus();
-    else if (carried.focus === "selected-tab" && (active === document.body || !article?.contains(active))) {
-      article?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
-    }
-  }, [wide, note.id]);
-  const playerSlot = playerSlotOf(wide, tab);
-  const shown: readonly Tab[] = wide ? TABS.filter(value => value !== "transcript") : TABS;
-
-  const [changedElsewhere, setChangedElsewhere] = useState(false);
-  const [reloading, setReloading] = useState(false);
-  const overwrite = useRef(false);
-  const save = useCallback(async (patch: Partial<Patch>) => {
-    if (blockedRef.current) throw new Error("This note is read-only. Restore it before saving.");
-    const replace = overwrite.current;
-    overwrite.current = false;
-    try {
-      const confirmed = await saver.save(patch, replace);
-      setChangedElsewhere(false);
-      if (Object.keys(confirmed).length) await onSaved(note.id, confirmed);
-    } catch (cause) {
-      const code = writeCode(cause);
-      setChangedElsewhere(code === "conflict");
-      if (code === "trashed" || code === "missing") {
-        const next = code === "trashed" ? "trashed" : "deleted";
-        blockedRef.current = next;
-        setBlocked(next);
-      }
-      throw cause;
-    }
-  }, [note.id, onSaved, saver]);
-  const autosave = useAutosave<Patch>({ save, paused: blocked !== null, onFailureWithNewerEdit: () => saver.needsReadBack() });
-  const copyDraft = () => {
-    const text = `# ${draft.current.title}\n\n${draft.current.content}\n\n${summaryRef.current?.draft() ?? ""}`;
-    void navigator.clipboard.writeText(text).then(() => setDraftNotice("Draft copied")).catch(cause => setError(message(cause)));
-  };
-  const normalizeTitle = useCallback(() => {
-    if (blockedRef.current) return;
-    const normalized = draft.current.title.trim() || "Untitled note";
-    if (normalized !== draft.current.title) {
-      draft.current.title = normalized; setTitle(normalized);
-      // The pending patch already carries the trimmed title; blur (including showModal) must not retry a failed draft (KNEG-587).
-      if (!autosave.hasPending()) autosave.schedule({ title: normalized, content: draft.current.content });
-    }
-  }, [autosave.hasPending, autosave.schedule]);
-  const flush = useCallback(async () => {
-    normalizeTitle(); await autosave.flush(); await summaryRef.current?.flush();
-  }, [normalizeTitle, autosave.flush]);
-  useUnsavedWork({
-    label: `Note “${title.trim() ? title : "Untitled note"}”`,
-    dirty: () => autosave.hasPending() || summaryRef.current?.unsaved() === true,
-    settle: async () => { await autosave.settle(); await summaryRef.current?.settle(); },
-    save: flush,
-    discard: () => { autosave.discard(); summaryRef.current?.discardDraft(); },
-  }, [autosave.status, title, summarySave]);
-  useImperativeHandle(ref, () => ({ flush }), [flush]);
-  useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    let closing = false;
-    const registered = getCurrentWindow().onCloseRequested(async event => {
-      if (closing) return;
-      event.preventDefault();
-      try { await flush(); closing = true; await getCurrentWindow().close(); }
-      catch (cause) { setError(message(cause)); }
-    });
-    return () => { void registered.then(stop => stop()); };
-  }, [flush]);
-  const [recordingState, setRecordingState] = useState<NoteRecordingState | null>(null);
-  const [retryingDeletion, setRetryingDeletion] = useState(false);
-  const deletionPending = useRef(false);
-  const retryDeletion = async () => {
-    if (deletionPending.current) return;
-    deletionPending.current = true; setRetryingDeletion(true); setAttachmentError(null);
-    playerRef.current?.pause();
-    try {
-      await flush();
-      const next = await retryNoteRecordingDeletion(note.id);
-      if (!alive.current) return;
-      setRecordingState(next);
-      const recording = await getNoteRecording(note.id);
-      if (alive.current) setTranscript(previous => previous ? { ...previous, recording: next.status === "deleted" || next.status === "deleted-update-failed" ? null : recording } : previous);
-    } catch (cause) { if (alive.current) setAttachmentError(message(cause)); }
-    finally { deletionPending.current = false; if (alive.current) setRetryingDeletion(false); }
-  };
-  const transcriptRequest = useRef(0);
-  const loadTranscript = useCallback(async (rethrow = false) => {
-    const request = ++transcriptRequest.current;
-    const active = () => alive.current && request === transcriptRequest.current;
-    setTranscriptError(null);
-    try {
-      const [rows, recording, suggestions, disposition] = await Promise.all([getNoteTranscriptRows(note.id, active), getNoteRecording(note.id), getNoteSpeakerSuggestions(note.id), getNoteRecordingState(note.id)]);
-      if (active()) { setRecordingState(disposition); setTranscript({ rows, recording: disposition?.status === "deleted-update-failed" ? null : recording, suggestions }); }
-    } catch (cause) {
-      // A rename failure belongs in its open form; the initial load uses the tab error.
-      if (!active()) return;
-      if (rethrow) throw cause;
-      setTranscriptError(message(cause));
-    }
-  }, [note.id]);
-  useEffect(() => { void loadTranscript(); }, [loadTranscript]);
-  // Speaker labels are added after the note is saved, so they can still be
-  // coming, or have failed, while the note is open. Each change reloads the
-  // rows too: that is where the labels land, and where a deleted recording goes.
-  const [speakerLabels, setSpeakerLabels] = useState<SpeakerLabelState | null>(null);
-  const [speakerLabelsBusy, setSpeakerLabelsBusy] = useState(false);
-  const [speakerLabelsError, setSpeakerLabelsError] = useState<string | null>(null);
-  useEffect(() => {
-    let current = true;
-    const load = async (reload: boolean) => {
-      try {
-        const next = await getNoteSpeakerLabels(note.id);
-        if (!current) return;
-        setSpeakerLabels(next);
-        if (reload) void loadTranscript();
-      } catch { /* The line is extra; the transcript's own load reports a database that can't be read. */ }
-    };
-    void load(false);
-    const subscription = onNoteSpeakerLabelsChanged(id => { if (id === note.id) void load(true); });
-    return () => { current = false; void subscription.then(stop => stop()); };
-  }, [note.id, loadTranscript]);
-  const actOnSpeakerLabels = async (act: (id: number) => Promise<SpeakerLabelState | null>) => {
-    if (speakerLabelsBusy) return;
-    setSpeakerLabelsBusy(true); setSpeakerLabelsError(null);
-    try {
-      const next = await act(note.id);
-      if (!alive.current) return;
-      setSpeakerLabels(next);
-      void loadTranscript();
-    } catch (cause) { if (alive.current) setSpeakerLabelsError(message(cause)); }
-    finally { if (alive.current) setSpeakerLabelsBusy(false); }
-  };
-  const renameSpeaker = useCallback(async (speakerId: string, name: string, remember = false, replaceId: number | null = null) => {
-    if (remember && name.trim()) await enrollKnownVoice(note.id, speakerId, name, replaceId);
-    else await renameNoteSpeaker(note.id, speakerId, name);
-    // Rust resolves display names for both rows and export; reload those rows after each edit.
-    await loadTranscript(true);
-  }, [note.id, loadTranscript]);
+  const { transcript, transcriptError, loadTranscript, renameSpeaker, recordingState, attaching, attachmentError,
+    attachRecording, retryingDeletion, retryDeletion, speakerLabels, speakerLabelsBusy, speakerLabelsError, actOnSpeakerLabels } =
+    useNoteTranscript(note.id, flush, playerRef);
   // The transcript's sections and turns, which the column draws, and where the player ticks its
   // scrubber: every section start after the first (KNEG-448). Computed once per rows, so a render
   // for playback, four a second, hands the panel and the player the same arrays.
   const transcriptRows = transcript?.rows;
-  // Topics from the note's summary name the sections when it can stand for this transcript
-  // (KNEG-449); read here as well as in the summary pane, and again when the summary changes or
-  // what it was made from does: the people and the transcript are both in its freshness check, so
-  // a change to either can make it out of date with no summary event.
-  const [topics, setTopics] = useState<readonly SummaryTopic[]>([]);
-  useEffect(() => {
-    let active = true;
-    const load = () => { getNoteSummary(note.id).then((state) => { if (active) setTopics(summaryTopics(state)); }, () => { if (active) setTopics([]); }); };
-    load();
-    const subscription = onNoteSummaryChanged((id) => { if (id === note.id) load(); });
-    return () => { active = false; void subscription.then((stop) => stop()).catch(() => undefined); };
-  }, [note.id, note.participants, transcriptRows]);
+  const [summary, setSummary] = useState<SummaryState | null>(null);
+  const topics = useMemo(() => summaryTopics(summary), [summary]);
+  const summarySource = useMemo(() => ({ participants: note.participants, transcriptRows }), [note.participants, transcriptRows]);
   const sections = useMemo(() => transcriptSections(transcriptRows ?? [], topics), [transcriptRows, topics]);
   const marks = useMemo(() => sectionMarks(sections), [sections]);
   // Who the card names: the speaker of the last line to have started, which holds through the
@@ -559,51 +171,6 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   // the last one's end, or to the recording's end when that line runs to it.
   const duration = transcript?.recording?.durationSeconds ?? null;
   const toPlay = useMemo(() => selectionInterval(transcriptRows ?? [], selection.rows, duration), [transcriptRows, selection.rows, duration]);
-  // The card's height as `--player-h` on the article, for the transcript beside or under it to
-  // keep its last line clear of the card (KNEG-448). Written straight onto the element rather
-  // than into state, so a resize renders nothing and cannot move the player (KNEG-377). Attached
-  // only to the slot holding the floating card -- the column's foot, or the mini player -- and
-  // the variable goes with that slot.
-  const observePlayer = useCallback((slot: HTMLDivElement | null) => {
-    if (slot === null) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const height = entry?.borderBoxSize[0]?.blockSize ?? slot.offsetHeight;
-      articleRef.current?.style.setProperty("--player-h", `${height}px`);
-    });
-    observer.observe(slot, { box: "border-box" });
-    return () => {
-      observer.disconnect();
-      articleRef.current?.style.removeProperty("--player-h");
-    };
-  }, []);
-  // The one player is rendered once, into an element of its own, and the slot on screen holds
-  // that element (KNEG-488). Rendered in each slot instead, it was mounted afresh on every move --
-  // a tab switch, a crossing of the width, hiding the column -- and its new `<audio>` loaded from
-  // nothing, resuming from the old player's position after a gap: up to 150 ms between two
-  // playing 50 ms samples in headless Edge, where a kept element shows about 60. A media element
-  // moved from one parent to another within a task keeps playing; it is paused only if it is
-  // still out of the document when the browser next looks.
-  const [playerHost] = useState(() => {
-    const host = document.createElement("div");
-    host.className = "player-host";
-    return host;
-  });
-  const holdPlayer = useCallback((slot: HTMLDivElement | null) => {
-    if (slot !== null && playerHost.parentNode !== slot) slot.appendChild(playerHost);
-  }, [playerHost]);
-  const holdObservedPlayer = useCallback((slot: HTMLDivElement | null) => {
-    holdPlayer(slot);
-    return observePlayer(slot);
-  }, [holdPlayer, observePlayer]);
-  const attachRecording = async () => {
-    if (attachmentPending.current) return;
-    attachmentPending.current = true; setAttaching(true); setAttachmentError(null);
-    try {
-      const recording = await attachNoteRecording(note.id);
-      if (alive.current && recording) { setRecordingState(null); setTranscript(previous => previous ? { ...previous, recording } : previous); }
-    } catch (cause) { if (alive.current) setAttachmentError(message(cause)); }
-    finally { if (alive.current) { attachmentPending.current = false; setAttaching(false); } }
-  };
   const switchTab = async (next: Tab, focus = false) => {
     try {
       await flush();
@@ -674,8 +241,8 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   const when = noteWhen(date, minutes);
   // With the list panel closed, its toggle is on the date line, in the sheet's margin beside it.
   const listClosed = useContext(PanelCollapsed).collapsed;
-  const dispositionLine = recordingState?.status === "deleted" ? "The recording was deleted after transcribing, as chosen for this meeting." : recordingState?.status === "deleted-update-failed" ? "The recording file is gone, but its attachment still needs cleanup." : recordingState?.status === "kept-incomplete" ? "This meeting was set to delete its recording after transcribing. It was kept because the saved transcript may be incomplete." : recordingState?.status === "kept-untranscribed" ? "This meeting was set to delete its recording after transcribing. It was kept because nothing was transcribed from it." : recordingState?.canRetry ? "The recording is still attached. Its requested deletion has not completed." : null;
-  const disposition = dispositionLine && <div className="recording-disposition" role="status"><p>{dispositionLine}</p>{recordingState?.error && <p>{recordingState.error}</p>}{recordingState?.canRetry && <button type="button" disabled={blocked !== null || retryingDeletion} onClick={() => { void retryDeletion(); }}>{retryingDeletion ? "Retrying deletion…" : "Retry deletion"}</button>}</div>;
+  const disposition = <RecordingDisposition state={recordingState} readOnly={blocked !== null}
+    busy={retryingDeletion} onRetry={() => { void retryDeletion(); }} error={attachmentError} />;
   const labelLine = speakerLabelLine(speakerLabels);
   const speakerLabelStatus = labelLine && <div className="speaker-label-status">
     {labelLine.kind === "failed"
@@ -748,18 +315,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
           {transcribed === null ? null : <p className="note-where"><Icon name="computer" size={18} />{transcribed}</p>}
         </header>
         <div className="note-controls">
-          <div className="summary-tabs note-tabs" role="tablist" aria-label="Note view">
-            {TABS.map(value => <button key={value} id={`note-${note.id}-tab-${value}`} type="button" role="tab" hidden={!shown.includes(value)}
-              aria-controls={`note-${note.id}-panel-${value}`} aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
-              onClick={() => { void switchTab(value); }} onKeyDown={event => {
-                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                event.preventDefault();
-                // Over the tabs on screen: a wide window's hidden Transcript tab is skipped, not landed on.
-                const at = shown.indexOf(value);
-                const next = event.key === "Home" ? 0 : event.key === "End" ? shown.length - 1 : (at + (event.key === "ArrowRight" ? 1 : shown.length - 1)) % shown.length;
-                void switchTab(shown[next]!, true);
-              }}>{TAB_LABELS[value]}</button>)}
-          </div>
+          <NoteTabs noteId={note.id} active={tab} shown={shown} onChange={(next, focus) => { void switchTab(next, focus); }} />
           <div className="note-actions">
             {/* Keep the live region mounted so save changes are announced reliably. */}
             <p className="save-status" role="status" aria-live="polite">{workspaceSaveText(autosave.status, summarySave)}</p>
@@ -774,9 +330,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
         {blocked && <div className="caveat" role="status">
           <p>{blocked === "trashed" ? "This note was moved to Trash elsewhere. Your unsaved draft is retained here." : blocked === "deleted" ? "This note was deleted elsewhere. Your unsaved draft is retained here." : "The note was restored. Save the retained draft explicitly before continuing to edit."}</p>
           <button type="button" onClick={copyDraft}>Copy draft</button>
-          {blocked === "trashed" && <button type="button" onClick={() => { void restoreNote(note.id).then(restored => { if (!restored) throw new Error("The note could not be restored."); blockedRef.current = "restored"; setBlocked("restored"); }).catch(cause => setError(message(cause))); }}>Restore note</button>}
-          {blocked === "restored" && <button type="button" onClick={() => { blockedRef.current = null; setBlocked(null); autosave.schedule({ ...draft.current }); setTimeout(() => { void flush().catch(cause => setError(message(cause))); }, 0); }}>Save retained draft</button>}
-          <button type="button" onClick={() => { void askConfirm("Discard the unsaved draft? Copy it first if you want to keep it.", { confirm: "Discard draft", destructive: true }).then((yes) => { if (!yes) return; autosave.discard(); summaryRef.current?.discardDraft(); setDraftNotice("Unsaved draft discarded. You can open another note."); }); }}>Discard unsaved draft</button>
+          {blocked === "trashed" && <button type="button" onClick={() => { void restore(); }}>Restore note</button>}
+          {blocked === "restored" && <button type="button" onClick={retain}>Save retained draft</button>}
+          <button type="button" onClick={() => { void discard(); }}>Discard unsaved draft</button>
         </div>}
         {draftNotice && <p role="status">{draftNotice}</p>}
         {error && <p className="error" role="alert">{error}</p>}
@@ -794,6 +350,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
             </div>
             <h2 className="note-section-heading note-summary-heading">ai summary</h2>
             <SummaryPane readOnly={blocked !== null} ref={summaryRef} noteId={note.id} visible={tab === "notes"}
+              source={summarySource} onState={setSummary}
               hasTranscript={transcript === null ? null : transcript.rows.some(row => row.text.trim())}
               focusOnReady={focusSummary}
               onSetup={onSummarySetup} onSource={index => { void showSource(index); }} onSaveStatus={setSummarySave} />
@@ -809,7 +366,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
               <p>{recordingState?.status === "deleted" || recordingState?.status === "deleted-update-failed" ? "If you have another copy, you can attach it to replay this note." : "This note has no recording attached. Select its original recording to replay it. A copy is saved; your original stays in place."}</p>
               <button type="button" disabled={blocked !== null || attaching || retryingDeletion} onClick={() => { void attachRecording(); }}>{attaching ? "Attaching…" : recordingState?.status === "deleted" || recordingState?.status === "deleted-update-failed" ? "Attach another recording…" : "Attach recording…"}</button>
               <p className="muted">16-bit PCM WAV, mono or stereo.</p>
-              {attachmentError && <p className="error" role="alert">{attachmentError}</p>}
+              {!recordingState?.canRetry && attachmentError && <p className="error" role="alert">{attachmentError}</p>}
             </div>}
           </section>
         </div>

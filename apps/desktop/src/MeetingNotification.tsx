@@ -59,9 +59,9 @@ import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
 
 export function MeetingNotification() {
-  const finalisation = useFinalisationProgress();
   const [state, setState] = useState<MeetingState | null>(null);
   const [calendarStatus, setCalendarStatus] = useState<MeetingStatus | null>(null);
+  const finalisation = useFinalisationProgress(calendarStatus?.finalisation ?? null);
   const [offer, setOffer] = useState<Offer | null>(null);
   const [sources, setSources] = useState<Sources | null>(null);
   // When the running meeting started, from Rust's `elapsedSeconds`; `null` with none running.

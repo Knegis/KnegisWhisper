@@ -71,7 +71,8 @@ import { PageHeader } from "./components/PageHeader";
 import { BackToSettings, SettingsSheet } from "./components/SettingsSheet";
 import { ConfirmHost } from "./components/ConfirmDialog";
 import { PanelCollapsed } from "./components/SplitView";
-import { getDiagnostics, getMeetingStatus, getRecoverableRecordings, onMeetingEditUnconfirmed, onMeetingIndicatorLost, onMeetingState, type Diagnostics, type MeetingState } from "./lib/ipc";
+import { getDiagnostics, getRecoverableRecordings, onMeetingEditUnconfirmed, onMeetingIndicatorLost, type Diagnostics } from "./lib/ipc";
+import { useMeetingSession } from "./lib/useMeetingSession";
 import { interruptedNotice } from "./lib/interruptedNotice";
 import { eyebrowOf, railOf, type ViewId } from "./lib/navigation";
 import { defaultDestination, initialHistory, navigationHistory, settingsReturnDestination } from "./lib/navigationHistory";
@@ -315,29 +316,16 @@ function Shell() {
   // Rust announces the meeting's state wherever the window is, so the pill can
   // say so from any page. The first read covers a window opened mid-meeting.
   // Only while audio is being captured: stalled and finishing record nothing.
-  const capturing = (state: MeetingState) => state === "recording" || state === "recording-without-transcript";
-  const [meetingRecording, setMeetingRecording] = useState(false);
+  const { state: meetingState } = useMeetingSession();
+  const meetingRecording = meetingState === "recording" || meetingState === "recording-without-transcript";
   useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    // A meeting cut short -- the application ended while it ran or was being
-    // saved -- has no note, only a row on the Meetings page. Said from every
-    // other screen too, so it is not taken for deleted. Read at launch and
-    // whenever a meeting or a recovery ends; the list is empty while one runs.
-    const readInterrupted = () => {
-      void getRecoverableRecordings().then((found) => { if (!disposed) setCutShort(interruptedNotice(found)); }).catch(() => {});
-    };
-    void getMeetingStatus().then((status) => { if (!disposed) setMeetingRecording(capturing(status.state)); }).catch(() => {});
-    readInterrupted();
-    void onMeetingState((state) => {
-      if (disposed) return;
-      setMeetingRecording(capturing(state));
-      if (state === "idle") readInterrupted();
-    }).then((unlisten) => {
-      if (disposed) unlisten(); else stop = unlisten;
-    });
-    return () => { disposed = true; stop?.(); };
-  }, []);
+    if (meetingState !== "idle") return;
+    let active = true;
+    void getRecoverableRecordings()
+      .then(found => { if (active) setCutShort(interruptedNotice(found)); })
+      .catch(() => { /* Meetings shows storage errors with a retry. */ });
+    return () => { active = false; };
+  }, [meetingState]);
   const [editUnconfirmed, setEditUnconfirmed] = useState(false);
   useEffect(() => onMeetingEditUnconfirmed(() => setEditUnconfirmed(true)), []);
   const [indicatorLost, setIndicatorLost] = useState(false);

@@ -22,20 +22,25 @@ export function listenUntilDisposed<T>(
   subscribe: Subscribe<T>,
   handler: (payload: T) => void,
   onError?: (cause: unknown) => void,
+  onReady?: () => void,
 ): () => void {
   let disposed = false;
   let unlisten: (() => void) | undefined;
-  subscribe((payload) => {
-    if (!disposed) handler(payload);
-  }).then(
-    (stop) => {
+  const start = async () => {
+    try {
+      const stop = await subscribe((payload) => {
+        if (!disposed) return handler(payload);
+      });
       if (disposed) stop();
-      else unlisten = stop;
-    },
-    (cause: unknown) => {
+      else {
+        unlisten = stop;
+        onReady?.();
+      }
+    } catch (cause) {
       if (!disposed) onError?.(cause);
-    },
-  );
+    }
+  };
+  void start();
   return () => {
     disposed = true;
     unlisten?.();

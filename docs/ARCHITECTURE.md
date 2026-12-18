@@ -100,6 +100,27 @@ blob of `apps/desktop/src/generated/ipc-types.ts` before and after the move.
 Compare the entire registered list and generated type file. The settings and
 command audits walk nested modules, including these tests.
 
+### React state ownership
+
+| Screen | Source of truth | Intent and derived display |
+|---|---|---|
+| Shell, Meetings and meeting preferences | `MeetingSession` subscribes once per main window. An event immediately changes the available controls. Status reads after events, commands and visible polling compete by request order. The last subscriber invalidates the outstanding read. | `useRecordingControls` accepts an outcome once per cycle, whether IPC or the event delivers it first. Live rows derive from the current cycle. The page owns the name, folder and desired inputs until Start. Discard verifies the same session around confirmation and sends the session ID to Rust. |
+| Meeting panel | The separate webview binds a status read to the current panel document. It can paint captions only after confirming capture exclusion or a deliberate reveal. | Its own draft is handed off by session ID and edit revision. The panel retains its separate registration handshake. Progress on both surfaces uses the greatest Rust revision. |
+| Meeting setup | `meetingPreferences`, `meetingEngines` and `useProviderReview` share reads, availability, fallback selection and review identity. `applyMeetingChoice` writes the selected model before a dependent provider. | Meetings writes a menu choice immediately. Settings owns its draft until an ordered write confirms it. Choosing a local model from Settings leaves the provider alone. A stale review cannot enable Start. |
+| Note and summary | The library keys a workspace by ID and explicit reopen. `useNoteDraft` owns text, conflict resolution and the close guard. `useNoteTranscript` owns row, attachment and speaker replies. `SummaryPane` owns one confirmed summary and one draft. | Pending edits take precedence over a delayed read. A newer event invalidates a prior speaker read or transcript page. Headings derive from the confirmed summary. Playback stays mounted across layouts. Hidden summary tabs refresh on a source change and pause routine polling. |
+
+`listenUntilDisposed` handles synchronous registration failure, a late async
+registration, queued callbacks after teardown and effect replay. The calendar
+uses the ready callback to start a sync only after it can observe changes.
+The note close listener prevents the native close synchronously while it waits
+for pending writes. The language popup has two independent subscriptions and
+one latest read. Callers own their error messages and any work already running.
+
+Run `npm --prefix apps/desktop test` for the event and session ordering tests.
+On Windows, `node tools/visual-check/run-all.mjs --only workflow-focus,workflow-races`
+uses invented data and isolated browser profiles. Compare the geometry, screenshots
+and selected tab in each timestamped results directory before and after a UI move.
+
 ## Single source of truth for providers
 
 `config/provider-registry.json` is derived once from the frozen upstream baseline and is

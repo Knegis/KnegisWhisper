@@ -26,6 +26,32 @@ function fakeEvent<T>() {
 
 const settle = () => new Promise((done) => setTimeout(done, 0));
 
+test("synchronous registration errors are reported without breaking cleanup", () => {
+  const errors: unknown[] = [];
+  const stop = listenUntilDisposed(() => { throw Error("offline"); }, () => {}, e => errors.push(e));
+  stop();
+  assert.match(String(errors[0]), /offline/);
+});
+
+test("an effect replay starts just one live subscription and one catch-up read", async () => {
+  const first = fakeEvent<number>(), second = fakeEvent<number>();
+  const seen: number[] = [];
+  let reads = 0;
+  const mount = (event: typeof first) => listenUntilDisposed(event.subscribe, value => seen.push(value),
+    cause => assert.fail(String(cause)), () => { reads++; });
+  const leave = mount(first);
+  leave();
+  const stop = mount(second);
+  second.resolve();
+  first.resolve();
+  await settle();
+  first.emit(1); second.emit(2); stop(); second.emit(3);
+  assert.deepEqual(seen, [2]);
+  assert.equal(first.unlistened(), 1);
+  assert.equal(second.unlistened(), 1);
+  assert.equal(reads, 1);
+});
+
 test("a cleanup before the subscription resolves still removes the listener (KNEG-608)", async () => {
   const event = fakeEvent<number>();
   const seen: number[] = [];
