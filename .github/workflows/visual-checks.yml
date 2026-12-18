@@ -50,9 +50,7 @@ jobs:
       - run: npm ci
         working-directory: apps/desktop
 
-      # The runner image carries Edge (believed from the image's documentation,
-      # not yet seen on a run); findEdge in browser.mjs looks under both Program
-      # Files folders and fails with that message if it is absent.
+      # Edge startup attempts and the detected display preferences are recorded.
       - name: Run the checks
         shell: pwsh
         env:
@@ -66,7 +64,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: visual-check-${{ github.run_id }}
-          path: target/visual-check/
-          retention-days: 14
+          name: visual-check-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            target/visual-check/
+            !target/visual-check/**/edge-profile/**
+          retention-days: 30
           if-no-files-found: warn

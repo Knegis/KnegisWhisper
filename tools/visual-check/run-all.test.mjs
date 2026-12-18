@@ -1,8 +1,22 @@
 /** Covers the fixture manifest and command contract without starting a browser or server. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
-import { CHECKS, NOT_RUN, parseRunArgs, runAllUsage, summarize } from "./run-all.mjs";
+import { readFile, readdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CHECKS, NOT_RUN, claimOutput, parseRunArgs, runAllUsage, summarize } from "./run-all.mjs";
+
+test("A retry preserves failed and interrupted attempts even at an explicit output path", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "kw-browser-"));
+  t.after(() => rm(parent, {recursive:true,force:true}));
+  const first = await claimOutput(parent, "same");
+  await writeFile(join(first,"summary.json"), "failure");
+  const second = await claimOutput(parent,"same");
+  const third = await claimOutput(parent,"same");
+  assert.equal(new Set([first,second,third]).size,3);
+  assert.equal(await readFile(join(first,"summary.json"),"utf8"),"failure");
+  assert.deepEqual(JSON.parse(await readFile(join(second,"started.json"),"utf8")), {stamp:"same"});
+});
 
 test("every script is classified once", async () => {
   const files = (await readdir(new URL("./", import.meta.url)))
@@ -38,7 +52,7 @@ test("shared flags and positional arguments keep each check's contract", () => {
 
 test("runner defaults and options parse without I/O", () => {
   assert.deepEqual(parseRunArgs([]), {
-    url: null, out: null, only: null, port: 9223, timeout: 600, list: false, help: false,
+    url: null, out: null, only: null, port: null, timeout: 600, list: false, help: false,
   });
   assert.deepEqual(parseRunArgs([
     "--url", "http://127.0.0.1:5183/", "--out", "target/run", "--only", "trash,chip-menus",

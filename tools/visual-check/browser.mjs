@@ -1,6 +1,6 @@
 /** Launches the isolated Edge instance used for fixture-based visual checks. */
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
@@ -52,6 +52,7 @@ export async function jsonAt(port, path, signal) {
 export function edgeArgs({ port, out, url, width = 1000, height = 720, extraArgs = [], hideScrollbars = true }) {
   return [
     "--headless=new",
+    ...(process.env.KW_VISUAL_REDUCED_MOTION === "1" ? ["--force-prefers-reduced-motion"] : []),
     ...(process.platform === "win32" ? ["--edge-skip-compat-layer-relaunch"] : []),
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${join(out, "edge-profile")}`,
@@ -84,30 +85,48 @@ export async function startUntilPage({
   deadlines = [10_000, 30_000],
   interval = 100,
   pause = 500,
+  onAttempt = () => {},
 }) {
+  const attempts = [];
   for (const deadlineMs of deadlines) {
+    const started = Date.now();
     const child = start();
+    let failures = 0;
+    let lastFailure = null;
+    const record = async status => {
+      const row = { attempt: attempts.length + 1, status, deadlineMs,
+        elapsedMs: Date.now() - started, failures, lastFailure };
+      attempts.push(row);
+      await onAttempt(row);
+    };
     const deadline = Date.now() + deadlineMs;
     while (Date.now() < deadline) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()));
       const timedOut = new Promise((resolveTimeout) =>
         controller.signal.addEventListener("abort", () => resolveTimeout(null), { once: true }));
+      let found;
       try {
         const polling = Promise.resolve().then(() => poll(controller.signal));
         // A poll that loses the race may still reject later; that is expected.
         polling.catch(() => {});
-        const found = await Promise.race([polling, timedOut]);
-        if (found) return { child, ...found };
-      } catch {
-        // The endpoint appears after Edge has started its debugging server.
+        found = await Promise.race([polling, timedOut]);
+        if (!found) lastFailure = controller.signal.aborted ? "endpoint timeout" : "page not ready";
+      } catch (error) {
+        failures++;
+        lastFailure = error?.cause?.code ?? error?.name ?? "endpoint unavailable";
       } finally {
         clearTimeout(timer);
         controller.abort();
       }
+      if (found) {
+        try { await record("ready"); } catch (error) { await stop(child); throw error; }
+        return { child, ...found, attempts };
+      }
       await delay(Math.min(interval, Math.max(0, deadline - Date.now())));
     }
     await stop(child);
+    await record("timeout");
     // Let the stopped Edge let go of its profile before the next start.
     await delay(pause);
   }
@@ -139,6 +158,7 @@ export async function launchEdge(options) {
       return target ? { target, version: await jsonAt(options.port, "/json/version", signal) } : null;
     },
     stop: killBrowser,
+    onAttempt: row => appendFile(join(options.out, "edge-starts.jsonl"), JSON.stringify(row) + "\n"),
   });
 }
 

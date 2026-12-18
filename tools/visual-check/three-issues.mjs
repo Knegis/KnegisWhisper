@@ -204,17 +204,26 @@ try {
 
     console.log(scheme, "progress");
     await pill("Meetings"); await waitFor(cdp, "Boolean(globalThis.kw)");
-    for (const [index, stage] of ["preparing-recording", "finishing-live-transcript", "transcribing-recording", "saving-note"].entries()) {
+    const stages = [
+      ["preparing-recording", "Stopping microphone and system audio…"],
+      ["stop-unconfirmed", "Couldn’t confirm Stop. Capture may still be active. Check your microphone indicator."],
+      ["closing-recording", "Capture ended · Closing the recording"],
+      ["finishing-live-transcript", "Capture ended · Finishing live transcript"],
+      ["transcribing-recording", "Capture ended · Transcribing recording"],
+      ["saving-note", "Capture ended · Saving note"],
+    ];
+    for (const [index, [stage, label]] of stages.entries()) {
       await cdp.evaluate(`kw.meetingProgress({revision:${index+1},progress:{operationId:10,kind:'stop',stage:${JSON.stringify(stage)},elapsedSeconds:${index+12}}})`);
-      await waitFor(cdp, "Boolean(document.querySelector('.meeting-progress'))");
+      const role = stage === "stop-unconfirmed" ? "alert" : "status";
+      await waitFor(cdp, `document.querySelector('.meeting-progress [role=${role}]')?.textContent === ${JSON.stringify(label)}`);
       assert.equal(await cdp.evaluate("document.querySelector('.meeting-progress .muted').textContent.startsWith('Processing ')") , true);
     }
     const latest=await cdp.evaluate("document.querySelector('.meeting-progress [role=status]').textContent");
     await cdp.evaluate("kw.meetingProgress({revision:2,progress:{operationId:9,kind:'stop',stage:'preparing-recording',elapsedSeconds:1}},false)"); await delay(120);
     assert.equal(await cdp.evaluate("document.querySelector('.meeting-progress [role=status]').textContent"), latest);
-    await pill("Notes"); await pill("Meetings"); await waitFor(cdp, "document.querySelector('.meeting-progress [role=status]')?.textContent==='Saving note'");
+    await pill("Notes"); await pill("Meetings"); await waitFor(cdp, "document.querySelector('.meeting-progress [role=status]')?.textContent==='Capture ended · Saving note'");
     await cdp.screenshot(`${out}/${scheme}-main.png`);
-    results.push({ scheme, group: "main progress", checks: ["all five stages", "processing clock", "stale events", "page re-entry"] });
+    results.push({ scheme, group: "main progress", checks: ["six Stop stages including unconfirmed capture", "processing clock", "stale events", "page re-entry"] });
   }
   await cdp.close(); await killBrowser(browser.child); cdp = null; browser = null;
   browser = await launchEdge({ ...options, port: options.port + 1, out: `${out}/compact`, url: options.url + "#meeting", width: 392, height: 102, extraArgs: ["--inprivate"] });

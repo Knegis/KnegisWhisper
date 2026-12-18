@@ -27,7 +27,9 @@ test("an attempt whose request stalls is stopped at its deadline, and the next s
   const stopped = [];
   const signals = [];
   const at = Date.now();
+  const records = [];
   const result = await startUntilPage({
+    onAttempt: row => records.push(row),
     start: () => { const child = { n: started.length + 1 }; started.push(child); return child; },
     poll: (signal) => {
       signals.push(signal);
@@ -41,6 +43,9 @@ test("an attempt whose request stalls is stopped at its deadline, and the next s
   assert.equal(result.child.n, 2);
   assert.equal(result.target.url, "page");
   assert.deepEqual(stopped, [1]);
+  assert.deepEqual(records, result.attempts);
+  assert.deepEqual(records.map(row => [row.attempt, row.status]), [[1, "timeout"], [2, "ready"]]);
+  assert.equal(records[0].lastFailure, "endpoint timeout");
   assert.ok(Date.now() - at >= 120, "the stalled attempt was given its deadline");
   assert.ok(Date.now() - at < 1000, "and not held past it");
   assert.ok(signals[0].aborted, "the stalled request was told to stop");

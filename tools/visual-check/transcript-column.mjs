@@ -555,6 +555,82 @@ function judgeColumn(state) {
 
 const SETUP_NOTE = "Each check starts from a fresh load at 1440x900 on Notes with fixture note 106 opened from the library, its transcript in the side column and its 690 s recording's metadata loaded, and measures in both schemes (prefers-color-scheme emulated over CDP, data-theme set to match). Presses are real CDP pointer presses.";
 
+// Run the same measurement with and without motion. In a narrow window
+// the player begins reserving space only when the Transcript tab mounts.
+export async function measureSearchHit(cdp, out, reduced) {
+  if (reduced) {
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: COUNT_PLAYS });
+    // The mini player starts hidden and ResizeObserver can report its new
+    // height after the first reveal. Exercise that ordering on every runner.
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const Observer = window.ResizeObserver;
+      window.ResizeObserver = class extends Observer {
+        constructor(callback) {
+          super((entries, observer) => {
+            if (!entries.some(entry => entry.target.matches(".note-mini-player") && entry.contentRect.height > 0)) {
+              callback(entries, observer);
+              return;
+            }
+            window.__deferredPlayer = true;
+            requestAnimationFrame(() => requestAnimationFrame(() => callback(entries, observer)));
+          });
+        }
+      };
+    })()` });
+  }
+  const schemes = {};
+  const screenshots = [];
+  for (const scheme of SCHEMES) {
+    await cdp.send("Emulation.setEmulatedMedia", { features: [
+      { name: "prefers-color-scheme", value: scheme },
+      { name: "prefers-reduced-motion", value: reduced ? "reduce" : "no-preference" },
+    ] });
+    await loadNote(cdp, NARROW);
+    const drawn = await cdp.evaluate(snippets.markColorScheme(scheme));
+    await waitFor(cdp, "(document.querySelector('.note-detail audio')?.readyState ?? 0) >= 1", "the recording's metadata");
+    await cdp.evaluate(snippets.pauseRecordingAt(MINI, HIT_FROM));
+    await waitFor(cdp, `(() => { const at = ${snippets.recordingAt(MINI)}; return at.paused && !at.seeking && Math.abs(at.time - ${HIT_FROM}) < 0.01; })()`, `the recording paused at ${HIT_FROM} s`);
+    await delay(300);
+    const playsBefore = await cdp.evaluate("window.__plays ?? null");
+    await chooseSearchHit(cdp, HIT_QUERY, TITLE);
+    await waited(cdp, "document.querySelector('.note-detail [role=\"tab\"][aria-selected=\"true\"]')?.textContent.trim() === 'Transcript'", "the Transcript tab", 5_000);
+    // Past the two frames the transcript waits on coming on screen, and any scroll after them.
+    await delay(600);
+    await scrollSettled(cdp, ".notes-main");
+    const tab = await cdp.evaluate("document.querySelector('.note-detail [role=\"tab\"][aria-selected=\"true\"]')?.textContent.trim() ?? null");
+    const lines = await cdp.evaluate(snippets.lineModelState());
+    const row = await cdp.evaluate(snippets.lineBandState(".notes-main", HIT_ROW));
+    const follow = await cdp.evaluate(snippets.followChipState(MINI));
+    const plays = (await cdp.evaluate("window.__plays ?? null")) - playsBefore;
+    const shot = `17-search-hit-${scheme}-1000x720.png`;
+    await cdp.screenshot(resolve(out, shot));
+    screenshots.push(shot);
+    const parts = {
+      onTranscript: tab === "Transcript",
+      selected: JSON.stringify(lines.selected) === JSON.stringify([HIT_ROW]),
+      inView: row.inBand,
+      followOn: follow.pressed === "true",
+      noPlay: playsBefore !== null && plays === 0,
+      playerMeasured: !reduced || await cdp.evaluate("window.__deferredPlayer === true"),
+    };
+    schemes[scheme] = {
+      drawn,
+      tab,
+      selected: lines.selected,
+      row: { ...row, top: round(row.top), bottom: round(row.bottom), offset: round(row.offset), band: { top: round(row.band.top), bottom: round(row.band.bottom) } },
+      follow: follow.pressed,
+      plays,
+      failed: Object.entries(parts).filter(([, ok]) => !ok).map(([name]) => name),
+      matches: Object.values(parts).every(Boolean),
+    };
+  }
+  return {
+    measured: { schemes },
+    matches: SCHEMES.every((scheme) => schemes[scheme].matches),
+    screenshots,
+  };
+}
+
 export async function runTranscriptColumn(options) {
   const out = resolve(options.out);
   await mkdir(out, { recursive: true });
@@ -1895,53 +1971,7 @@ export async function runTranscriptColumn(options) {
         "was made",
       ].join(" "),
     }, async () => {
-      const schemes = {};
-      const screenshots = [];
-      for (const scheme of SCHEMES) {
-        await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-        await loadNote(cdp, NARROW);
-        const drawn = await cdp.evaluate(snippets.markColorScheme(scheme));
-        await waitFor(cdp, "(document.querySelector('.note-detail audio')?.readyState ?? 0) >= 1", "the recording's metadata");
-        await cdp.evaluate(snippets.pauseRecordingAt(MINI, HIT_FROM));
-        await waitFor(cdp, `(() => { const at = ${snippets.recordingAt(MINI)}; return at.paused && !at.seeking && Math.abs(at.time - ${HIT_FROM}) < 0.01; })()`, `the recording paused at ${HIT_FROM} s`);
-        await delay(300);
-        const playsBefore = await cdp.evaluate("window.__plays ?? null");
-        await chooseSearchHit(cdp, HIT_QUERY, TITLE);
-        await waited(cdp, "document.querySelector('.note-detail [role=\"tab\"][aria-selected=\"true\"]')?.textContent.trim() === 'Transcript'", "the Transcript tab", 5_000);
-        // Past the two frames the transcript waits on coming on screen, and any scroll after them.
-        await delay(600);
-        await scrollSettled(cdp, ".notes-main");
-        const tab = await cdp.evaluate("document.querySelector('.note-detail [role=\"tab\"][aria-selected=\"true\"]')?.textContent.trim() ?? null");
-        const lines = await cdp.evaluate(snippets.lineModelState());
-        const row = await cdp.evaluate(snippets.lineBandState(".notes-main", HIT_ROW));
-        const follow = await cdp.evaluate(snippets.followChipState(MINI));
-        const plays = (await cdp.evaluate("window.__plays ?? null")) - playsBefore;
-        const shot = `17-search-hit-${scheme}-1000x720.png`;
-        await cdp.screenshot(resolve(out, shot));
-        screenshots.push(shot);
-        const parts = {
-          onTranscript: tab === "Transcript",
-          selected: JSON.stringify(lines.selected) === JSON.stringify([HIT_ROW]),
-          inView: row.inBand,
-          followOn: follow.pressed === "true",
-          noPlay: plays === 0,
-        };
-        schemes[scheme] = {
-          drawn,
-          tab,
-          selected: lines.selected,
-          row: { ...row, top: round(row.top), bottom: round(row.bottom), offset: round(row.offset), band: { top: round(row.band.top), bottom: round(row.band.bottom) } },
-          follow: follow.pressed,
-          plays,
-          failed: Object.entries(parts).filter(([, ok]) => !ok).map(([name]) => name),
-          matches: Object.values(parts).every(Boolean),
-        };
-      }
-      return {
-        measured: { schemes },
-        matches: SCHEMES.every((scheme) => schemes[scheme].matches),
-        screenshots,
-      };
+      return measureSearchHit(cdp, out, false);
     });
 
     // 18. The transcript coming on screen brings back the line the player is at, paused (KNEG-455 item 9).

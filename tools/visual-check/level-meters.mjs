@@ -330,8 +330,8 @@ export async function runLevelMeters(options) {
       claim: "Under reduced motion a meter has no transition and changes at most four times a second; without it every reading shows.",
       expectation: [
         "on the Dictation meter with the fixtures sending ten readings a second for 2 s each way:",
-        "without emulation, at least 12 changes (the hero's wave draws no transition of its own: `.level-wave .level-segment`; check 3 holds the 80 ms fill swap on the meters that keep it);",
-        `with prefers-reduced-motion: reduce emulated, 0.01ms or less (styles.css' rule for every element), at most 10 changes, and none closer than ${REDUCED_MOTION_INTERVAL_MS - 10} ms to the one before`,
+        "with no motion preference, at least 12 changes (the hero's wave draws no transition of its own: `.level-wave .level-segment`; check 3 holds the 80 ms fill swap on the meters that keep it);",
+        `with prefers-reduced-motion: reduce emulated, no transition, at most 10 changes, and none closer than ${REDUCED_MOTION_INTERVAL_MS - 10} ms to the one before`,
       ].join(" "),
       note: "Changes are the meter's `data-level` attribute, timestamped by a MutationObserver in the page; a reading equal to the one shown changes nothing, so the counts are at most the readings sent. The 10 ms allowance is for timer and commit jitter.",
     }, async () => {
@@ -352,7 +352,7 @@ export async function runLevelMeters(options) {
       return {
         measured: { normal, reduced },
         matches: normal.transition === "0s" && normal.changes >= 12
-          && Number.parseFloat(reduced.transition) <= 0.00001 && reduced.changes <= 10
+          && Number.parseFloat(reduced.transition) === 0 && reduced.changes <= 10
           && reduced.minGapMs !== null && reduced.minGapMs >= REDUCED_MOTION_INTERVAL_MS - 10,
       };
     });

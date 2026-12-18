@@ -252,6 +252,16 @@ export function useNoteLayout(note: Pick<WorkspaceNote, "id" | "hasTranscript">)
     host.className = "player-host";
     return host;
   });
+  // A paused player can be hidden on Notes. On the first Transcript
+  // commit the source effect may jump to a search hit before ResizeObserver
+  // delivers the player's new height. Reserve it before that first jump.
+  useLayoutEffect(() => {
+    if (tab !== "transcript" || playerSlot !== "inline") return;
+    const slot = playerHost.parentElement;
+    if (slot && articleRef.current?.contains(slot)) {
+      articleRef.current.style.setProperty("--player-h", `${slot.getBoundingClientRect().height}px`);
+    }
+  }, [playerHost, playerSlot, tab]);
   const holdPlayer = useCallback((slot: HTMLDivElement | null) => {
     if (slot !== null && playerHost.parentNode !== slot) slot.appendChild(playerHost);
   }, [playerHost]);

@@ -274,8 +274,10 @@
     animation-duration: .01ms !important;
     animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important;
-    transition-delay: 0s !important;
+    /* A nonzero duration here gives even unanimated elements a transition
+       on every property. Menu placement and panel toggles must be visible
+       immediately so keyboard focus can move in the same layout pass. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

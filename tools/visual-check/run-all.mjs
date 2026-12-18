@@ -8,11 +8,12 @@
  * which only the development fixtures install, before any check presses buttons.
  * A pass here is measured in headless Edge against dev fixtures, not in the Tauri window.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
+import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { isEntryPoint } from "../ci/entry.mjs";
 import { launchEdge } from "./browser.mjs";
@@ -63,6 +64,7 @@ export const CHECKS = [
   { name: "people", args: sharedArgs },
   { name: "privacy-settings", args: sharedArgs },
   { name: "recognition", args: sharedArgs },
+  { name: "reduced-motion", args: sharedArgs },
   { name: "screen-sweep", args: ({ url, out }) => [url, out, "1280", "800"],
     note: "judges nothing: a line per screen and a contact sheet to read; it fails only when a screen cannot be reached" },
   { name: "scrollbars", args: sharedArgs },
@@ -114,14 +116,14 @@ export function runAllUsage() {
   --url <url>           Use a fixture server that is already running; start none
   --out <directory>     Logs and each check's own output (default: target/visual-check/<timestamp>)
   --only <a,b,...>      Run only these checks, by name
-  --port <number>       Edge debugging port for the checks that take one (default: 9223)
+  --port <number>       Edge debugging port for the checks that take one (default: a free loopback port)
   --timeout <seconds>   Longest one check may run (default: 600)
   --list                Print what would run, and what is never run and why; run nothing
   --help                Print this usage`;
 }
 
 export function parseRunArgs(argv) {
-  const result = { url: null, out: null, only: null, port: 9223, timeout: 600, list: false, help: false };
+  const result = { url: null, out: null, only: null, port: null, timeout: 600, list: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     if (flag === "--help") result.help = true;
@@ -199,10 +201,32 @@ async function killTree(child) {
   if (child.exitCode === null) child.kill();
 }
 
+// An explicit --out may be reused while investigating a failure. Claim
+// each attempt separately, including starts interrupted before the first case.
+export async function claimOutput(base, stamp) {
+  await mkdir(base, { recursive: true });
+  for (let attempt = 0; ; ++attempt) {
+    const dir = attempt ? join(base, `attempt-${stamp}-${attempt}`) : base;
+    await mkdir(dir, { recursive: true });
+    if (existsSync(join(dir, "summary.json"))) continue;
+    try {
+      await writeFile(join(dir, "started.json"), JSON.stringify({ stamp }) + "\n", {flag:"wx"});
+      return dir;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+}
+
+function revision() {
+  try {
+    return execFileSync("git", ["rev-parse","HEAD"], {cwd:root,encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim();
+  } catch { return null; }
+}
+
 export async function runAll(options) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const out = resolve(root, options.out ?? `target/visual-check/${stamp}`);
-  await mkdir(out, { recursive: true });
+  const out = await claimOutput(resolve(root, options.out ?? `target/visual-check/${stamp}`), stamp);
   const startedAt = new Date().toISOString();
   const startedServer = options.url === null;
   let url = options.url;
@@ -214,6 +238,15 @@ export async function runAll(options) {
   const abort = new AbortController();
   const stopping = new Map();
   const rows = [];
+  const evidence = {
+    revision:revision(), run:process.env.GITHUB_RUN_ID ?? null, attempt:process.env.GITHUB_RUN_ATTEMPT ?? null,
+    os:release(), arch:process.arch, node:process.version, selected:selectedChecks(options).map(c=>c.name),
+    excluded:CHECKS.filter(c=>options.only && !options.only.includes(c.name)).map(c=>c.name),
+    startedServer, startedAt, checks:rows, completed:false,
+  };
+  const save = () => writeFile(join(out, "summary.json"), JSON.stringify({...evidence,url},null,2)+"\n");
+  console.log("Logs:",out);
+  await save();
   const checkInterrupted = () => {
     if (interrupted) throw new Error("Interrupted");
   };
@@ -275,14 +308,25 @@ export async function runAll(options) {
       }
     }
     checkInterrupted();
+    // Concurrent suites must never attach to a different suite's DevTools page.
+    const debugPort = options.port ?? await freePort();
+    evidence.debugPort = debugPort;
     try {
       // Wait for launchEdge to return its child even after Ctrl+C, so cleanup owns it.
-      browser = await launchEdge({ port: options.port, out: join(out, "warm-up"), url });
+      browser = await launchEdge({ port: debugPort, out: join(out, "warm-up"), url });
       checkInterrupted();
       cdp = await withInterrupt(connectCdp(browser.target.webSocketDebuggerUrl));
       await withInterrupt(waitFor(cdp,
         "Boolean(document.querySelector('.app-titlebar')) && typeof window.kw !== 'undefined'",
         "the fixture title bar and window.kw", 120_000));
+      evidence.browser = browser.version?.Browser;
+      evidence.warmup = browser.attempts;
+      evidence.display = await cdp.evaluate(`({
+        motion: matchMedia("(prefers-reduced-motion: reduce)").matches ? "reduce" : "no-preference",
+        focus: document.hasFocus(), visible:document.visibilityState, deviceScale:devicePixelRatio,
+        language: navigator.language, viewport:[innerWidth,innerHeight],
+      })`);
+      await save();
     } catch (error) {
       throw new Error(`Fixture warm-up failed; no checks were run: ${error.message}`);
     } finally {
@@ -291,6 +335,8 @@ export async function runAll(options) {
     }
     for (const check of selectedChecks(options)) {
       checkInterrupted();
+      evidence.running = check.name;
+      await save();
       const checkOut = join(out, check.name);
       await mkdir(checkOut, { recursive: true });
       const log = await open(join(out, `${check.name}.log`), "w");
@@ -302,7 +348,7 @@ export async function runAll(options) {
       try {
         checkInterrupted();
         running = startLogged([join(root, "tools/visual-check", `${check.name}.mjs`),
-          ...check.args({ url, out: checkOut, port: options.port })], root, log);
+          ...check.args({ url, out: checkOut, port: debugPort })], root, log);
         timer = setTimeout(() => {
           timedOut = true;
           timeoutKill = stopChild(running.child);
@@ -317,16 +363,19 @@ export async function runAll(options) {
       }
       const row = { name: check.name, exitCode, seconds: Number(((Date.now() - start) / 1000).toFixed(1)), timedOut };
       rows.push(row);
+      evidence.running = null;
+      await save();
       running = null;
+      if (timedOut || exitCode !== 0) console.log("Reproduce: node tools/visual-check/run-all.mjs --only " + check.name);
       if (timedOut) console.log(`FAIL  ${check.name}  timed out after ${options.timeout}s`);
       else if (exitCode === 0) console.log(`PASS  ${check.name}  ${row.seconds}s`);
       else console.log(`FAIL  ${check.name}  exit ${exitCode}  ${row.seconds}s`);
       if (check.note) console.log(`  ${check.note}`);
     }
     await stopChild(server?.child);
-    await writeFile(join(out, "summary.json"), `${JSON.stringify({
-      url, startedServer, startedAt, finishedAt: new Date().toISOString(), checks: rows,
-    }, null, 2)}\n`);
+    evidence.completed = true;
+    evidence.finishedAt = new Date().toISOString();
+    await save();
     for (const row of rows.filter(row => row.exitCode !== 0 || row.timedOut)) {
       console.log(`\n${row.name}: last 15 log lines`);
       for (const line of await logTail(join(out, `${row.name}.log`))) console.log(line);
@@ -334,6 +383,11 @@ export async function runAll(options) {
     for (const line of summarize(rows).lines) console.log(line);
     console.log(`Logs: ${out}`);
     return { rows, out, url };
+  } catch (error) {
+    evidence.interrupted = interrupted;
+    evidence.failure = error.message.slice(0,1000);
+    await save();
+    throw error;
   } finally {
     try { await stopProcesses(); }
     finally {
@@ -350,7 +404,7 @@ if (isEntryPoint(import.meta.url)) {
     else if (options.list) {
       for (const check of selectedChecks(options)) {
         console.log(`${check.name}: node tools/visual-check/${check.name}.mjs ${check.args({
-          url: "<url>", out: `<out>/${check.name}`, port: options.port,
+          url: "<url>", out: `<out>/${check.name}`, port: options.port ?? "<port>",
         }).join(" ")}`);
         if (check.note) console.log(`  ${check.note}`);
       }

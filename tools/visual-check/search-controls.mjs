@@ -52,7 +52,7 @@ try {
   await c.send("Page.enable");
   await c.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   for (const scheme of ["light", "dark"]) {
-    await c.send("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:scheme}]});
+    await c.send("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:scheme},{name:"prefers-reduced-motion",value:"no-preference"}]});
     await reload(c);
     await wait('Boolean(window.kw && document.querySelector(".app-titlebar"))');
     await c.evaluate(removeFixtureBanner());
@@ -99,7 +99,7 @@ try {
     results.push({scheme,resting,open,keyboard});
   }
   await writeFile(resolve(out, "results.json"), JSON.stringify(results, null, 2));
-  console.log(results.join("\n"));
+  console.log("Search controls verified in both themes");
 } catch (error) {
   console.error(results, await c.evaluate("document.body.innerText.slice(0, 680)"));
   await c.screenshot(resolve(out, "failure.png"));
