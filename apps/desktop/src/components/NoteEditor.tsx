@@ -1,4 +1,6 @@
 import { editorViewCtx, serializerCtx } from "@milkdown/kit/core";
+import { Plugin } from "@milkdown/kit/prose/state";
+import { $prose } from "@milkdown/kit/utils";
 import { CrepeBuilder } from "@milkdown/crepe/builder";
 import { blockEdit } from "@milkdown/crepe/feature/block-edit";
 import { cursor } from "@milkdown/crepe/feature/cursor";
@@ -88,14 +90,27 @@ export function NoteEditor({
       .addFeature(listItem)
       .addFeature(linkTooltip)
       .addFeature(table)
-      .addFeature(imageBlock)
-      .on((api) => {
-        api.markdownUpdated((_ctx, markdown, previous) => {
-          if (initializing || superseded || markdown === previous || markdown === lastMarkdown) return;
-          lastMarkdown = markdown;
-          onChangeRef.current(markdown);
-        });
-      });
+      .addFeature(imageBlock);
+    // Milkdown's markdownUpdated waits 200 ms. That can expose the previous
+    // document to Copy, navigation, a refresh or Stop. Coalesce transactions
+    // within the input turn and let the existing autosaver debounce disk I/O.
+    let queued = false;
+    builder.editor.use($prose(ctx => new Plugin({
+      view: () => ({
+        update: (view, previous) => {
+          if (initializing || superseded || queued || view.state.doc === previous.doc) return;
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            if (superseded || view.isDestroyed) return;
+            const markdown = ctx.get(serializerCtx)(view.state.doc);
+            if (markdown === lastMarkdown) return;
+            lastMarkdown = markdown;
+            onChangeRef.current(markdown);
+          });
+        },
+      }),
+    })));
     builderRef.current = builder;
     const created = builder.create().then(() => {
       if (superseded) return;

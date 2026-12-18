@@ -10,6 +10,9 @@ import { useAutosave, type AutosaveStatus } from "../lib/useAutosave";
 import { SummarySaver } from "../lib/summarySave";
 import { listenUntilDisposed } from "../lib/tauriEvents";
 
+import { RecapItems } from "./RecapItems";
+import { canFollowSource } from "../lib/meetingRecap";
+
 export type SummaryPaneHandle = { flush: () => Promise<void>; draft: () => string; discardDraft: () => void; unsaved: () => boolean; settle: () => Promise<void> };
 /**
  * `onSaveStatus` hears this pane's autosave status as it changes, so the note
@@ -187,6 +190,16 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     const next = await generateNoteSummary(noteId, latest.revision, replace, retry);
     if (fresh(next)) { ++readSequence.current; show(next); }
   });
+  const followSource = (row: number) => {
+    if (!state) return;
+    void run(async fresh => {
+      const latest = await getNoteSummary(noteId);
+      if (!fresh()) return;
+      if (canFollowSource(state, latest, row)) { onSource(row); return; }
+      void reload.current?.();
+      setNotice("The transcript or summary changed. Check the latest version before following this source.");
+    });
+  };
   const busy = state?.status === "queued" || state?.status === "processing";
   const needsSetup = !busy && readiness?.state === "needs-setup";
   return <section className="summary-pane" hidden={!visible} aria-label="AI summary" onClickCapture={event => {
@@ -195,7 +208,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     event.preventDefault(); event.stopPropagation();
     if (state?.outdated) return;
     const source = state?.references.find(item => `#summary-source-${item.id}` === link.getAttribute("href"));
-    if (source) onSource(source.rowIndex);
+    if (source) followSource(source.rowIndex);
   }}>
     {!busy && <ProcessingDisclosure value={processingFor("summary", processing)} />}
     <div className="summary-toolbar controls">
@@ -205,7 +218,19 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
       }}>{readinessError ? "Retry setup check" : needsSetup ? "Set up summaries" : state?.status === "failed" || state?.status === "interrupted" ? "Retry summary" : state?.content ? "Regenerate summary" : "Generate summary"}</button>
       {busy && <button type="button" disabled={readOnly || pending} onClick={() => { void cancel(); }}>Cancel</button>}
       {state?.content !== null && state && <>
-        <button type="button" disabled={pending} onClick={() => { void run(async () => { const latest = await getNoteSummary(noteId); await navigator.clipboard.writeText(latest.content ?? ""); setNotice("Summary copied"); }); }}>Copy</button>
+        <button type="button" disabled={pending} onClick={() => { void run(async fresh => {
+          const latest = await getNoteSummary(noteId);
+          if (!fresh()) return;
+          if (!latest.content || current.current?.revision !== latest.revision || current.current.content !== latest.content) {
+            void reload.current?.();
+            setNotice("The summary changed. Review it before copying.");
+            return;
+          }
+          if (latest.outdated && !await askConfirm("The transcript changed. Copy this older summary anyway?", { confirm: "Copy older summary" })) return;
+          if (!fresh()) return;
+          await navigator.clipboard.writeText(latest.content);
+          setNotice("Summary copied");
+        }); }}>Copy</button>
         <button type="button" disabled={pending} onClick={() => { void run(async () => { const path = await exportNoteSummary(noteId, "md"); if (path) setNotice(`Exported to ${path}`); }); }}>Export Markdown</button>
         <button type="button" disabled={pending} onClick={() => { void run(async () => { const path = await exportNoteSummary(noteId, "txt"); if (path) setNotice(`Exported to ${path}`); }); }}>Export text</button>
       </>}
@@ -221,6 +246,11 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     {autosave.status === "failed" && <p className="error" role="alert">Couldn’t save summary: {autosave.error} <button type="button" disabled={readOnly} onClick={() => { saver.requestRetry(); void autosave.retry().catch(() => undefined); }}>Retry save</button>{" "}
       <button type="button" onClick={() => { void navigator.clipboard.writeText(summaryDraft.current).then(() => setNotice("Draft copied")).catch(() => setNotice("Select the text in the editor and copy it manually.")); }}>Copy draft</button>
     </p>}
+    {state?.content && !state.outdated && !state.legacy && state.references.length > 0 && <details className="recap-preview">
+      <summary>Review decisions and next steps</summary>
+      <RecapItems summary={state} onSource={followSource} />
+      <p className="muted">Edit the summary below to correct details before copying or sharing.</p>
+    </details>}
     {state?.content != null && <NoteEditor readOnly={readOnly} key={editorKey} noteId={noteId} summary initialContent={state.content} onReady={text => saver.ready(text)} onChange={content => {
       // Every change, an undo included, is the latest value. One that storage already holds,
       // with no write in flight and the last outcome known, cancels what is queued (X-5).

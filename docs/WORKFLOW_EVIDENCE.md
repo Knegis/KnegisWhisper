@@ -310,6 +310,31 @@ samples, device lifetime, the final pass timeline, one copy of each live
 phrase on forced failure and the note reloaded by a new runtime. Recheck
 physical capture across a spoken word boundary on the installed candidate.
 
+## Meeting recap and immediate edits (KNEG-657, KNEG-651)
+
+The receipt comes from Stop. The recap reads the saved summary, with source
+links resolved against the same note and revision. It does not create another
+copy to edit. Generated owner and deadline labels require an explicit proposal
+from the model and supporting words in a cited sentence. The conservative
+English and Swedish cues can omit assignments phrased differently. Review the
+linked passage before sharing. Names in the participant list alone never
+supply an assignment. A changed transcript invalidates the links.
+
+- Run `cargo test --profile ci --locked -p kw-reasoning-core --lib summary`
+  for explicit owners, unassigned tasks, negations, proposals and dates in
+  a separate sentence. The browser fixtures use simulated provider results.
+- Run `node tools/visual-check/run-all.mjs --only meeting-recap,meeting-recordings,summary-setup,summary-undo,meeting-window-save,note-draft-navigation,note-changed-elsewhere,meeting-take-notes`.
+  Fixtures cover missing audio, disabled generation, progress, source
+  navigation, a changed source, a failed retry retaining edits, and a
+  clipboard stub. Initially an immediate Copy returned the old name even
+  though the replacement was visible. The 200 ms delay in the editor callback
+  let the action flush an empty save queue. The editor now publishes the
+  current document at the end of the input turn. The same test checks that
+  Copy receives the exact stored edit and that the recap uses that edit.
+- The meeting window and personal-note probes also act immediately after
+  typing. Native WebView input, IME composition, physical capture and the
+  quality of generated claims still require installed-candidate checks.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.

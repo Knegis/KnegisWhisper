@@ -1,0 +1,22 @@
+.meeting-recap { align-items: flex-start; }
+.meeting-recap > header { display: grid; gap: 8px; }
+.meeting-recap .recap-receipt { margin: 0; color: var(--text); font-size: 15px; }
+.recap-items { display: grid; gap: 20px; width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.recap-group h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+.recap-group ul { padding: 0; margin: 0; list-style: none; }
+.recap-group li { padding: 10px 0; border-top: 1px solid var(--rule); font-size: 15px; line-height: 1.5; }
+.recap-group dl, .recap-group dl div { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
+.recap-group dl { margin: 0 0 0 8px; gap: 12px; font-size: 13px; }
+.recap-group dt { color: var(--muted); }
+.recap-group dd { margin: 0; font-weight: 500; }
+.recap-sources { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: baseline; margin-left: 8px; max-width: 100%; }
+.recap-sources button.recap-source { margin: 0; padding: 4px 8px; min-height: 26px; background: var(--wash); color: var(--band-text); border-radius: var(--r-control); font: 13px/1.25 var(--font-mono); }
+.recap-sources button.recap-source:hover { background: var(--selected); }
+.recap-review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.meeting-recap details { width: 100%; min-width: 0; }
+.meeting-recap details > summary { cursor: pointer; font-size: 14px; color: var(--muted); }
+.meeting-recap details > .live-transcript { padding: 12px 0; gap: 8px; }
+.meeting-recap details .live-rows { max-height: 200px; }
+.summary-pane .recap-preview { margin: 16px 0; }
+.summary-pane .recap-preview > summary { cursor: pointer; color: var(--band-text); }
+.summary-pane .recap-preview > .recap-items { padding-top: 14px; }

@@ -118,6 +118,17 @@ export async function runMeetingWindowSave(options) {
       const state = await cdp.evaluate(STATE);
       return { measured: state, matches: (state.editor ?? "").includes(TYPED) && !state.anyway && state.alerts.some(a => a.includes("Synthetic stop failure")) };
     });
+    await run({ id: "stop-immediately", claim: "Stop includes typing from the previous input event.",
+      expectation: "The last edit is present without waiting for a debounced editor callback." }, async () => {
+      await recordingWithNotes(cdp, options.url);
+      await typeNote(cdp);
+      await pressStop(cdp);
+      await waitFor(cdp, `${snippets.stubCalls("meeting_stop")}.length > 0`, "immediate Stop", 1000);
+      const stops = await cdp.evaluate(snippets.stubCalls("meeting_stop"));
+      const sent = stops[0]?.lastEdit?.[1]?.includes(TYPED);
+      return { measured: { stops: stops.length, sent }, matches: stops.length === 1 && !!sent };
+    });
+
     await run({ id: "6", claim: "A hidden indicator or stale document cannot authorize capture.",
       expectation: "Only a visible status in the current document answers the one-use challenge." }, async () => {
       await recordingWithNotes(cdp, options.url);

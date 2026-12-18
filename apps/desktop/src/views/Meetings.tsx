@@ -77,11 +77,13 @@ function asSentence(label: string): string {
 export function Meetings({
   onGoTo,
   onOpenNote,
+  onReviewSummary,
 }: {
   /** Where the setup fix, the chips and Recent's Calendar take you. */
   onGoTo: (id: ViewId) => void;
   /** Opens a Recent meeting's note in Notes. */
-  onOpenNote: (id: number) => void;
+  onOpenNote: (id: number, row?: number) => void;
+  onReviewSummary: (id: number) => void;
 }) {
   const { status, state: current, problem: pollError, receivedAt, cycle, fresh } = useMeetingSession(true);
   const finalisation = useFinalisationProgress(status?.finalisation ?? null);
@@ -483,7 +485,7 @@ export function Meetings({
       destination={destination} liveTitle={savedOutcome ? lastTitle.current : liveTitle} startedAt={startedAt}
       liveClock={liveClock} rows={rows} notices={notices} chips={chips} footer={<>{upcomingSection}{recentSection(true)}</>}
       privacy={privacy} transcriberName={transcriberName} language={language} speakerLabels={speakerLabels}
-      notesFlushFailed={notesFlushFailed} finalisation={finalisation} onOpenNote={onOpenNote}
+      notesFlushFailed={notesFlushFailed} finalisation={finalisation} onOpenNote={onOpenNote} onReviewSummary={onReviewSummary}
       recordAnother={recordAnother} takeNotes={takeNotes} stop={stop}
       discard={() => discard(false)} discardAnyway={() => discard(true)}
     />;

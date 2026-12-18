@@ -191,7 +191,8 @@ function renderView(
     case "shortcuts":
       return <SettingsShortcuts hook={diagnostics.modifierOnlyShortcuts} />;
     case "meetings":
-      return <Meetings onGoTo={select} onOpenNote={openNote} />;
+      return <Meetings onGoTo={select} onOpenNote={openNote}
+        onReviewSummary={noteId => visit({ view: "notes", noteId, summaryFocus: true })} />;
     case "meeting-settings":
       return <SettingsMeetings onGoToVocabulary={() => select("vocabulary")} />;
     case "notes":

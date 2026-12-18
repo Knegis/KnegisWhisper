@@ -718,7 +718,8 @@ async fn generate(
         &mappings,
         &kw_notes_core::transcript::SpeakerLabels::default(),
     );
-    let mut markdown = final_summary.markdown();
+    let mut markdown = final_summary
+        .markdown_with_evidence(|index| segments.get(index).map(|row| row.text.as_str()));
     for row in display_rows {
         let label = row
             .start_seconds

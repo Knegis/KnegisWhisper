@@ -69,6 +69,14 @@ try {
   await openNote(savedTitle);
   results.push("successful autosave navigates and persists");
 
+  await waitFor(c, 'Boolean(document.querySelector(".note-prose .ProseMirror[contenteditable=true]"))');
+  await c.evaluate('document.querySelector(".note-prose .ProseMirror").focus(); true');
+  await c.send("Input.insertText", {text:"Persistent body marker"});
+  await pill("Dictation"); await page("Dictation"); await noDialog();
+  await openNote(savedTitle);
+  await waitFor(c, 'document.querySelector(".note-prose .ProseMirror")?.textContent.includes("Persistent body marker")');
+  results.push("navigation immediately after a body edit keeps that edit");
+
   const debounceTitle = "Navigation fixture debounce";
   const beforeDebounce = await attempts();
   await editTitle(debounceTitle);

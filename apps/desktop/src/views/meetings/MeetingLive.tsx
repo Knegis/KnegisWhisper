@@ -1,3 +1,4 @@
+import { MeetingRecap } from "./MeetingRecap";
 import { LiveLanguageControl } from "../../components/LiveLanguageControl";
 import { CalendarRecordingLine } from "../../components/MeetingPanel";
 import { useFinalisationProgress } from "../../lib/useFinalisationProgress";
@@ -39,7 +40,8 @@ type LiveProps = {
   speakerLabels: ReturnType<typeof speakerLabelsChip>;
   notesFlushFailed: boolean;
   finalisation: ReturnType<typeof useFinalisationProgress>;
-  onOpenNote: (id: number) => void;
+  onOpenNote: (id: number, row?: number) => void;
+  onReviewSummary: (id: number) => void;
   recordAnother: () => void;
   takeNotes: () => void;
   stop: () => void;
@@ -50,7 +52,7 @@ type LiveProps = {
 export function MeetingLive({
   current, status, statusView, savedOutcome, savedLabel, destination, liveTitle,
   startedAt, liveClock, rows, notices, chips, footer, privacy, transcriberName, language,
-  speakerLabels, notesFlushFailed, finalisation, onOpenNote, recordAnother, takeNotes,
+  speakerLabels, notesFlushFailed, finalisation, onOpenNote, onReviewSummary, recordAnother, takeNotes,
   stop, discard, discardAnyway,
 }: LiveProps) {
   const liveSources = status.sources;
@@ -156,11 +158,17 @@ export function MeetingLive({
                 </div>
               ) : null}
             </div>
-            <LiveTranscript rows={rows} ended={transcriptEnded || stalled} finishing={finishing} saved={savedOutcome !== null}>
-              {savedOutcome !== null ? (
-                savedLabel?.more ? <LearnMore><p>{savedLabel.more}</p></LearnMore> : null
-              ) : (
-                /* The live language is scoped to this recording. Settings keep the next meeting’s defaults. */
+            {savedOutcome !== null ? (
+              <MeetingRecap key={savedOutcome.noteId} outcome={savedOutcome} onOpenNote={onOpenNote} onReviewSummary={onReviewSummary}>
+                {savedLabel?.more ? <LearnMore><p>{savedLabel.more}</p></LearnMore> : null}
+                {rows.length ? <details>
+                  <summary>What appeared live</summary>
+                  <LiveTranscript rows={rows} ended={false} saved />
+                </details> : null}
+              </MeetingRecap>
+            ) : (
+              <LiveTranscript rows={rows} ended={transcriptEnded || stalled} finishing={finishing}>
+                {/* The live language is scoped to this recording. */}
                 <div className="live-bar">
                   {finishing ? (
                     <div className="live-chips" role="group" aria-label="Settings in effect">{chips}</div>
@@ -176,8 +184,8 @@ export function MeetingLive({
                   {!finishing ? <LiveLanguageControl key={status.sessionId} status={status} /> : null}
                   <ProcessingDisclosure value={privacy} />
                 </div>
-              )}
-            </LiveTranscript>
+              </LiveTranscript>
+            )}
           </div>
         </section>
         {footer}
