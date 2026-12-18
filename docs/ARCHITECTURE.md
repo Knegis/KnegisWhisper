@@ -9,13 +9,16 @@ architecture.
 ```text
 apps/desktop/
   src/                     React 19 + Vite + TypeScript
-  src-tauri/               thin shell: window creation, command registration, capabilities
+  src-tauri/               desktop runtime adapters, window creation, IPC and capabilities
 crates/
-  app-core/                lifecycle, settings, orchestration, calendar
+  app-core/                dictation orchestration, settings and application state
+  calendar-core/           calendar clients and cache
   audio-core/              cpal mic, per-OS system audio, VAD, levels, mixing, WAV
   transcription-core/      route resolution + executors (local, http-batch, streaming)
   reasoning-core/          BYOK, enterprise, and local llama.cpp dispatch
-  meeting-core/            MeetingTranscriptionProvider trait + implementations
+  meeting-core/            session lifecycle, audio feed and meeting providers
+  transcript-text/         shared transcript text operations
+  sidecar/                 verified tool installation and lookup
   notes-core/              notes, folders, transcripts, dictionary, export, import
   storage/                 sqlx, migrations, the OpenWhispr importer
   provider-registry/       data-driven registry; generates Rust and TS types
@@ -51,6 +54,51 @@ notes, model selection, and provider configuration.
 They communicate only through typed Tauri commands and events. The frontend has **no**
 unrestricted shell, filesystem, HTTP, process-spawning, database, or credential access — and no
 `http:` capability at all.
+
+### Direct Rust dependencies
+
+The [allowlist](../tools/ci/rust-edges.json) names each permitted direct workspace
+edge, split by normal, dev and build use. CI compares Cargo declarations, including
+optional and target-specific dependencies, with `node tools/ci/rust-edges.mjs`.
+Test the checker with `node --test tools/ci/rust-edges.test.mjs`. Update this map
+and justify new edges in the same change. The check covers workspace and path
+dependencies, Tauri and SQLx. Third-party dependencies outside those families and
+transitive dependencies still need code review.
+
+| Layer | Responsibility and exceptions |
+|---|---|
+| Desktop | Only `knegiswhisper` depends on Tauri, its plugins and build support. It composes providers, storage, platform services and domain crates. Direct SQLx is confined to desktop test setup and fault injection. |
+| Workflow | `app-core` orchestrates dictation with audio, recognition and stored preferences. `meeting-core` owns the lifecycle transitions, live audio feed and provider interface. It can use the speech, sidecar, policy and audio crates. Storage, windows and device start acknowledgments enter through the caller. |
+| Data | `storage` owns migrations. `notes-core` coordinates note transactions and recording ownership. Calendar cache and local API use SQLx for their own transactional operations. Calendar tests use storage for a migrated database. |
+| Providers | Transcription and reasoning use the registry, policy and shared security primitives. Reasoning reuses endpoint validation and routing from transcription. Probes reuse reasoning and registry configuration. Only transcription tests depend on notes for interoperability checks. |
+| Platform | Platform owns shortcuts and OS insertion and can use overlay services. Only its tests need the audio fixtures. Security, network policy, overlay and transcript text have no workspace dependencies. Audio depends on security for checked file handling. |
+| External clients | CLI uses the local API and security primitives. MCP delegates to CLI. Direct database and server fixtures in both clients are limited to dev dependencies. |
+
+### Desktop responsibility map
+
+The root modules retain their exported types and command names. Tauri adapters
+check window identity, collect state, deliver events and own real resources.
+Reusable decisions include dictation delivery in `kw-app-core`, start, Stop,
+exit and recovery claims in `kw-meeting-core::session`, capture permits in
+`kw-audio-core` and storage ownership in `kw-notes-core`. Exercise these
+without a webview with `cargo test -p kw-meeting-core -p kw-audio-core -p kw-notes-core -p kw-app-core`.
+The [runtime harness](WORKFLOW_EVIDENCE.md) adds real desktop wiring around
+controlled collaborators.
+
+| Desktop root | Focused modules and retained work |
+|---|---|
+| `calendar` | `client` and `connection` own identity changes and cleanup. `sync` publishes provider snapshots. `status`, `events` and `problem` project local state and safe diagnostics. The runtime keeps account guards and command dispatch. |
+| `commands` | Library edits, exports, shortcuts, provider setup, import grants and history have separate adapters. Root handles shared errors and basic settings. |
+| `dictation` | `capture` owns the microphone thread. `routing`, `recognition` and `delivery` isolate destination choice, inference and insertion. Root coordinates hotkeys and runtime state. |
+| `media` | `tools`, `conversion`, `process`, `speech` and `persistence` own installation, command arguments, supervised children, transcription leases and publication. Keep the import job sequence together so cleanup and cancellation remain visible across the file and URL paths. |
+| `meeting` | `detection`, `start`, `providers`, `streaming`, `finish`, `recover_session` and `transcription` follow one session from offer to saved note. `ipc` exposes the commands. Root retains the live handles and status projection so the locking order is visible. |
+
+The larger calendar and meeting characterization suites stay together in
+test-only modules because they share fault injection and fixture construction.
+For the split, capture `node tools/command-audit/scan.mjs --json` and the Git
+blob of `apps/desktop/src/generated/ipc-types.ts` before and after the move.
+Compare the entire registered list and generated type file. The settings and
+command audits walk nested modules, including these tests.
 
 ## Single source of truth for providers
 

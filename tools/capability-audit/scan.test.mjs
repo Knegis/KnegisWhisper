@@ -51,17 +51,19 @@ test("the real tree is clean, and all parser inventories are live", () => {
   // (KNEG-318), meeting-provider (KNEG-317) and folder-sharing (KNEG-411) IPC mock webviews.
   // The security regressions add three mock windows and one real WebView per label.
   assert.equal(real.builders.length, 24);
+  assert.equal(real.builders.filter(site => site.testOnly && site.file.endsWith("/speaker_ipc_tests.rs")).length, 4);
+  assert.equal(real.builders.filter(site => site.testOnly && site.file.endsWith("/media/tests.rs")).length, 1);
   assert.deepEqual(
     real.builders.filter(({ kind }) => kind === "literal").map(({ file, arg }) => ({ file, arg })),
     [
-      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "main" },
-      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "update" },
-      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "main" },
-      { file: "apps/desktop/src-tauri/src/commands.rs", arg: "main" },
-      { file: "apps/desktop/src-tauri/src/media.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "update" },
+      { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/commands/speaker_ipc_tests.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/media/tests.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/meeting/draft.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/meeting/draft.rs", arg: "meeting" },
-      { file: "apps/desktop/src-tauri/src/meeting.rs", arg: "main" },
+      { file: "apps/desktop/src-tauri/src/meeting/provider_setting_tests.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/meeting_window.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/recording_attach.rs", arg: "main" },
       { file: "apps/desktop/src-tauri/src/sharing.rs", arg: "main" },

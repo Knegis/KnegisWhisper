@@ -679,9 +679,16 @@ function readIfPresent(relative) {
 export function backendSources(root = REPO_ROOT) {
   const dir = join(root, BACKEND_DIR);
   const out = {};
-  for (const name of readdirSync(dir)) {
-    if (name.endsWith(".rs")) out[name] = readFileSync(join(dir, name), "utf8");
-  }
+  const walk = (at, prefix) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) walk(path, prefix + entry.name + "/");
+      else if (entry.isFile() && entry.name.endsWith(".rs")) {
+        out[prefix + entry.name] = readFileSync(path, "utf8");
+      }
+    }
+  };
+  walk(dir, "");
   return out;
 }
 

@@ -323,9 +323,17 @@ export function builderArguments(source, start) {
  */
 export function builderSites(root = REPO_ROOT) {
   const sites = [];
-  for (const file of rustFiles(root)) {
-    const original = readFileSync(join(root, file), "utf8");
-    const source = stripRustComments(original);
+  const sources = rustFiles(root).map(file => [file, stripRustComments(readFileSync(join(root, file), "utf8"))]);
+  // Follow explicit test-only mod declarations after an inline test module
+  // moves into a file. A file name ending in "tests" is no exemption by itself.
+  const testFiles = new Set();
+  for (const [file, source] of sources) {
+    const declarations = /^#\[cfg\((?:test|all\(test,\s*feature\s*=\s*"tauri-test"\))\)\]\s*(?:#\[allow\([^\]]*\)\]\s*)?mod\s+(\w+)\s*;/gm;
+    for (const [, name] of source.matchAll(declarations)) {
+      testFiles.add(file.replace(/\.rs$/, "") + "/" + name + ".rs");
+    }
+  }
+  for (const [file, source] of sources) {
     const hasLabel = /\bpub\s+const\s+LABEL\s*:\s*&str\s*=\s*"(?:\\.|[^"\\])*"\s*;/.test(source);
     const label = /\bpub\s+const\s+LABEL\s*:\s*&str\s*=\s*"((?:\\.|[^"\\])*)"\s*;/.exec(source)?.[1];
     const testModule = /#\[cfg\([^\]]*\btest\b[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+\s*\{/.exec(source)?.index ?? Infinity;
@@ -343,7 +351,7 @@ export function builderSites(root = REPO_ROOT) {
         kind,
         label: kind === "same-file LABEL" ? label : kind === "literal" ? arg : undefined,
         dragDropDisabled: /\.disable_drag_drop_handler\s*\(/.test(chain),
-        testOnly: match.index > testModule,
+        testOnly: testFiles.has(file) || match.index > testModule,
       });
     }
   }

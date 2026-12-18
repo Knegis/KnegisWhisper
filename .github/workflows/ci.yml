@@ -61,7 +61,7 @@ jobs:
           python -m unittest discover -s tools/uninstall -p "test_*.py"
 
       - name: CI selection and entry-point tests
-        run: node --test tools/ci/changes.test.mjs tools/ci/entry.test.mjs
+        run: node --test tools/ci/changes.test.mjs tools/ci/entry.test.mjs tools/ci/rust-edges.test.mjs
 
       - name: Integration parity
         run: node tools/integration-audit/verify-parity.mjs
@@ -256,6 +256,9 @@ jobs:
         working-directory: apps/desktop
       - run: npx vite build
         working-directory: apps/desktop
+
+      - name: Check direct Rust dependencies
+        run: node tools/ci/rust-edges.mjs
 
       - name: Format
         run: cargo fmt --all --check

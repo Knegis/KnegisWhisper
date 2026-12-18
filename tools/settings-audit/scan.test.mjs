@@ -92,6 +92,14 @@ test("a declared key with no command that writes it is caught", () => {
   );
 });
 
+test("a new setting inside an extracted module is checked too", () => {
+  const i = inputs();
+  const source = i.backend["dictation/routing.rs"];
+  assert.match(source, /fn dictation_set_route/);
+  i.backend["dictation/routing.rs"] += `\nfn surprise() { settings::set(pool, "unexpected.key", &false); }`;
+  assert.ok(violations(i).some(v => v.rule === "unlisted-key" && v.key === "unexpected.key"));
+});
+
 /* ------------------------------------------------- the scanner fails closed */
 
 test("a key expression the scanner cannot resolve fails rather than being skipped", () => {
