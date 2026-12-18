@@ -119,6 +119,31 @@ failed devices, a dropped caller and an unresponsive panel. The
 including the order of the draft handoff. The panel test uses a mock IPC
 transport. It cannot certify native visibility or driver timing.
 
+## Bounded live audio
+
+The desktop writes to the mixer and WAV first. `kw_meeting_core::feed` owns
+the live handoff, including the block a provider is processing. The first
+eight one-second, two-source ticks reached 1,024,000 bytes. After eight
+more ticks with the first send withheld, the peak stayed at 1,024,000.
+The previous harness observed 2,048,000 bytes at that point. Short ticks
+also have a 64-slot queue limit. Scratch peaked at 32,000 bytes for the
+16 kHz fixture and 288,000 for 48 kHz resampling and encoding. These
+figures exclude device buffers, the file mixer and provider-owned memory.
+
+Only the windowed model can resume at a known sample. In the runtime
+fixture it resumes both sources at 16 seconds and reports a single gap.
+A socket cannot safely map later samples to the saved file, so an overflow
+interrupts even a stalled send and ends captions for the session. A failed
+file write invalidates seek positions for either kind of provider. The
+recorder tracks unwritten audio independently.
+
+Run `cargo test --profile ci -p kw-meeting-core --test live_feed` and the
+runtime harness below. Virtual time checks a 15-second stalled call and
+a shared 5-second Stop drain. Final processing gets 10 seconds by default,
+30 for the two local tails and 65 for local streaming. A 12-second final
+utterance succeeds in the latter fixture. These are policy bounds under
+synthetic load. Real model and device performance still needs measurement.
+
 ## Meeting runtime baseline
 
 The production runtime harness is adapted from local commits 7b62f49 and

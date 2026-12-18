@@ -856,9 +856,8 @@ export function Meetings({
           <strong>The live transcript stopped.</strong>{" "}
           {status.transcriptFailure ??
             "The transcription task ended without saying why."}{" "}
-          Recording continues, and Stop will still transcribe the whole
-          recording — the saved note comes from that pass, not from the
-          lines below.
+          Recording continues. When you stop, the app will try to transcribe
+          the saved audio. If that fails, it will keep the available captions.
         </p>
       ) : null}
       {recording && notesFlushFailed && <p className="caveat">The meeting window couldn't confirm your latest edit. Stop and save will keep the current draft. Discard anyway deletes the recording.</p>}

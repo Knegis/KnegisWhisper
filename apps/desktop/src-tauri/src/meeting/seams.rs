@@ -26,6 +26,7 @@ pub(super) trait OpenRecorder: Send + Sync {
         system: bool,
         microphone: Option<String>,
         permit: kw_audio_core::CapturePermit,
+        resumable: bool,
     ) -> Result<PendingRecorder, String>;
 }
 

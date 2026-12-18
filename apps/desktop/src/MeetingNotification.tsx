@@ -54,7 +54,7 @@ import {
   type Sources,
 } from "./lib/ipc";
 import { meetingIsLive, offerReason } from "./lib/labels";
-import { liveElapsed } from "./lib/meetingView";
+import { captionInterruption, liveElapsed } from "./lib/meetingView";
 import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
 
@@ -258,8 +258,8 @@ export function MeetingNotification() {
   }
 
   if (recording) {
-    return <MeetingPanel session={session} elapsed={elapsed}
-      detail={stalled ? "recording stopped — press Stop to keep what was captured" : transcriptEnded ? "live transcript stopped — still recording" : whoIsRecorded(sources)}
+    return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled}
+      detail={stalled ? "recording stopped — press Stop to keep what was captured" : transcriptEnded ? captionInterruption(calendarStatus?.transcriptFailure) : whoIsRecorded(sources)}
       alert={transcriptEnded || stalled} transcriptAllowed={notificationCaptureExcluded}
       rows={rows} initialNotes={notes} onProblem={setProblem} calendarStatus={calendarStatus} />;
   }

@@ -300,15 +300,9 @@ pub(super) fn compose_stopped(
         recording_details.push_str(&format!("\n\n({note})"));
     }
     if gaps > 0 && from_partials {
-        // Two causes, and `MeetingTranscript::gaps` is one number that does
-        // not distinguish them: the local model falling behind the meeting,
-        // or a session past the limit on how much transcript is retained.
-        // Naming both is honest where naming one was accurate until
-        // KNEG-109 gave the count a second source.
         recording_details.push_str(&format!(
-            "\n\n({gaps} stretch(es) of audio were never transcribed: either the transcriber \
-             could not keep up with the meeting, or the meeting ran past the limit on how \
-             much transcript one session keeps.)"
+            "\n\n({gaps} stretch(es) of speech may be missing. The transcriber fell behind, \
+             reached its retention limit, or received captions without an utterance identity.)"
         ));
     }
     append_unwritten(

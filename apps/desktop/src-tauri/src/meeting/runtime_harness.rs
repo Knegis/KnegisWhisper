@@ -253,9 +253,10 @@ enum Step {
     // The provider.
     Built,
     Connect,
-    Resumes(AudioSource),
+    Resumes(AudioSource, u64),
     Sending(AudioSource),
     Sent(AudioSource),
+    Pulse(usize),
     Accepted(&'static str),
     ProviderFinish,
     ProviderCancel,
@@ -287,6 +288,7 @@ struct Script {
     indicator_missing: bool,
     mic_error: Option<&'static str>,
     mic_per_drain: usize,
+    mic_level: f32,
     system_per_drain: usize,
     /// The provider accepts these words as a final after its nth send
     /// (counted from 1, across both captures).
@@ -306,6 +308,7 @@ impl Default for Script {
             indicator_missing: false,
             mic_error: None,
             mic_per_drain: SECOND,
+            mic_level: 0.25,
             system_per_drain: SECOND,
             finals: Vec::new(),
             fail_on_send: None,
@@ -333,6 +336,7 @@ struct Rig {
     ticked: Condvar,
     abandoned: AtomicBool,
     script: Mutex<Script>,
+    feed: Mutex<Option<kw_meeting_core::feed::Stats>>,
 }
 
 impl Rig {
@@ -465,7 +469,7 @@ impl Source for FakeCapture {
     fn drain(&self) -> Track {
         let script = self.rig.script();
         let (samples, level) = match self.source {
-            AudioSource::Mic => (script.mic_per_drain, 0.25),
+            AudioSource::Mic => (script.mic_per_drain, script.mic_level),
             AudioSource::System => (script.system_per_drain, 0.1),
         };
         Track::mono(vec![level; samples])
@@ -585,8 +589,9 @@ impl OpenRecorder for FakeRecorder {
         system: bool,
         microphone: Option<String>,
         permit: kw_audio_core::CapturePermit,
+        resumable: bool,
     ) -> Result<PendingRecorder, String> {
-        recorder::spawn_recorder_with(
+        let pending = recorder::spawn_recorder_with(
             FakeDevices {
                 rig: Arc::clone(&self.0),
                 draining: false,
@@ -595,7 +600,10 @@ impl OpenRecorder for FakeRecorder {
             system,
             microphone,
             permit,
-        )
+            resumable,
+        )?;
+        *self.0.feed.lock().unwrap() = Some(pending.stats());
+        Ok(pending)
     }
 }
 
@@ -624,6 +632,11 @@ impl MeetingTranscriptionProvider for FakeProvider {
         let sent = self.sends;
         self.rig.note(Step::Sending(chunk.source));
         self.rig.gates.send.pass_async().await;
+        if chunk.source == AudioSource::Mic
+            && chunk.pcm.first_chunk().copied() == Some((-16383_i16).to_le_bytes())
+        {
+            self.rig.note(Step::Pulse(sent));
+        }
         self.rig.note(Step::Sent(chunk.source));
         let script = self.rig.script();
         if script.fail_on_send == Some(sent) {
@@ -651,9 +664,9 @@ impl MeetingTranscriptionProvider for FakeProvider {
     async fn source_resumes(
         &mut self,
         source: AudioSource,
-        _at_seconds: f64,
+        at_seconds: f64,
     ) -> Result<(), MeetingError> {
-        self.rig.note(Step::Resumes(source));
+        self.rig.note(Step::Resumes(source, at_seconds.to_bits()));
         self.rig.gates.resume.pass_async().await;
         Ok(())
     }
@@ -954,13 +967,8 @@ impl Harness {
         wavs[0].clone()
     }
 
-    /// Recorder-to-provider audio not yet handed to the provider, in
-    /// allocated sample bytes, the drain in service included: drains
-    /// forwarded, less drains whose both sends completed.
-    fn in_flight_bytes(&self) -> usize {
-        let drained = self.rig.count(|step| matches!(step, Step::Drained(_)));
-        let consumed = self.rig.count(|step| matches!(step, Step::Sent(_))) / 2;
-        drained.saturating_sub(consumed) * DRAIN_BYTES
+    fn stats(&self) -> kw_meeting_core::feed::Stats {
+        self.rig.feed.lock().unwrap().as_ref().unwrap().clone()
     }
 }
 
@@ -1257,52 +1265,107 @@ fn start_and_stop_both_leave_the_executor_responsive() {
     });
 }
 
-/// KNEG-620: the live audio between the recorder and the provider has no
-/// bound. While the provider is stalled every drain waits in memory, and the
-/// recording on disk is written regardless.
+/// KNEG-620: bound live samples while continuing to write the complete file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn todays_live_audio_waits_in_memory_for_as_long_as_the_provider_stalls() {
+async fn stalled_windowed_transcription_is_bounded_and_resumes_at_the_wav_position() {
     let h = Harness::new().await;
+    h.rig.edit(|script| {
+        script.finals = vec![(1, "retained words")];
+        script.whole = Whole::Fails("synthetic unavailable model");
+    });
     within(h.start(true)).await.unwrap();
+    let stats = h.stats();
     h.rig.gates.send.hold();
-
     h.drain(8).await;
     h.rig.gates.send.arrivals(1).await;
-    assert_eq!(h.rig.count(|step| matches!(step, Step::Sent(_))), 0);
-    // Eight seconds of both captures: 1,024,000 bytes of samples (plan 2,
-    // T7 bounds this).
-    assert_eq!(h.in_flight_bytes(), 8 * DRAIN_BYTES);
-    assert_eq!(h.in_flight_bytes(), 1_024_000);
-
+    assert_eq!(stats.buffered_bytes(), 8 * DRAIN_BYTES);
     h.drain(8).await;
-    assert_eq!(h.in_flight_bytes(), 16 * DRAIN_BYTES);
-    assert_eq!(
-        h.rig.count(|step| matches!(step, Step::Sending(_))),
-        1,
-        "only the first send is in progress; the rest wait in the channel"
-    );
-
-    // Let the provider go: the whole backlog is delivered, then Stop.
+    assert_eq!(stats.buffered_bytes(), 1_024_000);
+    assert_eq!(stats.peak_bytes(), 1_024_000);
+    assert_eq!(stats.first_rejected(), Some([128_000, 128_000]));
+    assert_eq!(stats.gaps(), 1);
     h.rig.gates.send.release();
     h.rig
-        .until("the backlog delivered", |steps| {
+        .until("eight accepted ticks", |steps| {
             steps
                 .iter()
                 .filter(|step| matches!(step, Step::Sent(_)))
                 .count()
-                >= 32
+                == 16
         })
         .await;
-    assert_eq!(h.in_flight_bytes(), 0);
+    h.rig.edit(|s| s.mic_level = -0.5);
+    h.drain(1).await;
+    h.rig.edit(|s| s.mic_level = 0.25);
+    h.rig
+        .until("both sources resumed", |steps| {
+            steps.contains(&Step::Resumes(AudioSource::Mic, 16.0_f64.to_bits()))
+                && steps.contains(&Step::Resumes(AudioSource::System, 16.0_f64.to_bits()))
+        })
+        .await;
+    assert_eq!(h.runtime.state().await, MeetingState::Recording);
     let outcome = within(h.runtime.stop()).await.unwrap();
     let MeetingOutcome::Saved {
-        duration_seconds, ..
+        duration_seconds,
+        gaps,
+        ..
     } = outcome
     else {
         panic!("{outcome:?}");
     };
-    // Sixteen drains and Finish's own, all of them on disk.
-    assert!((duration_seconds - 17.0).abs() < 1e-9, "{duration_seconds}");
+    assert_eq!(gaps, 1);
+    assert!((duration_seconds - 18.0).abs() < 1e-9, "{duration_seconds}");
+    assert_eq!(stats.buffered_bytes(), 0);
+    assert_eq!(stats.peak_scratch_bytes(), 32_000);
+    assert!(h.rig.steps().contains(&Step::Pulse(17)));
+    let mut wav = hound::WavReader::open(h.root.join(h.recording())).unwrap();
+    assert_eq!(wav.spec().sample_rate, 16_000);
+    let mut samples = wav.samples::<i16>().map(Result::unwrap);
+    assert_eq!(samples.position(|s| s < 0), Some(16 * SECOND));
+    assert_eq!(samples.position(|s| s > 0), Some(SECOND - 1));
+    assert_eq!(h.rig.count(|step| matches!(step, Step::Sent(_))), 20);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn socket_overflow_interrupts_a_stuck_send_without_stopping_the_file() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| script.provider = "local-streaming");
+    kw_storage::settings::set(h.db.pool(), super::LANGUAGE_KEY, &"en")
+        .await
+        .unwrap();
+    within(h.start(true)).await.unwrap();
+    h.rig.gates.send.hold();
+    h.drain(1).await;
+    h.rig.gates.send.arrivals(1).await;
+    h.drain(9).await;
+    h.rig
+        .until("captions stopped", |steps| {
+            steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
+        })
+        .await;
+    assert!(h
+        .runtime
+        .status()
+        .await
+        .transcript_failure
+        .is_some_and(|s| s.contains("fell behind")));
+    assert_eq!(h.stats().gaps(), 1);
+    assert_eq!(h.stats().buffered_bytes(), 0);
+    h.rig.gates.send.release();
+    h.drain(3).await;
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Saved {
+        duration_seconds,
+        unwritten_seconds,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!((duration_seconds - 14.0).abs() < 1e-9, "{duration_seconds}");
+    assert!(unwritten_seconds.abs() < f64::EPSILON);
+    assert_eq!(h.rig.count(|step| matches!(step, Step::Sent(_))), 0);
+    assert_eq!(h.rig.count(|step| matches!(step, Step::Sending(_))), 1);
 }
 
 /// A provider that accepted words, showed them, and then failed must hand

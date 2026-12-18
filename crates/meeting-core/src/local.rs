@@ -622,6 +622,11 @@ impl MeetingTranscriptionProvider for LocalWindowProvider {
         Ok(self.take_retained())
     }
 
+    fn finish_budget(&self) -> std::time::Duration {
+        // Both the mic and loopback may have a final window to transcribe.
+        std::time::Duration::from_secs(30)
+    }
+
     fn take_retained(&mut self) -> MeetingTranscript {
         MeetingTranscript {
             events: std::mem::take(&mut self.events),

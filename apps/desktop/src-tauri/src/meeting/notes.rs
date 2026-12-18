@@ -11,22 +11,11 @@
 //! outside a running application can construct a `tauri::AppHandle`, so logic
 //! reachable only through one is untestable by construction.
 
+#[cfg(test)]
 use kw_audio_core::wav;
 use kw_meeting_core::{AudioSource, Client, MeetingTranscript};
 use kw_network_policy::NetworkPolicy;
 use kw_transcription_core::local::WhisperServer;
-
-/// Mono `f32` as the 16-bit PCM a provider takes.
-///
-/// The rate is only carried in the header this then strips, so it changes
-/// nothing about the bytes — but passing it means the call site says what rate
-/// the samples are, which is the thing that was wrong here before.
-pub(super) fn pcm_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    // Through the encoder and back out, so there is one clamp-and-scale in the
-    // workspace rather than a second copy that could round differently.
-    let wav = wav::encode_wav(samples, sample_rate);
-    wav.get(44..).unwrap_or_default().to_vec()
-}
 
 /// One transcript segment in the shape `notes_core::transcript` already reads.
 ///
@@ -665,7 +654,7 @@ mod tests {
         // goes through `encode_wav` and strips the header. If that ever stops
         // producing 44 bytes of header, this catches it.
         let samples = vec![0.0_f32, 0.5, -0.5, 1.0, -1.0];
-        let pcm = pcm_bytes(&samples, wav::TARGET_SAMPLE_RATE);
+        let pcm = wav::encode_pcm(&samples);
         assert_eq!(pcm.len(), samples.len() * 2);
         assert_eq!(wav::from_pcm(&pcm).len(), samples.len());
 

@@ -8,7 +8,7 @@ import { Icon } from "./Icon";
 import { NoteEditor } from "./NoteEditor";
 
 type CalendarStatus = Pick<MeetingStatus, "sessionId" | "plan" | "calendarNotice" | "calendarChoices">;
-type MeetingPanelProps = { session: number; elapsed: number; detail: string; alert: boolean; transcriptAllowed: boolean; rows: LiveRow[]; initialNotes: string | null; onProblem: (message: string) => void; calendarStatus: CalendarStatus | null };
+type MeetingPanelProps = { stalled: boolean; session: number; elapsed: number; detail: string; alert: boolean; transcriptAllowed: boolean; rows: LiveRow[]; initialNotes: string | null; onProblem: (message: string) => void; calendarStatus: CalendarStatus | null };
 const TABS = ["notes", "transcript"] as const;
 type Tab = typeof TABS[number];
 
@@ -59,7 +59,7 @@ export function CalendarRecordingLine({ status }: { status: CalendarStatus }) {
   </div>;
 }
 
-export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowed, rows, initialNotes, onProblem, calendarStatus }: MeetingPanelProps) {
+export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcriptAllowed, rows, initialNotes, onProblem, calendarStatus }: MeetingPanelProps) {
   const [tab, setTab] = useState<Tab>("notes");
   const [revealedSession, setRevealedSession] = useState<number | null>(null);
   const showDetails = transcriptAllowed || revealedSession === session;
@@ -137,8 +137,8 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
 
   return <div className="notify notify-recording notify-panel" data-tauri-drag-region="deep">
     <div className="notify-header" title="Drag to move">
-      <span className="indicator indicator-recording" aria-hidden="true" />
-      <span className="notify-body" data-recording-indicator><strong>Recording {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
+      <span className={stalled ? "indicator" : "indicator indicator-recording"} aria-hidden="true" />
+      <span className="notify-body" data-recording-indicator><strong>{stalled ? "Stopped" : "Recording"} {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
       <button type="button" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
     {showDetails && calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}

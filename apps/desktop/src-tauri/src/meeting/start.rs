@@ -245,9 +245,10 @@ impl MeetingRuntime {
             self.shell.window(WindowChange::Activatable(true));
             attempt.before_grant(5, "showing the recording indicator",self.shell.indicate(&session,true)).await?;
             let permit = attempt.control.permit().clone();
+            let resumable = client == Client::LocalWindow;
             let mut pending = match &self.seams.recorder {
-                Some(seam) => seam.open(path.clone(),system_audio,microphone,permit),
-                None => spawn_recorder(path.clone(),system_audio,microphone,permit),
+                Some(seam) => seam.open(path.clone(),system_audio,microphone,permit,resumable),
+                None => spawn_recorder(path.clone(),system_audio,microphone,permit,resumable),
             }?;
             attempt.ended = Some(Arc::clone(&pending.ended));
             attempt.before_grant(10,"preparing the recording devices",async {

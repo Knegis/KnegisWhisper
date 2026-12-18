@@ -26,23 +26,10 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use kw_audio_core::CapturePermit;
-use tokio::sync::{mpsc, oneshot};
+use kw_meeting_core::feed;
+use tokio::sync::oneshot;
 
 use super::{Sources, DRAIN_INTERVAL};
-
-/// Audio drained from both captures at one moment, mono.
-///
-/// At a rate the *recorder* chose, not the provider's. The recorder cannot know
-/// what the session wants — OpenAI Realtime takes 24 kHz and whisper 16 — so it
-/// brings both devices to one rate, says which, and leaves the last conversion
-/// to the pump, which knows.
-#[derive(Debug)]
-pub(super) struct Drained {
-    pub(super) mic: Vec<f32>,
-    pub(super) system: Vec<f32>,
-    /// The rate `mic` and `system` are at.
-    pub(super) sample_rate: u32,
-}
 
 pub(super) enum RecorderCommand {
     /// Stop, patch the WAV header, and report the recording.
@@ -229,7 +216,7 @@ impl Drop for RecorderExit {
 /// too many to read by position.
 #[derive(Debug)]
 pub(super) struct Recorder {
-    pub(super) audio: mpsc::UnboundedReceiver<Drained>,
+    pub(super) audio: feed::Receiver,
     pub(super) commands: sync_mpsc::Sender<RecorderCommand>,
     pub(super) sources: Sources,
     pub(super) ended: Arc<OnceLock<RecorderEnd>>,
@@ -354,10 +341,15 @@ pub(super) struct PendingRecorder {
     pub(super) released: Arc<OnceLock<()>>,
     commands: sync_mpsc::Sender<RecorderCommand>,
     ready: oneshot::Receiver<Result<(Sources, Levels), String>>,
-    audio: mpsc::UnboundedReceiver<Drained>,
+    audio: feed::Receiver,
 }
 
 impl PendingRecorder {
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> feed::Stats {
+        self.audio.stats()
+    }
+
     pub(super) async fn playing(self) -> Result<Recorder, String> {
         let (sources, levels) = self
             .ready
@@ -396,8 +388,9 @@ pub(super) fn spawn_recorder(
     system: bool,
     microphone: Option<String>,
     permit: CapturePermit,
+    resumable: bool,
 ) -> Result<PendingRecorder, String> {
-    spawn_recorder_with(Cpal, path, system, microphone, permit)
+    spawn_recorder_with(Cpal, path, system, microphone, permit, resumable)
 }
 
 pub(super) fn spawn_recorder_with<D: Devices>(
@@ -406,8 +399,9 @@ pub(super) fn spawn_recorder_with<D: Devices>(
     system: bool,
     microphone: Option<String>,
     permit: CapturePermit,
+    resumable: bool,
 ) -> Result<PendingRecorder, String> {
-    let (audio_tx, audio) = mpsc::unbounded_channel::<Drained>();
+    let (audio_tx, audio) = feed::channel(resumable);
     let (commands, command_rx) = sync_mpsc::channel::<RecorderCommand>();
     let (ready_tx, ready) = oneshot::channel();
     let (prepared_tx, prepared) = oneshot::channel();
@@ -449,7 +443,7 @@ fn record<D: Devices>(
     path: std::path::PathBuf,
     want_system: bool,
     microphone: Option<String>,
-    audio: mpsc::UnboundedSender<Drained>,
+    mut audio: feed::Sender,
     commands: sync_mpsc::Receiver<RecorderCommand>,
     startup: Startup,
     ended: &Arc<OnceLock<RecorderEnd>>,
@@ -579,11 +573,11 @@ fn record<D: Devices>(
     let mut write_error: Option<String> = None;
 
     // A closure so the tick and the final drain cannot diverge.
-    let drain_once = |writer: &mut WavWriter,
-                      mixer: &mut MixFeed,
-                      mic_delivered: &mut Delivered,
-                      system_delivered: &mut Delivered,
-                      write_error: &mut Option<String>| {
+    let mut drain_once = |writer: &mut WavWriter,
+                          mixer: &mut MixFeed,
+                          mic_delivered: &mut Delivered,
+                          system_delivered: &mut Delivered,
+                          write_error: &mut Option<String>| {
         // Downmixed and brought to one rate here, because the two devices need
         // not agree: a 44.1 kHz microphone and a 48 kHz output endpoint is an
         // ordinary pairing, and mixing them without a common rate would drift.
@@ -615,19 +609,15 @@ fn record<D: Devices>(
         let mixed = mixer.push_tick(&mic_mono, &system_mono);
         if let Err(error) = writer.append(&mixed) {
             keep_first_error(&error, write_error);
+            audio.write_failed();
         }
-
-        audio.send(Drained {
-            mic: mic_mono,
-            system: system_mono,
-            sample_rate: wav::TARGET_SAMPLE_RATE,
-        })
+        audio.offer(mic_mono, system_mono);
     };
 
     loop {
         match devices.next(&commands) {
             Ok(RecorderCommand::Finish { reply }) => {
-                let _ = drain_once(
+                drain_once(
                     &mut writer,
                     &mut mixer,
                     &mut mic_delivered,
@@ -641,8 +631,9 @@ fn record<D: Devices>(
                 let tail = mixer.flush();
                 if let Err(error) = writer.append(&tail) {
                     keep_first_error(&error, &mut write_error);
+                    audio.write_failed();
                 }
-
+                drop(audio);
                 let clipped = mixer.clipped();
                 let unwritten = Unwritten::from_writer(&writer, write_error.take());
                 let result = writer
@@ -677,25 +668,18 @@ fn record<D: Devices>(
                 return;
             }
             Err(sync_mpsc::RecvTimeoutError::Timeout) => {
-                if drain_once(
+                drain_once(
                     &mut writer,
                     &mut mixer,
                     &mut mic_delivered,
                     &mut system_delivered,
                     &mut write_error,
-                )
-                .is_err()
-                {
-                    // Nothing is reading the audio, which means the pump has
-                    // gone. Keep writing the file: the recording is still worth
-                    // having even if the transcript is not coming.
-                    tracing::debug!("nothing is consuming the meeting audio");
-                }
+                );
             }
             Err(sync_mpsc::RecvTimeoutError::Disconnected) => {
                 // An activation timeout or a lost owner is never an explicit Discard.
                 permit.close();
-                let _ = drain_once(
+                drain_once(
                     &mut writer,
                     &mut mixer,
                     &mut mic_delivered,
@@ -705,7 +689,10 @@ fn record<D: Devices>(
                 drop(system);
                 drop(mic);
                 drop(released);
-                let _ = writer.append(&mixer.flush());
+                if writer.append(&mixer.flush()).is_err() {
+                    audio.write_failed();
+                }
+                drop(audio);
                 let _ = writer.finish();
                 return;
             }
@@ -748,7 +735,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("meters.wav");
         let permit = CapturePermit::default();
-        let Ok(mut pending) = spawn_recorder(path.clone(), false, None, permit.clone()) else {
+        let Ok(mut pending) = spawn_recorder(path.clone(), false, None, permit.clone(), true)
+        else {
             return;
         };
         let runtime = tokio::runtime::Builder::new_current_thread()

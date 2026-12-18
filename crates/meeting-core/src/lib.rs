@@ -36,6 +36,7 @@ pub mod deepgram_socket;
 pub mod diarization;
 pub mod diarization_models;
 pub mod fault;
+pub mod feed;
 pub mod local;
 pub mod nemotron;
 pub mod nemotron_socket;
@@ -241,6 +242,11 @@ pub trait MeetingTranscriptionProvider: Send + Sync {
     async fn resume(&mut self) -> Result<(), MeetingError>;
 
     /// Close the session and return everything transcribed.
+    /// Allow a separate bounded tail after draining the accepted queue.
+    fn finish_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(10)
+    }
+
     async fn finish(&mut self) -> Result<MeetingTranscript, MeetingError>;
 
     /// Take already assembled utterances before fault cleanup. Never wait for

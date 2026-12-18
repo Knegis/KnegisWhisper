@@ -126,13 +126,11 @@ use config::{draft_config, resolve_client, resolve_key_ref, resolve_provider_con
 #[cfg(test)]
 use notes::segment;
 use notes::{
-    can_label, pcm_bytes, select_transcript, transcribed_by, unlabelled, whisper_for_note,
-    SavedTranscript, WholePass,
+    can_label, select_transcript, transcribed_by, unlabelled, whisper_for_note, SavedTranscript,
+    WholePass,
 };
 pub use recorder::Delivered;
-use recorder::{
-    spawn_recorder, Drained, Finished, Recorder, RecorderCommand, RecorderEnd, Unwritten,
-};
+use recorder::{spawn_recorder, Finished, Recorder, RecorderCommand, RecorderEnd, Unwritten};
 pub use removal::RecordingRemoval;
 use watcher::{Transition, WatchState};
 
@@ -140,11 +138,12 @@ use std::sync::mpsc as sync_mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use kw_audio_core::{wav, LiveClock, SystemAudioSupport};
+use kw_audio_core::SystemAudioSupport;
 use kw_meeting_core::local::LocalWindowProvider;
+#[cfg(test)]
+use kw_meeting_core::AudioSource;
 use kw_meeting_core::{
-    AudioChunk, AudioSource, Client, MeetingError, MeetingTranscript, MeetingTranscriptionProvider,
-    TranscriptEvent,
+    Client, MeetingError, MeetingTranscript, MeetingTranscriptionProvider, TranscriptEvent,
 };
 use kw_network_policy::NetworkPolicy;
 use kw_overlay::CaptureExclusion;
@@ -1406,7 +1405,7 @@ impl MeetingRuntime {
         self.shell
             .window(WindowChange::Show(crate::meeting_window::Mode::Compact));
 
-        let transcript = match tokio::time::timeout(Duration::from_secs(30), &mut pump).await {
+        let transcript = match tokio::time::timeout(Duration::from_secs(75), &mut pump).await {
             Ok(transcript) => pump_result(transcript),
             Err(_) => {
                 let _ = cancel_pump.send(());
@@ -2306,7 +2305,10 @@ async fn announce_transcript_ended(
         "the live transcription ended while the meeting was still recording"
     );
     let _ = mine.set(reason);
-    shell.state(MeetingState::RecordingWithoutTranscript);
+    let recorder = held
+        .as_ref()
+        .and_then(|session| session.recorder_end.get().copied());
+    shell.state(live_state(true, true, recorder));
 }
 
 /// Interrupt even an in-flight provider operation. Dropping the sender (normal
@@ -2327,7 +2329,7 @@ async fn until_cancelled<T>(
 }
 
 async fn cancel_provider(provider: &mut dyn MeetingTranscriptionProvider) {
-    match tokio::time::timeout(std::time::Duration::from_secs(5), provider.cancel()).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(2), provider.cancel()).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => tracing::warn!(error = %err, "provider cancellation failed"),
         Err(_) => tracing::warn!("provider cancellation timed out; dropping its sockets"),
@@ -2344,90 +2346,56 @@ type PumpResult = Result<MeetingTranscript, Box<PumpFailure>>;
 async fn pump(
     mut provider: Box<dyn MeetingTranscriptionProvider>,
     session_rate: u32,
-    audio: mpsc::UnboundedReceiver<Drained>,
-    events: mpsc::UnboundedReceiver<TranscriptEvent>,
+    audio: kw_meeting_core::feed::Receiver,
+    mut events: mpsc::UnboundedReceiver<TranscriptEvent>,
     shell: Arc<dyn MeetingShell>,
     cancellation: oneshot::Receiver<()>,
 ) -> PumpResult {
-    let result = until_cancelled(
-        pump_audio(
-            provider.as_mut(),
-            session_rate,
-            audio,
-            events,
-            shell.as_ref(),
-        ),
-        cancellation,
-    )
-    .await;
-    let result = result.unwrap_or_else(|| {
-        Err(MeetingError::Disconnected {
-            provider: "meeting".to_owned(),
-            detail: "cancelled by the user".to_owned(),
-        })
-    });
+    use futures::FutureExt;
+    let stats = audio.stats();
+    let result = {
+        let deliver = std::panic::AssertUnwindSafe(audio.deliver(provider.as_mut(), session_rate))
+            .catch_unwind();
+        let work = until_cancelled(deliver, cancellation);
+        tokio::pin!(work);
+        let mut listening = true;
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut work => break result,
+                event = events.recv(), if listening => match event {
+                    Some(event) => shell.transcript(&event),
+                    None => listening = false,
+                }
+            }
+        }
+    };
+    // Bound the final flush even if a failed socket reader is still producing.
+    events.close();
+    while let Ok(event) = events.try_recv() {
+        shell.transcript(&event);
+    }
+    let report = |detail: &str| MeetingError::Disconnected {
+        provider: "meeting".to_owned(),
+        detail: detail.into(),
+    };
+    let result = match result {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => Err(report("The transcriber shut down unexpectedly.")),
+        None => Err(report("cancelled by the user")),
+    };
     match result {
-        Ok(transcript) => Ok(transcript),
+        Ok(mut transcript) => {
+            transcript.gaps = transcript.gaps.saturating_add(stats.gaps());
+            Ok(transcript)
+        }
         Err(error) => {
-            let retained = provider.take_retained();
+            let mut retained = provider.take_retained();
+            retained.gaps = retained.gaps.saturating_add(stats.gaps());
             cancel_provider(provider.as_mut()).await;
             Err(Box::new(PumpFailure { error, retained }))
         }
     }
-}
-
-/// Feed the provider what the recorder forwards, emitting transcript as it comes.
-async fn pump_audio(
-    provider: &mut dyn MeetingTranscriptionProvider,
-    session_rate: u32,
-    mut audio: mpsc::UnboundedReceiver<Drained>,
-    mut events: mpsc::UnboundedReceiver<TranscriptEvent>,
-    shell: &dyn MeetingShell,
-) -> Result<MeetingTranscript, MeetingError> {
-    // Where each source's audio sits in the session. An idle output device
-    // delivers nothing at all (KNEG-38), so a client that times its transcript
-    // by the audio it was handed is told when a source starts again after a
-    // quiet stretch, by the rule the recording on disk uses (KNEG-591).
-    let mut clock = LiveClock::default();
-    while let Some(drained) = audio.recv().await {
-        let (mic_moved, system_moved) = clock.tick(drained.mic.len(), drained.system.len());
-        for (samples, source, moved) in [
-            (drained.mic, AudioSource::Mic, mic_moved),
-            (drained.system, AudioSource::System, system_moved),
-        ] {
-            if samples.is_empty() {
-                continue;
-            }
-            if let Some(start) = moved {
-                #[allow(clippy::cast_precision_loss)]
-                let at_seconds = start as f64 / f64::from(drained.sample_rate);
-                provider.source_resumes(source, at_seconds).await?;
-            }
-            // The last conversion, and the only place that knows both rates.
-            // Sending 16 kHz audio to a provider expecting 24 would transcribe a
-            // stream of chipmunks rather than fail, which is the worst kind of
-            // wrong.
-            let at_rate = wav::resample(&samples, drained.sample_rate, session_rate);
-            let chunk = AudioChunk {
-                pcm: pcm_bytes(&at_rate, session_rate),
-                source,
-            };
-            provider.send_audio(chunk).await?;
-        }
-
-        // Drained after sending, so a window transcribed during this call is
-        // reported in this call rather than one tick later.
-        while let Ok(event) = events.try_recv() {
-            shell.transcript(&event);
-        }
-    }
-
-    let transcript = provider.finish().await?;
-    while let Ok(event) = events.try_recv() {
-        shell.transcript(&event);
-    }
-
-    Ok(transcript)
 }
 
 /* ------------------------------------------------------------------ commands */

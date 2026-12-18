@@ -515,6 +515,10 @@ impl MeetingTranscriptionProvider for LocalStreaming {
         Ok(transcript)
     }
 
+    fn finish_budget(&self) -> std::time::Duration {
+        FINISH_TIMEOUT + std::time::Duration::from_secs(5)
+    }
+
     fn take_retained(&mut self) -> MeetingTranscript {
         let events = self
             .events
