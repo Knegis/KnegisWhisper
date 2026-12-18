@@ -2750,6 +2750,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   /* meetings */
   meeting_providers: () => MEETING_PROVIDERS,
+  meeting_panel_register: () => "fixture-panel",
+  meeting_indicator_ack: () => undefined,
+  meeting_notes_flush_ack: () => undefined,
   meeting_status: () => meetingStatus,
   meeting_set_calendar: () => null,
   meeting_notes_get: () => meetingNotes,

@@ -103,6 +103,7 @@ pub mod calendar_link;
 mod config;
 mod discard;
 pub mod draft;
+pub mod indicator;
 mod notes;
 mod plan;
 mod recorder;
@@ -113,6 +114,7 @@ mod runtime_harness;
 mod save;
 mod seams;
 mod shell;
+mod start;
 use plan::*;
 use save::*;
 use seams::Seams;
@@ -226,6 +228,7 @@ const DELETE_RECORDINGS_BY_DEFAULT: bool = false;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum MeetingState {
+    Starting,
     Idle,
     Recording,
     /// Still recording, and the live transcription has stopped.
@@ -634,117 +637,14 @@ pub struct MeetingRuntime {
     notes: Arc<draft::NotesDraft>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum SessionPhase {
-    #[default]
-    Idle,
-    Starting,
-    Recording,
-    Finishing,
-}
-
-/// Decide whether the notification window has state to render.
-///
-/// A pure decision over the lifecycle phase and outstanding-offer flag rather
-/// than over `AppHandle`, so a test can exercise the visibility invariant
-/// without touching Tauri -- the same reason as `updater::is_configured`.
-const fn microphone_under_way(phase: SessionPhase) -> bool {
-    matches!(phase, SessionPhase::Starting | SessionPhase::Recording)
-}
-
-const fn window_has_something_to_say(phase: SessionPhase, offer_outstanding: bool) -> bool {
-    !matches!(phase, SessionPhase::Idle) || offer_outstanding
-}
-
-/// Serialises meeting transitions and identifies the session completing them.
-///
-/// The generation is not an allowance for concurrent meetings. Starts are
-/// refused while recording or finishing. It is the second line of defence: a
-/// completion carrying an older generation cannot publish Idle or hide a
-/// window belonging to a later session even if a future caller changes that
-/// policy.
-#[derive(Debug, Default)]
-struct SessionLifecycle {
-    phase: SessionPhase,
-    generation: u64,
-}
-
-impl SessionLifecycle {
-    fn begin_start(&mut self) -> Result<u64, &'static str> {
-        if self.phase != SessionPhase::Idle {
-            return Err("a meeting is already starting, recording, or finishing");
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.phase = SessionPhase::Starting;
-        Ok(self.generation)
-    }
-
-    fn started(&mut self, generation: u64) -> bool {
-        if self.generation != generation || self.phase != SessionPhase::Starting {
-            return false;
-        }
-        self.phase = SessionPhase::Recording;
-        true
-    }
-
-    fn start_failed(&mut self, generation: u64) -> bool {
-        if self.generation != generation || self.phase != SessionPhase::Starting {
-            return false;
-        }
-        self.phase = SessionPhase::Idle;
-        true
-    }
-
-    fn begin_finish(&mut self) -> Result<u64, &'static str> {
-        if self.phase != SessionPhase::Recording {
-            return Err("no meeting is being recorded");
-        }
-        self.phase = SessionPhase::Finishing;
-        Ok(self.generation)
-    }
-
-    fn begin_recovery(&mut self) -> Result<u64, &'static str> {
-        if self.phase != SessionPhase::Idle {
-            return Err("finish the current meeting before recovering a recording");
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.phase = SessionPhase::Finishing;
-        Ok(self.generation)
-    }
-
-    fn finished(&mut self, generation: u64) -> bool {
-        if self.generation != generation || self.phase != SessionPhase::Finishing {
-            return false;
-        }
-        self.phase = SessionPhase::Idle;
-        true
-    }
-
-    const fn may_poll(&self) -> bool {
-        matches!(self.phase, SessionPhase::Idle)
-    }
-
-    /// Detection may survey now: the generation to hand back to
-    /// [`Self::still_may_poll`] once the survey is in (KNEG-613).
-    const fn poll_ticket(&self) -> Option<u64> {
-        if self.may_poll() {
-            Some(self.generation)
-        } else {
-            None
-        }
-    }
-
-    /// Detection may still use a survey begun with `ticket`: polling is
-    /// allowed, and no session started or was recovered meanwhile. The phase
-    /// alone can't say so, because a Start that failed or a meeting already
-    /// stopped leaves it Idle again.
-    const fn still_may_poll(&self, ticket: u64) -> bool {
-        self.may_poll() && self.generation == ticket
-    }
-}
+use kw_meeting_core::session::{
+    microphone_under_way, window_has_something_to_say, SessionLifecycle, SessionPhase,
+};
 
 /// A meeting in progress.
 struct Live {
+    released: Arc<OnceLock<()>>,
+    control: kw_meeting_core::session::CaptureControl,
     provider_id: String,
     commands: sync_mpsc::Sender<RecorderCommand>,
     pump: tokio::task::JoinHandle<PumpResult>,
@@ -1055,7 +955,8 @@ impl MeetingRuntime {
             let held = self.watch.lock().await;
             held.watcher.outstanding_offer().is_some()
         };
-        let has_something_to_say = window_has_something_to_say(lifecycle.phase, offer_outstanding);
+        let has_something_to_say =
+            window_has_something_to_say(lifecycle.phase(), offer_outstanding);
         self.shell
             .window(WindowChange::Reconcile(has_something_to_say));
     }
@@ -1232,73 +1133,6 @@ impl MeetingRuntime {
         self.shell.state(state);
     }
 
-    /// Begin a meeting, to be saved as `plan` says.
-    pub async fn start(
-        &self,
-        provider_id: &str,
-        system_audio: bool,
-        plan: MeetingPlan,
-        calendar: CalendarLinkChoice,
-    ) -> Result<Sources, String> {
-        self.start_authorized(provider_id, system_audio, plan, calendar, None, None)
-            .await
-    }
-
-    pub(crate) async fn start_authorized(
-        &self,
-        provider_id: &str,
-        system_audio: bool,
-        plan: MeetingPlan,
-        calendar: CalendarLinkChoice,
-        offer_generation: Option<u64>,
-        api_guard: Option<&kw_local_api::discovery::AccessGuard>,
-    ) -> Result<Sources, String> {
-        let _microphone_use = crate::capture_interlock::CaptureInterlock::shared().recording()?;
-        // Kept for the entire start, including provider connection. Polling and
-        // stop therefore see `Starting`, never a transient idle slot between
-        // reserving the session and publishing `Live`.
-        let mut lifecycle = self.lifecycle.lock().await;
-        if let Some(expected) = offer_generation {
-            let watch = self.watch.lock().await;
-            if watch.watcher.offer_generation() != Some(expected) {
-                return Err("The meeting offer has ended.".into());
-            }
-        }
-        let plan = plan_at_start(&self.db, plan, provider_id, calendar).await?;
-        let generation = lifecycle.begin_start().map_err(str::to_owned)?;
-        match self
-            .start_live(provider_id, system_audio, plan, api_guard)
-            .await
-        {
-            Ok(sources) => {
-                if !lifecycle.started(generation) {
-                    return Err("the meeting start was superseded".to_owned());
-                }
-                drop(lifecycle);
-
-                // The one notification window is now the recording indicator,
-                // whether this start came from its offer or from Settings. No
-                // invisible offer may remain outstanding behind it.
-                self.watch.lock().await.watcher.recording_started();
-
-                tracing::info!(
-                    provider = provider_id,
-                    system_audio = sources.system_audio,
-                    "meeting started"
-                );
-                self.emit_state(MeetingState::Recording);
-                self.shell
-                    .window(WindowChange::Show(crate::meeting_window::Mode::Panel));
-                self.shell.window(WindowChange::Activatable(true));
-                Ok(sources)
-            }
-            Err(err) => {
-                let _ = lifecycle.start_failed(generation);
-                Err(err)
-            }
-        }
-    }
-
     /// List only files with no saved recording relation, while idle.
     pub async fn recoverable_recordings(
         &self,
@@ -1440,207 +1274,6 @@ impl MeetingRuntime {
         Ok(outcome)
     }
 
-    /// Build and publish the live resources after `start` reserves a generation.
-    async fn start_live(
-        &self,
-        provider_id: &str,
-        system_audio: bool,
-        resolved: calendar_link::StartPlan,
-        api_guard: Option<&kw_local_api::discovery::AccessGuard>,
-    ) -> Result<Sources, String> {
-        let calendar_link::StartPlan {
-            mut plan,
-            mut notice,
-            choices,
-        } = resolved;
-        let mut held = self.live.lock().await;
-        if held.is_some() {
-            return Err("a meeting is already being recorded".to_owned());
-        }
-
-        let client = resolve_client(provider_id)?;
-
-        // Fail before anything is opened, not three seconds later at the
-        // socket. See `resolve_key_ref`'s doc comment for the defect this
-        // replaces.
-        let key_ref = resolve_key_ref(provider_id, client, self.credentials.as_ref())?;
-
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let built = match &self.seams.provider {
-            Some(seam) => seam.build(client, events_tx).await,
-            None => self.provider(client, events_tx).await,
-        };
-        let ProviderBuild {
-            mut provider,
-            stream_lease,
-            server_use,
-            model_loan,
-        } = built?;
-
-        let caps = provider.capabilities();
-        // The provider's own first declared rate, and the pump converts to it.
-        // This used to be hardcoded to 16 kHz, which meant OpenAI Realtime -- 24
-        // kHz only -- could never have connected at all: `connect` would have
-        // refused every time, correctly, and the client would have looked broken.
-        let session_rate = match caps.sample_rates.first() {
-            Some(rate) => *rate,
-            None => {
-                self.release_stream(stream_lease).await;
-                return Err(format!(
-                    "{} declares no sample rate, so nothing can be sent to it",
-                    caps.name
-                ));
-            }
-        };
-
-        let language: String =
-            kw_storage::settings::get_or(self.db.pool(), LANGUAGE_KEY, String::new())
-                .await
-                .unwrap_or_default();
-        let keyterms = match kw_storage::dictionary::words(self.db.pool()).await {
-            Ok(words) => words,
-            Err(err) => {
-                self.release_stream(stream_lease).await;
-                return Err(format!("Could not read vocabulary: {err}"));
-            }
-        };
-
-        // Refuses here, before anything is opened, when the provider cannot
-        // detect a language and none is set -- see `resolve_provider_config`'s
-        // doc comment. A guessed language would be a worse transcript that
-        // looks like a working one, so this never picks one on its own.
-        let config = match resolve_provider_config(
-            provider_id,
-            caps,
-            key_ref,
-            session_rate,
-            &language,
-            &keyterms,
-        ) {
-            Ok(config) => config,
-            Err(err) => {
-                self.release_stream(stream_lease).await;
-                return Err(err);
-            }
-        };
-        if let Err(err) = provider.connect(config).await {
-            cancel_provider(provider.as_mut()).await;
-            self.release_stream(stream_lease).await;
-            return Err(err.to_string());
-        }
-
-        let (path, started_at) = recording_start(
-            &self.recording_root(),
-            chrono::Utc::now(),
-            uuid::Uuid::new_v4(),
-        );
-        // The microphone chosen on the Dictation page: one choice for both
-        // tasks (KNEG-341). Until this a meeting always opened the default.
-        let microphone = crate::dictation::load_device(&self.db).await;
-        let open = || match &self.seams.recorder {
-            Some(seam) => seam.open(path.clone(), system_audio, microphone),
-            None => spawn_recorder(path.clone(), system_audio, microphone),
-        };
-        let recorder = match api_guard {
-            Some(guard) => guard.while_active(open).unwrap_or_else(|| {
-                Err("Local API access was revoked before capture started.".into())
-            }),
-            None => open(),
-        };
-        let Recorder {
-            audio,
-            commands,
-            sources,
-            ended: recorder_end,
-            levels,
-        } = match recorder {
-            Ok(recorder) => recorder,
-            Err(err) => {
-                cancel_provider(provider.as_mut()).await;
-                self.release_stream(stream_lease).await;
-                return Err(err);
-            }
-        };
-
-        // The meters on the Meetings page: "You", and "Others" when system
-        // audio opened (KNEG-371).
-        self.shell.meters(levels);
-
-        self.notes.begin(&path);
-        // Beside the recording from its first second, as the typed notes are,
-        // so a meeting recovered after a crash keeps its name, folder and
-        // delete choice. Without it, recovery names the note for its start,
-        // files it in no folder, and reads today's delete setting (KNEG-409).
-        // Keep recording if writing fails, but drop the calendar link in memory
-        // too: Stop must not link what Recover could never discover on disk.
-        calendar_link::persist_start(&path, &mut plan, &mut notice);
-        // There until this meeting ends where the application can see it, so
-        // one that never does is told from a recording left on purpose.
-        draft::mark_unfinished(&path);
-
-        // The pump announces its own ending, which is the whole of KNEG-95's
-        // fix: until now the failure was detected at second zero and reported
-        // whenever the user happened to press Stop. What it must not announce
-        // is the ending Stop asked for -- and since a provider that faults on
-        // the final frame ends the pump *during* `finish_recording`, which can
-        // run for minutes, that is the common case rather than a rare race.
-        // `announce_transcript_ended` decides it under the `live` lock.
-        let transcript_failure = Arc::new(OnceLock::new());
-        let (cancel_pump, cancellation) = oneshot::channel();
-        let pump = tokio::spawn({
-            let shell = Arc::clone(&self.shell);
-            let live = Arc::clone(&self.live);
-            let mine = Arc::clone(&transcript_failure);
-            let ended = Arc::clone(&recorder_end);
-            async move {
-                let result = pump(
-                    provider,
-                    session_rate,
-                    audio,
-                    events_rx,
-                    Arc::clone(&shell),
-                    cancellation,
-                )
-                .await;
-                // No more live windows go to the server: a model change may
-                // go ahead, whether this ended at Stop or on its own.
-                drop(server_use);
-                // On normal completion the audio channel has closed and the
-                // recorder guard has run. Explicit cancellation can end sooner;
-                // that path already took Live, so no failure is announced.
-                let reason = live_transcript_ended(
-                    result
-                        .as_ref()
-                        .map(|_| ())
-                        .map_err(|failure| &failure.error),
-                    ended.get().copied(),
-                );
-                announce_transcript_ended(&live, shell.as_ref(), &mine, reason).await;
-                result
-            }
-        });
-
-        *held = Some(Live {
-            provider_id: provider_id.to_owned(),
-            commands,
-            pump,
-            cancel_pump,
-            recorder_end,
-            recording_path: path,
-            sources: sources.clone(),
-            started: std::time::Instant::now(),
-            plan,
-            calendar_notice: notice,
-            calendar_choices: choices,
-            started_at,
-            stream_lease,
-            model_loan,
-            transcript_failure,
-        });
-
-        Ok(sources)
-    }
-
     /// Stop, finalize the transcript, and keep a note.
     ///
     /// **Everything below the `take` runs, whatever goes wrong.** This used to
@@ -1683,18 +1316,30 @@ impl MeetingRuntime {
             )
         };
         // This sends synchronously, before any UI, provider, file or editor work.
+        live.control.stop();
         let closing = close_recorder(&live.commands);
         let runtime = Arc::clone(self);
         // Losing an IPC caller must not abandon the recording in Finishing.
-        tokio::spawn(async move {
+        let (confirmed, capture_closed) = oneshot::channel();
+        let task = tokio::spawn(async move {
             if let (Some(session), Some((revision, text))) = (expected, last_edit) {
                 // A stage which arrived later wins over this button's snapshot.
                 let _ = runtime.notes.stage(&session, revision, text);
             }
-            runtime.finish_stop(generation, live, closing).await
+            runtime
+                .finish_stop(generation, live, closing, confirmed)
+                .await
+        });
+        // The owned task keeps the slot until the writer has really finished.
+        if tokio::time::timeout(Duration::from_secs(10), capture_closed)
+            .await
+            .is_err()
+        {
+            return Err("The recorder is still closing. Check Meetings for its status. New recordings are blocked until this one closes.".into());
+        }
+        task.await.map_err(|_| {
+            "Meeting processing was interrupted. Check Meetings for recovery.".to_owned()
         })
-        .await
-        .map_err(|_| "Meeting processing was interrupted. Check Meetings for recovery.".to_owned())
     }
 
     async fn finish_stop(
@@ -1702,28 +1347,36 @@ impl MeetingRuntime {
         generation: u64,
         live: Live,
         closing: impl std::future::Future<Output = Result<Finished, String>>,
+        confirmed: oneshot::Sender<()>,
     ) -> MeetingOutcome {
         self.begin_progress(generation, FinalisationKind::Stop)
             .await;
+        if let Some(session) = calendar_link::session_id(&live.recording_path) {
+            self.shell.handoff(&session).await;
+        }
         let notes = self.notes.take();
         self.emit_state(MeetingState::Finishing);
-        let confirm = async {
-            let result = closing.await;
-            // A dropped reply on unwind can precede the device destructors.
-            while result.is_err() && live.recorder_end.get().is_none() {
+        let devices = async {
+            while live.released.get().is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            result
         };
-        tokio::pin!(confirm);
-        let closed = match tokio::time::timeout(Duration::from_secs(3), &mut confirm).await {
-            Ok(result) => result,
-            Err(_) => {
-                self.progress_stage(FinalisationStage::StopUnconfirmed)
-                    .await;
-                confirm.await
-            }
-        };
+        tokio::pin!(devices);
+        if tokio::time::timeout(Duration::from_secs(3), &mut devices)
+            .await
+            .is_err()
+        {
+            self.progress_stage(FinalisationStage::StopUnconfirmed)
+                .await;
+            devices.await;
+        }
+        self.progress_stage(FinalisationStage::ClosingRecording)
+            .await;
+        let closed = closing.await;
+        while closed.is_err() && live.recorder_end.get().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = confirmed.send(());
         self.progress_stage(FinalisationStage::FinishingLiveTranscript)
             .await;
         self.notes.flush().await;
@@ -1858,8 +1511,9 @@ impl MeetingRuntime {
 
     async fn cancel_session(self: &Arc<Self>, expected: Option<String>) -> Result<(), String> {
         let runtime = Arc::clone(self);
-        tokio::spawn(async move { runtime.discard_session(expected).await })
-            .await
+        let task = tokio::spawn(async move { runtime.discard_session(expected).await });
+        tokio::time::timeout(Duration::from_secs(10),task)
+            .await.map_err(|_| "Discard has not finished. Check Meetings before leaving. The recording may still be closing.".to_owned())?
             .map_err(|_| "Discard was interrupted. Check Meetings for pending work.".to_owned())?
     }
 
@@ -1893,10 +1547,14 @@ impl MeetingRuntime {
         if let Err(error) = marker {
             self.notes.resume(&recording_path);
             self.live.lock().await.replace(live);
-            self.lifecycle.lock().await.phase = SessionPhase::Recording;
+            self.lifecycle
+                .lock()
+                .await
+                .resume_after_failed_discard(generation);
             self.emit_state(MeetingState::Recording);
             return Err(format!("Still recording. Could not record the discard request: {error}. Press Stop and save to keep the meeting."));
         }
+        live.control.stop();
         let (reply, released) = oneshot::channel();
         let _ = live.commands.send(RecorderCommand::Cancel { reply });
         self.emit_state(MeetingState::Finishing);
@@ -1946,9 +1604,21 @@ impl MeetingRuntime {
     /// phase is left at finishing on purpose: the process is ending, and that
     /// refuses a new meeting until it has.
     pub async fn end_for_exit(&self) {
-        if self.lifecycle.lock().await.begin_finish().is_err() {
+        if tokio::time::timeout(Duration::from_secs(8), self.shutdown_capture())
+            .await
+            .is_err()
+        {
+            tracing::warn!("Exit deadline reached. Retaining meeting files for recovery.");
+        }
+    }
+
+    async fn shutdown_capture(&self) {
+        let mut lifecycle = self.lifecycle.lock().await;
+        lifecycle.exit();
+        if lifecycle.begin_finish().is_err() {
             return;
         }
+        drop(lifecycle);
         let Some(live) = self.live.lock().await.take() else {
             return;
         };
@@ -2000,7 +1670,7 @@ impl MeetingRuntime {
     /// answers for how it ended. Finishing is not under way: the microphone
     /// is closed by then.
     pub async fn is_under_way(&self) -> bool {
-        microphone_under_way(self.lifecycle.lock().await.phase)
+        microphone_under_way(self.lifecycle.lock().await.phase())
     }
 
     /// What the meeting is doing, and nothing else.
@@ -2009,7 +1679,10 @@ impl MeetingRuntime {
     /// settings read, the detection data and the window checks the screen
     /// needs and a caller that polls does not.
     pub async fn state(&self) -> MeetingState {
-        let phase = self.lifecycle.lock().await.phase;
+        let phase = self.lifecycle.lock().await.phase();
+        if phase == SessionPhase::Starting {
+            return MeetingState::Starting;
+        }
         if phase == SessionPhase::Finishing {
             return MeetingState::Finishing;
         }
@@ -2025,7 +1698,26 @@ impl MeetingRuntime {
 
     /// What is happening, for the screen.
     pub async fn status(&self) -> MeetingStatus {
-        let system_audio = kw_audio_core::system_audio::support();
+        let system_audio = if self.seams.recorder.is_some() {
+            SystemAudioSupport::Available {
+                mechanism: "fixture",
+                device: "Synthetic source".into(),
+                unverified: true,
+            }
+        } else {
+            match tokio::time::timeout(
+                Duration::from_millis(500),
+                tokio::task::spawn_blocking(kw_audio_core::system_audio::support),
+            )
+            .await
+            {
+                Ok(Ok(support)) => support,
+                _ => SystemAudioSupport::NoDevice {
+                    mechanism: "system audio",
+                    reason: "The system audio check has not responded yet.".into(),
+                },
+            }
+        };
         let (detected, microphone, offer) = {
             let held = self.watch.lock().await;
             (
@@ -2048,13 +1740,13 @@ impl MeetingRuntime {
         // Starting is excluded: activation is granted after the window is shown
         // at the end of start.
         // Never hold the live-session lock while polling storage or the window.
-        let phase = self.lifecycle.lock().await.phase;
+        let phase = self.lifecycle.lock().await.phase();
         let held = self.live.lock().await;
         let session_id = calendar_link::running_session_id(
             phase,
             held.as_ref().map(|live| live.recording_path.as_path()),
         );
-        let running = matches!(phase, SessionPhase::Recording | SessionPhase::Finishing);
+        let running = phase != SessionPhase::Idle;
         if let Some(actual) = notification_activatable {
             if actual != running {
                 tracing::warn!(
@@ -2065,10 +1757,14 @@ impl MeetingRuntime {
             }
         }
 
-        if phase == SessionPhase::Finishing {
+        if matches!(phase, SessionPhase::Starting | SessionPhase::Finishing) {
             MeetingStatus {
                 finalisation: self.finalisation.lock().await.snapshot(),
-                state: MeetingState::Finishing,
+                state: if phase == SessionPhase::Starting {
+                    MeetingState::Starting
+                } else {
+                    MeetingState::Finishing
+                },
                 transcript_failure: None,
                 provider: None,
                 plan: None,
@@ -2378,7 +2074,9 @@ impl MeetingRuntime {
                     .to_owned()
             })?;
 
-        let wav = std::fs::read(path).map_err(|e| format!("could not read the recording: {e}"))?;
+        let wav = tokio::fs::read(path)
+            .await
+            .map_err(|e| format!("could not read the recording: {e}"))?;
 
         match engine.transcribe(wav, None, None).await? {
             // Timings are kept when the engine produced them and the note is
@@ -2912,9 +2610,14 @@ pub async fn meeting_accept_offer(
 pub async fn meeting_stop(
     window: tauri::WebviewWindow,
     runtime: State<'_, Arc<MeetingRuntime>>,
+    panel: State<'_, indicator::Panel>,
+    document_id: Option<String>,
     session_id: Option<String>,
     last_edit: Option<(u64, String)>,
 ) -> Result<MeetingOutcome, String> {
+    if window.label() == crate::meeting_window::LABEL {
+        panel.check(window.label(), document_id.as_deref().unwrap_or_default())?;
+    }
     let edit = last_edit.filter(|_| window.label() == crate::meeting_window::LABEL);
     runtime.inner().stop_session(session_id, edit).await
 }
@@ -3221,94 +2924,6 @@ mod tests {
             assert!(window_has_something_to_say(phase, false));
             assert!(window_has_something_to_say(phase, true));
         }
-    }
-
-    #[test]
-    fn finishing_blocks_both_a_new_start_and_detection_polling() {
-        let mut lifecycle = SessionLifecycle::default();
-        let generation = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.started(generation));
-        assert_eq!(lifecycle.begin_finish().unwrap(), generation);
-
-        assert!(!lifecycle.may_poll());
-        assert_eq!(
-            lifecycle.begin_start(),
-            Err("a meeting is already starting, recording, or finishing")
-        );
-        assert_eq!(lifecycle.phase, SessionPhase::Finishing);
-    }
-
-    #[test]
-    fn recovery_reserves_the_meeting_slot_until_it_finishes() {
-        let mut lifecycle = SessionLifecycle::default();
-        let recovery = lifecycle.begin_recovery().unwrap();
-        assert!(!lifecycle.may_poll());
-        assert!(lifecycle.begin_start().is_err());
-        assert!(lifecycle.begin_recovery().is_err());
-        assert!(lifecycle.finished(recovery));
-        assert!(lifecycle.may_poll());
-        assert!(lifecycle.begin_start().is_ok());
-    }
-
-    #[test]
-    fn an_old_completion_cannot_idle_or_hide_a_newer_session() {
-        let mut lifecycle = SessionLifecycle::default();
-        let first = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.started(first));
-        assert_eq!(lifecycle.begin_finish().unwrap(), first);
-        assert!(lifecycle.finished(first));
-
-        let second = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.started(second));
-        assert!(!lifecycle.finished(first));
-        assert_eq!(lifecycle.phase, SessionPhase::Recording);
-        assert!(!lifecycle.may_poll());
-    }
-
-    #[test]
-    fn a_failed_start_releases_only_its_own_reservation() {
-        let mut lifecycle = SessionLifecycle::default();
-        let first = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.start_failed(first));
-        assert_eq!(lifecycle.phase, SessionPhase::Idle);
-        assert!(lifecycle.may_poll());
-
-        let second = lifecycle.begin_start().unwrap();
-        assert!(!lifecycle.start_failed(first));
-        assert_eq!(lifecycle.phase, SessionPhase::Starting);
-        assert!(lifecycle.start_failed(second));
-    }
-
-    #[test]
-    fn a_survey_taken_while_a_session_came_and_went_is_not_used() {
-        // KNEG-613: the poll surveys outside the lock, so a Start can begin and
-        // end while it runs. The phase alone is Idle again afterwards; the
-        // ticket taken before the survey is what tells the reading is stale.
-        let mut lifecycle = SessionLifecycle::default();
-        let unchanged = lifecycle.poll_ticket().unwrap();
-        assert!(lifecycle.still_may_poll(unchanged));
-
-        let failed = lifecycle.poll_ticket().unwrap();
-        let start = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.start_failed(start));
-        assert!(lifecycle.may_poll());
-        assert!(!lifecycle.still_may_poll(failed));
-
-        let stopped = lifecycle.poll_ticket().unwrap();
-        let start = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.started(start));
-        assert_eq!(lifecycle.begin_finish().unwrap(), start);
-        assert!(lifecycle.finished(start));
-        assert!(!lifecycle.still_may_poll(stopped));
-
-        let recovered = lifecycle.poll_ticket().unwrap();
-        let recovery = lifecycle.begin_recovery().unwrap();
-        assert!(lifecycle.finished(recovery));
-        assert!(!lifecycle.still_may_poll(recovered));
-
-        let recording = lifecycle.begin_start().unwrap();
-        assert!(lifecycle.started(recording));
-        assert_eq!(lifecycle.poll_ticket(), None);
     }
 
     /* --------------------------------------- the transcript ending mid-meeting */

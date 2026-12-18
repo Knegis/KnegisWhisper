@@ -228,20 +228,16 @@ pub(super) async fn delete_confirmed<F: std::future::Future<Output = bool>>(
 ) -> Result<(), String> {
     let (generation, selected) = {
         let guard = lifecycle.lock().await;
-        if !guard.may_poll() {
-            return Err("Finish the current meeting before deleting recordings.".into());
-        }
-        (
-            guard.generation,
-            selected_recordings(db, directory, keys).await?,
-        )
+        let ticket = guard
+            .poll_ticket()
+            .ok_or("Finish the current meeting before deleting recordings.")?;
+        (ticket, selected_recordings(db, directory, keys).await?)
     };
     if !confirm(deletion_question(&selected)).await {
         return Ok(());
     }
     let guard = lifecycle.lock().await;
-    if !guard.may_poll()
-        || guard.generation != generation
+    if !guard.still_may_poll(generation)
         || selected_recordings(db, directory, keys).await? != selected
     {
         return Err("The selected recording changed. Review the list again.".into());

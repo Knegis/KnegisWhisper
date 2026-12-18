@@ -38,6 +38,9 @@ import {
   dismissMeetingOffer,
   getMeetingStatus,
   getMeetingNotes,
+  onMeetingIndicator,
+  acknowledgeMeetingIndicator,
+  registerMeetingPanel,
   acceptMeetingOffer,
   onMeetingOffer,
   onMeetingOutcome,
@@ -151,7 +154,35 @@ export function MeetingNotification() {
         });
     };
 
+    // The Rust side verifies native geometry separately. A mounted but
+    // hidden webview can still produce animation frames.
+    let frame: number | null = null;
+    let activeRequest = "";
+    keepListener(onMeetingIndicator(challenge => {
+      if (disposed || activeRequest === challenge.requestId) return;
+      const painted = () => {
+        const element = document.querySelector<HTMLElement>("[data-recording-indicator]");
+        if (document.visibilityState !== "visible" || !element || !element.textContent?.trim()) return false;
+        const rect = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.top < window.innerHeight
+          && rect.left >= 0 && rect.left < window.innerWidth && style.visibility === "visible" && Number(style.opacity) > 0;
+      };
+      if (!painted()) { refresh(); return; }
+      activeRequest = challenge.requestId;
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(() => {
+          if (disposed || !painted()) { activeRequest = ""; return; }
+          void registerMeetingPanel().then(id => {
+            if (disposed || id !== challenge.documentId || activeRequest !== challenge.requestId || !painted()) return;
+            return acknowledgeMeetingIndicator(challenge);
+          }).catch(() => { activeRequest = ""; });
+        });
+      });
+    }));
     const subscriptions = [
+      registerMeetingPanel(),
       onMeetingPlanChanged(refresh).then(keepListener),
       onMeetingState((next) => {
         enterState(next);
@@ -182,6 +213,7 @@ export function MeetingNotification() {
     });
     return () => {
       disposed = true;
+      if (frame !== null) window.cancelAnimationFrame(frame);
       if (placementTimer !== undefined) window.clearTimeout(placementTimer);
       unlisteners.forEach((fn) => fn());
     };
@@ -214,6 +246,16 @@ export function MeetingNotification() {
     setStalledAt(stalled ? new Date() : null);
   }, [stalled]);
   const elapsed = startedAt === null ? 0 : liveElapsed(startedAt, clockNow, stalledAt);
+
+  if (state === "starting") {
+    return <div className="notify" data-tauri-drag-region="deep">
+      <span className="indicator" aria-hidden="true" />
+      <span className="notify-body" data-recording-indicator role="status">
+        <strong>Preparing to record</strong>
+        <span className="notify-detail">Checking the microphone and meeting window…</span>
+      </span>
+    </div>;
+  }
 
   if (recording) {
     return <MeetingPanel session={session} elapsed={elapsed}

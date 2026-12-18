@@ -218,7 +218,7 @@ impl MeetingRuntime {
         choice: CalendarSetChoice,
     ) -> Result<(), String> {
         let lifecycle = self.lifecycle.lock().await;
-        if lifecycle.phase != SessionPhase::Recording {
+        if lifecycle.phase() != SessionPhase::Recording {
             return Err("the meeting session is no longer running".into());
         }
         let mut held = self.live.lock().await;
@@ -270,19 +270,19 @@ mod tests {
     fn status_session_identity_exists_only_between_start_and_stop() {
         let mut lifecycle = SessionLifecycle::default();
         let path = Path::new("20261111-120000-fixture.wav");
-        assert_eq!(running_session_id(lifecycle.phase, None), None);
+        assert_eq!(running_session_id(lifecycle.phase(), None), None);
         let generation = lifecycle.begin_start().unwrap();
-        assert_eq!(running_session_id(lifecycle.phase, Some(path)), None);
+        assert_eq!(running_session_id(lifecycle.phase(), Some(path)), None);
         assert!(lifecycle.started(generation));
         assert_eq!(
-            running_session_id(lifecycle.phase, Some(path)).as_deref(),
+            running_session_id(lifecycle.phase(), Some(path)).as_deref(),
             Some("20261111-120000-fixture")
         );
-        assert_eq!(running_session_id(lifecycle.phase, None), None);
+        assert_eq!(running_session_id(lifecycle.phase(), None), None);
         assert_eq!(lifecycle.begin_finish().unwrap(), generation);
-        assert_eq!(running_session_id(lifecycle.phase, Some(path)), None);
+        assert_eq!(running_session_id(lifecycle.phase(), Some(path)), None);
         assert!(lifecycle.finished(generation));
-        assert_eq!(running_session_id(lifecycle.phase, None), None);
+        assert_eq!(running_session_id(lifecycle.phase(), None), None);
     }
 
     fn at() -> chrono::DateTime<chrono::Utc> {

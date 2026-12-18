@@ -118,6 +118,41 @@ export async function runMeetingWindowSave(options) {
       const state = await cdp.evaluate(STATE);
       return { measured: state, matches: (state.editor ?? "").includes(TYPED) && !state.anyway && state.alerts.some(a => a.includes("Synthetic stop failure")) };
     });
+    await run({ id: "6", claim: "A hidden indicator or stale document cannot authorize capture.",
+      expectation: "Only a visible status in the current document answers the one-use challenge." }, async () => {
+      await recordingWithNotes(cdp, options.url);
+      await cdp.evaluate("kw.meetingState('starting'); true");
+      await waitFor(cdp,"document.querySelector('[data-recording-indicator]')?.textContent.includes('Preparing')","the starting indicator");
+      await cdp.evaluate(snippets.clearStubCalls());
+      const request = (id, documentId = "fixture-panel") => cdp.evaluate(`window.dispatchEvent(new CustomEvent("meeting-indicator-request",{ detail:${JSON.stringify({documentId, sessionId:"test", requestId:id})} })); true`);
+      await request("stale","previous");
+      await delay(100);
+      await cdp.evaluate("document.querySelector('[data-recording-indicator]').style.display = 'none'; true");
+      await request("hidden");
+      await delay(100);
+      await cdp.evaluate("document.querySelector('[data-recording-indicator]').style.display = ''; true");
+      await request("shown");
+      await waitFor(cdp, `${snippets.stubCalls("meeting_indicator_ack")}.length > 0`, "a painted acknowledgement");
+      await request("shown");
+      await delay(100);
+      const replies = await cdp.evaluate(snippets.stubCalls("meeting_indicator_ack"));
+      return { measured: { replies }, matches: replies.length === 1 && replies[0]?.requestId === "shown" };
+    });
+    await run({ id: "7", claim: "Main-window Stop collects a current edit without waiting for disk.",
+      expectation: "Only the matching session sends an acknowledgement after staging the edit." }, async () => {
+      await recordingWithNotes(cdp, options.url);
+      await typeNote(cdp);
+      await waitFor(cdp, `${snippets.stubCalls("meeting_notes_stage")}.length > 0`, "the staged note");
+      const [edit] = await cdp.evaluate(snippets.stubCalls("meeting_notes_stage"));
+      await cdp.evaluate(snippets.clearStubCalls());
+      for (const sessionId of ["previous",edit.sessionId]) {
+        await cdp.evaluate(`window.dispatchEvent(new CustomEvent("meeting-notes-handoff",{ detail:${JSON.stringify({documentId:edit.documentId,sessionId,requestId:sessionId})} })); true`);
+      }
+      await waitFor(cdp, `${snippets.stubCalls("meeting_notes_flush_ack")}.length > 0`, "the frozen draft");
+      const order = await cdp.evaluate("window.__chipStub.log.map(c => c.cmd).filter(c => ['meeting_notes_stage','meeting_notes_flush_ack'].includes(c))");
+      const replies = await cdp.evaluate(snippets.stubCalls("meeting_notes_flush_ack"));
+      return { measured: { order, count: replies.length }, matches: replies.length === 1 && replies[0].sessionId === edit.sessionId && order.join() === 'meeting_notes_stage,meeting_notes_flush_ack' };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

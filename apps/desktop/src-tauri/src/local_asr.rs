@@ -427,13 +427,7 @@ pub async fn sherpa_status(
         .await
         .ok()
         .filter(|id| !id.is_empty()),
-        // Off the async runtime: the first read per installed server starts it with `--help`.
-        stream_binds_loopback: tauri::async_runtime::spawn_blocking(
-            crate::sherpa_stream::installed_binds_loopback,
-        )
-        .await
-        .ok()
-        .flatten(),
+        stream_binds_loopback: crate::sherpa_stream::installed_binds_loopback().await,
         models_dir: root.display().to_string(),
     })
 }

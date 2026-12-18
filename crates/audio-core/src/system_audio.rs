@@ -207,6 +207,7 @@ pub fn support() -> SystemAudioSupport {
 /// without the caller keeping track of which is which.
 pub struct SystemCapture {
     stream: cpal::Stream,
+    permit: Option<crate::CapturePermit>,
     samples: Arc<Mutex<Vec<f32>>>,
     /// The callback holds the meter itself; this only reads it, and answers
     /// `None` once the stream, and with it the callback, is gone.
@@ -233,7 +234,24 @@ impl SystemCapture {
     /// it: a caller that gets a `SystemCapture` back must be able to rely on it
     /// having recorded something, or the meeting screen will report system audio
     /// was included when it was not.
+    pub fn play(&self) -> Result<(), CaptureError> {
+        if self.permit.as_ref().is_some_and(|p| !p.accepting()) {
+            return Err(CaptureError::Stream("Recording permission expired".into()));
+        }
+        self.stream
+            .play()
+            .map_err(|e| CaptureError::Stream(e.to_string()))
+    }
+
     pub fn start() -> Result<Self, CaptureError> {
+        let capture = Self::prepare(None)?;
+        capture.play()?;
+        Ok(capture)
+    }
+
+    /// Build the stream without starting it. If the driver supplies early
+    /// samples, the callback ignores them until the permit is granted.
+    pub fn prepare(permit: Option<crate::CapturePermit>) -> Result<Self, CaptureError> {
         if mechanism().is_none() {
             return Err(CaptureError::NoConfig(MACOS_REASON.to_owned()));
         }
@@ -258,13 +276,16 @@ impl SystemCapture {
 
         // The meter is moved into the callback: the stream is its only owner,
         // so dropping the stream is what ends the reader.
-        let stream = build_stream(&device, &config, Arc::clone(&samples), meter)?;
-        stream
-            .play()
-            .map_err(|e| CaptureError::Stream(e.to_string()))?;
-
+        let stream = build_stream(
+            &device,
+            &config,
+            Arc::clone(&samples),
+            meter,
+            permit.clone(),
+        )?;
         Ok(Self {
             stream,
+            permit,
             samples,
             level,
             sample_rate,
@@ -369,6 +390,7 @@ fn build_stream(
     config: &cpal::SupportedStreamConfig,
     samples: Arc<Mutex<Vec<f32>>>,
     meter: LevelMeter,
+    permit: Option<crate::CapturePermit>,
 ) -> Result<cpal::Stream, CaptureError> {
     let cap = capacity(config.sample_rate().0, config.channels());
 
@@ -381,10 +403,14 @@ fn build_stream(
     macro_rules! build {
         ($sample:ty, $convert:expr) => {{
             let samples = Arc::clone(&samples);
+            let permit = permit.clone();
             let meter = meter.clone();
             device.build_input_stream(
                 &stream_config,
                 move |data: &[$sample], _| {
+                    if permit.as_ref().is_some_and(|p| !p.accepting()) {
+                        return;
+                    }
                     // The meter first, and outside the lock: one pass over the
                     // block, converted as it is read, and one atomic. Nothing
                     // that allocates or waits (KNEG-371).
@@ -392,6 +418,9 @@ fn build_stream(
                     meter.record(rms);
 
                     let mut guard = samples.lock().unwrap_or_else(|e| e.into_inner());
+                    if permit.as_ref().is_some_and(|p| !p.accepting()) {
+                        return;
+                    }
                     // Append what fits and then stop, rather than grow.
                     let room = cap.saturating_sub(guard.len());
                     guard.extend(data.iter().take(room).copied().map($convert));

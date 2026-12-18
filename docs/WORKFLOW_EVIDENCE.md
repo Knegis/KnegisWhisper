@@ -89,6 +89,36 @@ cargo test --profile ci -p knegiswhisper --lib --features tauri-test interrupted
 cargo test --profile ci -p knegiswhisper --lib --features tauri-test meeting::discard
 ```
 
+## Start, indication and Stop
+
+The headless `kw-meeting-core::session` state machine owns the current
+generation. The desktop startup task keeps the reservation even if the
+caller disconnects. A device thread prepares inputs and a WAV. Activation
+needs a current API grant when applicable, the recovery plan on disk, a
+visible on-screen native header, and the meeting document's reply after two
+animation frames. Reloading invalidates that document's challenges.
+
+The two-second permission on both audio callbacks cannot be renewed once
+expired. An unanswered heartbeat gets one bounded attempt to show the
+window again. If renewal fails, Stop keeps the recording and reports why.
+Native Close is suppressed while the panel is needed. The test clock and
+disposable devices establish the callback and lifecycle rules. An external
+camera and a device witness are still needed to compare first physical
+activation with first visible paint, and to measure actual hardware release.
+
+| Step | Time limit and outcome |
+|---|---|
+| Build and connect | 15 seconds each. The loopback option probe has a five-second limit and owns its child process. |
+| Indicator and devices | Five seconds for each presentation check, ten to prepare devices and three to start them. Failed starts retain the slot until the thread exits. |
+| Stop | Disable callbacks and request close first. Wait up to 450 ms for a final in-memory edit. Warn after three seconds without device release. A ten-second writer timeout returns control while the task retains ownership. |
+| Exit | Refuse new starts, disable admission, keep the WAV, wait up to eight seconds for meeting cleanup. Never initiate a new whole-recording pass. |
+
+Use the `runtime_harness` tests for delayed preparation, revoked API access,
+failed devices, a dropped caller and an unresponsive panel. The
+`meeting-window-save` browser check covers stale and hidden acknowledgements,
+including the order of the draft handoff. The panel test uses a mock IPC
+transport. It cannot certify native visibility or driver timing.
+
 ## Meeting runtime baseline
 
 The production runtime harness is adapted from local commits 7b62f49 and

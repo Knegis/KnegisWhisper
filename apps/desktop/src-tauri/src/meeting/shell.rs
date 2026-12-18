@@ -42,6 +42,9 @@ pub(super) struct WindowReport {
 /// Everything the meeting runtime does outside itself.
 #[async_trait::async_trait]
 pub(super) trait MeetingShell: Send + Sync + std::fmt::Debug {
+    async fn indicate(&self, session: &str, restore: bool) -> Result<(), String>;
+    fn indicator_lost(&self);
+    async fn handoff(&self, session: &str);
     /// Tell the screens and the tray what the session is doing.
     fn state(&self, state: MeetingState);
     /// One piece of live transcript, as it is produced.
@@ -86,7 +89,24 @@ impl TauriShell {
 
 #[async_trait::async_trait]
 impl MeetingShell for TauriShell {
+    async fn indicate(&self, session: &str, restore: bool) -> Result<(), String> {
+        super::indicator::verify(&self.app, session, restore).await
+    }
+
+    async fn handoff(&self, session: &str) {
+        if !super::indicator::handoff(&self.app, session).await {
+            let _ = crate::window_ipc::deliver(&self.app, "main", "meeting-edit-unconfirmed", &());
+        }
+    }
+
+    fn indicator_lost(&self) {
+        let _ = crate::window_ipc::deliver(&self.app, "main", "meeting-indicator-lost", &());
+    }
+
     fn state(&self, state: MeetingState) {
+        if let Some(panel) = self.app.try_state::<super::indicator::Panel>() {
+            panel.protect(state.is_running());
+        }
         crate::tray::meeting(&self.app, state.is_running());
 
         deliver_meeting_event(&self.app, STATE_EVENT, &state);

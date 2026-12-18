@@ -1401,6 +1401,7 @@ export function meetingIsLive(state: MeetingState): boolean {
     case "recording-without-transcript":
     case "stalled":
       return true;
+    case "starting":
     case "finishing":
     case "idle":
       return false;
@@ -1427,6 +1428,8 @@ export function meetingStateLabel(state: MeetingState): string {
     // exists to stop saying.
     case "stalled":
       return "Stopped unexpectedly — nothing is being recorded";
+    case "starting":
+      return "Preparing to record…";
     case "finishing":
       return "Finishing the meeting…";
     case "idle":

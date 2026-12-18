@@ -8,6 +8,7 @@ use ts_rs::TS;
 pub enum Stage {
     PreparingRecording,
     StopUnconfirmed,
+    ClosingRecording,
     FinishingLiveTranscript,
     TranscribingRecording,
     SavingNote,

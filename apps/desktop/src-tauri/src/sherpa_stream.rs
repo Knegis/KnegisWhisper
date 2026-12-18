@@ -194,7 +194,7 @@ impl SherpaStream {
                 .to_owned()
         })?;
 
-        require_loopback_bind_support(&executable)?;
+        require_loopback_bind_support(&executable).await?;
 
         let model = model_named(model_id)?;
         let files = model_files(&model)?;
@@ -318,8 +318,8 @@ pub fn build_args(files: &ModelFiles, port: u16, log: &std::path::Path) -> Vec<S
 /// Probing the executable keeps that unsafe build from being started while also
 /// allowing a patched sidecar with the expected option to restore streaming
 /// without weakening this check.
-fn require_loopback_bind_support(executable: &std::path::Path) -> Result<(), String> {
-    if loopback_bind_supported(executable)? {
+async fn require_loopback_bind_support(executable: &std::path::Path) -> Result<(), String> {
+    if loopback_bind_supported(executable).await? {
         Ok(())
     } else {
         Err(
@@ -332,10 +332,22 @@ fn require_loopback_bind_support(executable: &std::path::Path) -> Result<(), Str
 
 /// Whether `executable`'s `--help` offers a host option. The one check, made by
 /// the guard above before every start and, cached, for the screen below.
-fn loopback_bind_supported(executable: &std::path::Path) -> Result<bool, String> {
-    let output = std::process::Command::new(executable)
-        .arg("--help")
-        .output()
+async fn loopback_bind_supported(executable: &std::path::Path) -> Result<bool, String> {
+    let mut command = tokio::process::Command::new(executable);
+    command.arg("--help");
+    probe_options(&mut command, Duration::from_secs(5)).await
+}
+
+async fn probe_options(
+    command: &mut tokio::process::Command,
+    budget: Duration,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                                         // Cancellation of the outer provider build also reaps this child.
+    let output = tokio::time::timeout(budget, command.kill_on_drop(true).output())
+        .await
+        .map_err(|_| "Timed out checking the streaming server's loopback support.".to_owned())?
         .map_err(|err| format!("could not inspect the streaming server options: {err}"))?;
     let mut help = output.stdout;
     help.extend_from_slice(&output.stderr);
@@ -353,7 +365,7 @@ static BIND_ANSWER: std::sync::Mutex<Option<BindAnswer>> = std::sync::Mutex::new
 /// server is installed or its help could not be read. Cached, because the
 /// status is read on every page that shows a local model; the guard itself is
 /// not, and asks before every start.
-pub fn installed_binds_loopback() -> Option<bool> {
+pub async fn installed_binds_loopback() -> Option<bool> {
     let executable = installed()?;
     let meta = std::fs::metadata(&executable).ok()?;
     let (length, modified) = (meta.len(), meta.modified().ok());
@@ -364,7 +376,7 @@ pub fn installed_binds_loopback() -> Option<bool> {
             }
         }
     }
-    let answer = loopback_bind_supported(&executable).ok()?;
+    let answer = loopback_bind_supported(&executable).await.ok()?;
     if let Ok(mut held) = BIND_ANSWER.lock() {
         *held = Some((executable, length, modified, answer));
     }
@@ -540,11 +552,36 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_cannot_be_asked_for_its_options_is_not_an_answer() {
+    fn slow_help_fixture() {
+        if std::env::var_os("KW_TEST_SLOW_HELP").is_some() {
+            std::thread::sleep(Duration::from_secs(4));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_help_probe_returns_before_activation_and_does_not_block_status() {
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "sherpa_stream::tests::slow_help_fixture"])
+            .env("KW_TEST_SLOW_HELP", "1");
+        let before = std::time::Instant::now();
+        let probe = probe_options(&mut command, Duration::from_millis(400));
+        let heartbeat = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            before.elapsed()
+        };
+        let (result, elapsed) = tokio::join!(probe, heartbeat);
+        assert!(result.unwrap_err().contains("Timed out"));
+        assert!(elapsed < Duration::from_secs(1));
+        assert!(before.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_cannot_be_asked_for_its_options_is_not_an_answer() {
         // A regular file cannot contain an executable child.
         let missing = std::env::current_exe().unwrap().join("missing.exe");
-        assert!(loopback_bind_supported(&missing).is_err());
-        assert!(require_loopback_bind_support(&missing).is_err());
+        assert!(loopback_bind_supported(&missing).await.is_err());
+        assert!(require_loopback_bind_support(&missing).await.is_err());
     }
 
     #[test]

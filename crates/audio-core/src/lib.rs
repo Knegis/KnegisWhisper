@@ -21,6 +21,8 @@ pub mod gate;
 pub mod level;
 pub mod meeting;
 pub mod mix;
+mod permit;
+pub use permit::CapturePermit;
 pub mod system_audio;
 pub mod vad;
 pub mod wav;

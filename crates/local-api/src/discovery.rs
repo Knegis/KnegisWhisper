@@ -248,7 +248,7 @@ impl AccessGuard {
     pub fn revoke(&self) {
         self.revoked.send_replace(true);
     }
-    pub(crate) async fn wait_revoked(&self) {
+    pub async fn wait_revoked(&self) {
         let mut receiver = self.revoked.subscribe();
         let _ = receiver.wait_for(|revoked| *revoked).await;
     }

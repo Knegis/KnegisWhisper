@@ -25,7 +25,8 @@ use kw_audio_core::{wav, Capture, LevelReader, SystemCapture, Track, WavWriter};
 use serde::Serialize;
 use ts_rs::TS;
 
-use tokio::sync::mpsc;
+use kw_audio_core::CapturePermit;
+use tokio::sync::{mpsc, oneshot};
 
 use super::{Sources, DRAIN_INTERVAL};
 
@@ -233,6 +234,7 @@ pub(super) struct Recorder {
     pub(super) sources: Sources,
     pub(super) ended: Arc<OnceLock<RecorderEnd>>,
     pub(super) levels: Levels,
+    pub(super) released: Arc<OnceLock<()>>,
 }
 
 /// How loud each capture is, for the Meetings page's meters (KNEG-371).
@@ -255,12 +257,16 @@ pub(super) struct Levels {
 /// controls, rather than a second copy of the loop that would test the wrong
 /// program.
 pub(super) trait Source {
+    fn play(&self) -> Result<(), String>;
     fn drain(&self) -> Track;
     fn level(&self) -> LevelReader;
     fn device_name(&self) -> Option<&str>;
 }
 
 impl Source for Capture {
+    fn play(&self) -> Result<(), String> {
+        Self::play(self).map_err(|error| error.to_string())
+    }
     fn drain(&self) -> Track {
         Self::drain(self)
     }
@@ -273,6 +279,9 @@ impl Source for Capture {
 }
 
 impl Source for SystemCapture {
+    fn play(&self) -> Result<(), String> {
+        Self::play(self).map_err(|error| error.to_string())
+    }
     fn drain(&self) -> Track {
         Self::drain(self)
     }
@@ -293,9 +302,13 @@ pub(super) trait Devices: Send + 'static {
     type Microphone: Source;
     type System: Source;
     /// Open, and start, the microphone. Errors are the device's own words.
-    fn microphone(&mut self, name: Option<&str>) -> Result<Self::Microphone, String>;
+    fn microphone(
+        &mut self,
+        name: Option<&str>,
+        permit: CapturePermit,
+    ) -> Result<Self::Microphone, String>;
     /// Open, and start, system audio.
-    fn system(&mut self) -> Result<Self::System, String>;
+    fn system(&mut self, permit: CapturePermit) -> Result<Self::System, String>;
     /// The next command, or a timeout when it is time to drain.
     fn next(
         &mut self,
@@ -318,11 +331,11 @@ pub(super) struct Cpal;
 impl Devices for Cpal {
     type Microphone = Capture;
     type System = SystemCapture;
-    fn microphone(&mut self, name: Option<&str>) -> Result<Capture, String> {
-        Capture::start(name).map_err(|err| err.to_string())
+    fn microphone(&mut self, name: Option<&str>, permit: CapturePermit) -> Result<Capture, String> {
+        Capture::prepare(name, Some(permit)).map_err(|err| err.to_string())
     }
-    fn system(&mut self) -> Result<SystemCapture, String> {
-        SystemCapture::start().map_err(|err| err.to_string())
+    fn system(&mut self, permit: CapturePermit) -> Result<SystemCapture, String> {
+        SystemCapture::prepare(Some(permit)).map_err(|err| err.to_string())
     }
 }
 
@@ -334,58 +347,102 @@ impl Devices for Cpal {
 /// `microphone` is the saved choice ([`crate::dictation::load_device`]), or
 /// `None` for the system default; a choice that is not connected falls back to
 /// the default (`kw_audio_core::Capture::start`).
+pub(super) struct PendingRecorder {
+    pub(super) prepared: oneshot::Receiver<Result<(), String>>,
+    pub(super) activate: sync_mpsc::Sender<()>,
+    pub(super) ended: Arc<OnceLock<RecorderEnd>>,
+    pub(super) released: Arc<OnceLock<()>>,
+    commands: sync_mpsc::Sender<RecorderCommand>,
+    ready: oneshot::Receiver<Result<(Sources, Levels), String>>,
+    audio: mpsc::UnboundedReceiver<Drained>,
+}
+
+impl PendingRecorder {
+    pub(super) async fn playing(self) -> Result<Recorder, String> {
+        let (sources, levels) = self
+            .ready
+            .await
+            .map_err(|_| "The recorder stopped before reporting readiness.".to_owned())??;
+        Ok(Recorder {
+            audio: self.audio,
+            commands: self.commands,
+            ended: self.ended,
+            released: self.released,
+            sources,
+            levels,
+        })
+    }
+}
+
+/// Set only after both capture destructors have run. The writer may still be
+/// patching the WAV header or waiting for the filesystem.
+struct DevicesReleased(Arc<OnceLock<()>>);
+impl Drop for DevicesReleased {
+    fn drop(&mut self) {
+        let _ = self.0.set(());
+    }
+}
+
+struct Startup {
+    permit: CapturePermit,
+    prepared: oneshot::Sender<Result<(), String>>,
+    activate: sync_mpsc::Receiver<()>,
+    ready: oneshot::Sender<Result<(Sources, Levels), String>>,
+    released: Arc<OnceLock<()>>,
+}
+
 pub(super) fn spawn_recorder(
     path: std::path::PathBuf,
     system: bool,
     microphone: Option<String>,
-) -> Result<Recorder, String> {
-    spawn_recorder_with(Cpal, path, system, microphone)
+    permit: CapturePermit,
+) -> Result<PendingRecorder, String> {
+    spawn_recorder_with(Cpal, path, system, microphone, permit)
 }
 
-/// [`spawn_recorder`] with the devices given.
 pub(super) fn spawn_recorder_with<D: Devices>(
     devices: D,
     path: std::path::PathBuf,
     system: bool,
     microphone: Option<String>,
-) -> Result<Recorder, String> {
-    let (audio_tx, audio_rx) = mpsc::unbounded_channel::<Drained>();
-    let (command_tx, command_rx) = sync_mpsc::channel::<RecorderCommand>();
-    // The thread reports whether it got its devices before anything else
-    // happens, so a failure to open the microphone is a failure to start rather
-    // than a meeting that records nothing. With the captures' levels, which
-    // can only be read from the captures, and those live on the thread.
-    let (ready_tx, ready_rx) = sync_mpsc::channel::<Result<(Sources, Levels), String>>();
-    // The thread's own account of how it ended, rather than the caller's
-    // inference from a closed channel. See [`RecorderEnd`].
+    permit: CapturePermit,
+) -> Result<PendingRecorder, String> {
+    let (audio_tx, audio) = mpsc::unbounded_channel::<Drained>();
+    let (commands, command_rx) = sync_mpsc::channel::<RecorderCommand>();
+    let (ready_tx, ready) = oneshot::channel();
+    let (prepared_tx, prepared) = oneshot::channel();
+    let (activate, activation) = sync_mpsc::channel();
+    let released = Arc::new(OnceLock::new());
     let ended = Arc::new(OnceLock::new());
-
+    let startup = Startup {
+        permit,
+        prepared: prepared_tx,
+        activate: activation,
+        released: Arc::clone(&released),
+        ready: ready_tx,
+    };
     std::thread::Builder::new()
         .name("kw-meeting".to_owned())
         .spawn({
             let ended = Arc::clone(&ended);
             move || {
                 record(
-                    devices, path, system, microphone, audio_tx, command_rx, ready_tx, &ended,
+                    devices, path, system, microphone, audio_tx, command_rx, startup, &ended,
                 )
             }
         })
         .map_err(|e| format!("could not start the recording thread: {e}"))?;
-
-    let (sources, levels) = ready_rx
-        .recv()
-        .map_err(|_| "the recording thread stopped before it started".to_owned())??;
-
-    Ok(Recorder {
-        audio: audio_rx,
-        commands: command_tx,
-        sources,
+    Ok(PendingRecorder {
+        prepared,
+        activate,
+        ready,
+        audio,
+        commands,
         ended,
-        levels,
+        released,
     })
 }
 
-/// The recorder thread.
 #[allow(clippy::too_many_arguments)] // Each is a separate channel or resource the thread owns.
 fn record<D: Devices>(
     mut devices: D,
@@ -394,24 +451,35 @@ fn record<D: Devices>(
     microphone: Option<String>,
     audio: mpsc::UnboundedSender<Drained>,
     commands: sync_mpsc::Receiver<RecorderCommand>,
-    ready: sync_mpsc::Sender<Result<(Sources, Levels), String>>,
+    startup: Startup,
     ended: &Arc<OnceLock<RecorderEnd>>,
 ) {
     // First, so it is the last local dropped and therefore runs before `audio`
     // does. Every `return` below and every unwind goes through it.
     let _exit = RecorderExit(Arc::clone(ended));
+    let Startup {
+        permit,
+        prepared,
+        activate,
+        ready,
+        released,
+    } = startup;
+    let released = DevicesReleased(released);
+    if permit.cancelled() {
+        return;
+    }
 
     let _microphone_use = match crate::capture_interlock::CaptureInterlock::shared().recording() {
         Ok(lease) => lease,
         Err(error) => {
-            let _ = ready.send(Err(error));
+            let _ = prepared.send(Err(error));
             return;
         }
     };
-    let mic = match devices.microphone(microphone.as_deref()) {
+    let mic = match devices.microphone(microphone.as_deref(), permit.clone()) {
         Ok(capture) => capture,
         Err(err) => {
-            let _ = ready.send(Err(format!("the microphone could not be opened: {err}")));
+            let _ = prepared.send(Err(format!("the microphone could not be opened: {err}")));
             return;
         }
     };
@@ -419,8 +487,11 @@ fn record<D: Devices>(
     // System audio is optional. A meeting with only the microphone is a real
     // meeting; one that refuses to start because the platform has no loopback
     // device is not an improvement.
-    let (system, system_reason) = if want_system {
-        match devices.system() {
+    if permit.cancelled() {
+        return;
+    }
+    let (mut system, mut system_reason) = if want_system {
+        match devices.system(permit.clone()) {
             Ok(capture) => (Some(capture), None),
             Err(err) => {
                 tracing::warn!(error = %err, "recording the microphone only");
@@ -434,28 +505,63 @@ fn record<D: Devices>(
         )
     };
 
+    if permit.cancelled() {
+        return;
+    }
     let mut writer = match WavWriter::create(&path, wav::TARGET_SAMPLE_RATE) {
         Ok(writer) => writer,
         Err(err) => {
-            let _ = ready.send(Err(format!("could not open the recording file: {err}")));
+            let _ = prepared.send(Err(format!("could not open the recording file: {err}")));
             return;
         }
     };
 
+    devices.before_ready();
+    if permit.cancelled()
+        || prepared.send(Ok(())).is_err()
+        || activate
+            .recv_timeout(std::time::Duration::from_secs(8))
+            .is_err()
+        || !permit.accepting()
+    {
+        // No activation grant. Only this thread could have created this WAV.
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        let _ = kw_notes_core::recordings::companions::remove_for(&path);
+        return;
+    }
+    if let Err(error) = mic.play() {
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        let _ = kw_notes_core::recordings::companions::remove_for(&path);
+        let _ = ready.send(Err(format!("The microphone could not start: {error}")));
+        return;
+    }
+    if permit.accepting() {
+        if let Some(output) = system.as_ref() {
+            if let Err(error) = output.play() {
+                system = None;
+                system_reason = Some(error);
+            }
+        }
+    }
     let levels = Levels {
         microphone: mic.level(),
         system: system.as_ref().map(Source::level),
     };
-    devices.before_ready();
-    let _ = ready.send(Ok((
-        Sources {
-            microphone: true,
-            microphone_name: mic.device_name().map(str::to_owned),
-            system_audio: system.is_some(),
-            system_audio_reason: system_reason,
-        },
-        levels,
-    )));
+    if permit.accepting() {
+        let _ = ready.send(Ok((
+            Sources {
+                microphone: true,
+                microphone_name: mic.device_name().map(str::to_owned),
+                system_audio: system.is_some(),
+                system_audio_reason: system_reason,
+            },
+            levels,
+        )));
+    } else {
+        let _ = ready.send(Err("Capture was cancelled during activation.".into()));
+    }
 
     let mut mixer = MixFeed::new();
 
@@ -531,6 +637,7 @@ fn record<D: Devices>(
                 // Release both devices before closing the WAV or acknowledging Stop.
                 drop(system);
                 drop(mic);
+                drop(released);
                 let tail = mixer.flush();
                 if let Err(error) = writer.append(&tail) {
                     keep_first_error(&error, &mut write_error);
@@ -560,6 +667,7 @@ fn record<D: Devices>(
             Ok(RecorderCommand::Cancel { reply }) => {
                 drop(system);
                 drop(mic);
+                drop(released);
                 drop(writer);
                 devices.before_discard();
                 // Discard owns deletion only after the typed-note transaction
@@ -585,7 +693,19 @@ fn record<D: Devices>(
                 }
             }
             Err(sync_mpsc::RecvTimeoutError::Disconnected) => {
-                tracing::warn!("the meeting was dropped without being stopped");
+                // An activation timeout or a lost owner is never an explicit Discard.
+                permit.close();
+                let _ = drain_once(
+                    &mut writer,
+                    &mut mixer,
+                    &mut mic_delivered,
+                    &mut system_delivered,
+                    &mut write_error,
+                );
+                drop(system);
+                drop(mic);
+                drop(released);
+                let _ = writer.append(&mixer.flush());
                 let _ = writer.finish();
                 return;
             }
@@ -627,9 +747,19 @@ mod tests {
     fn the_meters_are_the_captures_own_and_end_with_the_recorder() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("meters.wav");
-        let Ok(recorder) = spawn_recorder(path.clone(), false, None) else {
+        let permit = CapturePermit::default();
+        let Ok(mut pending) = spawn_recorder(path.clone(), false, None, permit.clone()) else {
             return;
         };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        if !matches!(runtime.block_on(&mut pending.prepared), Ok(Ok(()))) {
+            return;
+        }
+        assert!(permit.grant(std::time::Duration::from_secs(10)));
+        pending.activate.send(()).unwrap();
+        let recorder = runtime.block_on(pending.playing()).unwrap();
 
         assert!(
             recorder.levels.system.is_none(),
@@ -663,7 +793,7 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(!path.exists(), "Cancel deleted the recording");
+        assert!(path.exists(), "The discard receipt owns deletion");
     }
 
     /* --------------------------------------------------- what was delivered */

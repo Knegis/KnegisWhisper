@@ -34,9 +34,14 @@ struct Inner {
 
 impl NotesDraft {
     /// Start a fresh session and remove an obsolete sidecar for its WAV name.
+    #[cfg(test)]
     pub fn begin(&self, recording: &Path) {
-        let sidecar = sidecar_path(recording);
         remove_sidecar(recording);
+        self.open_fresh(recording);
+    }
+
+    pub(super) fn open_fresh(&self, recording: &Path) {
+        let sidecar = sidecar_path(recording);
         if let Ok(mut inner) = self.inner.lock() {
             inner.open = true;
             inner.session = super::calendar_link::session_id(recording).unwrap_or_default();
@@ -382,28 +387,28 @@ fn remove_quietly(path: &Path, what: &str) {
 #[tauri::command]
 pub fn meeting_notes_stage<R: Runtime>(
     window: WebviewWindow<R>,
+    panel: State<'_, super::indicator::Panel>,
+    document_id: String,
     draft: State<'_, Arc<NotesDraft>>,
     markdown: String,
     session_id: String,
     revision: u64,
 ) -> Result<(), String> {
-    if window.label() != crate::meeting_window::LABEL {
-        return Err("Only the meeting window can edit the draft".into());
-    }
+    panel.check(window.label(), &document_id)?;
     draft.stage(&session_id, revision, markdown)
 }
 
 #[tauri::command]
 pub async fn meeting_notes_update<R: Runtime>(
     window: WebviewWindow<R>,
+    panel: State<'_, super::indicator::Panel>,
+    document_id: String,
     draft: State<'_, Arc<NotesDraft>>,
     markdown: String,
     session_id: String,
     revision: u64,
 ) -> Result<(), String> {
-    if window.label() != crate::meeting_window::LABEL {
-        return Err("Only the meeting window can update meeting notes".into());
-    }
+    panel.check(window.label(), &document_id)?;
     draft.stage(&session_id, revision, markdown)?;
     draft.persist(&session_id, revision, true).await
 }
@@ -423,12 +428,12 @@ pub fn meeting_pending_draft<R: Runtime>(
 #[tauri::command]
 pub async fn meeting_notes_get<R: Runtime>(
     window: WebviewWindow<R>,
+    panel: State<'_, super::indicator::Panel>,
+    document_id: String,
     draft: State<'_, Arc<NotesDraft>>,
     session_id: String,
 ) -> Result<String, String> {
-    if window.label() != crate::meeting_window::LABEL {
-        return Err("Only the meeting window can read meeting notes".into());
-    }
+    panel.check(window.label(), &document_id)?;
     let inner = draft.inner.lock().map_err(|e| e.to_string())?;
     if !inner.open || inner.session != session_id {
         return Err("The meeting changed. Refresh your notes.".into());
@@ -680,7 +685,9 @@ mod ipc_tests {
         draft.begin(&dir.path().join("x.wav"));
         let app = tauri::test::mock_builder()
             .manage(Arc::clone(&draft))
+            .manage(crate::meeting::indicator::Panel::default())
             .invoke_handler(tauri::generate_handler![
+                crate::meeting::indicator::meeting_panel_register,
                 meeting_notes_stage,
                 meeting_notes_update,
                 meeting_notes_get,
@@ -694,25 +701,43 @@ mod ipc_tests {
         let meeting = WebviewWindowBuilder::new(&app, "meeting", Default::default())
             .build()
             .unwrap();
+        let nonce = invoke(&meeting, "meeting_panel_register", json!({})).unwrap();
+        assert!(invoke(&main, "meeting_panel_register", json!({})).is_err());
         assert!(invoke(
             &main,
             "meeting_notes_update",
-            json!({"markdown": "typed", "sessionId": "x", "revision": 1})
+            json!({"documentId":nonce,"markdown": "typed", "sessionId": "x", "revision": 1})
         )
         .is_err());
         assert!(invoke(
             &meeting,
             "meeting_notes_update",
-            json!({"markdown": "typed", "sessionId": "x", "revision": 1})
+            json!({"documentId":nonce,"markdown": "typed", "sessionId": "x", "revision": 1})
         )
         .is_ok());
         assert_eq!(draft.text(), "typed");
-        assert!(invoke(&main, "meeting_notes_get", json!({"sessionId":"x"})).is_err());
-        assert!(invoke(&meeting, "meeting_notes_get", json!({"sessionId":"wrong"})).is_err());
+        assert!(invoke(
+            &main,
+            "meeting_notes_get",
+            json!({"documentId":nonce,"sessionId":"x"})
+        )
+        .is_err());
+        assert!(invoke(
+            &meeting,
+            "meeting_notes_get",
+            json!({"documentId":nonce,"sessionId":"wrong"})
+        )
+        .is_err());
+        assert!(invoke(
+            &meeting,
+            "meeting_notes_stage",
+            json!({"documentId":"stale","sessionId":"x","revision":2,"markdown":"other"})
+        )
+        .is_err());
         assert!(invoke(
             &main,
             "meeting_notes_stage",
-            json!({"sessionId":"x","revision":2,"markdown":"other"})
+            json!({"documentId":nonce,"sessionId":"x","revision":2,"markdown":"other"})
         )
         .is_err());
         assert!(invoke(&meeting, "meeting_pending_draft", json!({})).is_err());

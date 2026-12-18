@@ -4,6 +4,7 @@ import { formatClock } from "./clock.js";
 export const FINALISATION_LABELS: Record<FinalisationProgress["stage"], string> = {
   "preparing-recording": "Preparing recording",
   "stop-unconfirmed": "Couldn’t confirm Stop. Capture may still be active. Check your microphone indicator.",
+  "closing-recording": "Closing the recording",
   "finishing-live-transcript": "Finishing live transcript",
   "transcribing-recording": "Transcribing recording",
   "saving-note": "Saving note",

@@ -774,7 +774,7 @@ languageRequired: boolean, sessionLimitSeconds: number | null, };
 /**
  * What a meeting session is doing.
  */
-export type MeetingState = "idle" | "recording" | "recording-without-transcript" | "stalled" | "finishing";
+export type MeetingState = "starting" | "idle" | "recording" | "recording-without-transcript" | "stalled" | "finishing";
 
 /**
  * Which captures are actually running.
@@ -892,7 +892,7 @@ export type CalendarLinkNotice = "overlap" | "choice-unavailable" | "calendar-un
  */
 export type RecordingRemoval = "deleted" | "kept-incomplete" | "kept-untranscribed" | "deleted-update-failed" | "delete-failed";
 
-export type Stage = "preparing-recording" | "stop-unconfirmed" | "finishing-live-transcript" | "transcribing-recording" | "saving-note";
+export type Stage = "preparing-recording" | "stop-unconfirmed" | "closing-recording" | "finishing-live-transcript" | "transcribing-recording" | "saving-note";
 
 export type Kind = "stop" | "recovery";
 

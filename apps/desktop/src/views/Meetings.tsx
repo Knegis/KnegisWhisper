@@ -596,7 +596,7 @@ export function Meetings({
   // know that the new provider needs a language. And the microphone check
   // while it listens: five seconds, and a meeting would open the microphone
   // under it (KNEG-364).
-  const startHeld = current === "finishing" || startBlocked || selected === null || writing || !reviewCurrent || checking || starting;
+  const startHeld = current === "starting" || current === "finishing" || startBlocked || selected === null || writing || !reviewCurrent || checking || starting;
   // While a meeting is running, the provider it is running with -- which the
   // notification's Record button may have picked rather than this page.
   const liveProvider =
@@ -874,7 +874,7 @@ export function Meetings({
         type="button"
         className="pill"
         aria-label={`${busy ? "Recovering" : "Recover"} ${candidate.title ?? lowerFirst(title)}`}
-        disabled={recording || current === "finishing" || recoveringKey !== null || deletingKey !== null}
+        disabled={current !== "idle" || recoveringKey !== null || deletingKey !== null}
         onClick={() => recover(candidate)}
       >
         {busy ? "Recovering…" : "Recover"}
@@ -957,7 +957,7 @@ export function Meetings({
                           type="button"
                           className="pill"
                           aria-label={`${deleting ? "Deleting" : "Delete"} ${candidate.title ?? lowerFirst(title)}`}
-                          disabled={recording || current === "finishing" || recoveringKey !== null || deletingKey !== null}
+                          disabled={current !== "idle" || recoveringKey !== null || deletingKey !== null}
                           onClick={() => deleteRecordings([candidate])}
                         >
                           {deleting ? "Deleting…" : "Delete"}
@@ -971,7 +971,7 @@ export function Meetings({
                 <button
                   type="button"
                   className="pill unfinished-all"
-                  disabled={recording || current === "finishing" || recoveringKey !== null || deletingKey !== null}
+                  disabled={current !== "idle" || recoveringKey !== null || deletingKey !== null}
                   onClick={() => deleteRecordings(recoverable)}
                 >
                   {`Delete all ${recoverable.length}`}
@@ -1198,6 +1198,13 @@ export function Meetings({
   if (recording) lastTitle.current = liveTitle;
 
   // The meeting's own page, from its first second to the note it became.
+  if (current === "starting") {
+    return <div className="split-main"><div className="task-page task-page-live">
+      <div className="task-notice"><StatusNotice tone={statusView.tone} wide {...statusView.notice} /></div>
+      <h1 className="page-title" tabIndex={-1}>Preparing your meeting…</h1>
+      <p className="muted" role="status">Keep the meeting window visible while the microphone starts.</p>
+    </div></div>;
+  }
   if (recording || current === "finishing" || savedOutcome !== null) {
     const finishing = current === "finishing";
     const sub = recording

@@ -46,7 +46,7 @@ use tokio::sync::{mpsc, Notify};
 
 use super::finalisation::{FinalisationUpdate, Stage};
 use super::notes::WholePass;
-use super::recorder::{self, Devices, Levels, Recorder, RecorderCommand, Source};
+use super::recorder::{self, Devices, Levels, PendingRecorder, RecorderCommand, Source};
 use super::seams::{BuildProvider, OpenRecorder, Seams, TranscribeWhole};
 use super::shell::{MeetingShell, WindowChange, WindowReport};
 use super::{
@@ -273,6 +273,7 @@ enum Step {
     Offer(bool),
     PlacementRemembered,
     FlushAsked,
+    IndicatorLost,
     // The whole-recording pass.
     WholePass,
     WholePassDone,
@@ -283,6 +284,7 @@ enum Step {
 struct Script {
     provider: &'static str,
     /// The microphone fails to open, with these words.
+    indicator_missing: bool,
     mic_error: Option<&'static str>,
     mic_per_drain: usize,
     system_per_drain: usize,
@@ -301,6 +303,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             provider: "local",
+            indicator_missing: false,
             mic_error: None,
             mic_per_drain: SECOND,
             system_per_drain: SECOND,
@@ -445,6 +448,20 @@ struct FakeCapture {
 }
 
 impl Source for FakeCapture {
+    fn play(&self) -> Result<(), String> {
+        match self.source {
+            AudioSource::Mic => {
+                self.rig.gates.mic_start.pass();
+                self.rig.note(Step::MicStarted);
+            }
+            AudioSource::System => {
+                self.rig.gates.system_start.pass();
+                self.rig.note(Step::SystemStarted);
+            }
+        }
+        Ok(())
+    }
+
     fn drain(&self) -> Track {
         let script = self.rig.script();
         let (samples, level) = match self.source {
@@ -477,14 +494,16 @@ impl Devices for FakeDevices {
     type Microphone = FakeCapture;
     type System = FakeCapture;
 
-    fn microphone(&mut self, _name: Option<&str>) -> Result<FakeCapture, String> {
+    fn microphone(
+        &mut self,
+        _name: Option<&str>,
+        _permit: kw_audio_core::CapturePermit,
+    ) -> Result<FakeCapture, String> {
         self.rig.gates.mic_open.pass();
         self.rig.note(Step::MicOpened);
         if let Some(error) = self.rig.script().mic_error {
             return Err(error.to_owned());
         }
-        self.rig.gates.mic_start.pass();
-        self.rig.note(Step::MicStarted);
         Ok(FakeCapture {
             rig: Arc::clone(&self.rig),
             source: AudioSource::Mic,
@@ -492,11 +511,9 @@ impl Devices for FakeDevices {
         })
     }
 
-    fn system(&mut self) -> Result<FakeCapture, String> {
+    fn system(&mut self, _permit: kw_audio_core::CapturePermit) -> Result<FakeCapture, String> {
         self.rig.gates.system_open.pass();
         self.rig.note(Step::SystemOpened);
-        self.rig.gates.system_start.pass();
-        self.rig.note(Step::SystemStarted);
         Ok(FakeCapture {
             rig: Arc::clone(&self.rig),
             source: AudioSource::System,
@@ -567,7 +584,8 @@ impl OpenRecorder for FakeRecorder {
         path: PathBuf,
         system: bool,
         microphone: Option<String>,
-    ) -> Result<Recorder, String> {
+        permit: kw_audio_core::CapturePermit,
+    ) -> Result<PendingRecorder, String> {
         recorder::spawn_recorder_with(
             FakeDevices {
                 rig: Arc::clone(&self.0),
@@ -576,6 +594,7 @@ impl OpenRecorder for FakeRecorder {
             path,
             system,
             microphone,
+            permit,
         )
     }
 }
@@ -728,6 +747,18 @@ struct FakeShell(Arc<Rig>);
 
 #[async_trait::async_trait]
 impl MeetingShell for FakeShell {
+    async fn indicate(&self, _session: &str, _restore: bool) -> Result<(), String> {
+        if self.0.script().indicator_missing {
+            return Err("Missing indicator".into());
+        }
+        Ok(())
+    }
+
+    async fn handoff(&self, _session: &str) {}
+
+    fn indicator_lost(&self) {
+        self.0.note(Step::IndicatorLost);
+    }
     fn state(&self, state: MeetingState) {
         self.0.note(Step::State(state));
     }
@@ -968,17 +999,18 @@ async fn a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order()
     assert_eq!(
         h.rig.steps(),
         [
+            Step::State(MeetingState::Starting),
             Step::Built,
             Step::Connect,
-            Step::MicOpened,
-            Step::MicStarted,
-            Step::SystemOpened,
-            Step::SystemStarted,
-            Step::Ready,
-            Step::Meters { system: true },
-            Step::State(MeetingState::Recording),
             Step::Window(WindowChange::Show(Mode::Panel)),
             Step::Window(WindowChange::Activatable(true)),
+            Step::MicOpened,
+            Step::SystemOpened,
+            Step::Ready,
+            Step::MicStarted,
+            Step::SystemStarted,
+            Step::Meters { system: true },
+            Step::State(MeetingState::Recording),
         ]
     );
     let key = h.recording();
@@ -1065,6 +1097,7 @@ async fn a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order()
         progress,
         [
             Some(Stage::PreparingRecording),
+            Some(Stage::ClosingRecording),
             Some(Stage::FinishingLiveTranscript),
             Some(Stage::TranscribingRecording),
             Some(Stage::SavingNote),
@@ -1104,16 +1137,17 @@ async fn start_and_stop_do_not_announce_success_before_the_recorder_answers() {
             .await
     });
     h.rig.gates.ready.arrivals(1).await;
-    // Both captures are already running while the recorder is held.
-    assert!(h.rig.steps().contains(&Step::MicStarted));
-    assert!(h.rig.steps().contains(&Step::SystemStarted));
-    // Today Start holds the lifecycle lock across the wait, so even asking
-    // what the meeting is doing waits for the device (plan 2, T4).
-    assert!(
+    assert!(!h.rig.steps().contains(&Step::MicStarted));
+    assert!(!h.rig.steps().contains(&Step::SystemStarted));
+    assert_eq!(
         tokio::time::timeout(Duration::from_millis(300), h.runtime.state())
             .await
-            .is_err(),
-        "the state was answered while Start waited for the recorder"
+            .unwrap(),
+        MeetingState::Starting
+    );
+    assert_eq!(
+        within(h.runtime.status()).await.state,
+        MeetingState::Starting
     );
     assert!(!starting.is_finished());
     h.rig.gates.ready.release();
@@ -1141,7 +1175,7 @@ async fn start_and_stop_do_not_announce_success_before_the_recorder_answers() {
 
 /// A single-threaded runtime makes a blocking wait visible in the heartbeat.
 #[test]
-fn stop_waits_asynchronously_while_start_still_blocks_the_executor() {
+fn start_and_stop_both_leave_the_executor_responsive() {
     const HELD: Duration = Duration::from_millis(300);
     /// Beats strictly inside the hold, away from its edges.
     fn beats_during(beats: &Mutex<Vec<Instant>>, from: Instant) -> usize {
@@ -1189,10 +1223,9 @@ fn stop_waits_asynchronously_while_start_still_blocks_the_executor() {
         });
         h.start(false).await.unwrap();
         let from = releaser.join().unwrap();
-        assert_eq!(
-            beats_during(&beats, from),
-            0,
-            "today the heartbeat cannot run while Start waits for ready (plan 2, T4)"
+        assert!(
+            beats_during(&beats, from) > 0,
+            "Start frees the executor during preparation"
         );
 
         h.drain(1).await;
@@ -1481,6 +1514,28 @@ async fn discard_deletes_the_recording_and_keeps_the_typed_notes_as_a_note() {
     assert_eq!(h.runtime.state().await, MeetingState::Idle);
 }
 
+#[tokio::test]
+async fn a_delayed_writer_after_device_release_never_claims_capture_is_still_on() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig.gates.reply.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let stopping = tokio::spawn(async move { runtime.stop().await });
+    h.rig.gates.reply.arrivals(1).await;
+    h.rig
+        .until("both inputs closed", |steps| {
+            steps.contains(&Step::Progress(Some(Stage::ClosingRecording)))
+        })
+        .await;
+    assert!(h.rig.steps().contains(&Step::MicReleased));
+    assert!(h.rig.steps().contains(&Step::SystemReleased));
+    assert!(!stopping.is_finished());
+    assert!(h.runtime.recoverable_recordings().await.unwrap().is_empty());
+    h.rig.gates.reply.release();
+    within(stopping).await.unwrap().unwrap();
+}
+
 /// Exit keeps the recording, the typed notes, the plan and the unfinished
 /// marker, and makes no note; the application started again recovers them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1537,7 +1592,7 @@ async fn unconfirmed_stop_is_reported_without_claiming_capture_ended() {
     let h = Harness::new().await;
     within(h.start(true)).await.unwrap();
     h.drain(1).await;
-    h.rig.gates.reply.hold();
+    h.rig.gates.release.hold();
     let runtime = Arc::clone(&h.runtime);
     let stopping = tokio::spawn(async move { runtime.stop().await });
     h.rig
@@ -1551,7 +1606,7 @@ async fn unconfirmed_stop_is_reported_without_claiming_capture_ended() {
             .count(|step| *step == Step::Progress(Some(Stage::FinishingLiveTranscript))),
         0
     );
-    h.rig.gates.reply.release();
+    h.rig.gates.release.release();
     within(stopping).await.unwrap().unwrap();
     assert_eq!(h.runtime.state().await, MeetingState::Idle);
 }
@@ -1648,10 +1703,16 @@ async fn a_microphone_that_cannot_open_fails_start_and_leaves_nothing_behind() {
     assert_eq!(
         h.rig.steps(),
         [
+            Step::State(MeetingState::Starting),
             Step::Built,
             Step::Connect,
+            Step::Window(WindowChange::Show(Mode::Panel)),
+            Step::Window(WindowChange::Activatable(true)),
             Step::MicOpened,
             Step::ProviderCancel,
+            Step::State(MeetingState::Idle),
+            Step::Window(WindowChange::Hide),
+            Step::Window(WindowChange::Activatable(false)),
         ]
     );
     assert!(h.files().is_empty(), "{:?}", h.files());
@@ -1661,4 +1722,110 @@ async fn a_microphone_that_cannot_open_fails_start_and_leaves_nothing_behind() {
     within(h.start(false)).await.unwrap();
     assert_eq!(h.runtime.state().await, MeetingState::Recording);
     within(h.runtime.cancel()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_indicator_prevents_any_device_open() {
+    let h = Harness::new().await;
+    h.rig.edit(|s| s.indicator_missing = true);
+    assert!(within(h.start(true)).await.is_err());
+    assert!(!h.rig.steps().contains(&Step::MicOpened));
+    assert_eq!(h.runtime.state().await, MeetingState::Idle);
+    assert!(h.files().is_empty());
+}
+
+#[tokio::test]
+async fn loss_of_the_indicator_closes_capture_and_keeps_the_note_once() {
+    let h = Harness::new().await;
+    h.start(true).await.unwrap();
+    h.type_notes("Do not drop these words").await;
+    h.drain(1).await;
+    h.rig.edit(|s| s.indicator_missing = true);
+    h.rig
+        .until("saved after the indicator failed", |trace| {
+            trace.iter().any(|e| matches!(e, Step::Outcome(_)))
+        })
+        .await;
+    assert_eq!(h.rig.count(|event| matches!(event, Step::IndicatorLost)), 1);
+    assert_eq!(h.rig.count(|event| matches!(event, Step::Outcome(_))), 1);
+    assert!(h.rig.steps().contains(&Step::MicReleased));
+    assert!(h.rig.steps().contains(&Step::SystemReleased));
+    assert_eq!(h.rows().await[0].1, "Do not drop these words");
+}
+
+#[tokio::test]
+async fn exit_while_preparing_wakes_start_and_never_plays_a_late_stream() {
+    let h = Harness::new().await;
+    h.rig.gates.mic_open.hold();
+    let runtime = Arc::clone(&h.runtime);
+    let task = tokio::spawn(async move {
+        runtime
+            .start(
+                "local",
+                true,
+                MeetingPlan::default(),
+                CalendarLinkChoice::default(),
+            )
+            .await
+    });
+    h.rig.gates.mic_open.arrivals(1).await;
+    assert_eq!(within(h.runtime.state()).await, MeetingState::Starting);
+    within(h.runtime.end_for_exit()).await;
+    h.rig.gates.mic_open.release();
+    assert!(within(task).await.unwrap().is_err());
+    assert!(h.start(false).await.is_err());
+    assert!(!h.rig.steps().contains(&Step::MicStarted));
+    assert!(h.files().is_empty());
+}
+
+#[tokio::test]
+async fn abandoned_start_is_owned_and_access_is_checked_only_until_activation() {
+    for before_grant in [true, false] {
+        let h = Harness::new().await;
+        let guard = Arc::new(kw_local_api::discovery::AccessGuard::new(
+            h.root.join("fake"),
+            kw_local_api::Permissions::OwnerOnly,
+        ));
+        let api = Arc::clone(&guard);
+        let runtime = Arc::clone(&h.runtime);
+        let gate = if before_grant {
+            &h.rig.gates.mic_open
+        } else {
+            &h.rig.gates.mic_start
+        };
+        gate.hold();
+        let task = tokio::spawn(async move {
+            runtime
+                .start_authorized(
+                    "local",
+                    true,
+                    MeetingPlan::default(),
+                    CalendarLinkChoice::default(),
+                    None,
+                    Some(api),
+                )
+                .await
+        });
+        gate.arrivals(1).await;
+        task.abort();
+        guard.revoke();
+        gate.release();
+        let state = if before_grant {
+            MeetingState::Idle
+        } else {
+            MeetingState::Recording
+        };
+        h.rig
+            .until("owned startup settled", |trace| {
+                trace.contains(&Step::State(state))
+            })
+            .await;
+        assert_eq!(h.rig.steps().contains(&Step::MicStarted), !before_grant);
+        if before_grant {
+            assert!(h.files().is_empty());
+        } else {
+            assert_eq!(h.runtime.state().await, MeetingState::Recording);
+            h.runtime.stop().await.unwrap();
+        }
+    }
 }

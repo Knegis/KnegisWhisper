@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clock } from "../MeetingNotification";
-import { confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingEdit, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
+import { handoffMeetingEdit, onMeetingNotesHandoff, confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingEdit, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
 import { calendarNoticeLabels, calendarProviderLabel, eventTitle, upcomingTime } from "../lib/upcoming";
 import type { LiveRow } from "../lib/liveTranscript";
 import { useAutosave } from "../lib/useAutosave";
@@ -94,6 +94,14 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
   // the button that shows the notes when they are covered for a screen share. Never uncovered from
   // here: that stays the person's own press in this window. A request made while the notes are
   // still loading, or the editor still being built, waits for it rather than being lost.
+  useEffect(() => onMeetingNotesHandoff(challenge => {
+    if (!sessionId || challenge.sessionId !== sessionId) return;
+    if (body.current) body.current.inert = true;
+    void handoffMeetingEdit(challenge, draft.current).catch(() => {
+      if (body.current) body.current.inert = false;
+    });
+  }), [sessionId]);
+
   const [focusWanted, setFocusWanted] = useState(false);
   const [editorReady, setEditorReady] = useState<number | null>(null);
   useEffect(() => onMeetingNotesFocus(() => { setTab("notes"); setFocusWanted(true); }), []);
@@ -130,7 +138,7 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
   return <div className="notify notify-recording notify-panel" data-tauri-drag-region="deep">
     <div className="notify-header" title="Drag to move">
       <span className="indicator indicator-recording" aria-hidden="true" />
-      <span className="notify-body"><strong>Recording {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
+      <span className="notify-body" data-recording-indicator><strong>Recording {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
       <button type="button" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
     {showDetails && calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}

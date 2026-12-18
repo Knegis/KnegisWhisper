@@ -486,19 +486,57 @@ export async function onMeetingPlanChanged(handler: () => void): Promise<Unliste
   return listen("meeting-plan-changed", () => handler());
 }
 
+type IndicatorRequest = { sessionId: string; documentId: string; requestId: string };
+let registration: Promise<string> | undefined;
+export function registerMeetingPanel(): Promise<string> {
+  registration ??= invoke<string>("meeting_panel_register").catch((error: unknown) => {
+    registration = undefined;
+    throw error;
+  });
+  return registration;
+}
+
+export function onMeetingIndicator(handler: (challenge: IndicatorRequest) => void): UnlistenFn {
+  return onWindowMessage("meeting-indicator-request", handler);
+}
+
+export async function acknowledgeMeetingIndicator(challenge: IndicatorRequest): Promise<void> {
+  return invoke("meeting_indicator_ack", challenge);
+}
+
+export function onMeetingNotesHandoff(handler: (challenge: IndicatorRequest) => void): UnlistenFn {
+  return onWindowMessage("meeting-notes-handoff", handler);
+}
+
+export async function handoffMeetingEdit(challenge: IndicatorRequest, edit: MeetingEdit | null): Promise<void> {
+  if (challenge.documentId !== await registerMeetingPanel()) throw new Error("Meeting window changed");
+  if (edit?.sessionId === challenge.sessionId) await updateMeetingNotes(edit, true);
+  return invoke("meeting_notes_flush_ack", challenge);
+}
+
+export function onMeetingEditUnconfirmed(handler: () => void): UnlistenFn {
+  return onWindowMessage("meeting-edit-unconfirmed", handler);
+}
+
+export function onMeetingIndicatorLost(handler: () => void): UnlistenFn {
+  return onWindowMessage("meeting-indicator-lost", handler);
+}
+
 export type MeetingEdit = { sessionId: string; revision: number; markdown: string };
 export async function stopMeeting(sessionId: string | null, edit?: MeetingEdit): Promise<MeetingOutcome> {
   const lastEdit = edit?.sessionId === sessionId ? [edit.revision, edit.markdown] : null;
-  return invoke<MeetingOutcome>("meeting_stop", { sessionId, lastEdit });
+  const documentId = registration ? await registration : null;
+  return invoke<MeetingOutcome>("meeting_stop", { sessionId, documentId, lastEdit });
 }
 export async function updateMeetingNotes(edit: MeetingEdit, stageOnly = false): Promise<void> {
-  if (stageOnly) return invoke("meeting_notes_stage", edit);
-  return invoke("meeting_notes_update", edit);
+  const request = { ...edit, documentId: await registerMeetingPanel() };
+  if (stageOnly) return invoke("meeting_notes_stage", request);
+  return invoke("meeting_notes_update", request);
 }
 export async function pendingMeetingDraft(dismiss: string | null = null): Promise<[string, string] | null> {
   return invoke("meeting_pending_draft", { dismiss });
 }
-export async function getMeetingNotes(sessionId: string): Promise<string> { return invoke<string>("meeting_notes_get", { sessionId }); }
+export async function getMeetingNotes(sessionId: string): Promise<string> { return invoke<string>("meeting_notes_get", { sessionId, documentId: await registerMeetingPanel() }); }
 
 type MeetingNotesFlush = { requestId: string; error: string | null };
 let nextMeetingNotesFlush = 0;

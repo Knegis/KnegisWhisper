@@ -15,7 +15,7 @@ use kw_meeting_core::{Client, TranscriptEvent};
 use tokio::sync::mpsc;
 
 use super::notes::WholePass;
-use super::recorder::Recorder;
+use super::recorder::PendingRecorder;
 use super::ProviderBuild;
 
 /// Starts the recorder thread: `spawn_recorder`'s signature.
@@ -25,7 +25,8 @@ pub(super) trait OpenRecorder: Send + Sync {
         path: PathBuf,
         system: bool,
         microphone: Option<String>,
-    ) -> Result<Recorder, String>;
+        permit: kw_audio_core::CapturePermit,
+    ) -> Result<PendingRecorder, String>;
 }
 
 /// Builds the live provider, at the boundary `MeetingRuntime::provider` has:

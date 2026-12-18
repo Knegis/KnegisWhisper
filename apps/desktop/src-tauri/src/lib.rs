@@ -335,6 +335,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // demand: one created at the moment a meeting is detected would
     // appear a second late and, on Windows, would steal focus while its
     // webview initialised.
+    app.manage(meeting::indicator::Panel::default());
     meeting_window::initialize(&handle);
     match meeting_window::create(&handle) {
         Ok(window) => {
@@ -541,6 +542,17 @@ pub fn run() -> anyhow::Result<()> {
             }
         })
         .on_window_event(|window, event| {
+            if window.label() == meeting_window::LABEL {
+                if let Some(panel) = window.try_state::<meeting::indicator::Panel>() {
+                    match event {
+                        tauri::WindowEvent::CloseRequested { api, .. } if panel.protected() => {
+                            api.prevent_close()
+                        }
+                        tauri::WindowEvent::Destroyed => panel.replace(),
+                        _ => {}
+                    }
+                }
+            }
             // Closing the dashboard hides it. Dictation is a background service;
             // quitting is done from the tray, explicitly.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -701,6 +713,9 @@ pub fn run() -> anyhow::Result<()> {
             meeting::meeting_recoverable_recordings,
             meeting::meeting_recover_recording,
             meeting::meeting_delete_recording,
+            meeting::indicator::meeting_panel_register,
+            meeting::indicator::meeting_indicator_ack,
+            meeting::indicator::meeting_notes_flush_ack,
             meeting::draft::meeting_notes_stage,
             meeting::draft::meeting_notes_update,
             meeting::draft::meeting_pending_draft,

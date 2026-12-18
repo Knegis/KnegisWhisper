@@ -41,6 +41,7 @@ pub mod nemotron;
 pub mod nemotron_socket;
 pub mod openai;
 pub mod openai_socket;
+pub mod session;
 pub mod stitch;
 mod transcript_budget;
 mod utterances;

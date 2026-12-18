@@ -92,7 +92,7 @@ const fn step(state: MeetingState) -> Step {
         MeetingState::Recording
         | MeetingState::RecordingWithoutTranscript
         | MeetingState::Stalled => Step::AskRecording,
-        MeetingState::Finishing => Step::AskSaving,
+        MeetingState::Starting | MeetingState::Finishing => Step::AskSaving,
     }
 }
 

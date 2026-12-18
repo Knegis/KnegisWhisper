@@ -71,7 +71,7 @@ import { PageHeader } from "./components/PageHeader";
 import { BackToSettings, SettingsSheet } from "./components/SettingsSheet";
 import { ConfirmHost } from "./components/ConfirmDialog";
 import { PanelCollapsed } from "./components/SplitView";
-import { getDiagnostics, getMeetingStatus, getRecoverableRecordings, onMeetingState, type Diagnostics, type MeetingState } from "./lib/ipc";
+import { getDiagnostics, getMeetingStatus, getRecoverableRecordings, onMeetingEditUnconfirmed, onMeetingIndicatorLost, onMeetingState, type Diagnostics, type MeetingState } from "./lib/ipc";
 import { interruptedNotice } from "./lib/interruptedNotice";
 import { eyebrowOf, railOf, type ViewId } from "./lib/navigation";
 import { defaultDestination, initialHistory, navigationHistory, settingsReturnDestination } from "./lib/navigationHistory";
@@ -338,6 +338,10 @@ function Shell() {
     });
     return () => { disposed = true; stop?.(); };
   }, []);
+  const [editUnconfirmed, setEditUnconfirmed] = useState(false);
+  useEffect(() => onMeetingEditUnconfirmed(() => setEditUnconfirmed(true)), []);
+  const [indicatorLost, setIndicatorLost] = useState(false);
+  useEffect(() => onMeetingIndicatorLost(() => setIndicatorLost(true)), []);
   const [cutShort, setCutShort] = useState<string | null>(null);
   const [cutShortDismissed, setCutShortDismissed] = useState(false);
   // Not on Meetings: that page says it itself, beside the row that recovers it.
@@ -362,7 +366,19 @@ function Shell() {
     <>{titlebar}<div className="frame">
       <main className="card">{card}</main>
     </div>
-    {cutShortNotice}
+    {indicatorLost && <div className="interrupted-notice" role="alert">
+      <p>The meeting window stopped responding. Recording was stopped to protect your privacy.</p>
+      <div className="interrupted-notice-actions">
+        <button type="button" className="secondary" onClick={() => { select("meetings"); setIndicatorLost(false); }}>Check meeting</button>
+        <button type="button" onClick={() => setIndicatorLost(false)}>Dismiss</button>
+      </div>
+    </div>}
+    {editUnconfirmed && !indicatorLost && <div className="interrupted-notice" role="alert">
+      <p>The meeting window couldn’t confirm the last edit. Check the saved notes.</p>
+      <button type="button" className="secondary" onClick={() => { select("meetings"); setEditUnconfirmed(false); }}>Review meeting</button>
+      <button type="button" onClick={() => setEditUnconfirmed(false)}>Dismiss</button>
+    </div>}
+    {!indicatorLost && !editUnconfirmed && cutShortNotice}
     <PendingPaste />
     <SettingsSheet open={sheetOpen} view={view} version={diagnostics?.appVersion ?? null} onSelect={selectFromSheet} onHide={() => setSheetOpen(false)} onDismiss={dismissSheet} /></>
   );
