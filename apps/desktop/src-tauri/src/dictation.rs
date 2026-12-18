@@ -212,6 +212,7 @@ const fn press_allowed(exiting: bool, state: SessionState) -> bool {
 
 /// The dictation session, assembled.
 pub struct DictationRuntime {
+    incidents: crate::diagnostics::Incidents,
     processing: kw_network_policy::ProcessingPolicy,
     recognition: Arc<RouteTranscriber>,
     session: Arc<kw_app_core::dictation::Dictation>,
@@ -286,6 +287,7 @@ impl DictationRuntime {
             )
             .with_db(db.clone()),
         );
+        let incidents = crate::diagnostics::Incidents::for_app(&app);
         let session = kw_app_core::dictation::Dictation::new(
             Arc::clone(&recorder) as Arc<dyn Recorder>,
             recognition.clone(),
@@ -301,6 +303,7 @@ impl DictationRuntime {
         );
 
         Self {
+            incidents,
             session: Arc::new(session),
             processing,
             recognition,
@@ -381,18 +384,27 @@ impl DictationRuntime {
                     .processing
                     .dictation_settings()
                     .map_err(|e| e.to_string())?;
-                let route = resolve_saved_route(&self.db).await?;
+                let route = resolve_saved_route(&self.db).await.map_err(|error| {
+                    self.incidents
+                        .annotate(crate::diagnostics::Issue::Destination, &error)
+                })?;
                 self.processing
                     .ensure(route.on_device())
                     .map_err(|e| e.to_string())?;
                 if matches!(route, Transport::Local { .. }) {
-                    self.recognition.check_local_choice(&self.db).await?;
+                    self.recognition
+                        .check_local_choice(&self.db)
+                        .await
+                        .map_err(|error| {
+                            self.incidents
+                                .annotate(crate::diagnostics::Issue::Destination, &error)
+                        })?;
                 }
                 self.session
                     .start_recording_on(route)
                     .await
                     .map(Pressed::Started)
-                    .map_err(|err| err.to_string())
+                    .map_err(|err| self.incidents.start_dictation(&err))
             }
 
             SessionState::Recording => self.finish(generation).await.map(Pressed::Finished),
@@ -423,10 +435,11 @@ impl DictationRuntime {
 
     /// Finish using the destination captured before opening the microphone.
     async fn finish(&self, generation: u64) -> Result<kw_app_core::dictation::Outcome, String> {
-        Ok(self
+        let outcome = self
             .session
             .finish_at_recorded_destination(generation)
-            .await)
+            .await;
+        Ok(self.incidents.finish_dictation(outcome))
     }
 
     /// Throw away the recording.
@@ -687,6 +700,7 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
         Err(message) => {
             tracing::warn!("the dictation could not proceed");
             kw_app_core::dictation::Outcome::Failed {
+                at: SessionState::Idle,
                 message,
                 history_id: None,
             }

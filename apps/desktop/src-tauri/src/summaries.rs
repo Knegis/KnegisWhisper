@@ -486,7 +486,9 @@ pub async fn note_summary_update(
 ) -> Result<SummaryState, kw_notes_core::write_error::WriteError> {
     // The reply is what this edit committed, read in its own transaction, never
     // a later writer's revision: the pane judges its writes by it (plan 1 T2).
-    let committed = summary::edit_and_state(state.db().pool(), id, revision, &content).await?;
+    let committed = summary::edit_and_state(state.db().pool(), id, revision, &content)
+        .await
+        .inspect_err(|error| state.incidents.write(error))?;
     let _ = app.emit(SUMMARY_EVENT, id);
     Ok(committed)
 }

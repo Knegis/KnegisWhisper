@@ -132,6 +132,7 @@ fn render() -> String {
             crate::diagnostics::ModelCacheStatus,
             crate::diagnostics::ShortcutHookStatus,
             kw_audio_core::SystemAudioSupport,
+            crate::diagnostics::Incident,
             crate::diagnostics::Diagnostics,
         ],
         "hotkeys" => [

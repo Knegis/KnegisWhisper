@@ -813,9 +813,13 @@ impl MeetingRuntime {
         stream: Arc<crate::sherpa_stream::SherpaStream>,
         notes: Arc<draft::NotesDraft>,
     ) -> Self {
+        let incidents = crate::diagnostics::Incidents::for_app(&app);
         Self::assemble(
             Arc::new(TauriShell::new(app)),
-            Seams::default(),
+            Seams {
+                incidents,
+                ..Seams::default()
+            },
             db,
             policy,
             credentials,

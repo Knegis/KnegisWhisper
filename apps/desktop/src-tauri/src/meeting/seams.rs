@@ -55,6 +55,7 @@ pub(super) trait TranscribeWhole: Send + Sync {
 /// The replacements, all `None` in the application.
 #[derive(Default)]
 pub(super) struct Seams {
+    pub(super) incidents: crate::diagnostics::Incidents,
     /// Where recordings are written and looked for. `None` reads
     /// `crate::recordings::recording_dir()` at each use, as before.
     pub(super) recording_root: Option<PathBuf>,

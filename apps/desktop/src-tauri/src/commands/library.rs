@@ -358,7 +358,9 @@ pub async fn notes_update(
     id: i64,
     request: NoteUpdateRequest,
 ) -> Result<bool, WriteError> {
-    update_note(&state, id, request).await
+    update_note(&state, id, request)
+        .await
+        .inspect_err(|error| state.incidents.write(error))
 }
 
 /// `notes_update`'s work, apart from Tauri's `State` so a test can run it.

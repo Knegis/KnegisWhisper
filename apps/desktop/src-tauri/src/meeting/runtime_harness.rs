@@ -924,6 +924,7 @@ impl Harness {
         );
         let notes = Arc::new(draft::NotesDraft::default());
         let seams = Seams {
+            incidents: Default::default(),
             recording_root: Some(root.clone()),
             recorder: Some(Arc::new(FakeRecorder(Arc::clone(&rig)))),
             provider: Some(Arc::new(FakeProviders(Arc::clone(&rig)))),
@@ -1461,8 +1462,23 @@ async fn provider_and_recorder_failure_keep_a_recoverable_snapshot() {
         .await;
     assert!(matches!(
         within(h.runtime.stop()).await.unwrap(),
-        MeetingOutcome::Failed { .. }
+        MeetingOutcome::Failed { message } if message.contains("KW-MTG-03")
     ));
+    let reports = serde_json::to_string(&h.runtime.seams.incidents.recent()).unwrap();
+    assert!(reports.contains("KW-MTG-03"));
+    assert!(
+        !reports.contains("last edit")
+            && !reports.contains("live words")
+            && !reports.contains(".wav")
+    );
+    let invalid = h
+        .runtime
+        .recover_recording("SENTINEL_PATH.wav")
+        .await
+        .unwrap_err();
+    assert!(invalid.contains("KW-REC-02"));
+    let reports = serde_json::to_string(&h.runtime.seams.incidents.recent()).unwrap();
+    assert!(reports.contains("KW-REC-02") && !reports.contains("SENTINEL"));
     let rows = h.restarted().rows().await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "last edit");
@@ -2161,10 +2177,13 @@ async fn a_microphone_that_cannot_open_fails_start_and_leaves_nothing_behind() {
     h.rig
         .edit(|script| script.mic_error = Some("no such device"));
     let refused = within(h.start(true)).await.unwrap_err();
-    assert_eq!(
-        refused,
-        "the microphone could not be opened: no such device"
-    );
+    assert!(refused.starts_with("the microphone could not be opened: no such device"));
+    let rows = serde_json::to_value(h.runtime.seams.incidents.recent()).unwrap();
+    assert_eq!(rows[0]["code"], "KW-MTG-02");
+    let id = rows[0]["reference"].as_str().unwrap();
+    assert!(refused.ends_with(&format!("(KW-MTG-02 / {})", &id[..10])));
+    assert!(refused.contains("microphone permissions"));
+    assert!(!rows.to_string().contains("no such device"));
     assert_eq!(
         h.rig.steps(),
         [

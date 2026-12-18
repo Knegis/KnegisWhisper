@@ -123,6 +123,7 @@ import { summaryConfigured } from "./summaryConfigured";
 /* ------------------------------------------------------------- capabilities */
 
 const DIAGNOSTICS: Diagnostics = {
+  recent: [],
   appVersion: "0.1.0-dev",
   os: "windows",
   arch: "x86_64",

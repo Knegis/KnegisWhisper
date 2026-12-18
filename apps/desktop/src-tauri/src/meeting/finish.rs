@@ -154,10 +154,16 @@ impl MeetingRuntime {
             languages,
             language_notice: language::unconfirmed(pending.as_deref()),
         };
-        let outcome = self
+        let mut outcome = self
             .finish_recording(&provider_id, closed, transcript, &recording_path, &save)
             .await;
         // The note is saved, so nothing needs the meeting's model any more.
+        if let MeetingOutcome::Failed { message } = &mut outcome {
+            *message = self
+                .seams
+                .incidents
+                .annotate(crate::diagnostics::Issue::MeetingSave, message);
+        }
         drop(model_loan);
         // Whatever the outcome, the meeting ended here and not in a crash.
         draft::clear_unfinished(&recording_path);

@@ -6,12 +6,14 @@
  * indicator is a live reading of whether it is on screen. It used to be a
  * hardcoded `true`, which made the guarantee it expressed vacuous.
  *
- * Takes `diagnostics` as a prop rather than fetching it, because the shell
- * already reads it for the version line and two calls would be two answers.
+ * Refresh the shell's startup snapshot on entry and after a manual refresh.
+ * Support details must include failures that happened since startup.
  */
 
 import { useEffect, useState } from "react";
 
+import { DiagnosticHelp } from "../components/DiagnosticHelp";
+import { useRefresh } from "../lib/useRefresh";
 import { LearnMore } from "../components/LearnMore";
 import { LocalServerHealth } from "../components/LocalServerHealth";
 import { Row, type RowTone } from "../components/Row";
@@ -22,6 +24,7 @@ import {
   onUpdateCheckResult,
   openUpdateReleasePage,
   setAutomaticUpdateCheck,
+  getDiagnostics,
   getMeetingStatus,
   isCaptureExclusionConfirmed,
   type Diagnostics,
@@ -122,7 +125,9 @@ function MeetingDetection() {
   );
 }
 
-export function DiagnosticsView({ diagnostics }: { diagnostics: Diagnostics }) {
+export function DiagnosticsView({ diagnostics: initial }: { diagnostics: Diagnostics }) {
+  const { data, error, reload, clearError } = useRefresh(getDiagnostics);
+  const diagnostics = data ?? initial;
   const capture = captureExclusionLabel(diagnostics.overlay.captureExclusion);
   const captureConfirmed = isCaptureExclusionConfirmed(
     diagnostics.overlay.captureExclusion,
@@ -166,6 +171,7 @@ export function DiagnosticsView({ diagnostics }: { diagnostics: Diagnostics }) {
 
   return (
     <div className="view" data-surface="settings.diagnostics">
+      <DiagnosticHelp diagnostics={data} failed={error !== null} refresh={() => { clearError(); void reload(); }} />
       <LocalServerHealth />
       <section>
         <h2>runtime</h2>
@@ -212,7 +218,7 @@ export function DiagnosticsView({ diagnostics }: { diagnostics: Diagnostics }) {
           label="Log file"
           code
           value={diagnostics.logFile}
-          detail="kept on this computer; attach it when reporting a crash"
+          detail="Keep logs private. Copy support details above to report a problem without sharing local paths or content."
         />
       </section>
 

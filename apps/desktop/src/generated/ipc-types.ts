@@ -145,7 +145,9 @@ device: string,
  */
 unverified: boolean, } | { "state": "no-device", mechanism: string, reason: string, } | { "state": "unsupported", reason: string, };
 
-export type Diagnostics = { appVersion: string, os: string, arch: string, webviewVersion: string | null, credentialStore: CredentialStoreStatus,
+export type Incident = { code: string, reference: string, problem: string, action: string, };
+
+export type Diagnostics = { recent: Array<Incident>, appVersion: string, os: string, arch: string, webviewVersion: string | null, credentialStore: CredentialStoreStatus,
 /**
  * The live state of the real overlay window, not a prediction about the
  * platform. Before the window exists this reports `created: false` and

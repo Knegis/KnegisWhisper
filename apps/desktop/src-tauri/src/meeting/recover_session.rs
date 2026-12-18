@@ -33,7 +33,11 @@ impl MeetingRuntime {
         };
         let rows = recovery::refresh(&self.db, &self.recording_root()).await;
         if self.lifecycle.lock().await.still_may_poll(ticket) {
-            rows
+            rows.map_err(|error| {
+                self.seams
+                    .incidents
+                    .annotate(crate::diagnostics::Issue::RecoveryList, &error)
+            })
         } else {
             Ok(Vec::new())
         }
@@ -50,7 +54,14 @@ impl MeetingRuntime {
         self.begin_progress(generation, FinalisationKind::Recovery)
             .await;
         self.emit_state(MeetingState::Finishing);
-        let result = self.recover_recording_inner(storage_key).await;
+        let result = self
+            .recover_recording_inner(storage_key)
+            .await
+            .map_err(|error| {
+                self.seams
+                    .incidents
+                    .annotate(crate::diagnostics::Issue::Recovery, &error)
+            });
         self.end_progress(generation).await;
         if self.lifecycle.lock().await.finished(generation) {
             self.emit_state(MeetingState::Idle);

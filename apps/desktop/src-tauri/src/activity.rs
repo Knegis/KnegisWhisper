@@ -66,6 +66,7 @@ impl DownloadProgress {
 
 /// Begin only after resolving an id against the trusted catalog.
 pub(crate) struct Download {
+    incidents: crate::diagnostics::Incidents,
     db: Db,
     progress: DownloadProgress,
     id: String,
@@ -83,6 +84,7 @@ impl Download {
 
     async fn claim(state: &AppState, kind: &str, asset: &str) -> Result<Self, String> {
         let download = Self {
+            incidents: state.incidents.clone(),
             db: state.db().clone(),
             progress: state.downloads.clone(),
             id: uuid::Uuid::new_v4().to_string(),
@@ -162,7 +164,7 @@ impl Download {
             self.retry_finish(result.is_ok());
             self.finished = true;
         }
-        result
+        result.map_err(|message| self.incidents.install(&self.id, &message))
     }
 
     fn retry_finish(&self, success: bool) {
@@ -231,6 +233,16 @@ mod tests {
         .await
         .unwrap();
         let retry = Download::claim(&state, "speech", "test").await.unwrap();
+        let failed_id = retry.id.clone();
+        let error = retry
+            .finish::<()>(Err("SENTINEL_TOKEN".into()))
+            .await
+            .unwrap_err();
+        assert!(error.contains("KW-MDL-01"));
+        let reports = serde_json::to_string(&state.incidents.recent()).unwrap();
+        assert!(reports.contains(&failed_id.replace('-', "")) && !reports.contains("SENTINEL"));
+        let retry = Download::claim(&state, "speech", "test").await.unwrap();
+        assert_ne!(retry.id, failed_id);
         retry.finish(Ok(())).await.unwrap();
         let mut rows = kw_notes_core::activity::list(db).await.unwrap();
         state.downloads.overlay(&mut rows);

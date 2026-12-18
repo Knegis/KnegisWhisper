@@ -84,6 +84,10 @@ pub enum Outcome {
     Cancelled,
     /// It failed. The message is safe to show.
     Failed {
+        /// The desktop adapter maps this to guidance without parsing provider errors.
+        #[serde(skip)]
+        #[ts(skip)]
+        at: SessionState,
         message: String,
         history_id: Option<i64>,
     },
@@ -440,12 +444,14 @@ impl Dictation {
     async fn finish_using(&self, generation: u64, supplied: Option<&Transport>) -> Outcome {
         let Ok(_operation) = self.operation.try_lock() else {
             return Outcome::Failed {
+                at: SessionState::Idle,
                 message: DictationError::Busy.to_string(),
                 history_id: None,
             };
         };
         if self.snapshot() != (SessionState::Recording, generation) {
             return Outcome::Failed {
+                at: SessionState::Idle,
                 message: DictationError::NotRecording.to_string(),
                 history_id: None,
             };
@@ -462,6 +468,7 @@ impl Dictation {
         } else {
             self.recorder.cancel().await;
             Outcome::Failed {
+                at: SessionState::Idle,
                 message: "No transcription destination was recorded at capture start.".into(),
                 history_id: None,
             }
@@ -640,6 +647,7 @@ impl Dictation {
             (None, _) => message,
         };
         Outcome::Failed {
+            at: self.state(),
             message,
             history_id,
         }
@@ -1238,6 +1246,7 @@ mod tests {
 
         match outcome {
             Outcome::Failed {
+                at: SessionState::Transcribing,
                 message,
                 history_id,
             } => {

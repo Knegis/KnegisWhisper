@@ -543,6 +543,7 @@ fn the_floating_microphone_hears_a_failure_or_a_cut_and_never_a_dictations_text(
     assert_eq!(overlay_message(&inserted(None)), None);
     assert_eq!(
         overlay_message(&Outcome::Failed {
+            at: SessionState::Idle,
             message: "no key".to_owned(),
             history_id: None
         }),

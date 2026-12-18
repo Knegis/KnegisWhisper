@@ -1,6 +1,7 @@
 //! The startup task owns all preparation. A dropped IPC response does not
 //! release the recording slot. No device or provider call holds that lock.
 use super::*;
+use crate::diagnostics::Issue;
 use kw_local_api::discovery::AccessGuard;
 use kw_meeting_core::session::CaptureControl;
 use std::future::Future;
@@ -147,7 +148,16 @@ impl MeetingRuntime {
             mut notice,
             choices,
         } = resolved;
-        let client = resolve_client(provider_id)?;
+        let explain = |issue, error: String| {
+            if attempt.control.permit().cancelled() || matches!(error.as_str(), REVOKED | CANCELLED)
+            {
+                error
+            } else {
+                self.seams.incidents.annotate(issue, &error)
+            }
+        };
+        let provider_error = |error| explain(Issue::MeetingProvider, error);
+        let client = resolve_client(provider_id).map_err(provider_error)?;
         let processing = Arc::new(
             self.policy
                 .processing()
@@ -164,7 +174,8 @@ impl MeetingRuntime {
                 .await
                 .map_err(|_| "Credential lookup was interrupted.".to_owned())?
             })
-            .await?;
+            .await
+            .map_err(provider_error)?;
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let built = attempt
             .before_grant(15, "preparing the transcription provider", async {
@@ -173,7 +184,8 @@ impl MeetingRuntime {
                     None => self.provider(client, events_tx).await,
                 }
             })
-            .await?;
+            .await
+            .map_err(provider_error)?;
         let ProviderBuild {
             mut provider,
             stream_lease,
@@ -223,7 +235,7 @@ impl MeetingRuntime {
             Ok(config) => config,
             Err(err) => {
                 self.release_stream(stream_lease).await;
-                return Err(err);
+                return Err(provider_error(err));
             }
         };
         let initial_language = config.language.clone();
@@ -243,7 +255,7 @@ impl MeetingRuntime {
         {
             cancel_provider(provider.as_mut()).await;
             self.release_stream(stream_lease).await;
-            return Err(err);
+            return Err(provider_error(err));
         }
         let (path, started_at) = recording_start(
             &self.recording_root(),
@@ -310,6 +322,13 @@ impl MeetingRuntime {
         } = match prepared {
             Ok(recorder) => recorder,
             Err(error) => {
+                let error = if matches!(error.as_str(), REVOKED | CANCELLED)
+                    || attempt.control.permit().cancelled()
+                {
+                    error
+                } else {
+                    self.seams.incidents.annotate(Issue::Devices, &error)
+                };
                 attempt.control.stop();
                 self.notes.take();
                 cancel_provider(provider.as_mut()).await;

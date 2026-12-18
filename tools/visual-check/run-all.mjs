@@ -72,6 +72,7 @@ export const CHECKS = [
   { name: "speaker-rename-form", args: sharedArgs },
   { name: "summary-setup", args: sharedArgs },
   { name: "summary-undo", args: sharedArgs },
+  { name: "support-details", args: sharedArgs },
   { name: "task-loading", args: sharedArgs },
   { name: "three-issues", args: sharedArgs },
   { name: "transcript-column", args: sharedArgs },

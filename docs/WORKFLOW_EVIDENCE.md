@@ -412,6 +412,36 @@ These coarse limits catch leaks in the fixture. They cannot establish
 production memory use. Record actual device release and service reconnect
 behavior separately during installed Windows checks.
 
+## Diagnosing a failed operation (KNEG-679)
+
+Open Settings, expand Advanced and open Diagnostics. Refresh reports to
+see up to eight recent failures in this app session. The first ten characters
+of each reference match the immediate message. The full ID ties the fixed
+code to the local tracing event and, for downloads and edits, to the
+existing operation or write reference. A retry gets a new reference.
+Reports can refer to problems that have since been resolved.
+
+| Code | What to check |
+|---|---|
+| KW-MIC-01/02 | Dictation could not start or finish capture. Check system access and the selected input before recording again. |
+| KW-ASR-01/02 | The selected route could not start or no transcription was returned. Verify local model readiness or the configured service. |
+| KW-INS-01/02 | Check the destination for partial text. Use history for 01 or the temporary recovery panel for 02 before quitting. |
+| KW-MDL-01 | Inspect Activity, free space and connectivity before retrying setup. |
+| KW-MTG-01/02/03 | Check the provider, recording devices or retained work after an unconfirmed final save, respectively. |
+| KW-REC-01/02 | Refresh the interrupted list or check Notes and Activity before retrying recovery. Keep the source in place. |
+| KW-SAV-01 through 05 | Conflict, missing, trashed, rejected and unconfirmed writes use the editor recovery contract above. |
+
+Use Preview support details before copying. The copy includes only the
+version, platform, codes and generated IDs. Other on-screen details and
+local log files can include paths, device or application names. Keep them
+private. No report is sent. The clipboard changes only on explicit Copy.
+
+Run `cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test`,
+`npm --prefix apps/desktop test` and
+`node tools/visual-check/run-all.mjs --only support-details`. The tests
+include failed and retried installations, microphone and recovery failures,
+private sentinel text, failed report reads and a denied clipboard.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.
