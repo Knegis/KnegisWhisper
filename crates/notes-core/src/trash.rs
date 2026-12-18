@@ -403,7 +403,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = notes::create_folder(p, "Project").await.unwrap();
         let gone = note(p, "Gone", "", Some(folder)).await;
-        let kept = note(p, "Kept", "", Some(folder)).await;
+        let kept = note(p, "Kept", "Shared text", Some(folder)).await;
         assert!(trash(p, gone).await.unwrap());
 
         let preview = sharing::preview(p, dir.path(), folder).await.unwrap();
@@ -411,7 +411,10 @@ mod tests {
             preview.notes.iter().map(|n| n.id).collect::<Vec<_>>(),
             [kept]
         );
-        let options = sharing::ShareOptions::default();
+        let options = sharing::ShareOptions {
+            personal_notes: true,
+            ..Default::default()
+        };
         assert_eq!(
             sharing::capture(p, dir.path(), folder, &[kept], options)
                 .await

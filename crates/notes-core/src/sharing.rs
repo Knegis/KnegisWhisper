@@ -41,10 +41,10 @@ pub struct ShareOptions {
 impl Default for ShareOptions {
     fn default() -> Self {
         Self {
-            personal_notes: true,
+            personal_notes: false,
             summaries: true,
-            transcripts: true,
-            recordings: true,
+            transcripts: false,
+            recordings: false,
         }
     }
 }
@@ -56,6 +56,10 @@ pub struct ShareNotePreview {
     pub recording_bytes: u64,
     pub recording_missing: bool,
     pub text_bytes: u64,
+    pub personal_bytes: u64,
+    pub summary_bytes: u64,
+    pub transcript_bytes: u64,
+    pub source_bytes: u64,
 }
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -179,7 +183,16 @@ pub async fn preview(
         .await
         .map_err(err)?
         .ok_or("This folder no longer exists.")?;
-    let rows = sqlx::query("SELECT n.id,n.title,r.storage_key,LENGTH(CAST(n.content AS BLOB))+COALESCE(LENGTH(CAST(n.transcript AS BLOB)),0)+COALESCE(LENGTH(CAST(n.enhanced_content AS BLOB)),0)+COALESCE(LENGTH(CAST(m.source_transcript AS BLOB)),0) AS text_bytes FROM notes n LEFT JOIN note_recordings r ON r.note_id=n.id LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE n.folder_id=? AND n.trashed_at IS NULL ORDER BY n.created_at,n.id LIMIT 10001")
+    // Do not load private bodies or audio into a preview. Measure each
+    // field separately so exclusions change the estimate and eligibility.
+    let rows = sqlx::query(r"SELECT n.id,n.title,r.storage_key,
+        CASE WHEN length(trim(n.content,char(9,10,13,32)))>0 THEN length(CAST(n.content AS BLOB)) ELSE 0 END AS personal_bytes,
+        CASE WHEN length(trim(n.enhanced_content,char(9,10,13,32)))>0 THEN length(CAST(n.enhanced_content AS BLOB)) ELSE 0 END AS summary_bytes,
+        CASE WHEN trim(n.transcript,char(9,10,13,32)) NOT IN ('','[]') THEN length(CAST(n.transcript AS BLOB)) ELSE 0 END AS transcript_bytes,
+        COALESCE(length(CAST(m.source_transcript AS BLOB)),0) AS source_bytes
+        FROM notes n LEFT JOIN note_recordings r ON r.note_id=n.id
+        LEFT JOIN note_summary_meta m ON m.note_id=n.id
+        WHERE n.folder_id=? AND n.trashed_at IS NULL ORDER BY n.created_at,n.id LIMIT 10001")
         .bind(folder_id).fetch_all(pool).await.map_err(err)?;
     if rows.len() > MAX_NOTES {
         return Err("A shared folder can contain at most 10,000 notes.".into());
@@ -195,12 +208,21 @@ pub async fn preview(
             && !metadata
                 .as_ref()
                 .is_some_and(|m| m.is_file() && !m.file_type().is_symlink());
+        let bytes = |name: &str| row.get::<i64, _>(name).max(0) as u64;
+        let personal_bytes = bytes("personal_bytes");
+        let summary_bytes = bytes("summary_bytes");
+        let transcript_bytes = bytes("transcript_bytes");
+        let source_bytes = bytes("source_bytes");
         notes.push(ShareNotePreview {
             id: row.get("id"),
             title: row.get("title"),
             recording_bytes: metadata.map_or(0, |m| m.len()),
             recording_missing: missing,
-            text_bytes: row.get::<i64, _>("text_bytes").max(0) as u64,
+            personal_bytes,
+            summary_bytes,
+            transcript_bytes,
+            source_bytes,
+            text_bytes: personal_bytes + summary_bytes + transcript_bytes + source_bytes,
         });
     }
     let total_bytes = notes.iter().map(|n| n.recording_bytes + n.text_bytes).sum();
@@ -324,6 +346,21 @@ pub async fn capture(
             summary,
             recording,
         };
+        // Recheck the filtered snapshot inside the read transaction. A
+        // summary removed after preview must not leak its title alone.
+        if portable.content.trim().is_empty()
+            && portable
+                .enhanced_content
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && portable
+                .transcript
+                .as_deref()
+                .is_none_or(|s| matches!(s.trim(), "" | "[]"))
+            && portable.recording.is_none()
+        {
+            return Err("A selected note has no content for these choices. Reopen sharing and review the selection.".into());
+        }
         mappings_total += portable.speakers.len();
         if mappings_total > MAX_MAPPINGS_PER_PACKAGE {
             return Err("The shared folder contains too many speaker mappings.".into());
@@ -710,6 +747,14 @@ pub fn stage_package(
             recording_bytes,
             recording_missing: false,
             text_bytes,
+            personal_bytes: note.content.len() as u64,
+            summary_bytes: note.enhanced_content.as_ref().map_or(0, |s| s.len() as u64),
+            transcript_bytes: note.transcript.as_ref().map_or(0, |s| s.len() as u64),
+            source_bytes: note
+                .summary
+                .as_ref()
+                .and_then(|s| s.source_transcript.as_ref())
+                .map_or(0, |s| s.len() as u64),
         });
         notes.push(note);
     }
@@ -1093,6 +1138,15 @@ pub async fn recover(pool: &SqlitePool, recordings: &Path) -> ShareResult<()> {
 mod tests {
     use super::*;
 
+    fn everything() -> ShareOptions {
+        ShareOptions {
+            personal_notes: true,
+            summaries: true,
+            transcripts: true,
+            recordings: true,
+        }
+    }
+
     #[test]
     fn portable_speaker_names_are_checked_before_import() {
         let mut note: PortableNote = serde_json::from_value(serde_json::json!({
@@ -1103,13 +1157,13 @@ mod tests {
             "speaker_0".into(),
             "x".repeat(crate::transcript::MAX_SPEAKER_NAME_BYTES),
         );
-        assert!(validate_note(&note, ShareOptions::default()).is_ok());
+        assert!(validate_note(&note, everything()).is_ok());
         note.speakers.get_mut("speaker_0").unwrap().push('x');
-        assert!(validate_note(&note, ShareOptions::default()).is_err());
+        assert!(validate_note(&note, everything()).is_err());
         note.speakers = (0..=MAX_MAPPINGS_PER_NOTE)
             .map(|n| (format!("speaker_{n}"), "Name".into()))
             .collect();
-        assert!(validate_note(&note, ShareOptions::default()).is_err());
+        assert!(validate_note(&note, everything()).is_err());
         assert!(
             serde_json::from_value::<PortableNote>(serde_json::to_value(note).unwrap()).is_err()
         );
@@ -1148,7 +1202,7 @@ mod tests {
             &mut File::create(&package).unwrap(),
             ExportSnapshot {
                 folder_name: "Speakers".into(),
-                options: ShareOptions::default(),
+                options: everything(),
                 notes,
             },
             &cancel,
@@ -1250,7 +1304,7 @@ mod tests {
         let root = temp.path().join("audio");
         let (db, folder, note) = fixture(&root).await;
         let package = temp.path().join("folder.knegis");
-        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        export(&db, &root, folder, note, everything(), &package).await;
         let directory = temp.path().join("preview");
         let cancel = AtomicBool::new(false);
         let mut staged = stage_package(&package, &directory, &cancel, |_| {}).unwrap();
@@ -1273,7 +1327,7 @@ mod tests {
         }
         wav.finalize().unwrap();
         let package = temp.path().join("folder.knegis");
-        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        export(&db, &root, folder, note, everything(), &package).await;
         let id = Uuid::new_v4().to_string();
         let directory = root.join(".sharing").join(&id);
         journal(db.pool(), &id, "import", &directory).await.unwrap();
@@ -1320,15 +1374,9 @@ mod tests {
             .execute(db.pool())
             .await
             .unwrap();
-        let snapshot = capture(
-            db.pool(),
-            temp.path(),
-            folder,
-            &[note],
-            ShareOptions::default(),
-        )
-        .await
-        .unwrap();
+        let snapshot = capture(db.pool(), temp.path(), folder, &[note], everything())
+            .await
+            .unwrap();
         let outgoing = serde_json::to_string(&snapshot.notes[0].note).unwrap();
         assert!(!outgoing.contains("example.test"));
         assert!(!outgoing.contains("source_participants"));
@@ -1357,15 +1405,7 @@ mod tests {
             .await
             .unwrap();
         let package = temp.path().join("legacy.knegis");
-        export(
-            &db,
-            temp.path(),
-            folder,
-            note,
-            ShareOptions::default(),
-            &package,
-        )
-        .await;
+        export(&db, temp.path(), folder, note, everything(), &package).await;
         rewrite(&package, |manifest, entries| {
             let (name, bytes) = entries
                 .iter_mut()
@@ -1409,15 +1449,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (db, folder, note) = fixture(temp.path()).await;
         let package = temp.path().join("folder.knegis");
-        export(
-            &db,
-            temp.path(),
-            folder,
-            note,
-            ShareOptions::default(),
-            &package,
-        )
-        .await;
+        export(&db, temp.path(), folder, note, everything(), &package).await;
         let mut file = File::options().write(true).open(&package).unwrap();
         file.seek(SeekFrom::End(-14)).unwrap();
         for _ in 0..2 {
@@ -1434,15 +1466,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (db, folder, note) = fixture(temp.path()).await;
         let package = temp.path().join("zip64.knegis");
-        export(
-            &db,
-            temp.path(),
-            folder,
-            note,
-            ShareOptions::default(),
-            &package,
-        )
-        .await;
+        export(&db, temp.path(), folder, note, everything(), &package).await;
         let mut file = File::options()
             .read(true)
             .write(true)
@@ -1499,7 +1523,7 @@ mod tests {
         let root = temp.path().join("audio");
         let (db, folder, note) = fixture(&root).await;
         let package = temp.path().join("folder.knegis");
-        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        export(&db, &root, folder, note, everything(), &package).await;
         let (operation, staged) = stage(&db, &root, &package).await;
         let imported = restore(
             db.pool(),
@@ -1598,7 +1622,7 @@ mod tests {
             .await
             .unwrap();
         let package = temp.path().join("folder.knegis");
-        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        export(&db, &root, folder, note, everything(), &package).await;
         let receiver = kw_storage::Db::open_in_memory().await.unwrap();
         let target = temp.path().join("target");
         let (operation, staged) = stage(&receiver, &target, &package).await;
@@ -1622,6 +1646,60 @@ mod tests {
         assert_eq!(notes[0].transcribed_by, None);
     }
     #[tokio::test]
+    async fn a_new_snapshot_defaults_to_summary_text_and_rejects_empty_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("audio");
+        let (source, folder, meeting) = fixture(&root).await;
+        let personal = notes::create(
+            source.pool(),
+            &crate::NewNote {
+                title: "Not shared".into(),
+                content: "ONLY-ME".into(),
+                folder_id: Some(folder),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let first = preview(source.pool(), &root, folder).await.unwrap();
+        let options = first.options;
+        assert!(options.summaries);
+        assert!(!options.recordings && !options.personal_notes && !options.transcripts);
+        assert!(capture(source.pool(), &root, folder, &[personal], options)
+            .await
+            .is_err());
+        assert!(
+            capture(source.pool(), &root, folder, &[meeting, personal], options)
+                .await
+                .is_err()
+        );
+        let snapshot = capture(source.pool(), &root, folder, &[meeting], options)
+            .await
+            .unwrap();
+        let text = serde_json::to_string(&snapshot.notes[0].note).unwrap();
+        assert!(text.contains("SUMMARY"));
+        for forbidden in [
+            "PERSONAL-PRIVATE",
+            "ONLY-ME",
+            "Göteborg",
+            "original.wav",
+            "source_transcript",
+            "summary-source",
+        ] {
+            assert!(!text.contains(forbidden), "{forbidden}");
+        }
+        assert!(snapshot.notes[0].audio_source.is_none());
+        let other = notes::create_folder(source.pool(), "Other").await.unwrap();
+        let second = preview(source.pool(), &root, other).await.unwrap();
+        assert!(
+            !second.options.personal_notes
+                && !second.options.recordings
+                && !second.options.transcripts
+        );
+        assert!(second.notes.is_empty());
+    }
+
+    #[tokio::test]
     async fn all_content_combinations_exclude_private_data_and_restore_without_jobs() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("audio");
@@ -1633,8 +1711,39 @@ mod tests {
                 transcripts: mask & 4 != 0,
                 recordings: mask & 8 != 0,
             };
+            if mask == 0 {
+                assert!(capture(source.pool(), &root, folder, &[note], options)
+                    .await
+                    .is_err());
+                continue;
+            }
             let package = temp.path().join(format!("{mask}.knegis"));
             export(&source, &root, folder, note, options, &package).await;
+            // Inspect the ZIP independently of the importer. The importer
+            // could filter content that should never have left the sender.
+            let mut archive = zip::ZipArchive::new(File::open(&package).unwrap()).unwrap();
+            let mut text = String::new();
+            let mut wavs = 0;
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).unwrap();
+                if entry.name().ends_with(".wav") {
+                    wavs += 1;
+                    let mut actual = Vec::new();
+                    entry.read_to_end(&mut actual).unwrap();
+                    assert_eq!(actual, fs::read(root.join("original.wav")).unwrap());
+                } else {
+                    assert!(entry.name().ends_with(".json"));
+                    entry.read_to_string(&mut text).unwrap();
+                }
+            }
+            assert_eq!(wavs, u32::from(options.recordings));
+            assert_eq!(text.contains("PERSONAL-PRIVATE"), options.personal_notes);
+            assert_eq!(text.contains("SUMMARY"), options.summaries);
+            assert_eq!(text.contains("Göteborg"), options.transcripts);
+            assert_eq!(
+                text.contains("source_transcript"),
+                options.summaries && options.transcripts
+            );
             let receiver = kw_storage::Db::open_in_memory().await.unwrap();
             let target = temp.path().join(format!("target-{mask}"));
             let (operation, staged) = stage(&receiver, &target, &package).await;
@@ -1672,7 +1781,7 @@ mod tests {
         let root = temp.path().join("audio");
         let (db, folder, note) = fixture(&root).await;
         let package = temp.path().join("folder.knegis");
-        export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+        export(&db, &root, folder, note, everything(), &package).await;
         let (operation, staged) = stage(&db, &root, &package).await;
         sqlx::query("CREATE TRIGGER fail_import BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'forced failure'); END").execute(db.pool()).await.unwrap();
         assert!(restore(
@@ -1704,15 +1813,7 @@ mod tests {
         let root = temp.path().join("audio");
         let (db, folder, note) = fixture(&root).await;
         let destination = temp.path().join("published.knegis");
-        export(
-            &db,
-            &root,
-            folder,
-            note,
-            ShareOptions::default(),
-            &destination,
-        )
-        .await;
+        export(&db, &root, folder, note, everything(), &destination).await;
         let digest = package_digest(&destination, &AtomicBool::new(false)).unwrap();
         for published in [true, false] {
             let operation = Uuid::new_v4().to_string();
@@ -1771,30 +1872,24 @@ mod tests {
             preview(db.pool(), &root, folder).await.unwrap().notes.len(),
             2
         );
-        let selected = capture(db.pool(), &root, folder, &[note], ShareOptions::default())
+        let selected = capture(db.pool(), &root, folder, &[note], everything())
             .await
             .unwrap();
         assert_eq!(selected.notes.len(), 1);
         assert!(!serde_json::to_string(&selected.notes[0].note)
             .unwrap()
             .contains("DESELECTED-PRIVATE"));
+        assert!(capture(db.pool(), &root, other, &[note], everything())
+            .await
+            .is_err());
         assert!(
-            capture(db.pool(), &root, other, &[note], ShareOptions::default())
+            capture(db.pool(), &root, folder, &[note, note], everything())
                 .await
                 .is_err()
         );
-        assert!(capture(
-            db.pool(),
-            &root,
-            folder,
-            &[note, note],
-            ShareOptions::default()
-        )
-        .await
-        .is_err());
         fs::remove_file(root.join("original.wav")).unwrap();
         assert!(preview(db.pool(), &root, folder).await.unwrap().notes[0].recording_missing);
-        let snapshot = capture(db.pool(), &root, folder, &[note], ShareOptions::default())
+        let snapshot = capture(db.pool(), &root, folder, &[note], everything())
             .await
             .unwrap();
         assert!(write_package(
@@ -1855,7 +1950,7 @@ mod tests {
         let (db, folder, note) = fixture(&root).await;
         for case in 0..9 {
             let package = temp.path().join(format!("bad-{case}"));
-            export(&db, &root, folder, note, ShareOptions::default(), &package).await;
+            export(&db, &root, folder, note, everything(), &package).await;
             rewrite(&package, |manifest, entries| match case {
                 0 => manifest.format_version = 999,
                 1 => manifest.entries[0].sha256 = "0".repeat(64),

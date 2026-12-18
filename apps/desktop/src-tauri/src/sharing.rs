@@ -628,6 +628,7 @@ mod ipc_tests {
             db.pool(),
             &kw_notes_core::NewNote {
                 title: "Shared note".into(),
+                content: "Fictional shared text".into(),
                 folder_id: Some(folder),
                 ..Default::default()
             },
@@ -639,7 +640,10 @@ mod ipc_tests {
             &recordings,
             folder,
             &[note],
-            ShareOptions::default(),
+            ShareOptions {
+                personal_notes: true,
+                ..Default::default()
+            },
         )
         .await
         .unwrap();

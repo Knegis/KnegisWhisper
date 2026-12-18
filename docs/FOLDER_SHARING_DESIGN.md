@@ -116,8 +116,27 @@ cancelled imports and process interruption before proposing production integrati
 
 ## Implemented contract
 
-The owner selected app-to-app sharing, independent snapshot copies, all content
-checked by default, individual note selection, and no password protection in v1.
+App-to-app sharing creates an independent snapshot with individual note selection
+and no password protection in v1. KNEG-655 changes the starting choices.
+
+| Preset | Summaries | Transcripts | Personal notes | Recordings |
+| --- | --- | --- | --- | --- |
+| Summary only (default) | Yes | No | No | No |
+| Standard | Yes | Yes | No | No |
+| Everything | Yes | Yes | Yes | Yes |
+
+Each dialog starts with Summary only. The user can also toggle individual types.
+The sender sees titles, dates and participants are included with eligible notes.
+Notes with none of the chosen content are skipped, and an empty export cannot
+be saved. If the preview changes during the final editor flush, sharing clears
+the selection for review. The Rust snapshot rejects missing, moved and newly
+empty notes inside the capture transaction. Old files still open.
+
+For validation, run `cargo test -p kw-notes-core --lib sharing` and
+`node tools/visual-check/run-all.mjs --only folder-sharing`. The current suite
+inspects each decompressed ZIP entry and reimports all 15 nonempty combinations.
+It rejects the empty combination and checks the reset when changing folders.
+
 Browser viewing, synchronization, merging, stable cross-installation identities,
 file associations and delivery integrations remain outside this version.
 
