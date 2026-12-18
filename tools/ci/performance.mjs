@@ -7,7 +7,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { isEntryPoint } from "./entry.mjs";
-import { childEnvironment, desktopTestBinary, digest, runCase } from "./native-windows.mjs";
+import { attempt, childEnvironment, desktopTestBinary, digest, failureEvidence, runCase } from "./native-windows.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const desktop = join(root, "apps/desktop");
@@ -31,8 +31,9 @@ export function describe(samples) {
   const mad = median(samples.map(n => Math.abs(n - middle)));
   const p90 = sorted(samples)[Math.ceil(samples.length * 0.9) - 1];
   // Three robust standard deviations or the measured upper tail, whichever
-  // is larger. One measurement unit prevents a zero-width interval.
-  const limit = Math.ceil(Math.max(p90, middle + 3 * 1.4826 * mad, middle + 1));
+  // is larger. The minimum allowance covers rounding and run-to-run
+  // shifts for metrics with very little within-run variance.
+  const limit = Math.ceil(Math.max(p90, middle + 3 * 1.4826 * mad, middle + 1, middle * 1.05));
   return { median: middle, mad, p90, limit };
 }
 
@@ -67,6 +68,20 @@ export function matchBaseline(candidates, current) {
   return { ...compare(previous, current), baseline: previous.revision };
 }
 
+export function observation(result) {
+  const messages = result.stdout.split(/\r?\n/).filter(line => line.includes("KW_BENCH "));
+  if (result.ok && messages.length === 1) {
+    try {
+      const row = JSON.parse(messages[0].split("KW_BENCH ")[1]);
+      if (row && typeof row === "object" && !Array.isArray(row)) return row;
+    } catch { /* Fail with a controlled reason, without including invalid output. */ }
+  }
+  const failure = result.ok ? {reason:"malformed-benchmark"} : failureEvidence(result);
+  throw Object.assign(Error("Benchmark observation failed"), {
+    failure: { exit:result.code, ms:result.ms, ...failure },
+  });
+}
+
 async function once(exe, id, out) {
   const env = childEnvironment();
   const temp = await mkdtemp(join(out,"sample-"));
@@ -76,12 +91,7 @@ async function once(exe, id, out) {
       env.WEBVIEW2_USER_DATA_FOLDER = join(temp,"browser");
     }
     const result = await runCase(exe, tests[id], env, id === "speech" ? 180000 : 60000);
-    const messages = result.stdout.split(/\r?\n/).filter(line => line.includes("KW_BENCH "));
-    if (!result.ok || messages.length !== 1) {
-      console.error(result.stderr, result.stdout);
-      throw Error(id + " observation failed");
-    }
-    return JSON.parse(messages[0].split("KW_BENCH ")[1]);
+    return observation(result);
   } finally {
     if (dirname(resolve(temp)) !== resolve(out) || !basename(temp).startsWith("sample-")) {
       throw Error("Unexpected temporary profile");
@@ -110,33 +120,52 @@ async function measure(options) {
     scenario:1, speech: !!options.speech, meetingSeconds:60, notes:5000, queries:50,
     ...(options.speech ? { audioSha256: await digest(input), modelName:"whisper-base", threads:4 } : {}),
   };
-  const report = { version:1,revision,dirty,start,environment,requested,
+  const report = { version:1,revision,dirty,start,attempt:attempt(),environment,requested,
     executableSha256: await digest(exe), bundleAssets: (await readdir(bundle)).sort(), samples:[],
     download: "Excluded. No download requested.", installed:false, complete:false };
   const save = () => writeFile(join(out, "report.json"), JSON.stringify(report,null,2)+"\n");
   console.log("Evidence:",relative(root,out));
   await save();
   for (let i=0;i<requested;i++) {
-    const {webview,...launch} = await once(exe, "launch", out);
-    const {seconds,stopUs} = await once(exe,"stop",out);
-    const {notes,querySamplesUs} = await once(exe,"search",out);
-    if (seconds !== environment.meetingSeconds || notes !== environment.notes ||
-        querySamplesUs.length !== environment.queries) throw Error("Unexpected input dimensions");
-    const query = describe(querySamplesUs);
-    const data = {...launch,stopUs,searchUs:query.median,searchP90Us:query.p90};
-    const identity = {webview};
-    if (options.speech) {
-      const {model,runtime,audioMs,...speech} = await once(exe,"speech",out);
-      Object.assign(identity,{model,runtime,audioMs});
-      Object.assign(data,speech);
+    let phase;
+    const sample = async id => {
+      phase = id;
+      report.pending = {observation:i+1, phase};
+      await save();
+      return once(exe,id,out);
+    };
+    try {
+      const {webview,...launch} = await sample("launch");
+      const {seconds,stopUs} = await sample("stop");
+      const {notes,querySamplesUs} = await sample("search");
+      if (seconds !== environment.meetingSeconds || notes !== environment.notes ||
+          !Array.isArray(querySamplesUs) || querySamplesUs.length !== environment.queries) throw Error("Unexpected input dimensions");
+      const query = describe(querySamplesUs);
+      const data = {...launch,stopUs,searchUs:query.median,searchP90Us:query.p90};
+      const identity = {webview};
+      if (options.speech) {
+        const {model,runtime,audioMs,...speech} = await sample("speech");
+        Object.assign(identity,{model,runtime,audioMs});
+        Object.assign(data,speech);
+      }
+      // Validate the current observation before appending it to the report.
+      metrics({environment,samples:[data]});
+      for (const [k,v] of Object.entries(identity)) {
+        if (i && environment[k] !== v) throw Error("Runtime changed during run: "+k);
+        environment[k] = v;
+      }
+      console.log("Observation",i+1,JSON.stringify(data));
+      report.samples.push({...data,querySamplesUs});
+      delete report.pending;
+      await save();
+    } catch (error) {
+      const failure = error.failure ?? {reason:"observation-validation-or-setup"};
+      report.failure = {observation:i+1, phase, ...failure};
+      delete report.pending;
+      report.end = new Date().toISOString();
+      await save();
+      throw error;
     }
-    for (const [k,v] of Object.entries(identity)) {
-      if (i && environment[k] !== v) throw Error("Runtime changed during run: "+k);
-      environment[k] = v;
-    }
-    console.log("Observation",i+1,JSON.stringify(data));
-    report.samples.push({...data,querySamplesUs});
-    await save();
   }
   report.end = new Date().toISOString();
   report.sourceChanged = git("rev-parse","HEAD") !== revision || report.executableSha256 !== await digest(exe);

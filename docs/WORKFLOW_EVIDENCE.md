@@ -459,8 +459,14 @@ microphone, clipboard, provider account or personal database.
 - `./tools/ci/sustained.ps1` runs two hours of accelerated input. Add
   `-Realtime -Seconds 3900` for 65 minutes of wall pacing. Add `-Offline`
   to use an existing Cargo cache. The test checks each mixed sample,
-  expects no gaps, switches languages twice and requires a rotation.
-  It repeats 120 start/stop, cancel and provider-failure cycles, 600
+  expects no gaps and switches languages twice. The recorder uses a
+  simulated provider clock. Its rotation count is for context only.
+  A separate required test, `sustained_loopback_rotation`, sends 65 minutes
+  of synthetic 24 kHz microphone and system audio through the production
+  WebSocket client. It advances the session clock at minute 58, then
+  verifies each lane's bytes, old and new captions, reconnection count
+  and closure of all four sockets on loopback.
+  The recorder workload repeats 120 start/stop, cancel and provider-failure cycles, 600
   dictations including cancelled and refused deliveries, and checks
   recovery after exit. Warm-up cycles are additional.
 
@@ -514,7 +520,10 @@ From a Windows checkout with the Rust toolchain, WebView2, Node and `npm ci`
 in `apps/desktop`, run `node tools/ci/native-windows.mjs`. Attach the
 `target/ci-evidence/native/<timestamp>/results.json` report. It records
 the OS build, executable hash, revision, dirty state and each result. A
-failed run stays separate. Use `--only summaries` (or any row name below)
+failed run stays separate. A failed native or performance sample retains
+its phase and controlled diagnostic metadata including a Rust source
+location when available. Raw process output stays out of these reports.
+Use `--only summaries` (or any row name below)
 to investigate, and `--offline` with a populated Cargo cache.
 
 | Check | Exercised on Windows | Synthetic inputs or exclusions |

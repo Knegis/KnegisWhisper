@@ -23,6 +23,27 @@ try {
     Copy-Item -LiteralPath $source -Destination $exe
     $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     if ((git rev-parse HEAD) -ne $revision -or (git status --porcelain)) { $dirty = $true }
+    # This is a separate production WebSocket client run. A scripted
+    # recording clock alone cannot prove transport rotation.
+    $socketTest = 'openai_socket::tests::sustained_loopback_rotation'
+    $socketArgs = @('test', '--quiet', '--profile', 'ci', '--color', 'never', '--locked',
+        '-p', 'kw-meeting-core', '--lib')
+    if ($Offline) { $socketArgs += '--offline' }
+    $socketArgs += @($socketTest, '--', '--ignored', '--exact', '--nocapture')
+    $socketResult = @(& cargo @socketArgs)
+    $socketExit = $LASTEXITCODE
+    $socketResult | Set-Content -LiteralPath (Join-Path $dir 'loopback.txt') -Encoding UTF8
+    $socketMarker = @($socketResult | Where-Object { $_ -match 'KW_LOOPBACK ' })
+    if ($socketExit -ne 0 -or $socketMarker.Count -ne 1 -or
+        !($socketResult -match 'test result: ok\. 1 passed; 0 failed')) {
+        throw 'Missing successful loopback transport rotation. Inspect loopback.txt.'
+    }
+    $rotation = ($socketMarker[0] -replace '^.*KW_LOOPBACK ', '') | ConvertFrom-Json
+    if ($rotation.reconnects -ne 1 -or $rotation.gaps -ne 0 -or $rotation.seconds -ne 3900 -or
+        $rotation.samples.Count -ne 2 -or $rotation.samples[0] -ne 93600000 -or $rotation.samples[1] -ne 93600000) {
+        throw 'Unexpected loopback transport coverage.'
+    }
+    Write-Output ("Verified loopback WebSocket transfer: " + ($rotation | ConvertTo-Json -Compress))
     $info = [System.Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $exe
     $info.WorkingDirectory = Join-Path $root 'apps\desktop\src-tauri'
@@ -96,11 +117,11 @@ try {
     $verified = @($events | Where-Object { $_.result.phase -eq 'verified' })
     $released = @($events | Where-Object { $_.result.phase -eq 'released' })
     if ($warm.Count -ne 1 -or $steady.Count -lt 12 -or $verified.Count -ne 1 -or $released.Count -ne 1 -or
-        $verified[0].result.seconds -ne $Seconds -or $verified[0].result.reconnects -lt 1 -or
+        $verified[0].result.seconds -ne $Seconds -or
         $verified[0].result.queueGaps -ne 0 -or !$released[0].result.exitRecovery -or
         $verified[0].result.paceMs -ne (1000 * [int]$Realtime.IsPresent) -or
         ($Realtime -and $timer.Elapsed.TotalSeconds -lt $Seconds)) {
-        throw 'Missing continuity, reconnect, resource or recovery evidence.'
+        throw 'Missing continuity, resource or recovery evidence.'
     }
     # Allow allocator warm-up and a small number of transient SQL workers.
     # These are generous leak guards, not release performance baselines.
@@ -118,6 +139,7 @@ try {
         runUtc = $stamp; revision = $revision; dirtyAtBuild = $dirty; sha256 = $digest
         os = [Environment]::OSVersion.VersionString; processor = $env:PROCESSOR_IDENTIFIER
         profile = 'ci'; synthetic = $true; wallPaced = $Realtime.IsPresent
+        loopbackTransport = $rotation
         seconds = $Seconds; elapsedMs = $timer.ElapsedMilliseconds
         samples = $samples; samplePeaks = $peaks; steadyGrowth = $growth
         guard = $guard; violations = $failures; markers = $events

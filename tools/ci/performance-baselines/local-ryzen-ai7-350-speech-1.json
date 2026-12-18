@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "revision": "b83b3c5fd2a674e01a1327dcd7983936aefc335e",
+  "dirty": false,
+  "start": "2026-12-18T16:36:00.193Z",
+  "environment": {
+    "runner": "local",
+    "os": "10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen AI 7 PRO 350 w/ Radeon 860M",
+    "cores": 16,
+    "ramGiB": 24,
+    "profile": "ci",
+    "rust": "rustc 1.90.0 (1159e78c4 2025-09-14)",
+    "scenario": 1,
+    "speech": true,
+    "meetingSeconds": 60,
+    "notes": 5000,
+    "queries": 50,
+    "audioSha256": "f5b011531ff36c0bc6b822b1e020383976c4cc9143afafaea3ba917e56e3154d",
+    "modelName": "whisper-base",
+    "threads": 4,
+    "webview": "159.0.4402.55",
+    "model": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    "runtime": "9eb6ee297215f07ba77a6d588a6a2715f2235f665528529c377b775bbab3cd2d",
+    "audioMs": 6330
+  },
+  "requested": 11,
+  "executableSha256": "10981acdc2e9481016bff096a35c197864a58eab29b989e003069db74f5631c6",
+  "bundleAssets": [
+    "Ndot57-Regular-C6vW7Xl9.otf",
+    "doto-round-variable-DEooreki.woff2",
+    "geist-variable-Q-aX9o65.woff2",
+    "index-DF9-W3Ft.css",
+    "index-iBwGz7QC.js",
+    "knegis-frog-CinA_zMJ.png"
+  ],
+  "samples": [
+    {
+      "desktopPeakBytes": 65896448,
+      "launchUs": 1200558,
+      "stopUs": 26029,
+      "searchUs": 552,
+      "searchP90Us": 673,
+      "deliveryUs": 726814,
+      "firstDictationUs": 1253037,
+      "modelLoadUs": 525964,
+      "modelPeakBytes": 268312576,
+      "querySamplesUs": [ 1039, 885, 673, 628, 549, 497, 566, 553, 540, 462, 625, 613, 522, 476, 533, 576, 530, 603, 571, 633, 440, 550, 580, 488, 552, 550, 560, 556, 496, 532, 562, 764, 779, 789, 639, 510, 552, 592, 437, 444, 522, 629, 578, 527, 477, 552, 472, 563, 511, 504 ]
+    },
+    {
+      "desktopPeakBytes": 67399680,
+      "launchUs": 836346,
+      "stopUs": 29650,
+      "searchUs": 472,
+      "searchP90Us": 576,
+      "deliveryUs": 708303,
+      "firstDictationUs": 1228674,
+      "modelLoadUs": 520124,
+      "modelPeakBytes": 268632064,
+      "querySamplesUs": [ 921, 882, 576, 510, 384, 539, 429, 402, 456, 484, 470, 525, 540, 439, 481, 505, 474, 502, 459, 485, 469, 492, 466, 453, 464, 511, 494, 510, 463, 443, 450, 430, 621, 487, 459, 510, 434, 653, 539, 405, 374, 519, 595, 480, 384, 447, 399, 393, 433, 443 ]
+    },
+    {
+      "desktopPeakBytes": 67260416,
+      "launchUs": 835259,
+      "stopUs": 25040,
+      "searchUs": 487.5,
+      "searchP90Us": 597,
+      "deliveryUs": 706365,
+      "firstDictationUs": 1223837,
+      "modelLoadUs": 517298,
+      "modelPeakBytes": 268353536,
+      "querySamplesUs": [ 1104, 816, 606, 492, 755, 587, 535, 451, 516, 481, 449, 483, 462, 539, 483, 447, 449, 533, 539, 460, 398, 597, 462, 497, 425, 471, 421, 387, 508, 437, 495, 531, 419, 571, 704, 532, 429, 495, 566, 510, 408, 493, 400, 453, 377, 369, 474, 460, 494, 511 ]
+    },
+    {
+      "desktopPeakBytes": 68759552,
+      "launchUs": 854073,
+      "stopUs": 34599,
+      "searchUs": 480.5,
+      "searchP90Us": 534,
+      "deliveryUs": 731949,
+      "firstDictationUs": 1262333,
+      "modelLoadUs": 530125,
+      "modelPeakBytes": 268423168,
+      "querySamplesUs": [ 937, 489, 481, 525, 495, 435, 466, 467, 462, 627, 534, 472, 510, 501, 553, 457, 396, 498, 474, 484, 439, 488, 515, 469, 434, 503, 494, 455, 477, 428, 450, 493, 536, 474, 480, 465, 425, 508, 472, 431, 501, 655, 534, 477, 476, 485, 474, 408, 505, 499 ]
+    },
+    {
+      "desktopPeakBytes": 67276800,
+      "launchUs": 851164,
+      "stopUs": 26418,
+      "searchUs": 481,
+      "searchP90Us": 568,
+      "deliveryUs": 819231,
+      "firstDictationUs": 1333580,
+      "modelLoadUs": 514047,
+      "modelPeakBytes": 268529664,
+      "querySamplesUs": [ 932, 762, 490, 528, 466, 530, 435, 492, 536, 485, 501, 550, 511, 455, 491, 415, 447, 460, 464, 495, 446, 459, 488, 705, 433, 516, 568, 494, 450, 484, 455, 441, 475, 443, 404, 466, 419, 448, 523, 583, 499, 576, 496, 482, 443, 476, 480, 451, 411, 382 ]
+    },
+    {
+      "desktopPeakBytes": 66551808,
+      "launchUs": 838316,
+      "stopUs": 23284,
+      "searchUs": 492.5,
+      "searchP90Us": 557,
+      "deliveryUs": 733568,
+      "firstDictationUs": 1254464,
+      "modelLoadUs": 520656,
+      "modelPeakBytes": 268288000,
+      "querySamplesUs": [ 1210, 838, 557, 491, 504, 444, 501, 495, 639, 536, 556, 474, 547, 494, 474, 474, 473, 443, 464, 451, 434, 453, 495, 421, 469, 419, 501, 538, 499, 532, 599, 507, 437, 537, 486, 415, 503, 490, 426, 483, 480, 600, 535, 521, 504, 481, 439, 524, 464, 460 ]
+    },
+    {
+      "desktopPeakBytes": 65937408,
+      "launchUs": 859826,
+      "stopUs": 33244,
+      "searchUs": 470.5,
+      "searchP90Us": 506,
+      "deliveryUs": 734569,
+      "firstDictationUs": 1251474,
+      "modelLoadUs": 516665,
+      "modelPeakBytes": 268566528,
+      "querySamplesUs": [ 909, 543, 489, 413, 480, 517, 478, 420, 477, 457, 471, 480, 414, 481, 490, 421, 449, 439, 476, 483, 424, 490, 458, 428, 513, 506, 491, 469, 431, 457, 458, 514, 477, 407, 501, 490, 458, 499, 428, 417, 365, 487, 491, 416, 352, 363, 448, 470, 462, 490 ]
+    },
+    {
+      "desktopPeakBytes": 67723264,
+      "launchUs": 853266,
+      "stopUs": 27681,
+      "searchUs": 475.5,
+      "searchP90Us": 566,
+      "deliveryUs": 705239,
+      "firstDictationUs": 1234704,
+      "modelLoadUs": 529208,
+      "modelPeakBytes": 268636160,
+      "querySamplesUs": [ 908, 542, 570, 453, 419, 463, 487, 433, 478, 430, 497, 617, 531, 453, 410, 379, 421, 473, 485, 397, 462, 561, 508, 399, 632, 532, 455, 486, 440, 480, 432, 486, 421, 533, 473, 430, 427, 519, 566, 401, 520, 591, 486, 487, 459, 472, 431, 397, 536, 500 ]
+    },
+    {
+      "desktopPeakBytes": 66584576,
+      "launchUs": 867318,
+      "stopUs": 23913,
+      "searchUs": 470.5,
+      "searchP90Us": 538,
+      "deliveryUs": 735749,
+      "firstDictationUs": 1260443,
+      "modelLoadUs": 524522,
+      "modelPeakBytes": 268632064,
+      "querySamplesUs": [ 999, 796, 499, 513, 466, 498, 490, 486, 446, 475, 492, 568, 446, 506, 423, 404, 454, 441, 494, 495, 422, 531, 505, 457, 443, 409, 549, 467, 437, 486, 510, 461, 419, 465, 415, 433, 415, 484, 422, 354, 427, 538, 462, 417, 432, 494, 574, 474, 502, 525 ]
+    },
+    {
+      "desktopPeakBytes": 65921024,
+      "launchUs": 851737,
+      "stopUs": 34446,
+      "searchUs": 473,
+      "searchP90Us": 560,
+      "deliveryUs": 813135,
+      "firstDictationUs": 1330764,
+      "modelLoadUs": 517253,
+      "modelPeakBytes": 268480512,
+      "querySamplesUs": [ 911, 823, 592, 545, 494, 456, 475, 411, 476, 522, 451, 532, 465, 485, 416, 420, 423, 482, 428, 454, 469, 527, 453, 468, 497, 521, 684, 412, 406, 486, 415, 531, 457, 499, 412, 479, 430, 461, 471, 416, 460, 580, 533, 560, 438, 446, 463, 493, 478, 483 ]
+    },
+    {
+      "desktopPeakBytes": 67215360,
+      "launchUs": 868775,
+      "stopUs": 21134,
+      "searchUs": 487.5,
+      "searchP90Us": 637,
+      "deliveryUs": 726040,
+      "firstDictationUs": 1249803,
+      "modelLoadUs": 523596,
+      "modelPeakBytes": 268603392,
+      "querySamplesUs": [ 1076, 827, 651, 478, 496, 637, 499, 502, 409, 476, 473, 579, 904, 480, 500, 516, 489, 491, 469, 461, 454, 568, 508, 572, 466, 465, 445, 429, 442, 469, 455, 501, 442, 480, 486, 559, 448, 491, 454, 492, 468, 541, 606, 638, 523, 478, 499, 473, 471, 467 ]
+    }
+  ],
+  "download": "Excluded. No download requested.",
+  "installed": false,
+  "complete": true,
+  "end": "2026-12-18T16:37:10.085Z",
+  "sourceChanged": false,
+  "metrics": {
+    "launchUs": {
+      "median": 853266,
+      "mad": 14052,
+      "p90": 868775,
+      "limit": 915767
+    },
+    "desktopPeakBytes": {
+      "median": 67215360,
+      "mad": 630784,
+      "p90": 67723264,
+      "limit": 70576128
+    },
+    "stopUs": {
+      "median": 26418,
+      "mad": 3134,
+      "p90": 34446,
+      "limit": 40358
+    },
+    "searchUs": {
+      "median": 480.5,
+      "mad": 7.5,
+      "p90": 492.5,
+      "limit": 514
+    },
+    "searchP90Us": {
+      "median": 566,
+      "mad": 28,
+      "p90": 637,
+      "limit": 691
+    },
+    "firstDictationUs": {
+      "median": 1253037,
+      "mad": 9296,
+      "p90": 1330764,
+      "limit": 1330764
+    },
+    "modelLoadUs": {
+      "median": 520656,
+      "mad": 3866,
+      "p90": 529208,
+      "limit": 546689
+    },
+    "deliveryUs": {
+      "median": 731949,
+      "mad": 5909,
+      "p90": 813135,
+      "limit": 813135
+    },
+    "modelPeakBytes": {
+      "median": 268529664,
+      "mad": 102400,
+      "p90": 268632064,
+      "limit": 281956148
+    }
+  }
+}

@@ -10,19 +10,38 @@ import { isEntryPoint } from "./entry.mjs";
 const required = {
   "Select checks": [],
   Contracts: ["Integration parity", "Settings keys are reachable", "Created windows have capabilities"],
-  Frontend: ["Typecheck", "TypeScript tests", "Build"],
-  "Rust (windows-latest)": ["Format","Clippy","Test","Test (Tauri IPC boundary)"],
+  Frontend: ["React hook ordering and dependencies", "Typecheck", "TypeScript tests", "Build"],
+  "Rust (windows-latest)": [
+    "Check direct Rust dependencies", "Format", "Clippy", "Test",
+    "Screenshot insertion on a private window station (Windows)",
+    "Clippy (Tauri IPC boundary)", "Test (Tauri IPC boundary)",
+    "Native Windows WebView checks", "Measure Windows app performance",
+  ],
   "Bundled dependency notices": [],
 };
+
+// Only the three smaller selections produced by changes.mjs may be
+// excluded. Missing jobs, partial coverage within a job, cancellations
+// and failed first attempts remain visible and interrupt the sequence.
+function selection(jobs) {
+  const state = name => jobs.find(job => job.name === name)?.conclusion;
+  if (state("Select checks") !== "success" || state("Contracts") !== "success") return "full";
+  const extra = ["Frontend","Rust (windows-latest)","Bundled dependency notices"].map(state);
+  if (!extra.every(value => value === "skipped" || value === "success")) return "full";
+  const subset = extra.map(value => Number(value !== "skipped")).join("");
+  return ({"000":"contracts","001":"notices","011":"native"})[subset] ?? "full";
+}
 
 export function describeRun(run, response) {
   const jobs = response.jobs ?? [];
   if (!jobs.length || response.total_count !== jobs.length || jobs.some(job =>
     job.run_attempt !== 1 || job.run_id !== run.databaseId)) throw Error("Incomplete attempt one: " + run.url);
   const missing = [];
+  const scope = run.event === "pull_request" ? selection(jobs) : "browser";
   if (run.event === "pull_request") {
     for (const [name, steps] of Object.entries(required)) {
       const job = jobs.find(item => item.name === name);
+      if (scope !== "full" && job?.conclusion === "skipped") continue;
       if (!job || job.conclusion === "skipped") missing.push(name);
       else for (const title of steps) {
         const step = job.steps.find(item => item.name === title);
@@ -50,14 +69,18 @@ export function describeRun(run, response) {
   }
   const signature = createHash("sha256").update(JSON.stringify([run.event,layout])).digest("hex").slice(0,12);
   return { id: run.databaseId, date:run.createdAt, revision:run.headSha, link:run.url+"/attempts/1",
-    attempts:run.attempt, latest:run.conclusion, event:run.event, failed, skipped, missing, signature,
+    attempts:run.attempt, latest:run.conclusion, event:run.event, scope, failed, skipped, missing, signature,
     passing:failed.length === 0 && missing.length === 0 && run.status === "completed" &&
       run.conclusion === "success" && run.attempt === 1 };
 }
 
+function comparable(row) {
+  return !row.passing || row.scope === "full" || row.scope === "browser";
+}
+
 export function consecutive(runs) {
   const ids = new Set(runs.map(r=>r.id));
-  const recent = runs.slice(0,20);
+  const recent = runs.filter(comparable).slice(0,20);
   if (ids.size !== runs.length || runs.some((row,i) => i>0 && row.date > runs[i-1].date)) {
     throw Error("Expected unique runs newest first");
   }
@@ -74,13 +97,14 @@ export function markdown(title, runs) {
   const lines = ["# " + title, "", "Consecutive first-attempt passes with matching steps in this sample total " + consecutive(runs) +
     ". Review attempts, runner versions and test inventories before sign-off. " +
     "A matching job and step list alone cannot establish equal coverage. A rerun needs investigation even if the latest attempt passed.",
-    "", "| First attempt | UTC date | Revision | Jobs and steps | Attempts | Latest | First-attempt issues |",
-    "|---|---|---|---|---:|---|---|"];
+    "", "Successful narrower PRs are recorded and excluded. An unexplained failure or cancellation interrupts the sequence.",
+    "", "| First attempt | UTC date | Revision | Scope | Jobs and steps | Attempts | Latest | First-attempt issues |",
+    "|---|---|---|---|---|---:|---|---|"];
   for (const run of runs) {
     const issues = [...run.failed, ...run.missing.map(s=>"Missing "+s)];
     if (run.attempts > 1) issues.push("Review rerun");
     lines.push("| ["+run.id+"]("+run.link+") | "+run.date.slice(0,10)+" | `"+run.revision.slice(0,12)+
-      "` | "+run.signature+" | "+run.attempts+" | "+run.latest+" | "+
+      "` | "+run.scope+" | "+run.signature+" | "+run.attempts+" | "+run.latest+" | "+
       (issues.join(", ").replaceAll("|","/") || "None recorded")+" |");
   }
   lines.push("", "## Skips in the sampled history", "");
@@ -99,13 +123,14 @@ function gh(args) {
 function collect(repo, browser) {
   const workflow = browser ? "visual-checks.yml" : "ci.yml";
   const event = browser ? "schedule" : "pull_request";
-  const history = gh(["run","list","--repo",repo,"--workflow",workflow,"--event",event,"--limit","20",
+  const history = gh(["run","list","--repo",repo,"--workflow",workflow,"--event",event,"--limit",browser ? "20" : "100",
     "--json","databaseId,attempt,event,status,conclusion,headSha,createdAt,url"]);
   const rows = [];
   for (const run of history) {
     if (run.event !== event || !Number.isSafeInteger(run.databaseId)) throw Error("Unexpected run");
     const page = gh(["api","repos/"+repo+"/actions/runs/"+run.databaseId+"/attempts/1/jobs?per_page=100"]);
     rows.push(describeRun(run,page));
+    if (rows.filter(comparable).length >= 20) break;
   }
   return rows;
 }

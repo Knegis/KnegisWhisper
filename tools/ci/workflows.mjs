@@ -111,6 +111,10 @@ async function run(values) {
   report.finished = new Date().toISOString();
   report.sourceChanged = git("rev-parse","HEAD") !== report.revision;
   report.dirty ||= Boolean(git("status", "--porcelain"));
+  if (report.sourceChanged) {
+    console.error("Revision changed during the workflow checks. Rerun on a single revision.");
+    failed = true;
+  }
   report.result = failed ? "failed" : tests.some(t => t.status !== "passed") ? "partial" : "passed";
   save();
   if (failed) process.exitCode = 1;

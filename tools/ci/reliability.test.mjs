@@ -39,3 +39,58 @@ test("A changed check list, duplicate, skipped run or gap cannot fill the twenty
   rows[4].passing = false;
   assert.equal(consecutive(rows),4);
 });
+
+const fullJobs = {
+  "Select checks": [],
+  Contracts: ["Integration parity","Settings keys are reachable","Created windows have capabilities"],
+  Frontend: ["React hook ordering and dependencies","Typecheck","TypeScript tests","Build"],
+  "Rust (windows-latest)": [
+    "Check direct Rust dependencies","Format","Clippy","Test",
+    "Screenshot insertion on a private window station (Windows)",
+    "Clippy (Tauri IPC boundary)","Test (Tauri IPC boundary)",
+    "Native Windows WebView checks","Measure Windows app performance",
+  ],
+  "Bundled dependency notices": [],
+};
+
+function pullRequest(skips = []) {
+  const jobs = Object.entries(fullJobs).map(([name, steps]) => ({
+    ...job, name, conclusion: skips.includes(name) ? "skipped" : "success",
+    steps: skips.includes(name) ? [] : steps.map(name => ({...step,name})),
+  }));
+  return {total_count:jobs.length,jobs};
+}
+
+test("A selected native or docs-only pass neither breaks nor pads full PR coverage", () => {
+  const pr = {...run,event:"pull_request"};
+  const full = describeRun(pr,pullRequest());
+  assert.equal(full.passing,true);
+  const recent = Array.from({length:20},(_,i)=>({...full,id:100-i}));
+  const narrow = describeRun(pr,pullRequest(["Frontend"]));
+  assert.equal(narrow.scope,"native");
+  assert.deepEqual(narrow.missing,[]);
+  const docs = describeRun(pr,pullRequest(["Frontend","Rust (windows-latest)","Bundled dependency notices"]));
+  assert.equal(docs.scope,"contracts");
+  const mixed = [docs,recent[0],{...narrow,id:50},...recent.slice(1)];
+  assert.equal(consecutive(mixed),20);
+  assert.equal(consecutive(mixed.slice(0,-1)),19);
+  assert.equal(consecutive([docs,narrow].map((row,id)=>({...row,id}))),0);
+  assert.match(markdown("PRs",mixed),/native/);
+  const cancelled = describeRun({...pr,conclusion:"cancelled"},pullRequest(["Frontend"]));
+  assert.equal(consecutive([recent[0],cancelled,...recent.slice(1)]),1);
+});
+
+test("An absent job or a skipped current gate is not an allowed selection", () => {
+  const pr = {...run,event:"pull_request"};
+  const missing = pullRequest();
+  missing.jobs.splice(2,1);
+  missing.total_count--;
+  assert.equal(describeRun(pr,missing).passing,false);
+  for (const step of ["React hook ordering and dependencies","Native Windows WebView checks","Measure Windows app performance"]) {
+    const input = pullRequest();
+    input.jobs.flatMap(job=>job.steps).find(item=>item.name === step).conclusion = "skipped";
+    const row = describeRun(pr,input);
+    assert.equal(row.passing,false);
+    assert.match(row.missing.join(),new RegExp(step));
+  }
+});

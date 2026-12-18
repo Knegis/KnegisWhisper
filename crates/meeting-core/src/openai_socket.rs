@@ -713,6 +713,105 @@ mod tests {
         .expect("a socket, reader or transcript did not settle");
     }
 
+    // Accelerate the session clock only. The production client must replace
+    // both actual sockets and deliver every sample to the correct peer.
+    #[tokio::test]
+    #[ignore = "65 minutes of two-lane PCM traffic over local WebSockets"]
+    async fn sustained_loopback_rotation() {
+        use base64::Engine as _;
+        use std::time::Duration;
+
+        const SECONDS: usize = 3900;
+        const SWITCH: usize = 3480;
+        const HZ: usize = 24_000;
+        tokio::time::timeout(Duration::from_secs(240), async {
+            let (events, mut captions) = mpsc::unbounded_channel();
+            let mut provider = OpenAiRealtime::new(store()).with_live_events(events);
+            let mut clients = std::collections::VecDeque::new();
+            let mut peers = Vec::new();
+            for _ in 0..4 {
+                let (client, server) = pair().await;
+                clients.push_back(client);
+                peers.push(server);
+            }
+            provider.test_sockets = Some(std::sync::Mutex::new(clients));
+            provider.connect(config()).await.unwrap();
+            let mut received = [0usize; 2];
+            for second in 0..SECONDS {
+                if second == SWITCH {
+                    provider.clock = Some(SessionClock::new(
+                        Some(Duration::from_secs(3600)),
+                        Instant::now() - Duration::from_secs(SWITCH as u64),
+                    ));
+                }
+                for (lane, source) in [AudioSource::Mic, AudioSource::System]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let marker = u16::try_from(2 * second + lane + 1).unwrap().to_le_bytes();
+                    let pcm = marker.repeat(HZ);
+                    let peer = peers
+                        .get_mut(usize::from(second >= SWITCH) * 2 + lane)
+                        .unwrap();
+                    let send = provider.send_audio(AudioChunk {
+                        source,
+                        pcm: pcm.clone(),
+                    });
+                    let read = async {
+                        if second == 0 || second == SWITCH {
+                            let update = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                            assert!(update.contains("session.update"));
+                        }
+                        let frame = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                        let value: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                        assert_eq!(
+                            value.get("type").and_then(serde_json::Value::as_str),
+                            Some("input_audio_buffer.append")
+                        );
+                        base64::engine::general_purpose::STANDARD
+                            .decode(value.get("audio").unwrap().as_str().unwrap())
+                            .unwrap()
+                    };
+                    let (sent, decoded) = tokio::join!(send, read);
+                    sent.unwrap();
+                    assert!(decoded == pcm, "Wrong payload on lane {lane} at {second} s");
+                    *received.get_mut(lane).unwrap() += decoded.len() / 2;
+                    if second == SWITCH - 1 || second == SWITCH {
+                        let text = format!("lane {lane} second {second}");
+                        peer.send(Message::Text(
+                            serde_json::json!({
+                                "type":"conversation.item.input_audio_transcription.completed",
+                                "transcript":text, "item_id":"same", "content_index":0
+                            })
+                            .to_string(),
+                        ))
+                        .await
+                        .unwrap();
+                        let event = captions.recv().await.unwrap();
+                        assert_eq!((event.source, event.text), (source, text));
+                    }
+                }
+            }
+            let saved = provider.finish().await.unwrap();
+            assert_eq!(saved.reconnects, 1);
+            assert_eq!(saved.gaps, 0);
+            assert_eq!(saved.events.len(), 4);
+            assert_eq!(received, [SECONDS * HZ; 2]);
+            for peer in &mut peers {
+                expect_close(peer).await;
+            }
+            println!(
+                "KW_LOOPBACK {}",
+                serde_json::json!({
+                    "seconds":SECONDS, "switchSecond":SWITCH, "hz":HZ, "samples":received,
+                    "reconnects":saved.reconnects, "gaps":saved.gaps, "sessions":2
+                })
+            );
+        })
+        .await
+        .expect("loopback transfer did not settle");
+    }
+
     #[tokio::test]
     async fn interrupted_second_connection_does_not_leave_the_first_reader_running() {
         use std::time::Duration;

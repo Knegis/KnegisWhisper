@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compare, describe, matchBaseline } from "./performance.mjs";
+import { readFile } from "node:fs/promises";
+import { failureEvidence } from "./native-windows.mjs";
+import { compare, describe, matchBaseline, metrics, observation } from "./performance.mjs";
 
 function run() {
   const values = [99,100,101,99,102,100,98,100,101,99,103];
@@ -60,4 +62,42 @@ test("Refuse incomplete runs and recompute thresholds from actual observations",
   assert.equal(compare(base,slower).status,"regression");
   delete base.samples[0].launchUs;
   assert.throws(()=>compare(base,run()), /Bad samples/);
+});
+
+test("Consistent observations allow small between-run drift, but catch a real shift", () => {
+  const steady = run();
+  for (const row of steady.samples) row.stopUs = 10000;
+  assert.equal(describe(steady.samples.map(row=>row.stopUs)).limit,10500);
+  for (const [shift,status] of [[1,"pass"],[2,"pass"],[500,"pass"],[501,"regression"]]) {
+    const current = run();
+    for (const row of current.samples) row.stopUs = 10000 + shift;
+    assert.equal(compare(steady,current).status,status);
+  }
+});
+
+test("The reviewed local speech threshold table can be regenerated from raw observations", async () => {
+  const file = new URL("./performance-baselines/local-ryzen-ai7-350-speech-1.json",import.meta.url);
+  const local = JSON.parse(await readFile(file,"utf8"));
+  assert.deepEqual(metrics(local),local.metrics);
+  assert.equal(compare(local,local).status,"pass");
+});
+
+test("First failure diagnostics use bounded metadata and omit private text", () => {
+  const failed = { ok:false,code:101,ms:500,stdout:"private sentence",stderr:
+    "thread panicked at C:\\Users\\private\\app\\apps\\desktop\\src-tauri\\src\\meeting\\test.rs:27:3:\nassertion failed: private note" };
+  assert.deepEqual(failureEvidence(failed), {reason:"assertion",location:"apps/desktop/src-tauri/src/meeting/test.rs:27:3"});
+  assert.throws(()=>observation(failed), error => {
+    assert.equal(error.failure.exit,101);
+    assert.equal(error.failure.ms,500);
+    assert.doesNotMatch(JSON.stringify(error.failure),/private/);
+    return true;
+  });
+  assert.equal(failureEvidence({...failed,timedOut:true}).reason,"timeout");
+  assert.equal(failureEvidence({...failed,launchError:true}).reason,"launch");
+  assert.equal(failureEvidence({...failed,code:0}).reason,"missing-test");
+  const valid = {...failed,ok:true,code:0,stdout:'test example ... KW_BENCH {"stopUs":10}\n'};
+  assert.deepEqual(observation(valid),{stopUs:10});
+  for (const stdout of ["","KW_BENCH private",valid.stdout.repeat(2)]) {
+    assert.throws(()=>observation({...valid,stdout}), error => error.failure.reason === "malformed-benchmark");
+  }
 });

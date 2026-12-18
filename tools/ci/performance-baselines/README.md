@@ -44,7 +44,16 @@ Require nine or more independent observations and the same environment
 object, including the scenario version. Compare the candidate median with
 the higher of the baseline 90th percentile and its median plus three
 robust standard deviations (1.4826 times median absolute deviation).
-Allow at least one measurement unit. The test doubles each metric in
+Allow at least one measurement unit and 5% of the median for drift
+between sessions. A median equal to the limit passes. In two clean
+11-observation Windows speech runs at `b83b3c5`, search p90 shifted
+by 4.2% and the median Stop time shifted by 10.8%. The measured
+dispersion for Stop already provided a wider allowance. The 5% floor
+keeps tightly clustered metrics such as model memory from failing on
+a few bytes. The local speech reference is specific to the machine and
+runtime in its report. It is not a hosted CI reference.
+
+The test doubles each metric in
 turn and checks that only that regression is reported. It also checks
 that a single outlier, missing sample or different machine is treated
 appropriately.

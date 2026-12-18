@@ -81,6 +81,24 @@ export function childEnvironment() {
     .filter(([name]) => !/^(?:KW_|WEBVIEW2_)/i.test(name)));
 }
 
+// Do not upload process output. Extract only a controlled reason and an
+// optional source location. In particular a panic can contain dictation,
+// notes, account paths or provider replies.
+export function failureEvidence(result) {
+  const tail = ((result.stderr ?? "").slice(-4096)+"\n"+(result.stdout ?? "").slice(-4096)).replaceAll("\\","/");
+  const location = tail.match(/(?:apps\/desktop\/src-tauri\/src|crates\/[a-z-]+\/src)\/[\w/-]{1,140}\.rs:\d+:\d+/i)?.[0];
+  const reason = result.timedOut ? "timeout" : result.launchError ? "launch"
+    : result.code === 0 && !result.ok ? "missing-test"
+    : /assertion .*failed/.test(tail) ? "assertion" : /panicked at/.test(tail) ? "panic"
+    : result.signal ? "signal" : "exit";
+  return { reason, ...(location && { location }), ...(result.signal && { signal:result.signal }) };
+}
+
+export function attempt() {
+  const {GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: number} = process.env;
+  return /^\d+$/.test(id) && /^\d+$/.test(number) ? {id,number} : undefined;
+}
+
 export async function runCase(executable, test, env, timeout = 90000) {
   const args = ["--ignored", "--exact", "--nocapture", "--test-threads=1", test];
   const started = Date.now();
@@ -89,9 +107,12 @@ export async function runCase(executable, test, env, timeout = 90000) {
   let stdout = "", stderr = "";
   child.stdout.on("data", data => { stdout += data; });
   child.stderr.on("data", data => { stderr += data; });
-  const code = await new Promise((ok, fail) => child.once("error", fail).once("close", ok));
+  const { code, signal, launchError } = await new Promise(resolve => {
+    child.once("error", () => resolve({ code:null, launchError:true }));
+    child.once("close", (code,signal) => resolve({ code,signal }));
+  });
   const ok = code === 0 && stdout.includes("test result: ok. 1 passed; 0 failed; 0 ignored");
-  return { ok, code, stdout, stderr, ms: Date.now() - started };
+  return { ok, code, signal, launchError, timedOut:child.killed, stdout, stderr, ms: Date.now() - started };
 }
 
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -106,7 +127,7 @@ async function run(options) {
   const revision = git("rev-parse","HEAD");
   const dirty = Boolean(git("status","--porcelain"));
   const exe = desktopTestBinary(options.offline);
-  const report = { revision, dirty, start, os: release(), arch: process.arch, executable: basename(exe),
+  const report = { revision, dirty, start, attempt:attempt(), os: release(), arch: process.arch, executable: basename(exe),
     sha256: await digest(exe), profile: "ci", installedApp: false,
     excluded: ["physical capture", "global shortcut", "real user destination", "public network", "installer"],
     tests: [] };
@@ -115,9 +136,12 @@ async function run(options) {
   await save();
   for (const [id, name] of Object.entries(selected)) {
     if (options.only && options.only !== id) continue;
-    const profileRoot = await mkdtemp(join(out, "isolated-"));
-    let site;
+    const check = {name, ok:false, phase:"setup"};
+    report.tests.push(check);
+    await save();
+    let site, profileRoot;
     try {
+      profileRoot = await mkdtemp(join(out, "isolated-"));
       const env = childEnvironment();
       if (Object.hasOwn(tests,id)) {
         env.KW_AUTOMATION_PROFILE = join(profileRoot, "native-progress-profile");
@@ -127,20 +151,35 @@ async function run(options) {
         site = await listenerServer(id);
         env.KW_PROGRESS_NATIVE_URL = site.url;
       }
+      check.phase = "run";
+      await save();
       const result = await runCase(exe, name, env, Object.hasOwn(speech,id) ? 300000 : 90000);
       console.log(result.ok ? "PASS" : "FAIL",id,result.ms,"ms");
+      Object.assign(check, {ok:result.ok, exit:result.code, ms:result.ms});
       if (!result.ok) {
         process.exitCode = 1;
-        console.error(result.stderr, result.stdout);
+        check.failure = failureEvidence(result);
+        console.error(check.failure);
       }
-      report.tests.push({ name, ok: result.ok, exit: result.code, ms: result.ms });
-      await save();
+    } catch (error) {
+      check.failure = {reason:check.phase};
+      throw error;
     } finally {
       site?.close();
-      if (dirname(resolve(profileRoot)) !== resolve(out) || !basename(profileRoot).startsWith("isolated-")) {
-        throw Error("Unexpected profile location");
+      await save();
+      if (profileRoot) {
+        if (dirname(resolve(profileRoot)) !== resolve(out) || !basename(profileRoot).startsWith("isolated-")) {
+          throw Error("Unexpected profile location");
+        }
+        try {
+          await rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        } catch (error) {
+          check.ok = false;
+          check.cleanupFailed = true;
+          await save();
+          throw error;
+        }
       }
-      await rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   }
   report.end = new Date().toISOString();
