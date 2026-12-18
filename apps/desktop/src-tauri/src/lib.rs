@@ -722,6 +722,7 @@ pub fn run() -> anyhow::Result<()> {
             meeting::correction::meeting_recognition_cancel,
             meeting::correction::meeting_recognition_review,
             meeting::correction::meeting_recognition_accept,
+            meeting::language::meeting_change_language,
             meeting::meeting_status,
             meeting::meeting_recoverable_recordings,
             meeting::meeting_recover_recording,

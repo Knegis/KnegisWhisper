@@ -226,6 +226,12 @@ impl MeetingRuntime {
                 return Err(err);
             }
         };
+        let initial_language = config.language.clone();
+        let language_model = if client == Client::LocalWindow {
+            self.local.model.read().ok().and_then(|model| model.clone())
+        } else {
+            None
+        };
         if let Err(err) = attempt
             .before_grant(15, "connecting to live transcription", async {
                 provider
@@ -337,6 +343,7 @@ impl MeetingRuntime {
         // the final frame ends the pump *during* `finish_recording`, which can
         // run for minutes, that is the common case rather than a rare race.
         // `announce_transcript_ended` decides it under the `live` lock.
+        let languages = language::Languages::new(client, language_model, initial_language, &audio);
         let transcript_failure = Arc::new(OnceLock::new());
         let (cancel_pump, cancellation) = oneshot::channel();
         let pump = tokio::spawn({
@@ -375,6 +382,7 @@ impl MeetingRuntime {
         });
 
         *held = Some(Live {
+            languages,
             _processing: processing,
             provider_id: provider_id.to_owned(),
             commands,

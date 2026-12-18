@@ -56,8 +56,27 @@ impl MeetingRuntime {
             save_provisional(&self.db, save, &finished, &transcript, provider_id).await
         };
         let saved = select_transcript(provider_id, &transcript, live_failure, has_audio, async {
+            if save.languages.len() > 1 {
+                if finished.unwritten.is_some() {
+                    return Err(
+                        "Language timing cannot be verified after a recording write error.".into(),
+                    );
+                }
+                let model = save
+                    .whole_pass_model
+                    .as_deref()
+                    .ok_or("The live speech model is unavailable.")?;
+                let rows = self
+                    .transcribe_changes(&finished.path, model, &save.languages, &transcript)
+                    .await?;
+                return Ok((rows, None));
+            }
             match self
-                .transcribe_whole(&finished.path, save.whole_pass_model.as_deref())
+                .transcribe_whole(
+                    &finished.path,
+                    save.whole_pass_model.as_deref(),
+                    &save.languages,
+                )
                 .await?
             {
                 Some(pass) => Ok(unlabelled(&pass, speakers_wanted)),
@@ -179,15 +198,56 @@ impl MeetingRuntime {
 
     /// Transcribe the finished recording in one request, on `chosen_model` when
     /// one was chosen for this meeting.
+    async fn transcribe_changes(
+        &self,
+        path: &std::path::Path,
+        model: &str,
+        changes: &[kw_meeting_core::language::Change],
+        live: &MeetingTranscript,
+    ) -> Result<Vec<kw_notes_core::Segment>, String> {
+        self.progress_stage(FinalisationStage::TranscribingRecording)
+            .await;
+        if let Some(seam) = &self.seams.whole_pass {
+            return Ok(seam
+                .transcribe(path, Some(model), changes)
+                .await?
+                .map(|pass| unlabelled(&pass, false).0)
+                .unwrap_or_default());
+        }
+        let _usage = self.meeting_server.begin_on(model).await?;
+        let port = self
+            .local
+            .port
+            .read()
+            .ok()
+            .and_then(|port| *port)
+            .ok_or("The local speech model stopped.")?;
+        let engine = whisper_for_note(
+            self.policy.clone(),
+            port,
+            Some(model.to_owned()),
+            self.local
+                .speech
+                .finder(kw_audio_core::vad::Context::Meeting),
+        );
+        let file =
+            correction::audio::open(path).map_err(|_| "Could not open the saved recording.")?;
+        correction::audio::recognize_plan(file, &engine, changes, live)
+            .await
+            .map(|(rows, _)| rows)
+            .map_err(|err| format!("Could not verify every language interval ({err:?})."))
+    }
+
     pub(super) async fn transcribe_whole(
         &self,
         path: &std::path::Path,
         chosen_model: Option<&str>,
+        changes: &[kw_meeting_core::language::Change],
     ) -> Result<Option<WholePass>, String> {
         self.progress_stage(FinalisationStage::TranscribingRecording)
             .await;
         if let Some(seam) = &self.seams.whole_pass {
-            return seam.transcribe(path, chosen_model).await;
+            return seam.transcribe(path, chosen_model, changes).await;
         }
         use kw_transcription_core::local::Inference;
 
@@ -252,7 +312,11 @@ impl MeetingRuntime {
             .await
             .map_err(|e| format!("could not read the recording: {e}"))?;
 
-        match engine.transcribe(wav, None, None).await? {
+        let language = changes
+            .first()
+            .map(|change| change.language.as_str())
+            .filter(|code| !code.is_empty());
+        match engine.transcribe(wav, language, None).await? {
             // Timings are kept when the engine produced them and the note is
             // no worse without them. Until 2026-09-01 both arms collapsed to
             // one string, with a comment saying this pass "is not asked for

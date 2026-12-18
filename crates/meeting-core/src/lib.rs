@@ -37,6 +37,7 @@ pub mod diarization;
 pub mod diarization_models;
 pub mod fault;
 pub mod feed;
+pub mod language;
 pub mod local;
 pub mod nemotron;
 pub mod nemotron_socket;
@@ -220,6 +221,16 @@ pub trait MeetingTranscriptionProvider: Send + Sync {
 
     /// Send audio. Chunks must be at the sample rate agreed in `connect`.
     async fn send_audio(&mut self, chunk: AudioChunk) -> Result<(), MeetingError>;
+
+    /// Called only at a recorder boundary after both sources have been
+    /// delivered. Stateful protocols must explicitly implement this before
+    /// their sessions can offer live switching.
+    async fn switch_language(&mut self, _language: Option<String>) -> Result<(), MeetingError> {
+        Err(MeetingError::Rejected {
+            provider: self.capabilities().id.to_owned(),
+            detail: "Live language changes are unavailable.".to_owned(),
+        })
+    }
 
     /// `source` delivered nothing for a while, and its next chunk starts
     /// `at_seconds` into the session (KNEG-591).

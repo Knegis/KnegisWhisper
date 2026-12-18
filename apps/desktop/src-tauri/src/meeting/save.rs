@@ -10,6 +10,7 @@ pub(super) struct SaveAs {
     pub(super) notes: String,
     /// The model chosen for this meeting, for its whole-recording pass.
     pub(super) whole_pass_model: Option<String>,
+    pub(super) languages: Vec<kw_meeting_core::language::Change>,
 }
 
 #[cfg(test)]
@@ -143,6 +144,11 @@ pub(super) fn compose_provisional(
         "(Saved when the meeting was stopped, before the whole recording had been transcribed. The transcript is the running one from during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to transcribe the whole recording into this note.)"
     }.to_owned();
     // The running transcript was sent the audio the file lost.
+    let languages = language::describe(&save.languages, finished.duration_seconds);
+    if !languages.is_empty() {
+        details.push_str("\n\n");
+        details.push_str(&languages);
+    }
     append_unwritten(&mut details, finished.unwritten.as_ref(), false);
     append_delivery_facts(
         &mut details,
@@ -270,7 +276,7 @@ pub(super) fn compose_stopped(
 ) -> Option<(kw_notes_core::notes::NewNote, Option<RecordingRemoval>)> {
     let segments = &saved.segments;
     let from_partials = saved.from_partials;
-    let mut recording_details = String::new();
+    let mut recording_details = language::describe(&save.languages, finished.duration_seconds);
     if from_partials && !segments.is_empty() {
         recording_details.push_str(
             "\n\n(The whole-recording pass produced no usable text. This is the running \

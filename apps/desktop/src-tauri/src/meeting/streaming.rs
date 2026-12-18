@@ -234,6 +234,7 @@ pub(super) async fn pump(
             tokio::select! {
                 biased;
                 result = &mut work => break result,
+                () = stats.language_changed() => shell.plan_changed(),
                 event = events.recv(), if listening => match event {
                     Some(event) => shell.transcript(&event),
                     None => listening = false,

@@ -1,3 +1,4 @@
+import { LiveLanguageControl } from "../../components/LiveLanguageControl";
 import { CalendarRecordingLine } from "../../components/MeetingPanel";
 import { useFinalisationProgress } from "../../lib/useFinalisationProgress";
 import { MeetingProgress } from "../../components/MeetingProgress";
@@ -159,10 +160,7 @@ export function MeetingLive({
               {savedOutcome !== null ? (
                 savedLabel?.more ? <LearnMore><p>{savedLabel.more}</p></LearnMore> : null
               ) : (
-                /* Nothing here can be changed while the meeting runs -- Settings >
-                   Meetings disables its fields too -- so the chips are statements
-                   rather than controls. While it finishes they are live again:
-                   see the head of this file. */
+                /* The live language is scoped to this recording. Settings keep the next meeting’s defaults. */
                 <div className="live-bar">
                   {finishing ? (
                     <div className="live-chips" role="group" aria-label="Settings in effect">{chips}</div>
@@ -171,10 +169,11 @@ export function MeetingLive({
                       <Chip icon="microphone" label={openedMicrophone.label} title={openedMicrophone.title} srText={openedMicrophone.title} />
                       {liveSources?.systemAudio ? <Chip icon="others" label="Other participants" /> : null}
                       <Chip icon="computer" label={transcriberName} />
-                      <Chip icon="language" label={language} />
+                      {!status.liveLanguage ? <Chip icon="language" label={language} /> : null}
                       {speakerLabels?.kind === "toggle" && speakerLabels.pressed ? <Chip icon="speakers" label="Speaker labels" /> : null}
                     </div>
                   )}
+                  {!finishing ? <LiveLanguageControl key={status.sessionId} status={status} /> : null}
                   <ProcessingDisclosure value={privacy} />
                 </div>
               )}
@@ -193,7 +192,7 @@ const LIVE_NOTE =
 
 /** The same, once nothing more will arrive. */
 const ENDED_NOTE =
-  "These are the last lines the provider sent before the live transcription stopped. Nothing further will appear here, and the transcript that gets saved comes from one pass over the whole recording when the meeting ends.";
+  "These are the last lines the provider sent before the live transcription stopped. Nothing further will appear here, and the transcript that gets saved is prepared from the recording when the meeting ends.";
 
 /** The same, once the meeting is a note. */
 const SAVED_NOTE = "What was heard while the meeting ran.";

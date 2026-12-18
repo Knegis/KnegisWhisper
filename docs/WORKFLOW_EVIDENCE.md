@@ -274,6 +274,42 @@ If removal fails, Replay keeps the retry.
   recording. The native test checks the recognition result, timing bounds,
   review and explicit replacement. It does not record physical devices.
 
+## Changing the spoken language while recording (KNEG-696)
+
+The language control affects this meeting only. The recorder stamps the next
+accepted block after a request. Previously queued blocks retain the old language.
+The local recognizer drains both input windows, settles their text, and then
+acknowledges the sample where the next language starts. Normal finalisation
+uses those boundaries on the mixed recording. A failed or blank interval over
+live words keeps the live transcript and marks it incomplete. Interrupted
+recordings recovered after restarting still use automatic detection. A kept
+recording can also be re-transcribed in a single language from Notes.
+
+| Adapter | In-session change | Local evidence |
+| --- | --- | --- |
+| Windowed multilingual Whisper | Available | Scripted dual-input coverage, native Base recognition below. The other multilingual sizes share the implementation and were not individually benchmarked. |
+| Swedish KB Whisper | Unavailable | Swedish specialist, capability guard covered by tests. |
+| Local streaming | Unavailable | Fixed active stream. The guard prevents an unverified stream restart. |
+| OpenAI Realtime, AssemblyAI and Deepgram | Unavailable | Existing adapters do not implement a gap-free change. Tested the guard for each adapter without network requests or credentials. |
+
+Run the Windows speech fixture setup above and use
+`cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test meeting::correction::tests::installed_ -- --ignored --nocapture --test-threads=1`.
+The local Base check switched from Swedish to English and back at 7.550 s and
+15.515 s. Both passes included “fredag”, “Monday” and “vecka” in the three
+expected ranges of the 22.555 s file. No audio queue gap was counted.
+One Swedish phrase was misrecognized. The timing check uses synthetic speech
+with quiet tails and makes no accuracy claim for spontaneous conversation.
+
+`node tools/visual-check/run-all.mjs --only live-language,meeting-window-save,recognition`
+uses browser fixtures for pending, effective and unsupported languages,
+recording retention, switching with unsaved notes and stopping mid-request.
+The Rust runtime harness exercises delayed requests, stale sessions and a
+refused switch with successful recording and live text fallback. Its two-switch
+scenario uses real WAV output from synthetic inputs. It checks all 64,000
+samples, device lifetime, the final pass timeline, one copy of each live
+phrase on forced failure and the note reloaded by a new runtime. Recheck
+physical capture across a spoken word boundary on the installed candidate.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.

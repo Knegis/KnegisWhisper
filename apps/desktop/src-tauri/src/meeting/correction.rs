@@ -1,6 +1,6 @@
 //! Re-recognition is an explicit, local job. It never uses the original
 //! cloud provider or changes the default transcription language.
-mod audio;
+pub(super) mod audio;
 #[cfg(test)]
 mod tests;
 

@@ -139,6 +139,7 @@ import type {
   MeetingProviderSummary,
   MeetingState,
   MeetingStatus,
+  LiveLanguage,
   FinalisationUpdate,
   FinalisationProgress,
   MicrophoneCheck,
@@ -444,6 +445,10 @@ export async function onHotkey(
  */
 export async function getMeetingProviders(): Promise<MeetingProviderSummary[]> {
   return invoke<MeetingProviderSummary[]>("meeting_providers");
+}
+
+export function changeMeetingLanguage(sessionId: string, revision: number, language: string): Promise<LiveLanguage> {
+  return invoke<LiveLanguage>("meeting_change_language", { sessionId, revision, language });
 }
 
 export async function getMeetingStatus(): Promise<MeetingStatus> {

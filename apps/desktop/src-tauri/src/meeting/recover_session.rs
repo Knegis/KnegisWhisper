@@ -85,7 +85,7 @@ impl MeetingRuntime {
         // Speaker labels are added once the note is saved, as for Stop.
         let speakers_wanted = crate::diarization::is_enabled(&self.db).await;
         let (segments, speaker_note, transcription_error) =
-            match self.transcribe_whole(&path, None).await {
+            match self.transcribe_whole(&path, None, &[]).await {
                 Ok(Some(pass)) => {
                     let (segments, speaker_note) = unlabelled(&pass, speakers_wanted);
                     (segments, speaker_note, None)

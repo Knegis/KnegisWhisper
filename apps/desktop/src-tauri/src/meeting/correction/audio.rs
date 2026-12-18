@@ -3,6 +3,7 @@
 //! frame clock used for every row and word in the replacement.
 use super::super::notes::{unlabelled, WholePass};
 use kw_audio_core::wav;
+use kw_meeting_core::{language::Change, MeetingTranscript};
 use kw_notes_core::{correction::Failure, Segment};
 use kw_transcription_core::local::{Inference, LocalTranscriber};
 use sha2::{Digest, Sha256};
@@ -12,7 +13,7 @@ use std::{
     path::Path,
 };
 
-pub(super) fn open(path: &Path) -> Result<File, Failure> {
+pub(in crate::meeting) fn open(path: &Path) -> Result<File, Failure> {
     kw_security::private_directory::open_local_input(path).map_err(|_| Failure::Recording)
 }
 
@@ -61,10 +62,14 @@ impl Audio {
         })
     }
 
-    fn next(&mut self) -> Result<Option<Piece>, Failure> {
+    fn next(&mut self, until: u32) -> Result<Option<Piece>, Failure> {
         let spec = self.reader.spec();
         let channels = u32::from(spec.channels);
-        let remaining = self.reader.duration().saturating_sub(self.position);
+        let remaining = self
+            .reader
+            .duration()
+            .min(until)
+            .saturating_sub(self.position);
         if remaining == 0 {
             return Ok(None);
         }
@@ -173,30 +178,79 @@ pub(super) async fn recognize(
     engine: &dyn LocalTranscriber,
     language: &str,
 ) -> Result<(Vec<Segment>, String), Failure> {
+    let change = Change {
+        sample: 0,
+        language: language.to_owned(),
+    };
+    recognize_plan(file, engine, &[change], &MeetingTranscript::default()).await
+}
+
+/// Split at the exact sample where both live sources acknowledged the switch.
+/// Never apply a later language to the audio already queued before that point.
+pub(in crate::meeting) async fn recognize_plan(
+    file: File,
+    engine: &dyn LocalTranscriber,
+    changes: &[Change],
+    live: &MeetingTranscript,
+) -> Result<(Vec<Segment>, String), Failure> {
     let (mut audio, hash) = tokio::task::spawn_blocking(move || {
         let (file, hash) = identify(file)?;
         Audio::new(file).map(|audio| (audio, hash))
     })
     .await
     .map_err(|_| Failure::Recording)??;
+    if changes.first().is_none_or(|first| first.sample != 0)
+        || (changes.len() > 1
+            && (audio.reader.spec().sample_rate != wav::TARGET_SAMPLE_RATE
+                || changes
+                    .windows(2)
+                    .any(|pair| matches!(pair,[a,b] if a.sample>=b.sample))
+                || changes
+                    .last()
+                    .is_some_and(|last| last.sample > u64::from(audio.reader.duration()))))
+    {
+        return Err(Failure::Invalid);
+    }
+    let mut live_starts: Vec<_> = live
+        .events
+        .iter()
+        .filter(|e| !e.text.trim().is_empty())
+        .map(|e| e.timestamp)
+        .collect();
+    live_starts.sort_unstable_by(f64::total_cmp);
     let mut rows = Vec::new();
     let mut bytes = 0_usize;
-    loop {
+    while audio.position < audio.reader.duration() {
+        let index = changes.partition_point(|change| change.sample <= u64::from(audio.position));
+        let code = &changes
+            .get(index.saturating_sub(1))
+            .ok_or(Failure::Invalid)?
+            .language;
+        let until = changes
+            .get(index)
+            .and_then(|next| u32::try_from(next.sample).ok())
+            .unwrap_or(u32::MAX);
         let (reader, piece) = tokio::task::spawn_blocking(move || {
-            let result = audio.next();
+            let result = audio.next(until);
             (audio, result)
         })
         .await
         .map_err(|_| Failure::Recording)?;
         audio = reader;
-        let Some(piece) = piece? else {
-            break;
-        };
+        let piece = piece?.ok_or(Failure::Recording)?;
         let result = engine
-            .transcribe(piece.wav, Some(language), None)
+            .transcribe(piece.wav, (!code.is_empty()).then_some(code.as_str()), None)
             .await
             .map_err(|_| Failure::Processing)?;
         let next = timed(result, piece.start, piece.duration)?;
+        if next.is_empty() {
+            // A successful interval must not hide a blank pass over earlier live captions.
+            let index = live_starts.partition_point(|t| *t < piece.start);
+            let end = f64::from(audio.position) / f64::from(audio.reader.spec().sample_rate);
+            if live_starts.get(index).is_some_and(|t| *t < end) {
+                return Err(Failure::Empty);
+            }
+        }
         bytes = bytes.saturating_add(
             serde_json::to_vec(&next)
                 .map_err(|_| Failure::Invalid)?
@@ -217,6 +271,68 @@ pub(super) async fn recognize(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[derive(Debug, Default)]
+    struct Capture(std::sync::Mutex<Vec<(String, u32)>>);
+    #[async_trait::async_trait]
+    impl LocalTranscriber for Capture {
+        fn model_name(&self) -> Option<String> {
+            Some("base".into())
+        }
+        async fn transcribe(
+            &self,
+            wav: Vec<u8>,
+            language: Option<&str>,
+            _prompt: Option<&str>,
+        ) -> Result<Inference, String> {
+            let reader = hound::WavReader::new(wav.as_slice()).unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .push((language.unwrap_or_default().into(), reader.duration()));
+            Ok(match language {
+                None => Inference::Empty,
+                Some(code) => Inference::Text(code.into()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn final_pass_respects_subsecond_switches_and_does_not_replace_a_blank_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.wav");
+        std::fs::write(&path, wav::encode_wav(&[0.1; 48_000], 16_000)).unwrap();
+        let changes = [(0, "sv"), (12_001, ""), (27_035, "en")].map(|(sample, code)| Change {
+            sample,
+            language: code.to_owned(),
+        });
+        let mut live = MeetingTranscript::default();
+        let engine = Capture::default();
+        let (rows, _) = recognize_plan(open(&path).unwrap(), &engine, &changes, &live)
+            .await
+            .unwrap();
+        assert_eq!(
+            *engine.0.lock().unwrap(),
+            [
+                ("sv".into(), 12_001),
+                ("".into(), 15_034),
+                ("en".into(), 20_965)
+            ]
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.last().unwrap().timestamp, Some(27_035.0 / 16_000.0));
+        live.events.push(kw_meeting_core::TranscriptEvent {
+            text: "earlier words".into(),
+            is_final: true,
+            timestamp: 1.0,
+            source: kw_meeting_core::AudioSource::System,
+            speaker: None,
+        });
+        assert!(matches!(
+            recognize_plan(open(&path).unwrap(), &engine, &changes, &live).await,
+            Err(Failure::Empty)
+        ));
+    }
+
     #[test]
     fn bounded_windows_cover_every_stereo_frame_including_the_quiet_seam_and_short_tail() {
         let dir = tempfile::tempdir().unwrap();
@@ -231,7 +347,7 @@ mod tests {
         audio.limit = 16_000 * 6;
         let mut total = 0.0;
         let mut output = Vec::new();
-        while let Some(piece) = audio.next().unwrap() {
+        while let Some(piece) = audio.next(u32::MAX).unwrap() {
             assert!((piece.start - total).abs() < 0.00001);
             total += piece.duration;
             let reader = hound::WavReader::new(piece.wav.as_slice()).unwrap();

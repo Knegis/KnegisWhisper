@@ -107,6 +107,7 @@ mod discard;
 pub mod draft;
 mod finish;
 pub mod indicator;
+pub mod language;
 mod notes;
 mod plan;
 mod providers;
@@ -427,6 +428,7 @@ pub enum CalendarLinkNotice {
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingStatus {
+    pub live_language: Option<language::LiveLanguage>,
     pub session_id: Option<String>,
     pub calendar_notice: Option<CalendarLinkNotice>,
     pub calendar_choices: Vec<crate::calendar::CandidateEvent>,
@@ -652,6 +654,7 @@ use kw_meeting_core::session::{
 
 /// A meeting in progress.
 struct Live {
+    languages: language::Languages,
     // Includes Stop, final transcription and the automatic summary decision.
     _processing: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
     released: Arc<OnceLock<()>>,
@@ -992,6 +995,7 @@ impl MeetingRuntime {
 
         if matches!(phase, SessionPhase::Starting | SessionPhase::Finishing) {
             MeetingStatus {
+                live_language: None,
                 finalisation: self.finalisation.lock().await.snapshot(),
                 state: if phase == SessionPhase::Starting {
                     MeetingState::Starting
@@ -1017,6 +1021,11 @@ impl MeetingRuntime {
         } else {
             match held.as_ref() {
                 Some(live) => MeetingStatus {
+                    live_language: Some(live.languages.status(
+                        live.transcript_failure.get().is_some()
+                            || live.pump.is_finished()
+                            || live.recorder_end.get().is_some(),
+                    )),
                     finalisation: self.finalisation.lock().await.snapshot(),
                     state: live_state(
                         live.transcript_failure.get().is_some(),
@@ -1040,6 +1049,7 @@ impl MeetingRuntime {
                     notification_activatable,
                 },
                 None => MeetingStatus {
+                    live_language: None,
                     finalisation: self.finalisation.lock().await.snapshot(),
                     state: MeetingState::Idle,
                     transcript_failure: None,

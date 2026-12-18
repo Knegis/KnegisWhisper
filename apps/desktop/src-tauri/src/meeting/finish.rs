@@ -111,6 +111,7 @@ impl MeetingRuntime {
         self.notes.flush().await;
         let Live {
             provider_id,
+            languages,
             mut pump,
             cancel_pump,
             recording_path,
@@ -120,12 +121,6 @@ impl MeetingRuntime {
             started_at,
             ..
         } = live;
-        let save = SaveAs {
-            title: note_title(plan.title.as_deref(), started_at),
-            plan,
-            notes,
-            whole_pass_model: model_loan.as_ref().map(|loan| loan.model_id().to_owned()),
-        };
 
         let _ = tokio::time::timeout(
             Duration::from_secs(1),
@@ -147,6 +142,22 @@ impl MeetingRuntime {
             }
         };
         self.release_stream(stream_lease).await;
+        let (active_model, languages) = languages.recorded();
+        let save = SaveAs {
+            title: note_title(plan.title.as_deref(), started_at),
+            plan,
+            notes,
+            whole_pass_model: model_loan
+                .as_ref()
+                .map(|loan| loan.model_id().to_owned())
+                .or_else(|| {
+                    active_model.filter(|_| {
+                        languages.len() > 1
+                            || languages.first().is_some_and(|c| !c.language.is_empty())
+                    })
+                }),
+            languages,
+        };
         let outcome = self
             .finish_recording(&provider_id, closed, transcript, &recording_path, &save)
             .await;

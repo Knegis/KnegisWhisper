@@ -26,6 +26,8 @@ struct Counters {
     scratch: AtomicUsize,
     gaps: AtomicU32,
     first_rejected: OnceLock<[u64; 2]>,
+    languages: crate::language::Timeline,
+    language_changed: tokio::sync::Notify,
 }
 
 /// Measurements contain counters and sample offsets only. A clone does not keep
@@ -37,6 +39,10 @@ pub struct Stats {
 }
 
 impl Stats {
+    pub async fn language_changed(&self) {
+        self.counters.language_changed.notified().await;
+    }
+
     #[must_use]
     pub fn buffered_bytes(&self) -> usize {
         MAX_BYTES - self.bytes.available_permits()
@@ -64,6 +70,7 @@ impl Stats {
 }
 
 struct Block {
+    change_after: Option<u32>,
     start: [u64; 2],
     tracks: [Vec<f32>; 2],
     // Charged until BOTH tracks have left the provider call, including stalls.
@@ -163,6 +170,7 @@ impl Sender {
             .peak
             .fetch_max(self.stats.buffered_bytes(), Ordering::Relaxed);
         match self.queue.try_send(Block {
+            change_after: self.stats.counters.languages.pending(),
             start,
             tracks: [mic, system],
             _allocation: allocation,
@@ -236,11 +244,29 @@ async fn send_blocks(
             }
             *end = start.saturating_add(samples.len() as u64);
         }
+        if let Some(revision) = block.change_after {
+            let languages = &stats.counters.languages;
+            if let Some(code) = languages.requested(revision) {
+                let language = (!code.is_empty()).then_some(code);
+                timeout(STUCK, provider.switch_language(language))
+                    .await
+                    .map_err(|_| failed("The transcriber did not finish changing language."))??;
+                languages.applied(revision, delivered[0].max(delivered[1]));
+                stats.counters.language_changed.notify_one();
+            }
+        }
     }
     Ok(())
 }
 
 impl Receiver {
+    #[must_use]
+    pub fn languages(&self, initial: Option<String>) -> crate::language::Timeline {
+        let languages = self.stats.counters.languages.clone();
+        languages.initialize(initial);
+        languages
+    }
+
     #[must_use]
     pub fn stats(&self) -> Stats {
         self.stats.clone()

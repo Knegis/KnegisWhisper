@@ -214,6 +214,7 @@ fn render() -> String {
             kw_notes_core::correction::ReviewLine,
             kw_notes_core::correction::ReviewPage,
             crate::meeting::correction::RecognitionStatus,
+            crate::meeting::language::LiveLanguage,
             crate::meeting::finalisation::FinalisationProgress,
             crate::meeting::finalisation::FinalisationUpdate,
             crate::meeting::MeetingStatus,

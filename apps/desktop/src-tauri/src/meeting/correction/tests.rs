@@ -125,6 +125,114 @@ async fn installed_swedish_correction() {
     assert_eq!(row.transcript, Some(serde_json::to_string(&right).unwrap()));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "uses the installed Whisper server, Base model and fictional Windows speech fixtures"]
+async fn installed_live_language_round_trip() {
+    let root = tempfile::tempdir().unwrap();
+    let (running, engine) = start(root.path()).await;
+    let path = root.path().join("meeting.wav");
+    let result = tokio::spawn(async move { exercise_live_and_final(engine, &path).await }).await;
+    running.stop(&PidStore::new(root.path())).await.unwrap();
+    result.unwrap();
+}
+
+async fn exercise_live_and_final(engine: WhisperServer, path: &std::path::Path) {
+    use kw_audio_core::wav;
+    use kw_meeting_core::{
+        feed, local::LocalWindowProvider, MeetingProviderConfig, MeetingTranscriptionProvider,
+    };
+    use tokio::time::timeout;
+    let mut provider = LocalWindowProvider::new(std::sync::Arc::new(engine.clone()));
+    let initial = Some("sv".to_owned());
+    provider
+        .connect(MeetingProviderConfig {
+            provider: "local".into(),
+            language: initial.clone(),
+            model: None,
+            keyterms: Vec::new(),
+            key_ref: None,
+            sample_rate: 16_000,
+        })
+        .await
+        .unwrap();
+    let (mut tx, rx) = feed::channel(true);
+    let line = rx.languages(initial);
+    let stats = rx.stats();
+    let receipt = tokio::spawn(async move { rx.deliver(&mut provider, 16_000).await });
+    let mut mixed = Vec::new();
+    let mut boundaries = vec![0];
+    for (name, next) in [
+        ("swedish", Some("en")),
+        ("english", Some("sv")),
+        ("swedish-return", None),
+    ] {
+        let reader = hound::WavReader::open(clip(name)).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        let samples: Vec<_> = reader
+            .into_samples::<i16>()
+            .map(|s| f32::from(s.unwrap()) / 32768.0)
+            .collect();
+        mixed.extend_from_slice(&samples);
+        if let Some(code) = next {
+            line.request(line.snapshot().revision, code).unwrap();
+            assert_ne!(line.snapshot().current, code);
+        }
+        tx.offer(samples, Vec::new());
+        if let Some(code) = next {
+            timeout(Duration::from_secs(60), stats.language_changed())
+                .await
+                .unwrap();
+            assert_eq!(line.snapshot().current, code);
+            assert_eq!(line.snapshot().since, mixed.len() as u64);
+            boundaries.push(mixed.len());
+        }
+    }
+    timeout(Duration::from_secs(60), async {
+        while stats.buffered_bytes() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    let live = receipt.await.unwrap().unwrap();
+    assert_eq!(live.gaps, 0);
+    assert_eq!(stats.gaps(), 0);
+    assert_eq!(line.history().len(), 3);
+    std::fs::write(path, wav::encode_wav(&mixed, 16_000)).unwrap();
+    let (rows, _) = audio::recognize_plan(
+        audio::open(path).unwrap(),
+        &engine.timed(),
+        &line.history(),
+        &live,
+    )
+    .await
+    .unwrap();
+    boundaries.push(mixed.len());
+    for (times, word) in boundaries.windows(2).zip(["fredag", "monday", "vecka"]) {
+        let range = f64::from(u32::try_from(*times.first().unwrap()).unwrap()) / 16_000.0
+            ..f64::from(u32::try_from(*times.last().unwrap()).unwrap()) / 16_000.0;
+        let running = live
+            .events
+            .iter()
+            .filter(|e| range.contains(&e.timestamp))
+            .map(|e| e.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let saved = rows
+            .iter()
+            .filter(|r| r.timestamp.is_some_and(|t| range.contains(&t)))
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        println!("Synthetic {range:?}, live {running}, saved {saved}");
+        assert!(running.contains(word));
+        assert!(saved.contains(word));
+    }
+}
+
 #[test]
 fn swedish_specialist_cannot_be_used_to_claim_english_recognition() {
     assert!(supports("kb-whisper-base", "sv"));

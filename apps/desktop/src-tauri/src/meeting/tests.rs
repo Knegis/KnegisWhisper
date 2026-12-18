@@ -1622,6 +1622,7 @@ fn save_as(delete_recording: bool, notes: &str) -> SaveAs {
         plan: told(delete_recording),
         notes: notes.into(),
         whole_pass_model: None,
+        languages: Vec::new(),
     }
 }
 

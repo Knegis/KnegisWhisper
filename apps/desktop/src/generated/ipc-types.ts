@@ -914,6 +914,8 @@ export type ReviewPage = { rows: Array<ReviewLine>, total: number, };
 
 export type RecognitionStatus = { job: RecognitionJob | null, unavailable: string | null, deleteAfter: boolean, };
 
+export type LiveLanguage = { revision: number, current: string, requested: string | null, sinceSeconds: number, unavailable: string | null, };
+
 export type FinalisationProgress = { operationId: number, kind: Kind, stage: Stage, elapsedSeconds: number, };
 
 export type FinalisationUpdate = { revision: number, progress: FinalisationProgress | null, };
@@ -921,7 +923,7 @@ export type FinalisationUpdate = { revision: number, progress: FinalisationProgr
 /**
  * What can be said about the meeting session.
  */
-export type MeetingStatus = { sessionId: string | null, calendarNotice: CalendarLinkNotice | null, calendarChoices: Array<CandidateEvent>, state: MeetingState, finalisation: FinalisationUpdate,
+export type MeetingStatus = { liveLanguage: LiveLanguage | null, sessionId: string | null, calendarNotice: CalendarLinkNotice | null, calendarChoices: Array<CandidateEvent>, state: MeetingState, finalisation: FinalisationUpdate,
 /**
  * Why the live transcription stopped, when it has.
  *

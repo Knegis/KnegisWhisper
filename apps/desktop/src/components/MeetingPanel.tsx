@@ -6,9 +6,10 @@ import { calendarNoticeLabels, calendarProviderLabel, eventTitle, upcomingTime }
 import type { LiveRow } from "../lib/liveTranscript";
 import { useAutosave } from "../lib/useAutosave";
 import { Icon } from "./Icon";
+import { LiveLanguageControl } from "./LiveLanguageControl";
 import { NoteEditor } from "./NoteEditor";
 
-type CalendarStatus = Pick<MeetingStatus, "sessionId" | "plan" | "calendarNotice" | "calendarChoices">;
+type CalendarStatus = Pick<MeetingStatus, "sessionId" | "plan" | "calendarNotice" | "calendarChoices" | "state" | "liveLanguage">;
 type MeetingPanelProps = { stalled: boolean; session: number; elapsed: number; detail: string; alert: boolean; transcriptAllowed: boolean; rows: LiveRow[]; initialNotes: string | null; onProblem: (message: string) => void; calendarStatus: CalendarStatus | null };
 const TABS = ["notes", "transcript"] as const;
 type Tab = typeof TABS[number];
@@ -141,6 +142,7 @@ export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcr
       <button type="button" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
     {showDetails && calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}
+    {showDetails && calendarStatus ? <LiveLanguageControl key={sessionId} status={calendarStatus} /> : null}
     <div className="notify-panel-body" data-tauri-drag-region="false" ref={body} onScroll={() => {
       const element = body.current;
       if (element && tab === "transcript") nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;

@@ -650,6 +650,7 @@ const MEETING_PROVIDERS: MeetingProviderSummary[] = [
 const DICTATION_LANGUAGE_CODES = ["sv", "en", "da", "no", "fi", "de", "fr", "es"];
 
 let meetingStatus: MeetingStatus = {
+  liveLanguage: null,
   finalisation: { revision: 0, progress: null },
   state: "idle",
   transcriptFailure: null,
@@ -696,6 +697,10 @@ let meetingStatus: MeetingStatus = {
 };
 
 let meetingLanguage = "en";
+function fixtureLanguage(provider: string, current = meetingLanguage) {
+  return { revision: 0, current, requested: null, sinceSeconds: 0,
+    unavailable: provider === "local" || provider === "meeting:local" ? null : "This live connection keeps its original language. Changing it could interrupt captions." };
+}
 let meetingLocalModel: string | null = null;
 let meetingProvider: string | null = null;
 /** Settings › Meetings' "Delete each recording once its transcript is saved", off as in Rust (KNEG-409). */
@@ -755,6 +760,7 @@ function fixtureStop(): MeetingOutcome {
     provider: null,
     plan: null,
     sessionId: null,
+    liveLanguage: null,
     calendarNotice: null,
     calendarChoices: [],
     elapsedSeconds: 0,
@@ -2842,6 +2848,25 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     finalisation: meetingStatus.finalisation,
   }),
   meeting_status: () => meetingStatus,
+  meeting_change_language: (a) => {
+    const { liveLanguage: active, sessionId } = meetingStatus;
+    const language = arg<string>(a, "language");
+    if (language === undefined || !sessionId || !active || active.unavailable || active.requested !== null ||
+        arg(a, "sessionId") !== sessionId || active.revision !== arg(a, "revision") || meetingStatus.state !== "recording") {
+      throw new Error("Check the current meeting and language.");
+    }
+    const pending = { ...active, requested: language, revision: active.revision + 1 };
+    meetingStatus = { ...meetingStatus, liveLanguage: pending };
+    void emit("meeting-plan-changed", null);
+    window.setTimeout(() => {
+      if (meetingStatus.liveLanguage !== pending || meetingStatus.state !== "recording") return;
+      meetingStatus = { ...meetingStatus, liveLanguage: {
+        ...pending, requested: null, revision: pending.revision + 1, current: language, sinceSeconds: meetingStatus.elapsedSeconds + 7,
+      } };
+      void emit("meeting-plan-changed", null);
+    }, 750);
+    return pending;
+  },
   meeting_set_calendar: () => null,
   meeting_notes_get: () => meetingNotes,
   meeting_pending_draft: () => null,
@@ -2926,6 +2951,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       calendarNotice: null,
       calendarChoices: [],
       provider: arg<string>(a, "provider") ?? "meeting:deepgram",
+      liveLanguage: fixtureLanguage(arg<string>(a, "provider") ?? "meeting:deepgram"),
       plan: {
         title: fixtureMeetingTitle(arg<string | null>(a, "title")),
         folderId: arg<number | null>(a, "folderId") ?? null,
@@ -2962,6 +2988,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       provider: null,
       plan: null,
       sessionId: null,
+      liveLanguage: null,
       calendarNotice: null,
       calendarChoices: [],
       elapsedSeconds: 0,
@@ -3343,6 +3370,13 @@ const devConsole = {
     void emit("meeting-progress", update);
     if (snapshot) windowMessage("meeting-state", meetingStatus.state);
   },
+  liveLanguage(provider = "local", code = "sv", deleteRecording = false) {
+    meetingStatus = {
+      ...meetingStatus, provider, liveLanguage: fixtureLanguage(provider, code),
+      plan: { title: null, folderId: null, liveProviderId: provider, deleteRecording, calendar: null },
+    };
+    void emit("meeting-plan-changed", null);
+  },
   meetingState(state: MeetingState) {
     // The failure sentence travels with the state rather than being a second
     // thing to remember to set: either failure state with an empty detail line
@@ -3357,6 +3391,7 @@ const devConsole = {
       ...meetingStatus,
       state,
       sessionId: state === "idle" || state === "finishing" ? null : meetingStatus.sessionId ?? "fixture-session",
+      liveLanguage: state === "idle" || state === "finishing" ? null : meetingStatus.liveLanguage ?? fixtureLanguage("local"),
       offer: state === "idle" ? null : meetingStatus.offer,
       transcriptFailure:
         state === "recording-without-transcript"

@@ -48,6 +48,7 @@ pub(super) trait TranscribeWhole: Send + Sync {
         &self,
         path: &Path,
         chosen_model: Option<&str>,
+        changes: &[kw_meeting_core::language::Change],
     ) -> Result<Option<WholePass>, String>;
 }
 

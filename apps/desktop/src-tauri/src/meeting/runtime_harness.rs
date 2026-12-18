@@ -267,6 +267,8 @@ enum Step {
     Outcome(serde_json::Value),
     Progress(Option<Stage>),
     PlanChanged,
+    Language(Option<String>),
+    FinalLanguages(Vec<kw_meeting_core::language::Change>),
     NoteCompleted(i64),
     Meters {
         system: bool,
@@ -295,6 +297,7 @@ struct Script {
     finals: Vec<(usize, &'static str)>,
     /// The provider's nth send fails, as a provider fault.
     fail_on_send: Option<usize>,
+    live_switch: bool,
     lose_finish_reply: bool,
     whole: Whole,
     /// What the meeting window answers when exit asks for its notes.
@@ -312,6 +315,7 @@ impl Default for Script {
             system_per_drain: SECOND,
             finals: Vec::new(),
             fail_on_send: None,
+            live_switch: false,
             lose_finish_reply: false,
             whole: Whole::Text("the whole recording, transcribed"),
             flush: Ok(()),
@@ -661,6 +665,18 @@ impl MeetingTranscriptionProvider for FakeProvider {
         Ok(())
     }
 
+    async fn switch_language(&mut self, language: Option<String>) -> Result<(), MeetingError> {
+        if self.rig.script().live_switch {
+            self.rig.note(Step::Language(language));
+            Ok(())
+        } else {
+            Err(MeetingError::ProviderFault {
+                provider: "harness".into(),
+                detail: "language change refused".into(),
+            })
+        }
+    }
+
     async fn source_resumes(
         &mut self,
         source: AudioSource,
@@ -740,7 +756,11 @@ impl TranscribeWhole for FakeWholePass {
         &self,
         _path: &Path,
         _chosen_model: Option<&str>,
+        changes: &[kw_meeting_core::language::Change],
     ) -> Result<Option<WholePass>, String> {
+        if changes.len() > 1 {
+            self.0.note(Step::FinalLanguages(changes.to_vec()));
+        }
         self.0.note(Step::WholePass);
         self.0.gates.whole.pass_async().await;
         let answer = match self.0.script().whole {
@@ -1418,6 +1438,179 @@ async fn provider_and_recorder_failure_keep_a_recoverable_snapshot() {
         recovery::scan(&h.db, &h.root).await.unwrap()[0].note_id,
         Some(rows[0].0)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_switches_keep_both_devices_and_reopen_with_the_same_timeline() {
+    let h = Harness::new().await;
+    *h.runtime.local.model.write().unwrap() = Some("base".into());
+    kw_storage::settings::set(h.db.pool(), super::LANGUAGE_KEY, &"sv")
+        .await
+        .unwrap();
+    h.rig.edit(|s| {
+        s.live_switch = true;
+        s.finals = vec![(1, "ett"), (3, "two"), (5, "tre")];
+        s.whole = Whole::Fails("exercise live fallback");
+    });
+    within(h.start(true)).await.unwrap();
+    let session = h.runtime.status().await.session_id.unwrap();
+    for (revision, language) in [(0, "en"), (2, "sv")] {
+        let pending = h
+            .runtime
+            .change_language(&session, revision, language)
+            .await
+            .unwrap();
+        assert_eq!(pending.requested.as_deref(), Some(language));
+        h.drain(1).await;
+        h.rig
+            .until("language acknowledged on both tracks", |steps| {
+                steps
+                    .iter()
+                    .filter(|s| matches!(s, Step::PlanChanged))
+                    .count()
+                    >= usize::try_from(revision + 2).unwrap()
+            })
+            .await;
+        let active = h.runtime.status().await.live_language.unwrap();
+        assert_eq!(active.current, language);
+        assert_eq!(active.revision, revision + 2);
+        assert!((active.since_seconds - f64::from(revision / 2 + 1)).abs() < 1e-8);
+        assert_eq!(
+            h.rig
+                .count(|s| matches!(s, Step::MicReleased | Step::SystemReleased)),
+            0
+        );
+    }
+    h.drain(1).await;
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Saved {
+        note_id,
+        recording_attached: true,
+        transcript_is_partials: true,
+        gaps: 0,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(
+        h.rig
+            .count(|s| matches!(s, Step::MicReleased | Step::SystemReleased)),
+        2
+    );
+    assert_eq!(h.rig.count(|s| matches!(s, Step::Language(_))), 2);
+    assert!(h.rig.steps().contains(&Step::FinalLanguages(
+        [(0, "sv"), (16_000, "en"), (32_000, "sv")]
+            .map(|(sample, lang)| kw_meeting_core::language::Change {
+                sample,
+                language: lang.into()
+            })
+            .into()
+    )));
+    let reader = hound::WavReader::open(h.root.join(h.recording())).unwrap();
+    assert_eq!(reader.duration(), 64_000);
+    assert!(reader.into_samples::<i16>().all(|s| s.unwrap() > 0));
+    let restarted = h.restarted();
+    let row = kw_notes_core::notes::get(restarted.db.pool(), note_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row
+        .recording_details
+        .unwrap()
+        .contains("0:00 sv, 0:01 en, 0:02 sv"));
+    let words = row.transcript.unwrap();
+    for expected in ["ett", "two", "tre"] {
+        assert_eq!(words.matches(expected).count(), 1);
+    }
+    assert_eq!(
+        kw_storage::settings::get::<String>(h.db.pool(), super::LANGUAGE_KEY)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("sv")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delayed_language_change_cannot_affect_another_session_or_interrupt_capture() {
+    let h = Harness::new().await;
+    *h.runtime.local.model.write().unwrap() = Some("base".into());
+    h.rig.edit(|script| {
+        script.finals = vec![(1, "words before switching")];
+        script.whole = Whole::Fails("local engine unavailable");
+    });
+    within(h.start(true)).await.unwrap();
+    let status = h.runtime.status().await;
+    let active = status.live_language.unwrap();
+    assert!(active.unavailable.is_none());
+    let session = status.session_id.unwrap();
+    assert!(h
+        .runtime
+        .change_language("old-session", active.revision, "sv")
+        .await
+        .is_err());
+    assert!(h
+        .runtime
+        .change_language(&session, active.revision, "sv,en")
+        .await
+        .is_err());
+    h.rig.gates.send.hold();
+    h.drain(1).await;
+    h.rig.gates.send.arrivals(1).await;
+    let requested = h
+        .runtime
+        .change_language(&session, active.revision, "sv")
+        .await
+        .unwrap();
+    assert_eq!(requested.current, active.current);
+    assert_eq!(requested.requested.as_deref(), Some("sv"));
+    assert!(h
+        .runtime
+        .change_language(&session, active.revision, "de")
+        .await
+        .is_err());
+    h.drain(1).await;
+    h.rig.gates.send.release();
+    // The test provider refuses language changes. The independent recorder must keep draining.
+    h.rig
+        .until("the provider refusing to switch", |steps| {
+            steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
+        })
+        .await;
+    h.drain(1).await;
+    let status = h.runtime.status().await;
+    let language = status.live_language.unwrap();
+    assert_eq!(language.current, active.current);
+    assert!(language.unavailable.is_some());
+    assert!(language.requested.is_none());
+    assert!(h
+        .runtime
+        .change_language(&session, requested.revision, "en")
+        .await
+        .is_err());
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    assert!(
+        matches!(
+            outcome,
+            MeetingOutcome::Saved {
+                transcript_is_partials: true,
+                recording_attached: true,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(h.rows().await[0]
+        .2
+        .as_deref()
+        .unwrap()
+        .contains("words before switching"));
+    assert!(h
+        .runtime
+        .change_language(&session, requested.revision, "en")
+        .await
+        .is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -39,6 +39,7 @@ export const CHECKS = [
   { name: "known-voices", args: positionalArgs },
   { name: "level-meters", args: sharedArgs },
   { name: "list-panel-focus", args: sharedArgs },
+  { name: "live-language", args: sharedArgs },
   { name: "local-models", args: sharedArgs },
   { name: "meaning-search", args: sharedArgs },
   { name: "meaning-search-notes", args: sharedArgs },
