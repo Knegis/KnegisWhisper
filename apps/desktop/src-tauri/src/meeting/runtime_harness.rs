@@ -999,6 +999,10 @@ async fn local_only_refuses_live_cloud_before_device_access_and_pins_an_active_m
     h.rig.edit(|script| script.provider = "local");
     within(h.start(false)).await.unwrap();
     assert!(policy.change().is_err());
+    // An active capture must not disable unrelated dictation and summary
+    // preferences. It only pins the profile-wide privacy limit.
+    drop(policy.dictation_settings().unwrap());
+    drop(policy.summary_settings().unwrap());
     within(h.runtime.stop()).await.unwrap();
     policy.change().unwrap().commit(false);
 }

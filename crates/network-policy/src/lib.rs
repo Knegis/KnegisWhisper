@@ -31,7 +31,7 @@ use url::Url;
 
 pub mod managed_peer;
 mod processing;
-pub use processing::{ProcessingChange, ProcessingPolicy};
+pub use processing::{DestinationChange, ProcessingChange, ProcessingPolicy};
 
 /// Why a request is being made. Mirrors `allowedEgressPurposes` in
 /// `config/forbidden-domains.json`.

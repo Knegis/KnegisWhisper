@@ -54,6 +54,10 @@ try {
   await c.screenshot(resolve(out,"sheet.png"));
   await click(".sheet-advanced");
   assert.equal(await c.evaluate("document.activeElement.dataset.view"), "transcription");
+  await wait('document.querySelector(".sheet-tile[tabindex=\\\"0\\\"]")?.dataset.view === "transcription"');
+  await c.evaluate('document.querySelector(".sheet-close").focus()');
+  await key("Tab",9);
+  assert.equal(await c.evaluate("document.activeElement.dataset.view"), "transcription");
   await key("Home",36);
   assert.equal(await c.evaluate('document.activeElement.dataset.view'), "microphone");
   for (const id of ["languages","intelligence","privacy"]) {

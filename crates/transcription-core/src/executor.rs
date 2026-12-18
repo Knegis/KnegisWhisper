@@ -182,7 +182,11 @@ impl<'a> Executor<'a> {
         transport: &Transport,
         wav: Vec<u8>,
     ) -> Result<Transcript, TranscriptionError> {
-        let _request = self.policy.processing().enter(transport.on_device())?;
+        let _request = self
+            .policy
+            .processing()
+            .enter_when_ready(transport.on_device())
+            .await?;
         match transport {
             Transport::Local { languages } => self.transcribe_locally(wav, languages).await,
 

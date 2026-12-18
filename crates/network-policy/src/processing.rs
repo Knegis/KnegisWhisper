@@ -1,6 +1,6 @@
 //! A profile-wide choice shared by HTTP, live WebSockets and background jobs.
 //! Clients hold a read permit from route resolution to the last possible send.
-//! Changing destinations is non-blocking and exclusive. A successful response
+//! Only a privacy switch excludes all workflows. A successful response
 //! can never claim "local only" with an older cloud operation still running.
 
 use crate::PolicyError;
@@ -8,12 +8,14 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tokio::sync::{OwnedRwLockReadGuard, RwLock, RwLockWriteGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock, RwLockWriteGuard};
 
 #[derive(Debug, Clone, Default)]
 pub struct ProcessingPolicy {
     local_only: Arc<AtomicBool>,
     requests: Arc<RwLock<()>>,
+    dictation: Arc<Mutex<()>>,
+    summaries: Arc<Mutex<()>>,
 }
 
 impl ProcessingPolicy {
@@ -37,6 +39,36 @@ impl ProcessingPolicy {
         Ok(permit)
     }
 
+    /// A background job must not become a permanent failure because the
+    /// short Local only transaction won the race. Check *after* waiting.
+    /// Writers only try_write, so waiting never queues a writer behind a job
+    /// that already has a read permit and is about to make its next request.
+    pub async fn enter_when_ready(
+        &self,
+        on_device: bool,
+    ) -> Result<OwnedRwLockReadGuard<()>, PolicyError> {
+        let permit = Arc::clone(&self.requests).read_owned().await;
+        self.ensure(on_device)?;
+        Ok(permit)
+    }
+
+    fn configure(&self, gate: &Arc<Mutex<()>>) -> Result<DestinationChange, PolicyError> {
+        Ok(DestinationChange {
+            _request: self.enter(true)?,
+            _workflow: Arc::clone(gate)
+                .try_lock_owned()
+                .map_err(|_| PolicyError::ProcessingBusy)?,
+        })
+    }
+
+    pub fn dictation_settings(&self) -> Result<DestinationChange, PolicyError> {
+        self.configure(&self.dictation)
+    }
+
+    pub fn summary_settings(&self) -> Result<DestinationChange, PolicyError> {
+        self.configure(&self.summaries)
+    }
+
     pub fn change(&self) -> Result<ProcessingChange<'_>, PolicyError> {
         Ok(ProcessingChange {
             _guard: self
@@ -46,6 +78,14 @@ impl ProcessingPolicy {
             local_only: &self.local_only,
         })
     }
+}
+
+/// Keep route changes and starts of the same workflow in order. Other
+/// workflows may continue using their already approved settings.
+#[derive(Debug)]
+pub struct DestinationChange {
+    _request: OwnedRwLockReadGuard<()>,
+    _workflow: OwnedMutexGuard<()>,
 }
 
 /// Persist new routes first. Dropping on a database error preserves the old rule.
@@ -66,6 +106,32 @@ mod tests {
     use super::*;
     use crate::{NetworkPolicy, RequestPurpose};
     type TestResult = Result<(), PolicyError>;
+
+    #[tokio::test]
+    async fn a_model_change_does_not_fail_unrelated_work_and_privacy_is_rechecked() -> TestResult {
+        let policy = ProcessingPolicy::default();
+        let recording = policy.enter(false)?;
+        let loading = policy.dictation_settings()?;
+        let enqueue = policy.summary_settings()?;
+        assert!(policy.dictation_settings().is_err());
+        assert!(policy.summary_settings().is_err());
+        drop(policy.enter(false)?);
+        assert!(policy.change().is_err());
+        drop((recording, loading, enqueue));
+
+        let transition = policy.change()?;
+        let request = policy.enter_when_ready(false);
+        tokio::pin!(request);
+        tokio::select! {
+            biased;
+            _ = &mut request => return Err(PolicyError::ProcessingBusy),
+            () = std::future::ready(()) => {}
+        }
+        transition.commit(true);
+        assert!(matches!(request.await, Err(PolicyError::LocalOnly)));
+        drop(policy.enter_when_ready(true).await?);
+        Ok(())
+    }
 
     #[test]
     fn privacy_changes_and_requests_are_mutually_exclusive_across_clones() -> TestResult {

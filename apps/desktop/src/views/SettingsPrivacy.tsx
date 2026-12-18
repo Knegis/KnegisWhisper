@@ -39,7 +39,7 @@ export function SettingsPrivacy({ onGoTo }: { onGoTo: (id: ViewId) => void }) {
       <p className="muted" id="local-only-detail">
         Keep speech, dictation cleanup and summaries on this computer. This switches remote speech to local models,
         disables remote cleanup and summaries, and cancels queued work that would send text elsewhere.
-        Turning it off leaves those choices in place.
+        Turning it off leaves those choices in place. Finish recording and any running imports or summaries before switching.
       </p>
       <p className="muted">Model downloads, calendar sync, updates and files you choose to share can still use the network.</p>
       {draft.feedback}

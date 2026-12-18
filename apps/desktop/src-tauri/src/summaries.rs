@@ -413,7 +413,7 @@ pub async fn summary_settings_set(
         .await?;
     }
     let policy = state.policy().processing();
-    let _change = policy.change().map_err(|e| e.to_string())?;
+    let _change = policy.summary_settings().map_err(|e| e.to_string())?;
     policy.ensure(on_device).map_err(|e| e.to_string())?;
     summary::save_settings(state.db().pool(), &settings)
         .await
@@ -437,7 +437,7 @@ pub async fn note_summary_generate(
     let _enqueue = state
         .policy()
         .processing()
-        .enter(true)
+        .summary_settings()
         .map_err(|e| e.to_string())?;
     let settings: SummarySettings = kw_storage::settings::get_or(
         state.db().pool(),
@@ -568,7 +568,8 @@ async fn generate(
     let _job = state
         .policy()
         .processing()
-        .enter(destination.on_device())
+        .enter_when_ready(destination.on_device())
+        .await
         .map_err(|e| e.to_string())?;
     if !summary::active(state.db().pool(), job)
         .await

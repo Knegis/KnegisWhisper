@@ -351,7 +351,14 @@ clients. An unreadable preference blocks external processing. In the desktop
 Loopback endpoints stay on the device. A server elsewhere on the LAN receives
 content off the device.
 
-The settings command takes exclusive access, updates speech destinations,
+Only the Local only switch takes exclusive access to processing. Ordinary
+dictation and summary settings use separate locks to serialize changes with
+each workflow's start. A model change leaves background summaries available.
+Meeting capture permits independent settings changes. The privacy report reads all
+destinations from one SQLite snapshot. Background jobs wait for a privacy
+transaction and recheck consent after it completes.
+
+The Local only command updates speech destinations,
 remote cleanup, automatic summaries and queue consent in one transaction,
 then publishes the cleanup slot and policy. A failed commit blocks remote
 processing until the user can verify the setting. Dictation takes a read

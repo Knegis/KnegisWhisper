@@ -377,7 +377,10 @@ impl DictationRuntime {
                     return Err(refusal);
                 }
                 // Transition to Recording under the same gate used by route writers.
-                let _starting = self.processing.enter(true).map_err(|e| e.to_string())?;
+                let _starting = self
+                    .processing
+                    .dictation_settings()
+                    .map_err(|e| e.to_string())?;
                 let route = resolve_saved_route(&self.db).await?;
                 self.processing
                     .ensure(route.on_device())

@@ -185,15 +185,18 @@ pub async fn preview(
         .ok_or("This folder no longer exists.")?;
     // Do not load private bodies or audio into a preview. Measure each
     // field separately so exclusions change the estimate and eligibility.
+    // Match str::trim in the transactional snapshot, including nonbreaking
+    // spaces pasted from rich text. SQLite's default trim removes only U+0020.
+    const SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
     let rows = sqlx::query(r"SELECT n.id,n.title,r.storage_key,
-        CASE WHEN length(trim(n.content,char(9,10,13,32)))>0 THEN length(CAST(n.content AS BLOB)) ELSE 0 END AS personal_bytes,
-        CASE WHEN length(trim(n.enhanced_content,char(9,10,13,32)))>0 THEN length(CAST(n.enhanced_content AS BLOB)) ELSE 0 END AS summary_bytes,
-        CASE WHEN trim(n.transcript,char(9,10,13,32)) NOT IN ('','[]') THEN length(CAST(n.transcript AS BLOB)) ELSE 0 END AS transcript_bytes,
+        CASE WHEN length(trim(n.content,?1))>0 THEN length(CAST(n.content AS BLOB)) ELSE 0 END AS personal_bytes,
+        CASE WHEN length(trim(n.enhanced_content,?1))>0 THEN length(CAST(n.enhanced_content AS BLOB)) ELSE 0 END AS summary_bytes,
+        CASE WHEN trim(n.transcript,?1) NOT IN ('','[]') THEN length(CAST(n.transcript AS BLOB)) ELSE 0 END AS transcript_bytes,
         COALESCE(length(CAST(m.source_transcript AS BLOB)),0) AS source_bytes
         FROM notes n LEFT JOIN note_recordings r ON r.note_id=n.id
         LEFT JOIN note_summary_meta m ON m.note_id=n.id
-        WHERE n.folder_id=? AND n.trashed_at IS NULL ORDER BY n.created_at,n.id LIMIT 10001")
-        .bind(folder_id).fetch_all(pool).await.map_err(err)?;
+        WHERE n.folder_id=?2 AND n.trashed_at IS NULL ORDER BY n.created_at,n.id LIMIT 10001")
+        .bind(SPACE).bind(folder_id).fetch_all(pool).await.map_err(err)?;
     if rows.len() > MAX_NOTES {
         return Err("A shared folder can contain at most 10,000 notes.".into());
     }
@@ -1645,6 +1648,34 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].transcribed_by, None);
     }
+    #[tokio::test]
+    async fn unicode_whitespace_is_excluded_before_the_export_dialog() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let folder = notes::create_folder(db.pool(), "Synthetic").await.unwrap();
+        let blank = "\u{000b}\u{000c}\u{00a0}\u{2002}\u{2028}\u{3000}";
+        sqlx::query(
+            "INSERT INTO notes(folder_id,content,enhanced_content,transcript) VALUES(?,?,?,?)",
+        )
+        .bind(folder)
+        .bind(blank)
+        .bind(blank)
+        .bind(blank)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let preview = preview(db.pool(), temp.path(), folder).await.unwrap();
+        let note = preview.notes.first().unwrap();
+        assert_eq!(
+            (
+                note.personal_bytes,
+                note.summary_bytes,
+                note.transcript_bytes
+            ),
+            (0, 0, 0)
+        );
+    }
+
     #[tokio::test]
     async fn a_new_snapshot_defaults_to_summary_text_and_rejects_empty_notes() {
         let temp = tempfile::tempdir().unwrap();

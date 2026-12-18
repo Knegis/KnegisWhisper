@@ -206,6 +206,27 @@ a loopback connection during a real file transfer. The production URL policy
 is unchanged. Desktop tests under `local_model::setup` verify consent and
 transaction rollback. None of these measures first-time users' insertion time.
 
+### Setup, privacy and sharing review
+
+An independent Claude review of selected source and tests at
+`73392b3..d6fea10` raised four findings. No recordings or user profiles
+were supplied. Verification and changes are local.
+
+- In `summaries.rs`, the worker could claim a job during a settings write
+  and treat lock contention as failure. The processing policy now lets
+  background work wait through a privacy transaction and checks the resulting
+  policy before sending. A deterministic pending-future test covers this race.
+- A meeting used to exclude unrelated configuration writes. The runtime
+  harness checks that live capture still pins the privacy limit and permits
+  independent dictation and summary edits. Changing Local only during ongoing
+  processing is deliberately refused and the UI explains how to proceed.
+- The sharing preview counted 13 bytes in each field of the new Unicode
+  whitespace fixture. The corrected preview and transactional recheck agree
+  that the note has no eligible content.
+- The proposed keyboard fault did not reproduce. The existing tile
+  `onFocus` updates the roving tab stop. The Edge `privacy-settings` check
+  now verifies the tab stop and re-entry following the Advanced jump.
+
 Record the commit, OS, build, input, induced fault, first attempt and reopened
 output for every release run. Separate installed-app observations from fakes.
 Keep personal data and actual recordings out of evidence.

@@ -37,11 +37,11 @@ pub fn meeting_on_device(id: &str) -> bool {
     kw_meeting_core::capabilities(id).is_some_and(|caps| !caps.audio_leaves_device)
 }
 
-pub fn edit<'a>(
-    policy: &'a ProcessingPolicy,
+pub fn edit(
+    policy: &ProcessingPolicy,
     runtime: &DictationRuntime,
-) -> Result<ProcessingChange<'a>, String> {
-    let change = policy.change().map_err(|e| e.to_string())?;
+) -> Result<kw_network_policy::DestinationChange, String> {
+    let change = policy.dictation_settings().map_err(|e| e.to_string())?;
     check_idle(runtime.state())?;
     Ok(change)
 }
@@ -64,7 +64,10 @@ pub async fn processing_set_local_only(
     let state = state.inner().clone();
     let runtime = Arc::clone(&runtime);
     tokio::spawn(async move {
-        let change = edit(state.policy().processing(), &runtime)?;
+        let change = state.policy().processing().change().map_err(|_| {
+            "Local only is unchanged. Stop recording or wait for imports, summaries and other processing to finish, then try again.".to_owned()
+        })?;
+        check_idle(runtime.state())?;
         apply(&state, runtime.cleanup_slot(), change, local_only).await
     })
     .await

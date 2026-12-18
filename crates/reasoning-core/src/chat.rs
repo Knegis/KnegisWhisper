@@ -184,7 +184,11 @@ impl<'a> Chat<'a> {
         // and only that purpose may use plaintext HTTP to a private address --
         // so getting this wrong makes a local llama.cpp server unreachable, with
         // the policy layer refusing the scheme before anything is sent.
-        let _request = self.policy.processing().enter(route.on_device())?;
+        let _request = self
+            .policy
+            .processing()
+            .enter_when_ready(route.on_device())
+            .await?;
         let (provider, base_url, key_ref, shape, purpose) = match route {
             ChatRoute::CortiModels => {
                 let saved = crate::corti::ModelsKey::load(self.credentials).map_err(|detail| {

@@ -79,10 +79,18 @@ pub(super) async fn report(state: &AppState) -> Result<ProcessingStatus, String>
     let registry =
         kw_provider_registry::registry().map_err(|_| "Provider information is unavailable.")?;
     let policy = state.policy().processing();
-    let _snapshot = policy.enter(true).map_err(|e| e.to_string())?;
+    let _snapshot = policy
+        .enter_when_ready(true)
+        .await
+        .map_err(|e| e.to_string())?;
     let local_only = policy.local_only();
-    let pool = state.db().pool();
-    let speech = settings::get_strict::<RouteSettings>(pool, ROUTE_SETTINGS_KEY)
+    let mut snapshot = state
+        .db()
+        .pool()
+        .begin()
+        .await
+        .map_err(|_| "Could not read processing settings.")?;
+    let speech = settings::get_strict_on::<RouteSettings, _>(&mut *snapshot, ROUTE_SETTINGS_KEY)
         .await
         .ok()
         .and_then(|value| {
@@ -96,16 +104,17 @@ pub(super) async fn report(state: &AppState) -> Result<ProcessingStatus, String>
         .map_or(ProcessingStep::Unknown, |route| {
             speech_step(local_only, &route)
         });
-    let cleanup = match settings::get_strict::<CleanupSettings>(pool, CLEANUP_SETTINGS_KEY)
-        .await
-        .ok()
-        .and_then(|value| value.unwrap_or_default().resolve(registry).ok())
-    {
-        Some(Some((route, _))) => text_step(local_only, &route),
-        Some(None) => ProcessingStep::Off,
-        None => ProcessingStep::Unknown,
-    };
-    let meeting = settings::get_strict::<String>(pool, PROVIDER_KEY)
+    let cleanup =
+        match settings::get_strict_on::<CleanupSettings, _>(&mut *snapshot, CLEANUP_SETTINGS_KEY)
+            .await
+            .ok()
+            .and_then(|value| value.unwrap_or_default().resolve(registry).ok())
+        {
+            Some(Some((route, _))) => text_step(local_only, &route),
+            Some(None) => ProcessingStep::Off,
+            None => ProcessingStep::Unknown,
+        };
+    let meeting = settings::get_strict_on::<String, _>(&mut *snapshot, PROVIDER_KEY)
         .await
         .ok()
         .flatten()
@@ -114,7 +123,7 @@ pub(super) async fn report(state: &AppState) -> Result<ProcessingStatus, String>
         .map_or(ProcessingStep::Unknown, |caps| {
             configured(local_only, caps.name.to_owned(), !caps.audio_leaves_device)
         });
-    let summaries: SummarySettings = settings::get_strict(pool, SUMMARY_SETTINGS_KEY)
+    let summaries: SummarySettings = settings::get_strict_on(&mut *snapshot, SUMMARY_SETTINGS_KEY)
         .await
         .map_err(|_| "Could not verify the summary destination.")?
         .unwrap_or_default();
