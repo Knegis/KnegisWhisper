@@ -116,13 +116,25 @@ pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
     Ok(u64::try_from(available).unwrap_or(u64::MAX))
 }
 
-pub(crate) fn prepare_copy(source: &Path, directory: &Path) -> Result<PendingCopy, String> {
-    prepare_copy_with_space(source, directory, available_bytes)
+pub(crate) async fn prepare_copy(
+    db: &Db,
+    source: PathBuf,
+    directory: PathBuf,
+) -> Result<PendingCopy, String> {
+    let key = recordings::ownership::reserve_copy(db.pool())
+        .await
+        .map_err(|_| "Could not reserve space for a recording copy.")?;
+    tokio::task::spawn_blocking(move || {
+        prepare_copy_with_space(&source, &directory, key, available_bytes)
+    })
+    .await
+    .map_err(|_| "Recording copy failed. The original file is unchanged.")?
 }
 
 fn prepare_copy_with_space(
     source: &Path,
     directory: &Path,
+    key: String,
     mut space: impl FnMut(&Path) -> std::io::Result<u64>,
 ) -> Result<PendingCopy, String> {
     let mut input = kw_security::private_directory::open_picker_input(source)
@@ -154,7 +166,6 @@ fn prepare_copy_with_space(
     if size > free.saturating_sub(FREE_SPACE_RESERVE) {
         return Err("Insufficient free space to attach this recording.".into());
     }
-    let key = format!("{}.wav", uuid::Uuid::new_v4());
     let path =
         recordings::resolve(directory, &key).ok_or("Could not generate a recording filename.")?;
     let lease = recordings::ownership::reading(&path)?;
@@ -223,9 +234,10 @@ pub(crate) async fn from_selection(
     };
     tokio::spawn(async move {
         ensure_available(&db, id).await?;
-        let mut pending = tokio::task::spawn_blocking(move || prepare_copy(&source, &directory))
-            .await.map_err(|_| WriteError::rejected("Recording copy failed. The original file is unchanged."))?
-            .map_err(WriteError::rejected)?;
+        let mut pending = prepare_copy(&db, source, directory).await.map_err(WriteError::rejected)?;
+        // After publication starts a cancelled future cannot tell whether SQLite
+        // committed. Leave the reserved path for startup to reconcile.
+        pending.committed = true;
         let result = recordings::attach_and_get(db.pool(), id, &pending.key,
             Some(pending.duration), Some(&pending.original_name)).await;
         let recording = match result {
@@ -236,17 +248,16 @@ pub(crate) async fn from_selection(
                 match recordings::get(db.pool(), id).await {
                     Ok(Some(row)) if row.storage_key == pending.key => row,
                     Ok(_) => {
+                        pending.committed = false;
                         ensure_available(&db, id).await?;
                         return Err(WriteError::rejected("Could not attach the recording. The original file is unchanged."));
                     }
                     Err(_) => {
-                        pending.committed = true;
                         return Err(WriteError::unknown("Attachment could not be confirmed. Reopen this note before trying again."));
                     }
                 }
             }
         };
-        pending.committed = true;
         Ok(Some(recording))
     }).await.map_err(|_| WriteError::unknown("Check this note for a recording before retrying attachment."))?
 }
@@ -275,7 +286,7 @@ mod tests {
             .unwrap();
         let directory = fixture.path().join("recordings");
         let mut checks = 0;
-        let result = prepare_copy_with_space(&source, &directory, |dir| {
+        let result = prepare_copy_with_space(&source, &directory, "copy.wav".into(), |dir| {
             checks += 1;
             if checks < 3 {
                 return Ok(u64::MAX);
@@ -297,7 +308,13 @@ mod tests {
         let selected = dir.path().join("invalid.wav");
         let recordings = dir.path().join("recordings");
         std::fs::write(&selected, b"fixture").unwrap();
-        assert!(prepare_copy(&selected, &recordings).is_err());
+        assert!(prepare_copy_with_space(
+            &selected,
+            &recordings,
+            "copy.wav".into(),
+            available_bytes
+        )
+        .is_err());
         assert!(!recordings.exists());
     }
 

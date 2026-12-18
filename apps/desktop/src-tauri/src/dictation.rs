@@ -653,6 +653,62 @@ impl History for DbHistory {
             .unwrap_or(false)
     }
 
+    async fn stage_delivery(&self, entry: &HistoryEntry) -> Option<i64> {
+        if !self.enabled().await {
+            return None;
+        }
+        let row = transcriptions::NewTranscription {
+            text: entry.text.clone(),
+            raw_text: entry.raw_text.clone(),
+            audio_duration_ms: entry.duration_ms,
+            provider: entry.provider.clone(),
+            model: entry.model.clone(),
+            error_message: Some(
+                "Paste was not confirmed. Check the destination before copying this transcript."
+                    .into(),
+            ),
+            error_code: Some(transcriptions::DELIVERY_UNCONFIRMED.to_owned()),
+            route_kind: Some("dictation".into()),
+            ..Default::default()
+        };
+        transcriptions::record_dictation(
+            self.db.pool(),
+            &row,
+            transcriptions::Status::Failed,
+            HISTORY_ENABLED_KEY,
+            KEEP_RAW_TEXT_KEY,
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn finish_delivery(&self, id: i64, entry: HistoryEntry) -> Option<i64> {
+        let (status, message, code) = if entry.failed {
+            (transcriptions::Status::Failed, entry.error, None)
+        } else {
+            (
+                transcriptions::Status::Completed,
+                entry.kept_minutes.map(kw_app_core::dictation::kept_note),
+                entry.kept_minutes.map(|_| transcriptions::CUT_SHORT),
+            )
+        };
+        match transcriptions::finish_delivery(self.db.pool(), id, status, message.as_deref(), code)
+            .await
+        {
+            Ok(true) => Some(id),
+            Ok(false) => None,
+            Err(_) => {
+                tracing::warn!("Could not confirm dictation delivery in history");
+                transcriptions::get(self.db.pool(), id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|row| row.id)
+            }
+        }
+    }
+
     async fn record(&self, entry: HistoryEntry) -> Option<i64> {
         let status = if entry.failed {
             transcriptions::Status::Failed
@@ -677,8 +733,16 @@ impl History for DbHistory {
             route_kind: Some("dictation".to_owned()),
         };
 
-        match transcriptions::record(self.db.pool(), &row, status).await {
-            Ok(id) => Some(id),
+        match transcriptions::record_dictation(
+            self.db.pool(),
+            &row,
+            status,
+            HISTORY_ENABLED_KEY,
+            KEEP_RAW_TEXT_KEY,
+        )
+        .await
+        {
+            Ok(id) => id,
             Err(err) => {
                 // Not fatal: the text is already at the cursor. Losing the
                 // history row is a smaller harm than failing the dictation.
@@ -1839,6 +1903,63 @@ mod tests {
             local_engine(&broken, Some(server())).is_err(),
             "a broken sherpa selection must not quietly become a whisper dictation"
         );
+    }
+
+    #[tokio::test]
+    async fn interrupted_input_reopens_once_only_when_history_is_enabled() {
+        let entry = HistoryEntry {
+            text: "Fiktiv text åäö".into(),
+            raw_text: None,
+            duration_ms: Some(2000),
+            provider: Some("local".into()),
+            model: None,
+            error: None,
+            failed: false,
+            kept_minutes: None,
+        };
+        for (enabled, acknowledged, cleared) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("history.db");
+            let db = Db::open(&path).await.unwrap();
+            kw_storage::settings::set(db.pool(), HISTORY_ENABLED_KEY, &enabled)
+                .await
+                .unwrap();
+            let history = DbHistory::new(db.clone());
+            let staged = history.stage_delivery(&entry).await;
+            assert_eq!(staged.is_some(), enabled);
+            if cleared {
+                transcriptions::clear(db.pool()).await.unwrap();
+            }
+            if acknowledged {
+                let result = history
+                    .finish_delivery(staged.unwrap(), entry.clone())
+                    .await;
+                assert_eq!(result.is_some(), !cleared);
+            }
+            db.close().await;
+            for _ in 0..2 {
+                let db = Db::open(&path).await.unwrap();
+                let rows = transcriptions::recent(db.pool(), 10, None).await.unwrap();
+                if enabled && !cleared {
+                    assert_eq!(rows.len(), 1);
+                    let row = rows.first().unwrap();
+                    assert_eq!(row.text, entry.text);
+                    assert_eq!(row.raw_text, None);
+                    assert_eq!(
+                        row.error_code.as_deref(),
+                        (!acknowledged).then_some(transcriptions::DELIVERY_UNCONFIRMED)
+                    );
+                } else {
+                    assert!(rows.is_empty());
+                }
+                db.close().await;
+            }
+        }
     }
 
     #[tokio::test]

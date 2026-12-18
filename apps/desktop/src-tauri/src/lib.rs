@@ -167,6 +167,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .context("could not read the configured hotkeys")?;
 
     let db = state.db().clone();
+    tauri::async_runtime::block_on(kw_notes_core::recordings::ownership::recover_copies(
+        db.pool(),
+        state.recording_directory(),
+    ))?;
     app.manage(
         tauri::async_runtime::block_on(sharing::SharingRuntime::recover(&state))
             .map_err(|e| anyhow::anyhow!(e))?,

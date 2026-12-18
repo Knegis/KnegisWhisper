@@ -11,6 +11,46 @@ use sqlx::SqlitePool;
 
 use crate::notes::NewNote;
 
+/// Atomically resolve a discard. Both blank drafts and purged notes have a
+/// receipt without an id. A crash before commit leaves neither note nor receipt.
+pub async fn keep_discarded_once(
+    pool: &SqlitePool,
+    operation: &str,
+    storage_key: &str,
+    note: Option<&NewNote>,
+) -> Result<Option<i64>, StorageError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let existing: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT note_id FROM meeting_discard_receipts WHERE operation_id=?")
+            .bind(operation)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let claimed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM meeting_provisional_notes WHERE storage_key=?1
+                       UNION ALL SELECT 1 FROM note_recordings WHERE storage_key=?1)",
+    )
+    .bind(storage_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if claimed {
+        return Err(sqlx::Error::Protocol("A note owns this recording".into()).into());
+    }
+    let id = match note {
+        Some(note) => Some(crate::notes::create_on(&mut *tx, note).await?),
+        None => None,
+    };
+    sqlx::query("INSERT INTO meeting_discard_receipts(operation_id,note_id) VALUES(?,?)")
+        .bind(operation)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
 pub async fn claimed(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
     Ok(
         sqlx::query_scalar(

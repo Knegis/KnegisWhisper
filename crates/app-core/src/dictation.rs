@@ -215,6 +215,16 @@ pub trait History: Send + Sync {
     }
 
     /// Write a row and return its id.
+    /// Persist successful recognition before attempting external input, if
+    /// the history implementation can update that same row after insertion.
+    async fn stage_delivery(&self, _entry: &HistoryEntry) -> Option<i64> {
+        None
+    }
+
+    async fn finish_delivery(&self, id: i64, _entry: HistoryEntry) -> Option<i64> {
+        Some(id)
+    }
+
     async fn record(&self, entry: HistoryEntry) -> Option<i64>;
 }
 
@@ -500,35 +510,35 @@ impl Dictation {
         #[allow(clippy::cast_possible_wrap)]
         let duration = capture.duration_ms as i64;
 
+        let entry = HistoryEntry {
+            text: cleaned.clone(),
+            raw_text: self.raw_for_history(&raw, &cleaned).await,
+            provider: Some(transcribed.provider),
+            model: transcribed.model,
+            duration_ms: Some(duration),
+            error: None,
+            failed: false,
+            kept_minutes,
+        };
+        let enabled = self.history.enabled().await;
+        let staged = if enabled {
+            self.history.stage_delivery(&entry).await
+        } else {
+            None
+        };
         let insertion = match self.inserter.insert(&cleaned).await {
             Ok(result) => result,
             Err(err) => {
-                // The text exists; only the paste failed. Recording it means the
-                // user can still copy it out of the history rather than losing
-                // what they said.
                 return self
                     .fail(
                         err.to_string(),
                         Some(duration),
-                        Some((cleaned, raw, transcribed.provider, transcribed.model)),
+                        Some((entry, enabled, staged)),
                     )
                     .await;
             }
         };
-
-        let history_id = self
-            .write_history(HistoryEntry {
-                text: cleaned.clone(),
-                raw_text: self.raw_for_history(&raw, &cleaned).await,
-                provider: Some(transcribed.provider),
-                model: transcribed.model,
-                duration_ms: Some(duration),
-                error: None,
-                failed: false,
-                kept_minutes,
-            })
-            .await;
-
+        let history_id = self.delivered(entry, enabled, staged).await;
         Outcome::Inserted {
             text: cleaned,
             clipboard_restored: insertion.clipboard_restored,
@@ -555,40 +565,51 @@ impl Dictation {
     /// A failed dictation still gets a history row: a dictation that vanished
     /// without a trace is the worst outcome, because the user cannot tell
     /// whether the microphone, the network, or the provider was at fault.
+    async fn delivered(
+        &self,
+        entry: HistoryEntry,
+        enabled: bool,
+        staged: Option<i64>,
+    ) -> Option<i64> {
+        if let Some(id) = staged {
+            self.history.finish_delivery(id, entry).await
+        } else if enabled {
+            self.write_history(entry).await
+        } else {
+            None
+        }
+    }
+
     async fn fail(
         &self,
         message: String,
         duration_ms: Option<i64>,
-        recovered: Option<(String, String, String, Option<String>)>,
+        recovered: Option<(HistoryEntry, bool, Option<i64>)>,
     ) -> Outcome {
-        let (text, raw, provider, model) = match recovered {
-            Some((text, raw, provider, model)) => (text, Some(raw), Some(provider), model),
-            None => (String::new(), None, None, None),
+        let (undelivered, history_id) = match recovered {
+            Some((mut entry, enabled, staged)) => {
+                let text = entry.text.clone();
+                entry.failed = true;
+                entry.error = Some(message.clone());
+                entry.kept_minutes = None;
+                (Some(text), self.delivered(entry, enabled, staged).await)
+            }
+            None => (
+                None,
+                self.write_history(HistoryEntry {
+                    text: String::new(),
+                    raw_text: None,
+                    provider: None,
+                    model: None,
+                    duration_ms,
+                    error: Some(message.clone()),
+                    failed: true,
+                    kept_minutes: None,
+                })
+                .await,
+            ),
         };
-
-        let raw_text = match raw {
-            Some(raw) => self.raw_for_history(&raw, &text).await,
-            None => None,
-        };
-
-        let undelivered = provider.is_some().then(|| text.clone());
-        let history_id = self
-            .write_history(HistoryEntry {
-                text,
-                raw_text,
-                provider,
-                model,
-                duration_ms,
-                error: Some(message.clone()),
-                failed: true,
-                // A failure's row says why it failed; that it was also cut
-                // short is in the log.
-                kept_minutes: None,
-            })
-            .await;
-
-        tracing::warn!(error = %message, "dictation failed");
-
+        tracing::warn!(has_transcript = undelivered.is_some(), "dictation failed");
         let message = match (undelivered, history_id) {
             (Some(text), None) => {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

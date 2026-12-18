@@ -772,7 +772,7 @@ export function Meetings({
       try { await flushMeetingPanelNotes(); }
       catch (cause) { setNotesFlushFailed(true); throw cause; }
       setNotesFlushFailed(false);
-      await cancelMeeting();
+      await cancelMeeting(status.sessionId);
     });
   };
   // Discard without asking the meeting window again: it already didn't
@@ -782,7 +782,7 @@ export function Meetings({
   const discardAnyway = () => {
     void guard(async () => {
       if (!(await confirmDiscard((seconds) => discardQuestion(seconds, true)))) return;
-      await cancelMeeting();
+      await cancelMeeting(status.sessionId);
       setNotesFlushFailed(false);
     });
   };

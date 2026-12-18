@@ -45,8 +45,7 @@ pub fn remove_for(recording: &Path) -> std::io::Result<()> {
     for extension in ["notes.md", "meeting.json"] {
         remove_sidecar_files(&recording.with_extension(extension))?;
     }
-    for extension in ["unfinished", "discarding"] {
-        remove_if_present(&recording.with_extension(extension))?;
-    }
+    remove_if_present(&recording.with_extension("unfinished"))?;
+    remove_sidecar_files(&recording.with_extension("discarding"))?;
     Ok(())
 }

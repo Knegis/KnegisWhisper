@@ -48,7 +48,7 @@ pub(super) enum RecorderCommand {
     Finish {
         reply: tokio::sync::oneshot::Sender<Result<Finished, String>>,
     },
-    /// Stop and delete the recording.
+    /// Release devices and close the writer. Discard performs deletion after saving notes.
     Cancel {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
@@ -562,9 +562,10 @@ fn record<D: Devices>(
                 drop(mic);
                 drop(writer);
                 devices.before_discard();
-                let result = super::draft::remove_discarded_audio(&path).map_err(|e| e.to_string());
+                // Discard owns deletion only after the typed-note transaction
+                // commits. The device thread only witnesses release here.
                 devices.before_reply();
-                let _ = reply.send(result);
+                let _ = reply.send(Ok(()));
                 return;
             }
             Err(sync_mpsc::RecvTimeoutError::Timeout) => {

@@ -62,6 +62,33 @@ cannot establish physical hardware release or detect acoustic leakage.
 An edit with neither a committed note nor a sidecar is available to copy
 in the main window until dismissal or process exit.
 
+## Restart and recovery
+
+The following checks use closed and reopened temporary SQLite profiles with
+synthetic files. Each check boots twice to catch repeat work. A database reopen
+tests application interruption. Abrupt hardware failure and the installed
+Windows upgrade still need separate testing.
+
+| Interruption | What a restart should show | Automated check |
+|---|---|---|
+| Before or after paste | History on retains one text entry. An unconfirmed entry advises checking the destination. Never inject again. History off writes nothing. Clearing history takes precedence over late completion. | Desktop `interrupted_input_reopens_once_only_when_history_is_enabled` |
+| Before or after provisional completion | The same note, edits, Trash state and live or final text. Keep the pending claim or the published attachment. | `restart::finalization_preserves_edits_and_trash_without_replaying_a_completed_claim` |
+| Before, during or after Discard commit, after unlink, after purge | Resume only the marked operation. Unique receipts protect the saved note even if the request replays after purge. Malformed requests stay quarantined. | Desktop `meeting::discard::tests` |
+| Before copy, during copy, aborted job commit, published import | Interrupted jobs need a fresh input selection. Only a reserved, unclaimed private copy can be cleaned. The chosen source and unrelated WAVs survive. | `restart::import_recovery_keeps_only_published_copies_and_never_touches_other_files` |
+| Interrupted or completed speaker analysis and summaries | Never publish a stale reply. Display the interrupted job or the latest completed or edited result, with a single job per note. | `restart::interrupted_speaker_pass_never_replaces_the_transcript_or_runs_twice` and `restart::recovery_keeps_the_last_generated_or_edited_summary_and_rejects_late_replies` |
+
+Failed paste without a committed history entry and typed notes without a
+durable sidecar or note are copyable in memory until dismissal or process exit.
+Changes still in a renderer when it terminates cannot be recovered from SQLite.
+No recovery path pastes, restarts a failed provider call or re-enables retention
+on its own.
+
+```powershell
+cargo test --profile ci -p kw-notes-core --test restart
+cargo test --profile ci -p knegiswhisper --lib --features tauri-test interrupted_input
+cargo test --profile ci -p knegiswhisper --lib --features tauri-test meeting::discard
+```
+
 ## Meeting runtime baseline
 
 The production runtime harness is adapted from local commits 7b62f49 and

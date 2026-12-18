@@ -138,6 +138,17 @@ impl NotesDraft {
         }
     }
 
+    /// Writing a discard receipt may fail (for example on a full disk).
+    /// Keep the exact revision and resume the editor in that case.
+    pub(super) fn resume(&self, path: &Path) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if inner.sidecar.as_deref() == Some(sidecar_path(path).as_path()) {
+                inner.open = true;
+                self.settled(path);
+            }
+        }
+    }
+
     pub(super) fn pending(&self, dismiss: Option<&str>) -> Option<(String, String)> {
         let mut pending = self.pending.lock().ok()?;
         pending.retain(|(session, _)| Some(session.as_str()) != dismiss);
@@ -208,7 +219,10 @@ fn write_private_sidecar(target: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare_sidecar(target: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+pub(super) fn prepare_sidecar(
+    target: &Path,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
     let parent = target.parent().ok_or("Meeting sidecar has no directory")?;
     let prefix = sidecar_temp_prefix(target).map_err(|e| e.to_string())?;
@@ -329,6 +343,7 @@ pub fn try_remove_plan(recording: &Path) -> std::io::Result<()> {
 
 /// Persist the user's choice before stopping the recorder. Recovery retries the
 /// deletion after a crash and never offers a marked recording for transcription.
+#[cfg(test)]
 pub(super) fn mark_discard(recording: &Path) -> std::io::Result<()> {
     let marker = recording.with_extension("discarding");
     let parent = recording
@@ -425,6 +440,22 @@ pub async fn meeting_notes_get<R: Runtime>(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_discard_reopens_only_the_frozen_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("first.wav");
+        let draft = NotesDraft::default();
+        draft.begin(&wav);
+        draft.update("before".to_owned()).await.unwrap();
+        assert_eq!(draft.take(), "before");
+        draft.resume(&dir.path().join("other.wav"));
+        assert!(draft.update("late".to_owned()).await.is_err());
+        draft.resume(&wav);
+        assert_eq!(draft.text(), "before");
+        draft.update("after".to_owned()).await.unwrap();
+        assert_eq!(draft.take(), "after");
+    }
 
     #[tokio::test]
     async fn beginning_a_session_clears_text_and_removes_a_stale_sidecar() {

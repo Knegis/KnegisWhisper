@@ -678,8 +678,12 @@ mod tests {
             .await
             .unwrap();
         assert_saved(&db, stopped.note_id, snapshot).await;
-        let discarded = save_discarded(&db, &path, "Kept notes", &plan, started)
+        let (discarded_path, _) = recording_start(dir.path(), at(), uuid::Uuid::new_v4());
+        crate::meeting::discard::begin(&discarded_path, "Kept notes".into(), &plan, started)
+            .unwrap();
+        let discarded = crate::meeting::discard::finish(&db, &discarded_path)
             .await
+            .unwrap()
             .unwrap();
         assert_saved(&db, discarded, snapshot).await;
         // API stop delegates to the same runtime Stop; exercise its shared seam

@@ -11,22 +11,26 @@ pub enum Owner {
     Attached(i64),
     Pending(i64),
     Trashed(i64),
+    Copying,
     Conflict,
 }
 
 pub async fn owners(
     connection: &mut SqliteConnection,
 ) -> Result<HashMap<String, Owner>, sqlx::Error> {
-    let rows: Vec<(String, i64, bool, bool)> = sqlx::query_as(
-        "SELECT storage_key,note_id,1,0 FROM note_recordings
-         UNION ALL SELECT storage_key,note_id,0,n.trashed_at IS NOT NULL
-         FROM meeting_provisional_notes p JOIN notes n ON n.id=p.note_id",
+    let rows: Vec<(String, i64, bool, bool, bool)> = sqlx::query_as(
+        "SELECT storage_key,note_id,1,0,0 FROM note_recordings
+         UNION ALL SELECT storage_key,note_id,0,n.trashed_at IS NOT NULL,0
+         FROM meeting_provisional_notes p JOIN notes n ON n.id=p.note_id
+         UNION ALL SELECT storage_key,0,0,0,1 FROM recording_copy_reservations",
     )
     .fetch_all(connection)
     .await?;
     let mut result = HashMap::new();
-    for (key, id, attached, trashed) in rows {
-        let owner = if attached {
+    for (key, id, attached, trashed, copying) in rows {
+        let owner = if copying {
+            Owner::Copying
+        } else if attached {
             Owner::Attached(id)
         } else if trashed {
             Owner::Trashed(id)
@@ -73,9 +77,68 @@ pub fn exclusive(path: &Path) -> Result<OwnedRwLockWriteGuard<()>, String> {
     })
 }
 
+/// Reconcile a lost publish reply using the unique copy key, even in Trash.
+pub async fn attached_note(pool: &sqlx::SqlitePool, key: &str) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT note_id FROM note_recordings WHERE storage_key=?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+}
+
 pub async fn snapshot(pool: &sqlx::SqlitePool) -> Result<HashMap<String, Owner>, String> {
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
     owners(&mut conn).await.map_err(|e| e.to_string())
+}
+
+/// Reserve a newly generated, application-private copy name before the first
+/// byte is written. Meeting recovery must never claim a half-written import.
+pub async fn reserve_copy(pool: &sqlx::SqlitePool) -> Result<String, sqlx::Error> {
+    let key = format!("copy-{}.wav", uuid::Uuid::new_v4());
+    sqlx::query("INSERT INTO recording_copy_reservations(storage_key) VALUES(?)")
+        .bind(&key)
+        .execute(pool)
+        .await?;
+    Ok(key)
+}
+
+/// Called once at startup before imports or attachments can start. Only an
+/// exact reservation without any other owner can be cleaned. Never inspect a
+/// picker path, user input, or a filename derived from the source recording.
+pub async fn recover_copies(pool: &sqlx::SqlitePool, root: &Path) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for (key, owner) in owners(&mut tx).await? {
+        if owner != Owner::Copying {
+            continue;
+        }
+        let Some(id) = key
+            .strip_prefix("copy-")
+            .and_then(|s| s.strip_suffix(".wav"))
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        if key != format!("copy-{id}.wav") {
+            continue;
+        }
+        let path = root.join(&key);
+        let Ok(_lock) = exclusive(&path) else {
+            continue;
+        };
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if super::companions::remove_if_present(&path).is_err() {
+                    continue;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        sqlx::query("DELETE FROM recording_copy_reservations WHERE storage_key=?")
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 /// Re-check selection under the same writer lock as the filesystem work.

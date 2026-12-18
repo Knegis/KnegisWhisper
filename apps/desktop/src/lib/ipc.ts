@@ -555,8 +555,9 @@ export function onMeetingNotesFocus(handler: () => void): UnlistenFn {
   return onWindowMessage<null>("meeting-notes-focus", () => handler());
 }
 
-export async function cancelMeeting(): Promise<void> {
-  return invoke("meeting_cancel");
+export async function cancelMeeting(sessionId: string | null): Promise<void> {
+  if (!sessionId) throw new Error("Wait for the current meeting to load before discarding it.");
+  return invoke("meeting_cancel", { sessionId });
 }
 
 export async function onMeetingState(

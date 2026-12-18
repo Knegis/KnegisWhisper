@@ -12,6 +12,16 @@ pub(super) struct SaveAs {
     pub(super) whole_pass_model: Option<String>,
 }
 
+#[cfg(test)]
+pub(super) async fn create_meeting_note(
+    db: &Db,
+    note: kw_notes_core::notes::NewNote,
+    plan: &MeetingPlan,
+    recording: Option<(&str, f64)>,
+) -> Result<(i64, bool), kw_storage::StorageError> {
+    create_meeting_note_labelling(db, note, plan, recording, None).await
+}
+
 /// Save a meeting's note in the folder its plan chose: the one place every
 /// way a meeting is saved creates its note (KNEG-365). The second value is
 /// whether the chosen folder was left out because it no longer exists.
@@ -25,16 +35,7 @@ pub(super) struct SaveAs {
 /// `recording` saves the note and attaches its WAV in one transaction, as
 /// recovery needs, and as Stop tries first (KNEG-599); Stop falls back to the
 /// note alone, so a failed attachment never costs the note.
-pub(super) async fn create_meeting_note(
-    db: &Db,
-    note: kw_notes_core::notes::NewNote,
-    plan: &MeetingPlan,
-    recording: Option<(&str, f64)>,
-) -> Result<(i64, bool), kw_storage::StorageError> {
-    create_meeting_note_labelling(db, note, plan, recording, None).await
-}
-
-/// [`create_meeting_note`], queueing the note's speaker labels with it when
+/// Queue the note's speaker labels with it when
 /// `speakers` asks for them (`kw_notes_core::speaker_labels`).
 pub(super) async fn create_meeting_note_labelling(
     db: &Db,
@@ -47,14 +48,11 @@ pub(super) async fn create_meeting_note_labelling(
 }
 
 // Provisional and final saves use the same calendar, participants and folder policy.
-async fn create_meeting_note_inner(
+pub(super) async fn apply_metadata(
     db: &Db,
-    mut note: kw_notes_core::notes::NewNote,
+    note: &mut kw_notes_core::notes::NewNote,
     plan: &MeetingPlan,
-    recording: Option<(&str, f64)>,
-    speakers: Option<kw_notes_core::speaker_labels::Request>,
-    provisional_key: Option<&str>,
-) -> Result<(i64, bool), kw_storage::StorageError> {
+) {
     note.calendar_event_id = plan.calendar.as_ref().map(|event| event.event_id.clone());
     if note.participants.is_none() {
         if let Some(event) = plan
@@ -75,6 +73,17 @@ async fn create_meeting_note_inner(
             plan.folder_id
         }
     };
+}
+
+async fn create_meeting_note_inner(
+    db: &Db,
+    mut note: kw_notes_core::notes::NewNote,
+    plan: &MeetingPlan,
+    recording: Option<(&str, f64)>,
+    speakers: Option<kw_notes_core::speaker_labels::Request>,
+    provisional_key: Option<&str>,
+) -> Result<(i64, bool), kw_storage::StorageError> {
+    apply_metadata(db, &mut note, plan).await;
     let id = match insert_meeting_note(db, &note, recording, speakers, provisional_key).await {
         Err(error) if note.folder_id.is_some() && error.is_foreign_key_violation() => {
             tracing::warn!(%error, "the meeting's folder was deleted as its note was saved");
@@ -462,49 +471,6 @@ async fn settle_stopped(
         recording_removal,
         recording_removal_error,
         speaker_labels_pending: speakers && recording_attached,
-    }
-}
-
-/// Keep what was typed in a discarded meeting as a note of its own, named as
-/// the meeting was or as its notes, and say which note, if one was saved. The
-/// recorder has already deleted the recording, so the plan describes nothing
-/// once this is done; the typed notes' sidecar goes only once the note holds
-/// them. A folder deleted since Start is left out without a word: only Stop's
-/// and Recover's outcomes say so (docs/NOTES_WORKSPACE.md).
-pub(super) async fn save_discarded(
-    db: &Db,
-    recording: &std::path::Path,
-    notes: &str,
-    plan: &MeetingPlan,
-    started_at: chrono::DateTime<chrono::Local>,
-) -> Option<i64> {
-    if notes.trim().is_empty() {
-        draft::remove_sidecars(recording);
-        return None;
-    }
-    let note = kw_notes_core::notes::NewNote {
-        calendar_event_id: None,
-        title: notes_only_title(plan.title.as_deref(), started_at),
-        content: notes.trim_end().to_owned(),
-        recording_details: Some("The recording was discarded before it was transcribed.".into()),
-        note_type: Some("meeting".into()),
-        folder_id: None,
-        transcript: None,
-        participants: None,
-        audio_duration_seconds: None,
-        transcribed_by: None,
-    };
-    match create_meeting_note(db, note, plan, None).await {
-        Ok((id, _)) => {
-            draft::remove_sidecars(recording);
-            Some(id)
-        }
-        Err(error) => {
-            tracing::error!(%error, "could not save typed notes from cancelled meeting");
-            // The notes stay on disk, deliberately.
-            draft::remove_plan(recording);
-            None
-        }
     }
 }
 

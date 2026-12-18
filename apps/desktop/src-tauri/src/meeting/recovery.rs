@@ -89,6 +89,7 @@ pub(super) async fn refresh(
     directory: &Path,
 ) -> Result<Vec<RecoverableRecording>, String> {
     ownership::reconcile(db.pool(), directory).await?;
+    let mut pending = None;
     if let Ok(entries) = std::fs::read_dir(directory) {
         for entry in entries {
             let marker = entry.map_err(|e| e.to_string())?.path();
@@ -98,26 +99,20 @@ pub(super) async fn refresh(
                 continue;
             }
             let path = marker.with_extension("wav");
-            let result = ownership::remove_recoverable(
-                db.pool(),
-                &path,
-                None,
-                || {
-                    if draft::discard_pending(&path).map_err(|e| e.to_string())? {
-                        Ok(())
-                    } else {
-                        Err("Discard marker changed".into())
-                    }
-                },
-                || draft::remove_discarded_audio(&path).map_err(|e| e.to_string()),
-            )
-            .await;
-            if result.is_err() {
-                tracing::warn!("A cancelled meeting is still awaiting deletion");
+            if let Err(error) = super::discard::finish(db, &path).await {
+                tracing::warn!("A cancelled meeting is still awaiting cleanup");
+                pending = Some(format!("Discard is pending. {error}"));
             }
         }
     }
-    scan(db, directory).await
+    // A damaged marker must never block access to unrelated work.
+    let available = scan(db, directory).await?;
+    if available.is_empty() {
+        if let Some(error) = pending {
+            return Err(error);
+        }
+    }
+    Ok(available)
 }
 
 #[derive(PartialEq, Eq)]

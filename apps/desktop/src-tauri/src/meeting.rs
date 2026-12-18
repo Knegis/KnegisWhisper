@@ -101,6 +101,7 @@
 
 pub mod calendar_link;
 mod config;
+mod discard;
 pub mod draft;
 mod notes;
 mod plan;
@@ -1302,10 +1303,15 @@ impl MeetingRuntime {
     pub async fn recoverable_recordings(
         &self,
     ) -> Result<Vec<recovery::RecoverableRecording>, String> {
-        if !self.lifecycle.lock().await.may_poll() {
+        let Some(ticket) = self.lifecycle.lock().await.poll_ticket() else {
             return Ok(Vec::new());
+        };
+        let rows = recovery::refresh(&self.db, &self.recording_root()).await;
+        if self.lifecycle.lock().await.still_may_poll(ticket) {
+            rows
+        } else {
+            Ok(Vec::new())
         }
-        recovery::refresh(&self.db, &self.recording_root()).await
     }
 
     /// Recover one interrupted recording using the normal whole-file engine.
@@ -1845,65 +1851,84 @@ impl MeetingRuntime {
     }
 
     /// Abandon the meeting and delete the recording.
-    pub async fn cancel(&self) -> Result<(), String> {
-        let generation = {
+    #[cfg(test)]
+    async fn cancel(self: &Arc<Self>) -> Result<(), String> {
+        self.cancel_session(None).await
+    }
+
+    async fn cancel_session(self: &Arc<Self>, expected: Option<String>) -> Result<(), String> {
+        let runtime = Arc::clone(self);
+        tokio::spawn(async move { runtime.discard_session(expected).await })
+            .await
+            .map_err(|_| "Discard was interrupted. Check Meetings for pending work.".to_owned())?
+    }
+
+    async fn discard_session(&self, expected: Option<String>) -> Result<(), String> {
+        let (generation, live) = {
             let mut lifecycle = self.lifecycle.lock().await;
-            lifecycle.begin_finish().map_err(str::to_owned)?
+            let mut held = self.live.lock().await;
+            if let (Some(expected), Some(live)) = (expected, held.as_ref()) {
+                if Some(expected) != calendar_link::session_id(&live.recording_path) {
+                    return Err("That meeting already ended. Nothing was discarded.".into());
+                }
+            }
+            let generation = lifecycle.begin_finish().map_err(str::to_owned)?;
+            (
+                generation,
+                held.take().ok_or("no meeting is being recorded")?,
+            )
         };
-        let Some(live) = self.live.lock().await.take() else {
-            let _ = self.lifecycle.lock().await.finished(generation);
-            return Err("no meeting is being recorded".to_owned());
+        let recording_path = live.recording_path.clone();
+        let marker = {
+            let path = recording_path.clone();
+            // Freeze the revision before preparing the receipt. An edit arriving
+            // during disk I/O must never receive a false acknowledgement.
+            let text = self.notes.take();
+            let plan = live.plan.clone();
+            let started = live.started_at;
+            tokio::task::spawn_blocking(move || discard::begin(&path, text, &plan, started))
+                .await
+                .unwrap_or_else(|_| Err("Discard preparation interrupted".into()))
         };
-        if let Err(error) = draft::mark_discard(&live.recording_path) {
+        if let Err(error) = marker {
+            self.notes.resume(&recording_path);
             self.live.lock().await.replace(live);
             self.lifecycle.lock().await.phase = SessionPhase::Recording;
-            return Err(format!(
-                "The meeting is still recording. Could not record the discard request: {error}"
-            ));
+            self.emit_state(MeetingState::Recording);
+            return Err(format!("Still recording. Could not record the discard request: {error}. Press Stop and save to keep the meeting."));
         }
-        let recording_path = live.recording_path.clone();
-
-        let (reply, deleted) = tokio::sync::oneshot::channel();
+        let (reply, released) = oneshot::channel();
         let _ = live.commands.send(RecorderCommand::Cancel { reply });
-        let notes = self.notes.take();
-        self.notes.flush().await;
+        self.emit_state(MeetingState::Finishing);
         let _ = live.cancel_pump.send(());
-        if let Err(err) = live.pump.await {
-            tracing::warn!(error = %err, "the transcription task failed while cancelling");
-        }
+        self.notes.flush().await;
+        let _ = live.pump.await;
         self.release_stream(live.stream_lease).await;
-        let deletion = match deleted.await {
-            Ok(result) => result,
-            Err(_) => draft::remove_discarded_audio(&recording_path).map_err(|e| e.to_string()),
-        };
-        draft::clear_unfinished(&recording_path);
+        if released.await.is_err() {
+            while live.recorder_end.get().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        let result = discard::finish(&self.db, &recording_path).await;
         if self.lifecycle.lock().await.finished(generation) {
             self.emit_state(MeetingState::Idle);
             self.shell.window(WindowChange::Hide);
             self.shell.window(WindowChange::Activatable(false));
             self.watch.lock().await.watcher.forget(&live.provider_id);
-
-            let note_id = save_discarded(
-                &self.db,
-                &recording_path,
-                &notes,
-                &live.plan,
-                live.started_at,
-            )
-            .await;
-
-            if note_id.is_some() {
-                self.notes.settled(&recording_path);
-            }
-            let outcome = match &deletion {
-                Ok(()) => MeetingOutcome::Cancelled { note_id },
+            let outcome = match &result {
+                Ok(note_id) => {
+                    self.notes.settled(&recording_path);
+                    MeetingOutcome::Cancelled { note_id: *note_id }
+                }
                 Err(_) => MeetingOutcome::Failed {
-                    message: "Recording deletion is pending. KnegisWhisper will retry it.".into(),
+                    message: "Discard is pending. Reopen Meetings to finish saving the notes and deleting audio.".into(),
                 },
             };
             self.shell.outcome(&outcome);
         }
-        deletion.map_err(|error| format!("Recording deletion is pending: {error}"))
+        result
+            .map(|_| ())
+            .map_err(|error| format!("Discard is pending. {error}"))
     }
 
     /// Close a meeting that is being recorded because the application is
@@ -2923,8 +2948,11 @@ pub async fn meeting_notes_focus(
 }
 
 #[tauri::command]
-pub async fn meeting_cancel(runtime: State<'_, Arc<MeetingRuntime>>) -> Result<(), String> {
-    runtime.cancel().await
+pub async fn meeting_cancel(
+    runtime: State<'_, Arc<MeetingRuntime>>,
+    session_id: String,
+) -> Result<(), String> {
+    runtime.inner().cancel_session(Some(session_id)).await
 }
 
 #[cfg(test)]
@@ -5201,9 +5229,8 @@ mod tests {
         let wav = stopped(dir.path(), &plan);
         std::fs::remove_file(&wav).unwrap(); // the recorder deleted it
 
-        let id = save_discarded(&db, &wav, "typed\n", &plan, at(9, 30))
-            .await
-            .unwrap();
+        discard::begin(&wav, "typed\n".into(), &plan, at(9, 30)).unwrap();
+        let id = discard::finish(&db, &wav).await.unwrap().unwrap();
         let note = kw_notes_core::notes::get(db.pool(), id)
             .await
             .unwrap()
@@ -5216,18 +5243,15 @@ mod tests {
         // Nothing typed: no note, and nothing left beside the deleted WAV.
         let wav = stopped(dir.path(), &plan);
         std::fs::remove_file(&wav).unwrap();
-        assert_eq!(
-            save_discarded(&db, &wav, "  ", &plan, at(9, 30)).await,
-            None
-        );
+        discard::begin(&wav, "  ".into(), &plan, at(9, 30)).unwrap();
+        assert_eq!(discard::finish(&db, &wav).await.unwrap(), None);
         assert!(!draft::sidecar_path(&wav).exists());
         assert!(!draft::plan_path(&wav).exists());
     }
 
     #[tokio::test]
     async fn discarded_notes_that_cannot_be_saved_stay_beside_the_deleted_recording() {
-        // The typed notes are kept on disk on purpose; the plan describes a
-        // recording that is gone, so it goes.
+        // A failed receipt keeps all recovery data until a later refresh succeeds.
         let db = kw_storage::Db::open_in_memory().await.unwrap();
         sqlx::query("CREATE TRIGGER refuse_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(FAIL, 'injected note failure'); END")
             .execute(db.pool()).await.unwrap();
@@ -5236,12 +5260,11 @@ mod tests {
         let wav = stopped(dir.path(), &plan);
         std::fs::remove_file(&wav).unwrap();
 
-        assert_eq!(
-            save_discarded(&db, &wav, "typed", &plan, at(9, 30)).await,
-            None
-        );
+        discard::begin(&wav, "typed".into(), &plan, at(9, 30)).unwrap();
+        assert!(discard::finish(&db, &wav).await.is_err());
         assert!(draft::sidecar_path(&wav).exists());
-        assert!(!draft::plan_path(&wav).exists());
+        assert!(draft::plan_path(&wav).exists());
+        assert!(draft::discard_pending(&wav).unwrap());
     }
 
     #[test]

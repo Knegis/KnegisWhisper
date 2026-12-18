@@ -1482,16 +1482,10 @@ async fn save_import_job(
     directory: &Path,
     job: Option<&str>,
 ) -> Result<MediaImportResult, MediaImportError> {
-    let converted = converted.to_owned();
-    let directory = directory.to_owned();
-    let mut pending = tokio::task::spawn_blocking(move || {
-        crate::recording_attach::prepare_copy(&converted, &directory)
-    })
-    .await
-    .map_err(|e| MediaImportError::Persistence {
-        detail: e.to_string(),
-    })?
-    .map_err(|detail| MediaImportError::Persistence { detail })?;
+    let mut pending =
+        crate::recording_attach::prepare_copy(db, converted.to_owned(), directory.to_owned())
+            .await
+            .map_err(|detail| MediaImportError::Persistence { detail })?;
     let original_name = original
         .file_name()
         .unwrap_or_default()
@@ -1533,7 +1527,10 @@ async fn save_import_job(
     let retained_bytes = std::fs::metadata(&pending.path)
         .map_err(|e| MediaImportError::io(&pending.path, e))?
         .len();
-    let (note_id, recording) = kw_notes_core::notes::create_with_recording_job(
+    // Even cancellation during the commit must leave a published WAV intact.
+    // Startup can remove an abandoned copy using its reservation.
+    pending.committed = true;
+    let saved = kw_notes_core::notes::create_with_recording_job(
         db.pool(),
         &note,
         &pending.key,
@@ -1541,11 +1538,33 @@ async fn save_import_job(
         &original_name,
         job,
     )
-    .await
-    .map_err(|e| MediaImportError::Persistence {
-        detail: format!("Could not save the imported note and recording: {e}"),
-    })?;
-    pending.committed = true;
+    .await;
+    let (note_id, recording) = match saved {
+        Ok(saved) => saved,
+        Err(_) => {
+            // A committed insert consumes its reservation. Even on a lost
+            // reply keep the WAV until SQLite confirms the result.
+            let row =
+                kw_notes_core::recordings::ownership::attached_note(db.pool(), &pending.key).await;
+            pending.committed = !matches!(row, Ok(None));
+            let Some(note_id) = row.ok().flatten() else {
+                return Err(MediaImportError::Persistence {
+                    detail:
+                        "Could not confirm the imported note. Check Activity before trying again."
+                            .into(),
+                });
+            };
+            let recording = kw_notes_core::recordings::get(db.pool(), note_id)
+                .await
+                .ok()
+                .flatten()
+                .filter(|recording| recording.storage_key == pending.key)
+                .ok_or_else(|| MediaImportError::Persistence {
+                    detail: "The imported recording changed. Check the saved note.".into(),
+                })?;
+            (note_id, recording)
+        }
+    };
     Ok(MediaImportResult {
         note_id,
         recording,
