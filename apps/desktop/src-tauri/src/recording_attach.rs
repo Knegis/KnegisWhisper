@@ -20,6 +20,12 @@ pub(crate) async fn ensure_available(db: &Db, id: i64) -> Result<(), String> {
     if note.trashed_at.is_some() {
         return Err("This note is in Trash. Restore it to attach a recording.".to_owned());
     }
+    if kw_notes_core::provisional::claimed(db.pool(), id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Err("This note has a pending recording. Finish processing or recover it in Meetings before attaching another recording.".into());
+    }
     if recordings::get(db.pool(), id)
         .await
         .map_err(|e| format!("Could not read the recording: {e}"))?
@@ -33,6 +39,7 @@ pub(crate) async fn ensure_available(db: &Db, id: i64) -> Result<(), String> {
 }
 
 pub(crate) struct PendingCopy {
+    _lease: tokio::sync::OwnedRwLockReadGuard<()>,
     pub(crate) path: PathBuf,
     pub(crate) key: String,
     pub(crate) original_name: String,
@@ -151,6 +158,7 @@ fn prepare_copy_with_space(
     let key = format!("{}.wav", uuid::Uuid::new_v4());
     let path =
         recordings::resolve(directory, &key).ok_or("Could not generate a recording filename.")?;
+    let lease = recordings::ownership::reading(&path)?;
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -160,6 +168,7 @@ fn prepare_copy_with_space(
         .open(&path)
         .map_err(|e| format!("Could not create the recording copy: {e}"))?;
     let mut pending = PendingCopy {
+        _lease: lease,
         path,
         key,
         original_name,

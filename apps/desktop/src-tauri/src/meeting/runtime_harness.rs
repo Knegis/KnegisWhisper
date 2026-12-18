@@ -1322,12 +1322,10 @@ async fn todays_shown_live_words_are_lost_when_the_provider_and_the_whole_pass_f
     assert_eq!(listed[0].note_id, None);
 }
 
-/// A note moved to Trash while its meeting is being saved: today it is
-/// offered for recovery as a recording with no note, and the save makes a
-/// second note beside it. KNEG-631 too: once Stop has the meeting, Discard
-/// can't reach it.
+/// Trash hides pending audio. The whole pass completes the same note, which
+/// cannot be purged while it is in use. Discard cannot reach it after Stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn todays_a_note_trashed_during_its_save_is_left_in_trash_and_a_second_note_made() {
+async fn a_note_trashed_during_its_save_keeps_its_recording_without_a_duplicate() {
     let h = Harness::new().await;
     within(h.start(false)).await.unwrap();
     h.type_notes("Typed before the pass").await;
@@ -1357,9 +1355,12 @@ async fn todays_a_note_trashed_during_its_save_is_left_in_trash_and_a_second_not
     // Today (plan 2, T2): the claim of a note in Trash is not seen, so the
     // recording is listed as one with no note while it is being saved.
     let listed = recovery::scan(&h.db, &h.root).await.unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].storage_key, key);
-    assert_eq!(listed[0].note_id, None);
+    assert!(listed.is_empty());
+    assert!(
+        kw_notes_core::recordings::delete_forever(h.db.pool(), provisional, &h.root)
+            .await
+            .is_err()
+    );
 
     h.rig.gates.whole.release();
     let outcome = within(stopping).await.unwrap().unwrap();
@@ -1367,12 +1368,20 @@ async fn todays_a_note_trashed_during_its_save_is_left_in_trash_and_a_second_not
         panic!("{outcome:?}");
     };
     // Today (plan 2, T3): a second note, and the first left in Trash.
-    assert_ne!(note_id, provisional);
+    assert_eq!(note_id, provisional);
     let rows = h.rows().await;
-    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!((rows[0].0, rows[0].3), (provisional, true));
-    assert_eq!((rows[1].0, rows[1].3), (note_id, false));
-    assert_eq!(rows[1].1, "Typed before the pass");
+    assert_eq!(rows[0].1, "Typed before the pass");
+    assert!(kw_notes_core::trash::restore(h.db.pool(), note_id)
+        .await
+        .unwrap());
+    assert_eq!(
+        kw_notes_core::recordings::playable_key(h.db.pool(), note_id)
+            .await
+            .unwrap(),
+        Some(key)
+    );
 }
 
 /// Discard deletes the recording and everything beside it, and keeps what

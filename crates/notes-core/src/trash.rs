@@ -124,6 +124,7 @@ struct TrashedRow {
     title: String,
     trashed_at: String,
     storage_key: Option<String>,
+    pending_key: Option<String>,
     duration_seconds: Option<f64>,
     original_filename: Option<String>,
 }
@@ -138,8 +139,9 @@ struct TrashedRow {
 /// reach outside takes nothing.
 pub async fn list(pool: &SqlitePool, recordings: &Path) -> Result<TrashSummary, StorageError> {
     let rows = sqlx::query_as::<_, TrashedRow>(
-        "SELECT n.id, n.title, n.trashed_at, r.storage_key, coalesce(r.duration_seconds,n.audio_duration_seconds) AS duration_seconds, r.original_filename
+        "SELECT n.id, n.title, n.trashed_at, r.storage_key, p.storage_key AS pending_key, coalesce(r.duration_seconds,n.audio_duration_seconds) AS duration_seconds, r.original_filename
          FROM notes n LEFT JOIN note_recordings r ON r.note_id = n.id
+         LEFT JOIN meeting_provisional_notes p ON p.note_id = n.id
          WHERE n.trashed_at IS NOT NULL
          ORDER BY n.trashed_at DESC, n.id DESC",
     )
@@ -147,16 +149,23 @@ pub async fn list(pool: &SqlitePool, recordings: &Path) -> Result<TrashSummary, 
     .await?;
     let mut summary = TrashSummary::default();
     for row in rows {
-        let recording_bytes = match row.storage_key.as_deref() {
+        let mut recording_bytes = match row.storage_key.as_deref() {
             Some(key) => file_bytes(recordings, key).await,
             None => 0,
         };
+        if let Some(key) = row
+            .pending_key
+            .as_deref()
+            .filter(|key| Some(*key) != row.storage_key.as_deref())
+        {
+            recording_bytes += file_bytes(recordings, key).await;
+        }
         summary.recording_bytes += recording_bytes;
         summary.notes.push(TrashedNote {
             id: row.id,
             title: row.title,
             trashed_at: row.trashed_at,
-            has_recording: row.storage_key.is_some(),
+            has_recording: row.storage_key.is_some() || row.pending_key.is_some(),
             recording_seconds: row.duration_seconds,
             recording_bytes,
             original_filename: row.original_filename,

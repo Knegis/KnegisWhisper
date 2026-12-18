@@ -13,6 +13,8 @@
 //! file: it moves the note to Trash (`crate::trash`), recording and all.
 
 use std::ffi::OsStr;
+pub mod companions;
+pub mod ownership;
 use std::path::{Path, PathBuf};
 
 use kw_storage::StorageError;
@@ -233,24 +235,48 @@ async fn purge_one(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(StorageError::from)?;
-    let key: Option<String> = sqlx::query_scalar(
-        "DELETE FROM note_recordings WHERE note_id IN
-             (SELECT id FROM notes WHERE trashed_at IS NOT NULL AND id=?)
-         RETURNING storage_key",
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT storage_key, MAX(meeting) FROM (
+            SELECT storage_key,note_id,original_filename IS NULL AS meeting FROM note_recordings
+            UNION ALL SELECT storage_key,note_id,1 FROM meeting_provisional_notes
+         ) JOIN notes ON notes.id=note_id
+         WHERE notes.trashed_at IS NOT NULL AND notes.id=? GROUP BY storage_key ORDER BY storage_key",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(StorageError::from)?;
+    let mut files = Vec::new();
+    for (key, meeting) in rows {
+        let conflict: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM note_recordings WHERE storage_key=?1 AND note_id<>?2
+             UNION ALL SELECT 1 FROM meeting_provisional_notes WHERE storage_key=?1 AND note_id<>?2)")
+            .bind(&key).bind(id).fetch_one(&mut *tx).await.map_err(StorageError::from)?;
+        if conflict {
+            return Err(PurgeError::RecordingKept);
+        }
+        // An invalid legacy key names no application file. Purge its row only.
+        let Some(path) = resolve(directory, &key) else {
+            continue;
+        };
+        let lease = ownership::exclusive(&path).map_err(|_| PurgeError::RecordingKept)?;
+        files.push((path, meeting, lease));
+    }
     let deleted = sqlx::query("DELETE FROM notes WHERE trashed_at IS NOT NULL AND id=?")
         .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(StorageError::from)?
         .rows_affected();
-    if let Some(key) = key {
-        if let Err(error) = remove_file(directory, &key).await {
-            tracing::warn!(storage_key = %key, error = %error, "could not delete a recording in Trash");
+    for (path, meeting, _) in &files {
+        let remove = || {
+            if *meeting && path.extension().is_some_and(|ext| ext == "wav") {
+                companions::remove_for(path)?;
+            }
+            companions::remove_if_present(path)
+        };
+        if let Err(error) = remove() {
+            tracing::warn!(%error, "could not delete a recording in Trash");
             tx.rollback().await.map_err(StorageError::from)?;
             return Err(PurgeError::RecordingKept);
         }
@@ -355,6 +381,17 @@ async fn delete_attached_inner(
             "refused to delete a recording with an invalid name: {key}"
         ));
     };
+    let _lease = ownership::exclusive(&path)?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM meeting_provisional_notes WHERE storage_key=?)",
+    )
+    .bind(&key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(failed)?;
+    if pending {
+        return Err("This recording is still needed for meeting recovery.".into());
+    }
     if let Some(details) = details {
         sqlx::query(ADD_DETAILS)
             .bind(details)
@@ -461,14 +498,25 @@ pub async fn attach_and_get(
     duration_seconds: Option<f64>,
     original_filename: Option<&str>,
 ) -> Result<NoteRecording, StorageError> {
-    attach_on(
-        pool,
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let active: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notes WHERE id=? AND trashed_at IS NULL)")
+            .bind(note_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !active {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
+    let attachment = attach_on(
+        &mut *tx,
         note_id,
         storage_key,
         duration_seconds,
         original_filename,
     )
-    .await
+    .await?;
+    tx.commit().await?;
+    Ok(attachment)
 }
 
 pub(crate) async fn attach_on<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(

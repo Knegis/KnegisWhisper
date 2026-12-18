@@ -571,8 +571,21 @@ pub(super) async fn save_recovered_labelling(
         recognize: false,
         delete_recording: removal == Some(RecordingRemoval::Deleted),
     });
-    let completed = if let Some(id) = provisional_note_id {
-        kw_notes_core::provisional::complete(
+    let (note_id, folder_missing) = if let Some(id) = provisional_note_id {
+        if let Some(recovered) = kw_notes_core::provisional::recover_conflict(
+            db.pool(),
+            storage_key,
+            id,
+            &note,
+            duration,
+            speakers,
+        )
+        .await
+        .map_err(|e| format!("Could not preserve both recordings: {e}"))?
+        {
+            (recovered, false)
+        } else {
+            let completed = kw_notes_core::provisional::complete(
             db.pool(),
             storage_key,
             id,
@@ -581,15 +594,12 @@ pub(super) async fn save_recovered_labelling(
             speakers,
         )
         .await
-        .map_err(|error| format!("Could not save the recovered meeting: {error}. Its note is unchanged, and the recording remains available for another attempt."))?
-    } else {
-        false
-    };
-    let (note_id, folder_missing) = if completed {
-        (
-            provisional_note_id.ok_or("The recovered meeting had no claimed note")?,
-            false,
-        )
+        .map_err(|error| format!("Could not save the recovered meeting: {error}. Its note is unchanged, and the recording remains available for another attempt."))?;
+            if !completed {
+                return Err("The recording changed during recovery. Refresh Meetings.".into());
+            }
+            (id, false)
+        }
     } else {
         create_meeting_note_labelling(db, note, &plan, Some((storage_key, duration)), speakers)
             .await

@@ -1305,7 +1305,7 @@ impl MeetingRuntime {
         if !self.lifecycle.lock().await.may_poll() {
             return Ok(Vec::new());
         }
-        recovery::scan(&self.db, &self.recording_root()).await
+        recovery::refresh(&self.db, &self.recording_root()).await
     }
 
     /// Recover one interrupted recording using the normal whole-file engine.
@@ -1332,14 +1332,13 @@ impl MeetingRuntime {
         let path = kw_notes_core::recordings::resolve(&directory, storage_key)
             .filter(|path| path.extension().is_some_and(|ext| ext == "wav"))
             .ok_or("Invalid meeting recording name")?;
-        recovery::scan(&self.db, &directory)
+        let lease = kw_notes_core::recordings::ownership::exclusive(&path)?;
+        let selected = recovery::scan(&self.db, &directory)
             .await?
             .into_iter()
             .find(|candidate| candidate.storage_key == storage_key)
             .ok_or("This recording is no longer available for recovery")?;
-        let provisional_note_id = kw_notes_core::provisional::note_for(self.db.pool(), storage_key)
-            .await
-            .map_err(|error| error.to_string())?;
+        let provisional_note_id = selected.note_id;
         let sidecar = draft::sidecar_path(&path);
         let notes = match std::fs::symlink_metadata(&sidecar) {
             Ok(metadata) if metadata.is_file() => {
@@ -1414,6 +1413,7 @@ impl MeetingRuntime {
             details.push_str(&format!(" {speaker_note}"));
         }
         self.progress_stage(FinalisationStage::SavingNote).await;
+        drop(lease);
         let outcome = save_recovered_labelling(
             &self.db,
             &path,
@@ -2116,6 +2116,10 @@ impl MeetingRuntime {
         let speakers_wanted = crate::diarization::is_enabled(&self.db).await;
         let has_audio = finished.mic_delivered == Delivered::Audio
             || finished.system_delivered == Delivered::Audio;
+        let lease = match kw_notes_core::recordings::ownership::reading(&finished.path) {
+            Ok(lease) => lease,
+            Err(message) => return MeetingOutcome::Failed { message },
+        };
         let provisional = if notes::live_is_whole(provider_id, &transcript, live_failure, has_audio)
         {
             None
@@ -2134,6 +2138,7 @@ impl MeetingRuntime {
         .await;
         // The route of the text being saved, not of the live view (KNEG-368).
         let made_by = transcribed_by(provider_id, &saved);
+        drop(lease);
         let label_speakers = speakers_wanted && can_label(&saved);
         let from_partials = saved.from_partials;
 
@@ -2189,7 +2194,7 @@ impl MeetingRuntime {
                     self.shell.note_completed(stopped.note_id);
                     Some(stopped)
                 }
-                Ok(None) => None,
+                Ok(None) => return MeetingOutcome::Failed { message: "The recording changed during processing. Refresh Meetings before retrying.".into() },
                 Err(err) => return MeetingOutcome::Failed {
                     message: format!("The recording is at {path} but the whole transcript could not be saved to its note: {err}. The note keeps what was saved when the meeting stopped; press Recover on this recording under Meetings to try again."),
                 },
@@ -4181,7 +4186,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_provisional_note_trashed_during_the_pass_is_replaced_by_the_existing_stop_save() {
+    async fn a_provisional_note_trashed_during_the_pass_keeps_its_identity() {
         let db = Db::open_in_memory().await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let (save, finished, provisional) =
@@ -4193,24 +4198,11 @@ mod tests {
             .unwrap();
         let (note, removal) =
             compose_stopped(&save, &finished, &chosen(true, false, false), 0, None, None).unwrap();
-        assert!(
-            complete_stopped(&db, &provisional, &note, &finished, removal, false)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let stopped = save_stopped_labelling(
-            &db,
-            note,
-            &save.plan,
-            &finished.path,
-            finished.duration_seconds,
-            removal,
-            false,
-        )
-        .await
-        .unwrap();
-        assert_ne!(stopped.note_id, provisional.note_id);
+        let stopped = complete_stopped(&db, &provisional, &note, &finished, removal, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.note_id, provisional.note_id);
         assert!(stopped.recording_attached);
         assert!(kw_notes_core::provisional::pending(db.pool())
             .await
