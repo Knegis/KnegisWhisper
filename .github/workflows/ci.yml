@@ -267,7 +267,17 @@ jobs:
         run: cargo clippy --profile ci --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --profile ci --workspace --no-fail-fast
+        env:
+          KW_UPGRADE_REPORT: ${{ runner.temp }}/database-upgrades.md
+        run: cargo test --profile ci --locked --workspace --no-fail-fast
+
+      - name: Record synthetic database upgrade coverage
+        shell: bash
+        env:
+          REPORT: ${{ runner.temp }}/database-upgrades.md
+        run: |
+          test -s "$REPORT"
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Screenshot insertion on a private window station (Windows)
         if: runner.os == 'Windows'

@@ -440,7 +440,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            applied, 26,
+            applied,
+            sqlx::migrate!("./migrations").iter().count() as i64,
             "each storage migration must be recorded exactly once"
         );
         second.close().await;

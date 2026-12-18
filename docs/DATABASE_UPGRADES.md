@@ -1,0 +1,52 @@
+# Database upgrade coverage
+
+The supported starting points are a clean profile and each numbered,
+successfully applied prefix of the SQLx migration ledger in
+`crates/storage/migrations`. The current matrix starts with 0001 and runs
+through the latest migration, including reopening the current schema.
+The separate user-selected import of older products has its own format.
+
+Run `cargo test --locked --profile ci -p kw-notes-core --test upgrades -- --nocapture`
+to see each starting version. The Rust CI job runs this integration test in
+the workspace suite and publishes the version table in the job summary.
+To retain the table locally, set `KW_UPGRADE_REPORT` to an absolute path
+for a new Markdown report in a writable directory.
+
+## Fixtures
+
+`crates/notes-core/tests/upgrades.rs` builds an isolated file for each prefix
+with the actual migration bytes, checksums and ledger. All examples are
+synthetic. Features appear at their real schema boundary.
+
+| First version | Contents exercised |
+| --- | --- |
+| 0001 | Saved settings, Unicode notes, folders, text, summary, transcript and dictation history |
+| 0002 | Attached, generated PCM WAV and its full sample sequence |
+| 0003 | A stalled import |
+| 0005 | Edited summary revision, source and in-flight job |
+| 0011 | A trashed note that must stay out of search |
+| 0015 | Interrupted speaker processing |
+| 0020 | A distinct provisional note and its unclaimed audio |
+
+Each database is opened twice through `kw_storage::Db::open`. Both passes
+check the migration ledger, integrity, foreign keys, data, search hits and
+transcript row links. Production recovery functions run after the first
+migration and again after reopening. An in-flight job must survive migration
+and be marked interrupted exactly once without running a provider.
+
+## Interruption and recovery
+
+The test copies a closed synthetic database and injects a failing SQLite
+trigger on the SQLx ledger insert during upgrades 0005 → 0006, 0010 → 0011
+and 0022 → 0023. These exercise a search rebuild, Trash, and a multi-table
+upgrade. The failed version's new column and ledger entry must both be
+absent after reopening the copy. Removing the test fault allows normal
+startup to retry the whole version. This is a deterministic write fault.
+It does not reproduce physical power loss.
+
+For an actual failed upgrade, close the application, preserve a complete copy
+of the profile including the SQLite database, WAL, SHM and recordings, then
+resolve the storage error before reopening the same build. Keep the original
+copy untouched if startup still fails. Never edit migration checksums, discard
+a WAL, or point an older build at an upgraded database. Use the complete
+pre-upgrade backup if a prior build is required.
