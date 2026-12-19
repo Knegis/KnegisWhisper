@@ -1,5 +1,9 @@
 # Critical workflow evidence
 
+See the [Windows candidate results](evidence/2026-12-19-release.md) for
+the 18–19 December rehearsal, issue list, installer hashes, measured
+outcomes and checks that still need independent verification.
+
 KNEG-660 covers the UX and engineering roadmaps. This inventory starts from 7d56697.
 Each row names the observable end condition, the copy available after a fault and
 the way to challenge the implementation. A passing test that reproduces a known
