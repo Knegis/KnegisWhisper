@@ -116,6 +116,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     // as `#overlay` already does. One bundle means one CSP and one build.
     let window =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#meeting".into()))
+            .on_page_load(|window, page| {
+                if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                    if let Some(panel) = window.try_state::<crate::meeting::indicator::Panel>() {
+                        panel.replace();
+                    }
+                }
+            })
             .title("KnegisWhisper meeting")
             .inner_size(COMPACT.0, COMPACT.1)
             .min_inner_size(COMPACT.0, COMPACT.1)

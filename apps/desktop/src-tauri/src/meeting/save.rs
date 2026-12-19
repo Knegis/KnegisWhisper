@@ -10,6 +10,18 @@ pub(super) struct SaveAs {
     pub(super) notes: String,
     /// The model chosen for this meeting, for its whole-recording pass.
     pub(super) whole_pass_model: Option<String>,
+    pub(super) languages: Vec<kw_meeting_core::language::Change>,
+    pub(super) language_notice: Option<String>,
+}
+
+#[cfg(test)]
+pub(super) async fn create_meeting_note(
+    db: &Db,
+    note: kw_notes_core::notes::NewNote,
+    plan: &MeetingPlan,
+    recording: Option<(&str, f64)>,
+) -> Result<(i64, bool), kw_storage::StorageError> {
+    create_meeting_note_labelling(db, note, plan, recording, None).await
 }
 
 /// Save a meeting's note in the folder its plan chose: the one place every
@@ -25,16 +37,7 @@ pub(super) struct SaveAs {
 /// `recording` saves the note and attaches its WAV in one transaction, as
 /// recovery needs, and as Stop tries first (KNEG-599); Stop falls back to the
 /// note alone, so a failed attachment never costs the note.
-pub(super) async fn create_meeting_note(
-    db: &Db,
-    note: kw_notes_core::notes::NewNote,
-    plan: &MeetingPlan,
-    recording: Option<(&str, f64)>,
-) -> Result<(i64, bool), kw_storage::StorageError> {
-    create_meeting_note_labelling(db, note, plan, recording, None).await
-}
-
-/// [`create_meeting_note`], queueing the note's speaker labels with it when
+/// Queue the note's speaker labels with it when
 /// `speakers` asks for them (`kw_notes_core::speaker_labels`).
 pub(super) async fn create_meeting_note_labelling(
     db: &Db,
@@ -47,14 +50,11 @@ pub(super) async fn create_meeting_note_labelling(
 }
 
 // Provisional and final saves use the same calendar, participants and folder policy.
-async fn create_meeting_note_inner(
+pub(super) async fn apply_metadata(
     db: &Db,
-    mut note: kw_notes_core::notes::NewNote,
+    note: &mut kw_notes_core::notes::NewNote,
     plan: &MeetingPlan,
-    recording: Option<(&str, f64)>,
-    speakers: Option<kw_notes_core::speaker_labels::Request>,
-    provisional_key: Option<&str>,
-) -> Result<(i64, bool), kw_storage::StorageError> {
+) {
     note.calendar_event_id = plan.calendar.as_ref().map(|event| event.event_id.clone());
     if note.participants.is_none() {
         if let Some(event) = plan
@@ -75,6 +75,17 @@ async fn create_meeting_note_inner(
             plan.folder_id
         }
     };
+}
+
+async fn create_meeting_note_inner(
+    db: &Db,
+    mut note: kw_notes_core::notes::NewNote,
+    plan: &MeetingPlan,
+    recording: Option<(&str, f64)>,
+    speakers: Option<kw_notes_core::speaker_labels::Request>,
+    provisional_key: Option<&str>,
+) -> Result<(i64, bool), kw_storage::StorageError> {
+    apply_metadata(db, &mut note, plan).await;
     let id = match insert_meeting_note(db, &note, recording, speakers, provisional_key).await {
         Err(error) if note.folder_id.is_some() && error.is_foreign_key_violation() => {
             tracing::warn!(%error, "the meeting's folder was deleted as its note was saved");
@@ -125,6 +136,7 @@ pub(super) fn compose_provisional(
     let saved = SavedTranscript {
         segments: notes::running_segments(transcript),
         speaker_note: None,
+        partial_note: None,
         from_partials: true,
         used_streaming: false,
     };
@@ -134,6 +146,14 @@ pub(super) fn compose_provisional(
         "(Saved when the meeting was stopped, before the whole recording had been transcribed. The transcript is the running one from during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to transcribe the whole recording into this note.)"
     }.to_owned();
     // The running transcript was sent the audio the file lost.
+    let languages = language::describe(&save.languages, finished.duration_seconds);
+    if let Some(notice) = &save.language_notice {
+        details.push_str(&format!("\n\n{notice}"));
+    }
+    if !languages.is_empty() {
+        details.push_str("\n\n");
+        details.push_str(&languages);
+    }
     append_unwritten(&mut details, finished.unwritten.as_ref(), false);
     append_delivery_facts(
         &mut details,
@@ -159,11 +179,20 @@ pub(super) async fn save_provisional(
     provider_id: &str,
 ) -> Option<Provisional> {
     let note = compose_provisional(save, finished, transcript, provider_id)?;
-    let Some(storage_key) = crate::recordings::storage_key_for(&finished.path) else {
+    save_pending_note(db, &save.plan, note, &finished.path).await
+}
+
+pub(super) async fn save_pending_note(
+    db: &Db,
+    plan: &MeetingPlan,
+    note: kw_notes_core::notes::NewNote,
+    recording: &std::path::Path,
+) -> Option<Provisional> {
+    let Some(storage_key) = crate::recordings::storage_key_for(recording) else {
         tracing::warn!("could not save the provisional meeting note: invalid recording key");
         return None;
     };
-    match create_meeting_note_inner(db, note, &save.plan, None, None, Some(&storage_key)).await {
+    match create_meeting_note_inner(db, note, plan, None, None, Some(&storage_key)).await {
         Ok((note_id, folder_missing)) => Some(Provisional {
             storage_key,
             note_id,
@@ -252,12 +281,16 @@ pub(super) fn compose_stopped(
 ) -> Option<(kw_notes_core::notes::NewNote, Option<RecordingRemoval>)> {
     let segments = &saved.segments;
     let from_partials = saved.from_partials;
-    let mut recording_details = String::new();
-    if from_partials && !segments.is_empty() {
+    let mut recording_details = language::describe(&save.languages, finished.duration_seconds);
+    if let Some(notice) = &save.language_notice {
+        recording_details.push_str(&format!("\n\n{notice}"));
+    }
+    if let Some(reason) = &saved.partial_note {
+        recording_details.push_str(&format!("\n\n{reason}"));
+    } else if from_partials && !segments.is_empty() {
         recording_details.push_str(
-            "\n\n(The whole-recording pass did not complete, so this is the running \
-             transcript from during the meeting rather than a single pass over the \
-             finished audio.)",
+            "\n\n(The whole-recording pass produced no usable text. This is the running \
+             transcript from during the meeting and may be incomplete.)",
         );
     }
     if let Some(reason) = live_failure.filter(|_| !segments.is_empty()) {
@@ -266,7 +299,9 @@ pub(super) fn compose_stopped(
         // how the reader expects should say so. This one is the good case --
         // the whole-recording pass ran afterwards over the complete audio,
         // so nothing is missing from what follows.
-        let recovery = if from_partials {
+        let recovery = if saved.partial_note.is_some() {
+            "The recording was only partially transcribed."
+        } else if from_partials {
             "The whole-recording recovery also failed; the saved live transcript may be incomplete."
         } else {
             "This note is the whole-recording pass, which ran afterwards over the complete audio."
@@ -283,15 +318,9 @@ pub(super) fn compose_stopped(
         recording_details.push_str(&format!("\n\n({note})"));
     }
     if gaps > 0 && from_partials {
-        // Two causes, and `MeetingTranscript::gaps` is one number that does
-        // not distinguish them: the local model falling behind the meeting,
-        // or a session past the limit on how much transcript is retained.
-        // Naming both is honest where naming one was accurate until
-        // KNEG-109 gave the count a second source.
         recording_details.push_str(&format!(
-            "\n\n({gaps} stretch(es) of audio were never transcribed: either the transcriber \
-             could not keep up with the meeting, or the meeting ran past the limit on how \
-             much transcript one session keeps.)"
+            "\n\n({gaps} stretch(es) of speech may be missing. The transcriber fell behind, \
+             reached its retention limit, or received captions without an utterance identity.)"
         ));
     }
     append_unwritten(
@@ -312,7 +341,7 @@ pub(super) fn compose_stopped(
     let removal = removal::recording_removal(
         save.plan.delete_recording,
         !segments.is_empty(),
-        from_partials,
+        from_partials || save.language_notice.is_some(),
     );
 
     let note = compose_note(
@@ -457,49 +486,6 @@ async fn settle_stopped(
     }
 }
 
-/// Keep what was typed in a discarded meeting as a note of its own, named as
-/// the meeting was or as its notes, and say which note, if one was saved. The
-/// recorder has already deleted the recording, so the plan describes nothing
-/// once this is done; the typed notes' sidecar goes only once the note holds
-/// them. A folder deleted since Start is left out without a word: only Stop's
-/// and Recover's outcomes say so (docs/NOTES_WORKSPACE.md).
-pub(super) async fn save_discarded(
-    db: &Db,
-    recording: &std::path::Path,
-    notes: &str,
-    plan: &MeetingPlan,
-    started_at: chrono::DateTime<chrono::Local>,
-) -> Option<i64> {
-    if notes.trim().is_empty() {
-        draft::remove_sidecars(recording);
-        return None;
-    }
-    let note = kw_notes_core::notes::NewNote {
-        calendar_event_id: None,
-        title: notes_only_title(plan.title.as_deref(), started_at),
-        content: notes.trim_end().to_owned(),
-        recording_details: Some("The recording was discarded before it was transcribed.".into()),
-        note_type: Some("meeting".into()),
-        folder_id: None,
-        transcript: None,
-        participants: None,
-        audio_duration_seconds: None,
-        transcribed_by: None,
-    };
-    match create_meeting_note(db, note, plan, None).await {
-        Ok((id, _)) => {
-            draft::remove_sidecars(recording);
-            Some(id)
-        }
-        Err(error) => {
-            tracing::error!(%error, "could not save typed notes from cancelled meeting");
-            // The notes stay on disk, deliberately.
-            draft::remove_plan(recording);
-            None
-        }
-    }
-}
-
 /// Save a recovered meeting, named, filed and kept or deleted by the plan
 /// beside its recording, then remove both sidecars. With no plan, the
 /// recording is kept or deleted by today's setting. Its title falls back to
@@ -523,13 +509,18 @@ pub(super) async fn save_recovered(
         segments,
         details,
         duration,
-        false,
+        RecoveredAudio::Complete,
         None,
     )
     .await
 }
 
-// Keeps the existing recovery inputs together with whether to label speakers.
+pub(super) enum RecoveredAudio {
+    Complete,
+    LabelSpeakers,
+    Incomplete,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_recovered_labelling(
     db: &Db,
@@ -539,7 +530,7 @@ pub(super) async fn save_recovered_labelling(
     segments: &[kw_notes_core::transcript::Segment],
     details: &str,
     duration: f64,
-    label_speakers: bool,
+    audio: RecoveredAudio,
     provisional_note_id: Option<i64>,
 ) -> Result<MeetingOutcome, String> {
     claimed_recovery_failure(recording, provisional_note_id, segments, None)?;
@@ -553,7 +544,8 @@ pub(super) async fn save_recovered_labelling(
     let started = recording_started_at(storage_key).unwrap_or_else(chrono::Local::now);
     // Recovery's transcript is always the whole-recording pass, over all the
     // audio there is: never the running one.
-    let removal = removal::recording_removal(plan.delete_recording, !segments.is_empty(), false);
+    let partial = matches!(audio, RecoveredAudio::Incomplete);
+    let removal = removal::recording_removal(plan.delete_recording, !segments.is_empty(), partial);
     let details = details.to_owned();
     // That pass is this computer's.
     let note = compose_note(
@@ -567,12 +559,27 @@ pub(super) async fn save_recovered_labelling(
     )
     .ok_or("The recovered meeting had no content")?;
     // Known voices are not matched on a recovered meeting, as before.
-    let speakers = label_speakers.then_some(kw_notes_core::speaker_labels::Request {
-        recognize: false,
-        delete_recording: removal == Some(RecordingRemoval::Deleted),
-    });
-    let completed = if let Some(id) = provisional_note_id {
-        kw_notes_core::provisional::complete(
+    let speakers = matches!(audio, RecoveredAudio::LabelSpeakers).then_some(
+        kw_notes_core::speaker_labels::Request {
+            recognize: false,
+            delete_recording: removal == Some(RecordingRemoval::Deleted),
+        },
+    );
+    let (note_id, folder_missing) = if let Some(id) = provisional_note_id {
+        if let Some(recovered) = kw_notes_core::provisional::recover_conflict(
+            db.pool(),
+            storage_key,
+            id,
+            &note,
+            duration,
+            speakers,
+        )
+        .await
+        .map_err(|e| format!("Could not preserve both recordings: {e}"))?
+        {
+            (recovered, false)
+        } else {
+            let completed = kw_notes_core::provisional::complete(
             db.pool(),
             storage_key,
             id,
@@ -581,15 +588,12 @@ pub(super) async fn save_recovered_labelling(
             speakers,
         )
         .await
-        .map_err(|error| format!("Could not save the recovered meeting: {error}. Its note is unchanged, and the recording remains available for another attempt."))?
-    } else {
-        false
-    };
-    let (note_id, folder_missing) = if completed {
-        (
-            provisional_note_id.ok_or("The recovered meeting had no claimed note")?,
-            false,
-        )
+        .map_err(|error| format!("Could not save the recovered meeting: {error}. Its note is unchanged, and the recording remains available for another attempt."))?;
+            if !completed {
+                return Err("The recording changed during recovery. Refresh Meetings.".into());
+            }
+            (id, false)
+        }
     } else {
         create_meeting_note_labelling(db, note, &plan, Some((storage_key, duration)), speakers)
             .await
@@ -616,7 +620,8 @@ pub(super) async fn save_recovered_labelling(
         recording_attached: true,
         gaps: 0,
         reconnects: 0,
-        transcript_is_partials: false,
+        transcript_is_partials: partial,
+        language_notice: None,
         folder_missing,
         recording_removal,
         recording_removal_error,

@@ -1,4 +1,6 @@
 import { editorViewCtx, serializerCtx } from "@milkdown/kit/core";
+import { Plugin } from "@milkdown/kit/prose/state";
+import { $prose } from "@milkdown/kit/utils";
 import { CrepeBuilder } from "@milkdown/crepe/builder";
 import { blockEdit } from "@milkdown/crepe/feature/block-edit";
 import { cursor } from "@milkdown/crepe/feature/cursor";
@@ -10,6 +12,7 @@ import { table } from "@milkdown/crepe/feature/table";
 import { toolbar } from "@milkdown/crepe/feature/toolbar";
 import { useEffect, useRef } from "react";
 import { installEditorMarginDrop } from "../lib/editorMarginDrop";
+import { useLatest } from "../lib/useLatest";
 import { installEditorGutter } from "../lib/editorGutter";
 
 import "@milkdown/crepe/theme/common/reset.css";
@@ -31,7 +34,7 @@ type NoteEditorProps = {
   summary?: boolean;
   readOnly?: boolean;
   legacyTitle?: string;
-  onReady?: (markdown: string) => void;
+  onReady?: (markdown: string, strippedTitle: boolean) => void;
 };
 
 export function NoteEditor({
@@ -48,7 +51,8 @@ export function NoteEditor({
   readOnlyRef.current = readOnly;
   useEffect(() => { builderRef.current?.setReadonly(readOnly); }, [readOnly]);
   const rootRef = useRef<HTMLDivElement>(null);
-  const initialRef = useRef(initialContent);
+  // Only a change of document should replace the editor, cursor and undo stack.
+  const seed = useLatest({ initialContent, legacyTitle });
   const onChangeRef = useRef(onChange);
   const generationRef = useRef(0);
   const onReadyRef = useRef(onReady);
@@ -60,15 +64,15 @@ export function NoteEditor({
     const root = rootRef.current;
     if (root === null) return;
 
-    initialRef.current = initialContent;
+    const { initialContent, legacyTitle } = seed.current;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     let superseded = false;
     let initializing = true;
-    let lastMarkdown = initialRef.current;
+    let lastMarkdown = initialContent;
     let stopMarginDrop: (() => void) | undefined;
     let stopGutter: (() => void) | undefined;
-    const builder = new CrepeBuilder({ root, defaultValue: initialRef.current })
+    const builder = new CrepeBuilder({ root, defaultValue: initialContent })
       // The full Crepe class would also add CodeMirror and KaTeX. Those create
       // runtime styles and font assets that production's self-only CSP blocks.
       .addFeature(blockEdit, {
@@ -88,14 +92,27 @@ export function NoteEditor({
       .addFeature(listItem)
       .addFeature(linkTooltip)
       .addFeature(table)
-      .addFeature(imageBlock)
-      .on((api) => {
-        api.markdownUpdated((_ctx, markdown, previous) => {
-          if (initializing || superseded || markdown === previous || markdown === lastMarkdown) return;
-          lastMarkdown = markdown;
-          onChangeRef.current(markdown);
-        });
-      });
+      .addFeature(imageBlock);
+    // Milkdown's markdownUpdated waits 200 ms. That can expose the previous
+    // document to Copy, navigation, a refresh or Stop. Coalesce transactions
+    // within the input turn and let the existing autosaver debounce disk I/O.
+    let queued = false;
+    builder.editor.use($prose(ctx => new Plugin({
+      view: () => ({
+        update: (view, previous) => {
+          if (initializing || superseded || queued || view.state.doc === previous.doc) return;
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            if (superseded || view.isDestroyed) return;
+            const markdown = ctx.get(serializerCtx)(view.state.doc);
+            if (markdown === lastMarkdown) return;
+            lastMarkdown = markdown;
+            onChangeRef.current(markdown);
+          });
+        },
+      }),
+    })));
     builderRef.current = builder;
     const created = builder.create().then(() => {
       if (superseded) return;
@@ -105,11 +122,12 @@ export function NoteEditor({
         stopMarginDrop = installEditorMarginDrop(view, root.closest<HTMLElement>(".notes-main") ?? root);
         stopGutter = installEditorGutter(view, root.closest<HTMLElement>(".notes-main") ?? root);
         const first = view.state.doc.firstChild;
-        if (legacyTitle !== undefined && first?.type.name === "heading" && first.attrs.level === 1 && first.textContent.trim() === legacyTitle.trim()) {
+        const strippedTitle = legacyTitle !== undefined && first?.type.name === "heading" && first.attrs.level === 1 && first.textContent.trim() === legacyTitle.trim();
+        if (strippedTitle) {
           view.dispatch(view.state.tr.delete(0, first.nodeSize).setMeta("addToHistory", false));
         }
         lastMarkdown = ctx.get(serializerCtx)(view.state.doc);
-        onReadyRef.current?.(lastMarkdown);
+        onReadyRef.current?.(lastMarkdown, strippedTitle);
         initializing = false;
       });
     });
@@ -130,7 +148,7 @@ export function NoteEditor({
           }
         });
     };
-  }, [noteId, summary]);
+  }, [noteId, summary, seed]);
 
   return (
     <div className="note-editor">

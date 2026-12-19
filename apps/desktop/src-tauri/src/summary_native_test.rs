@@ -12,15 +12,19 @@ use std::sync::{
 };
 use tauri::State;
 
-struct SummaryProof(Arc<AtomicBool>);
+struct SummaryProof {
+    done: Arc<AtomicBool>,
+    passed: Arc<AtomicBool>,
+}
 #[tauri::command]
 fn native_summary_report(proof: State<'_, SummaryProof>, passed: bool, message: String) {
     println!("NATIVE SUMMARY: {message}");
-    proof.0.store(passed, Ordering::SeqCst);
+    proof.passed.store(passed, Ordering::SeqCst);
+    proof.done.store(true, Ordering::SeqCst);
 }
 
 #[test]
-#[ignore = "requires Windows WebView2 and the isolated Vite server on 5195"]
+#[ignore = "requires Windows WebView2 in a disposable profile"]
 fn summary_setup_generation_failure_and_cancel_cross_native_ipc() {
     let temp = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -86,6 +90,15 @@ fn summary_setup_generation_failure_and_cancel_cross_native_ipc() {
     let state = tauri::async_runtime::block_on(crate::AppState::in_memory())
         .unwrap()
         .with_recording_directory(temp.path().join("recordings"));
+    // Stand in for the native consent prompt for this one synthetic origin only.
+    use kw_security::endpoint_credential::TranscriptUse;
+    let endpoint = format!("http://{address}/v1");
+    TranscriptUse::Summary
+        .approve(state.credentials(), &endpoint)
+        .unwrap();
+    assert!(!TranscriptUse::Cleanup
+        .approved(state.credentials(), &endpoint)
+        .unwrap());
     let id = tauri::async_runtime::block_on(async {
         let transcript = (0..36).map(|i| serde_json::json!({"text":"A synthetic meeting discussion. ".repeat(12),"timestamp":i*60,"endTimestamp":(i+1)*60})).collect::<Vec<_>>();
         kw_notes_core::notes::create(
@@ -103,7 +116,7 @@ fn summary_setup_generation_failure_and_cancel_cross_native_ipc() {
     let worker_state = state.clone();
     let worker_llm = llm.clone();
     let finished = Arc::new(AtomicBool::new(false));
-    let observed = finished.clone();
+    let observed = Arc::new(AtomicBool::new(false));
     let script = format!("const summaryId={id};const summaryEndpoint='http://{address}/v1';")
         + r#"(async()=>{
       const invoke=(cmd,args={})=>window.__TAURI_INTERNALS__.invoke(cmd,args);
@@ -129,7 +142,8 @@ fn summary_setup_generation_failure_and_cancel_cross_native_ipc() {
       await invoke('native_summary_report',{passed:true,message:'readiness, rejected enqueue, multi-part generation, sources, protected edits and cancellation passed'});
     })().catch(error=>window.__TAURI_INTERNALS__.invoke('native_summary_report',{passed:false,message:String(error)}));"#;
     let mut context = tauri::generate_context!();
-    context.config_mut().build.dev_url = Some("http://127.0.0.1:5195/".parse().unwrap());
+    context.config_mut().build.dev_url = None;
+    context.set_assets(Box::new(crate::window_ipc_native_test::Page));
     context.config_mut().app.windows[0].visible = false;
     context.config_mut().app.windows[0].create = true;
     context.config_mut().app.windows[0].data_directory = Some(temp.path().join("webview"));
@@ -138,7 +152,10 @@ fn summary_setup_generation_failure_and_cancel_cross_native_ipc() {
         .any_thread()
         .manage(state)
         .manage(llm)
-        .manage(SummaryProof(finished.clone()))
+        .manage(SummaryProof {
+            done: observed.clone(),
+            passed: finished.clone(),
+        })
         .invoke_handler(tauri::generate_handler![
             native_summary_report,
             crate::summaries::summary_readiness_get,

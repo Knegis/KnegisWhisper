@@ -31,6 +31,8 @@
  * `tools/visual-check/summary-undo.mjs`).
  */
 
+import { writeCode } from "./writeError.js";
+
 /** What storage holds, or held when last seen. */
 export type Stored = { revision: number; content: string | null };
 
@@ -47,16 +49,9 @@ export type Outcome = "known" | "unknown" | "conflict";
 
 export type Decision = { kind: "settle" } | { kind: "write"; against: Stored } | { kind: "conflict" };
 
-/** The backend's words for a refused revision (`summary::edit`). Until typed errors land (plan 1 T11), recognised by text. */
-export const SUMMARY_CHANGED = "Summary changed. Reload before saving.";
 
 /** What the pane says about a conflict, next to its Retry save button. */
 export const SUMMARY_CONFLICT_NOTICE = "The summary changed elsewhere since your last save. Retry save to replace it with your draft.";
-
-/** Refusals that are known not to have written anything. */
-const REFUSALS = ["This note is in Trash. Restore it to edit it.", "This note no longer exists."];
-
-const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Equal, or different only in whitespace at the end of the document. */
 const same = (a: string, b: string) => a === b || a.trimEnd() === b.trimEnd();
@@ -73,10 +68,11 @@ export function holds(stored: Stored, value: string, base: Base): boolean {
 }
 
 export function classify(error: unknown): Failure {
-  const message = text(error);
-  if (message.includes(SUMMARY_CHANGED)) return "conflict";
-  if (REFUSALS.some(refusal => message.includes(refusal))) return "refused";
-  return "unknown";
+  switch (writeCode(error)) {
+    case "conflict": return "conflict";
+    case "unknown-commit": return "unknown";
+    default: return "refused";
+  }
 }
 
 /** What storage, read back after a write whose outcome is unknown, says to do with the latest value. */

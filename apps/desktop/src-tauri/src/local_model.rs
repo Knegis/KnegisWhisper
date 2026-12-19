@@ -29,6 +29,8 @@ use tauri::{AppHandle, Emitter as _, State};
 use ts_rs::TS;
 
 /// The sidecar this module manages.
+pub mod setup;
+
 const SIDECAR: &str = "whisper";
 
 /// The model the user last ran the local server with.
@@ -322,6 +324,33 @@ impl std::fmt::Debug for LocalTranscription {
     }
 }
 
+pub(crate) async fn check_remembered(db: &kw_storage::Db) -> Result<(), String> {
+    const SETUP: &str = "Choose and install a local model in Dictation setup before recording. Nothing was recorded.";
+    let Resume::Model(id) = model_to_resume(db).await else {
+        return Err(SETUP.into());
+    };
+    let registry = kw_provider_registry::registry().map_err(|_| SETUP)?;
+    let model = registry
+        .local_asr
+        .whisper
+        .iter()
+        .find(|m| m.id == id)
+        .ok_or(SETUP)?;
+    let path = models::model_path(&paths::model_cache_dir().path, model);
+    let meta = std::fs::metadata(path).map_err(|_| SETUP)?;
+    let catalog = Catalog::shipped().map_err(|_| SETUP)?;
+    if !meta.is_file()
+        || matches!(models::integrity_for(model), models::Integrity::Pinned {size_bytes,..} if meta.len() != size_bytes)
+        || matches!(
+            sidecar_freshness(&catalog, SIDECAR, &paths::sidecar_dir().path),
+            kw_sidecar::Freshness::NotInstalled
+        )
+    {
+        return Err(SETUP.into());
+    }
+    Ok(())
+}
+
 impl LocalTranscription {
     /// Load the catalogue and prepare, without touching the network.
     ///
@@ -335,6 +364,19 @@ impl LocalTranscription {
             vad_model,
             paths::audio_temp_dir().map_err(|e| e.to_string())?,
         )
+    }
+
+    /// For tests elsewhere in the crate, such as the meeting runtime harness:
+    /// scratch audio and process records in `dir`, and nothing under the
+    /// real data directory, which [`Self::new`] prepares on construction.
+    #[cfg(all(test, feature = "tauri-test"))]
+    pub(crate) fn in_directory(
+        policy: kw_network_policy::NetworkPolicy,
+        dir: &std::path::Path,
+    ) -> Result<Self, String> {
+        let mut local = Self::with_scratch(policy, None, dir.join("audio"))?;
+        local.pids = PidStore::new(dir);
+        Ok(local)
     }
 
     fn with_scratch(
@@ -969,6 +1011,7 @@ pub async fn local_model_install(
     app: AppHandle,
     local: State<'_, Arc<LocalTranscription>>,
     model_id: String,
+    approved_bytes: Option<u64>,
 ) -> Result<String, String> {
     let (spec, asset) = local
         .catalog
@@ -986,79 +1029,112 @@ pub async fn local_model_install(
     let sidecars = paths::sidecar_dir();
     let models_dir = paths::model_cache_dir();
 
-    let installing = crate::speech_install::Installing::begin(&app, &model_id)?;
-    let emit = |progress: InstallProgress| {
-        installing.update(&progress);
-        if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
-            tracing::debug!(error = %err, "could not report install progress");
+    let download = crate::activity::Download::begin(&app, "speech", &model_id).await?;
+    let result = async {
+        let installing = crate::speech_install::Installing::begin(&app, &model_id)?;
+        let emit = |progress: InstallProgress| {
+            download.speech(&progress);
+            installing.update(&progress);
+            if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
+                tracing::debug!(error = %err, "could not report install progress");
+            }
+        };
+
+        // The server first: a model with no server to load it is not usable, and the
+        // server is the smaller download of the two.
+        //
+        // **Only if it is not already there.** This used to reinstall
+        // unconditionally, which made every whisper model after the first
+        // uninstallable. `install` finishes by replacing the sidecar directory, and
+        // `resume_last_used` has started `whisper-server.exe` out of that same
+        // directory by the time any of this runs -- so `remove_dir_all` fails with
+        // `WinError 5` on the running executable, the `?` here returns, and the
+        // model is never downloaded at all. Reported from the bench on 2026-08-31,
+        // pressing *Install* on `base` with `tiny` already resumed: no
+        // `ggml-base.bin`, no `.partial`, and a `whisper.incoming` staging
+        // directory left behind at the promote step.
+        //
+        // `local_llm_install` in `local_llm.rs` has always guarded it exactly this
+        // way, for the same reason, which is why installing a GGUF worked on the
+        // same run that this failed.
+        //
+        // **Nothing is lost by skipping.** The unconditional call looked like a way
+        // to refresh a sidecar to the pinned version, and it never was: it can only
+        // succeed when no server is running, which is only ever the first install,
+        // when there is nothing to refresh. Every later call failed outright rather
+        // than updating anything. Keeping a sidecar current after the first install
+        // is KNEG-113, filed with the measurement.
+        let installation = kw_sidecar::locate(
+            SIDECAR,
+            asset,
+            &kw_sidecar::SearchPath {
+                bundled: None,
+                downloaded: sidecars.path.clone(),
+            },
+            &kw_sidecar::RealFs,
+        );
+
+        let cached = if approved_bytes.is_some() {
+            let root = models_dir.path.clone();
+            let entry = model.clone();
+            tokio::task::spawn_blocking(move || models::is_installed(&root, &entry))
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            false
+        };
+        setup::check_consent(
+            approved_bytes,
+            if sidecar_needed(&installation) {
+                asset.size_bytes
+            } else {
+                0
+            },
+            if cached {
+                Some(0)
+            } else {
+                model.expected_size_bytes
+            },
+        )?;
+        if sidecar_needed(&installation) {
+            kw_sidecar::install(&local.policy, spec, asset, &sidecars.path, &mut |p| {
+                emit(match p {
+                    kw_sidecar::Progress::Downloading { written, total } => {
+                        InstallProgress::Server { written, total }
+                    }
+                    kw_sidecar::Progress::Verifying => InstallProgress::Verifying,
+                    kw_sidecar::Progress::Extracting => InstallProgress::Extracting,
+                });
+            })
+            .await
+            .map_err(|err| err.to_string())?;
         }
-    };
 
-    // The server first: a model with no server to load it is not usable, and the
-    // server is the smaller download of the two.
-    //
-    // **Only if it is not already there.** This used to reinstall
-    // unconditionally, which made every whisper model after the first
-    // uninstallable. `install` finishes by replacing the sidecar directory, and
-    // `resume_last_used` has started `whisper-server.exe` out of that same
-    // directory by the time any of this runs -- so `remove_dir_all` fails with
-    // `WinError 5` on the running executable, the `?` here returns, and the
-    // model is never downloaded at all. Reported from the bench on 2026-08-31,
-    // pressing *Install* on `base` with `tiny` already resumed: no
-    // `ggml-base.bin`, no `.partial`, and a `whisper.incoming` staging
-    // directory left behind at the promote step.
-    //
-    // `local_llm_install` in `local_llm.rs` has always guarded it exactly this
-    // way, for the same reason, which is why installing a GGUF worked on the
-    // same run that this failed.
-    //
-    // **Nothing is lost by skipping.** The unconditional call looked like a way
-    // to refresh a sidecar to the pinned version, and it never was: it can only
-    // succeed when no server is running, which is only ever the first install,
-    // when there is nothing to refresh. Every later call failed outright rather
-    // than updating anything. Keeping a sidecar current after the first install
-    // is KNEG-113, filed with the measurement.
-    let installation = kw_sidecar::locate(
-        SIDECAR,
-        asset,
-        &kw_sidecar::SearchPath {
-            bundled: None,
-            downloaded: sidecars.path.clone(),
-        },
-        &kw_sidecar::RealFs,
-    );
-
-    if sidecar_needed(&installation) {
-        kw_sidecar::install(&local.policy, spec, asset, &sidecars.path, &mut |p| {
+        if cached {
+            let verified_by = VerifiedBy::declared_for(model);
+            emit(InstallProgress::Done { verified_by });
+            return Ok(verified_by.as_str().to_owned());
+        }
+        let installed = models::install(&local.policy, model, &models_dir.path, &mut |p| {
             emit(match p {
-                kw_sidecar::Progress::Downloading { written, total } => {
-                    InstallProgress::Server { written, total }
-                }
-                kw_sidecar::Progress::Verifying => InstallProgress::Verifying,
-                kw_sidecar::Progress::Extracting => InstallProgress::Extracting,
+                models::ModelProgress::Downloading { written, total } => InstallProgress::Model {
+                    id: model_id.clone(),
+                    written,
+                    total,
+                },
+                models::ModelProgress::Verifying => InstallProgress::Verifying,
             });
         })
         .await
         .map_err(|err| err.to_string())?;
+
+        let verified_by = VerifiedBy::measured(&installed.verification);
+        emit(InstallProgress::Done { verified_by });
+
+        Ok(verified_by.as_str().to_owned())
     }
-
-    let installed = models::install(&local.policy, model, &models_dir.path, &mut |p| {
-        emit(match p {
-            models::ModelProgress::Downloading { written, total } => InstallProgress::Model {
-                id: model_id.clone(),
-                written,
-                total,
-            },
-            models::ModelProgress::Verifying => InstallProgress::Verifying,
-        });
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-
-    let verified_by = VerifiedBy::measured(&installed.verification);
-    emit(InstallProgress::Done { verified_by });
-
-    Ok(verified_by.as_str().to_owned())
+    .await;
+    download.finish(result).await
 }
 
 /* ------------------------------------------------------------------ refresh */
@@ -1190,8 +1266,11 @@ pub async fn local_server_refresh(
         .map_err(|err| err.to_string())?;
     let sidecars = paths::sidecar_dir();
 
+    let download = crate::activity::Download::begin(&app, "speech", "speech-server").await?;
+    let result = async {
     let installing = crate::speech_install::Installing::begin(&app, "speech-server")?;
     let emit = |progress: InstallProgress| {
+        download.speech(&progress);
         installing.update(&progress);
         if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
             tracing::debug!(error = %err, "could not report refresh progress");
@@ -1244,40 +1323,37 @@ pub async fn local_server_refresh(
         }),
         Err(err) => Err(refresh_failure(&err.to_string(), &restart)),
     }
+    }.await;
+    download.finish(result).await
 }
 
 /// Start the local server with an installed model.
 #[tauri::command]
 pub async fn local_server_start(
+    app: AppHandle,
     state: State<'_, crate::state::AppState>,
+    runtime: State<'_, Arc<crate::dictation::DictationRuntime>>,
     local: State<'_, Arc<LocalTranscription>>,
     asr: State<'_, Arc<crate::local_asr::LocalAsr>>,
     model_id: String,
+    setup_languages: Option<Vec<String>>,
 ) -> Result<u16, String> {
-    // Held until the new model is remembered, so dictation refuses a start for
-    // the whole switch rather than recording into a route half-way through
-    // changing (KNEG-388).
+    let languages = setup_languages
+        .map(crate::dictation::validated_local_languages)
+        .transpose()?;
     let _switching = local.switching.begin();
-    // And refused while something is using the server, unless it is the model
-    // already running, which stops nothing while it answers its health check
-    // (KNEG-414).
+    let _route = crate::processing::edit(state.policy().processing(), &runtime)?;
     let _change = local.begin_change(Some(&model_id))?;
     let port = local.start_model(&model_id).await?;
-
-    // One local engine at a time. Choosing a whisper model releases a sherpa
-    // selection, because otherwise the sherpa one would keep winning and this
-    // button would appear to do nothing -- see `local_asr`'s module doc.
-    crate::local_asr::clear_selection(state.db(), &asr.selection()).await;
-
-    // Remembered only after it actually came up, so a model that fails to start
-    // is not the one resumed at the next launch.
-    if let Err(err) = kw_storage::settings::set(state.db().pool(), LOCAL_MODEL_KEY, &model_id).await
-    {
-        // Not fatal: the server is running. The next launch just will not know
-        // to bring it back, which is the state we were in before this existed.
-        tracing::warn!(error = %err, "could not remember the local model");
+    setup::remember(state.db(), &model_id, languages.as_deref())
+        .await
+        .map_err(|e| {
+            format!("The model started but the choice could not be saved. Try again. {e}")
+        })?;
+    crate::local_asr::clear_selection(&asr.selection());
+    if let Some(languages) = languages {
+        let _ = app.emit("dictation-languages", &languages);
     }
-
     Ok(port)
 }
 
@@ -1642,7 +1718,9 @@ async fn model_to_resume(db: &kw_storage::Db) -> Resume {
             .flatten()
             .unwrap_or_default();
 
-    if !route.use_local_whisper {
+    if route.transcription_mode.as_deref() == Some("self-hosted")
+        || (!route.use_local_whisper && route.transcription_mode.as_deref() != Some("local"))
+    {
         return Resume::NotRouted;
     }
 

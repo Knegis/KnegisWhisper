@@ -36,6 +36,7 @@
  * server is "the text engine".
  */
 
+import { listenUntilDisposed } from "../lib/tauriEvents";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FailureLine } from "../components/FailureLine";
@@ -480,8 +481,7 @@ function SearchByMeaning() {
   }, []);
   useEffect(() => {
     void load();
-    const subscription = onSemanticChanged(() => { void load(); });
-    return () => { void subscription.then((stop) => stop()).catch(() => undefined); };
+    return listenUntilDisposed<void>(onSemanticChanged, () => { void load(); }, cause => setProblem(message(cause)));
   }, [load]);
   const act = async (work: () => Promise<void>) => {
     setBusy(true); setProblem(null);

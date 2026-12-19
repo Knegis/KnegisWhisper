@@ -61,7 +61,7 @@ jobs:
           python -m unittest discover -s tools/uninstall -p "test_*.py"
 
       - name: CI selection and entry-point tests
-        run: node --test tools/ci/changes.test.mjs tools/ci/entry.test.mjs
+        run: node --test tools/ci/changes.test.mjs tools/ci/entry.test.mjs tools/ci/rust-edges.test.mjs tools/ci/workflows.test.mjs tools/ci/performance.test.mjs tools/ci/reliability.test.mjs
 
       - name: Integration parity
         run: node tools/integration-audit/verify-parity.mjs
@@ -184,8 +184,12 @@ jobs:
       - run: npm ci
         working-directory: apps/desktop
 
+      - name: React hook ordering and dependencies
+        run: npm run lint:hooks
+        working-directory: apps/desktop
+
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npm run typecheck
         working-directory: apps/desktop
 
       - name: TypeScript tests
@@ -257,6 +261,9 @@ jobs:
       - run: npx vite build
         working-directory: apps/desktop
 
+      - name: Check direct Rust dependencies
+        run: node tools/ci/rust-edges.mjs
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -264,7 +271,21 @@ jobs:
         run: cargo clippy --profile ci --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --profile ci --workspace --no-fail-fast
+        env:
+          KW_UPGRADE_REPORT: ${{ runner.temp }}/database-upgrades.md
+        run: cargo test --profile ci --locked --workspace --no-fail-fast
+
+      - name: Record synthetic database upgrade coverage
+        shell: bash
+        env:
+          REPORT: ${{ runner.temp }}/database-upgrades.md
+        run: |
+          test -s "$REPORT"
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Screenshot insertion on a private window station (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --profile ci -p kw-platform --test screenshot_clipboard -- --ignored
 
       - name: Calendar callback repetition (macOS)
         if: runner.os == 'macOS'
@@ -283,7 +304,7 @@ jobs:
       - name: Build
         run: cargo build --profile ci --workspace
 
-      # Last on purpose. This is the only step that resolves `tauri` with a
+      # Keep the Tauri tests and their Windows checks together. They use a
       # different feature set, so it rebuilds tauri and everything downstream;
       # earlier in the sequence it would invalidate the cache for every step
       # after it. `--lib` keeps the application binary out of this build, which
@@ -292,8 +313,30 @@ jobs:
       # Without this step the mock-webview IPC test compiles nowhere and runs
       # nowhere, which is what KNEG-147 recorded. `tools/feature-audit/scan.mjs`
       # in the Contracts job is what keeps it from silently going away again.
+      - name: Clippy (Tauri IPC boundary)
+        run: cargo clippy -p knegiswhisper --lib --tests --features tauri-test --profile ci --locked -- -D warnings
+
       - name: Test (Tauri IPC boundary)
         run: cargo test --profile ci -p knegiswhisper --lib --features tauri-test
+
+      - name: Native Windows WebView checks
+        if: runner.os == 'Windows'
+        run: node tools/ci/native-windows.mjs
+
+      - name: Measure Windows app performance
+        if: runner.os == 'Windows'
+        run: node tools/ci/performance.mjs --samples 11 --runner windows-ci --baselines tools/ci/performance-baselines
+
+      - name: Keep Windows measurements and first-attempt results
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-checks-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            target/ci-evidence/native/*/results.json
+            target/ci-evidence/performance/*/report.json
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: Windows uninstall helper tests
         if: runner.os == 'Windows'

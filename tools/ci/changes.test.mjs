@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { classifyChanges } from "./changes.mjs";
+import { classifyChanges, selectedChecks, checkSummary } from "./changes.mjs";
 
 test("documentation only runs contracts", () => {
   assert.deepEqual(classifyChanges(["README.md", "docs/SECURITY.md"]), { frontend: false, windows: false, notices: false });
@@ -44,8 +44,69 @@ test("bundled notices, fonts and generator inputs cannot bypass freshness", () =
 test("CI wires notices selection into the Windows job and preserves manual runs", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(workflow, /notices: \$\{\{ steps\.paths\.outputs\.notices \}\}/);
-  const job = workflow.split("\n  notices:\n")[1];
+  const job = workflow.replaceAll("\r", "").split("\n  notices:\n")[1];
   assert.ok(job, "notices job exists");
   assert.match(job, /needs: \[changes, contracts\]/);
   assert.match(job, /if: github\.event_name == 'workflow_dispatch' \|\| needs\.changes\.outputs\.notices == 'true'/);
+});
+
+test("selected rules explain how to reproduce a coverage failure from the root", () => {
+  const cases = [
+    [[".github/pull_request_template.md", "docs/ARCHITECTURE.md"], ["Repository contracts", "IPC parity"]],
+    [["crates/meeting-core/src/lib.rs"], ["Crate boundaries", "Format", "Clippy", "Workspace tests", "Desktop IPC", "Native WebViews"]],
+    [["apps/desktop/src-tauri/src/lib.rs"], ["Desktop IPC", "Screenshot paste", "Local performance"]],
+    [["apps/desktop/eslint.config.mjs"], ["React hooks", "TypeScript", "Frontend tests", "Bundled notices"]],
+    [["apps/desktop/src/lib/ipc.ts", "config/integration-manifest.json"], ["IPC parity", "Desktop IPC", "React hooks"]],
+  ];
+  for (const [paths, expected] of cases) {
+    const selection = classifyChanges(paths);
+    const checks = new Map(selectedChecks(selection));
+    const summary = checkSummary(selection);
+    for (const name of expected) {
+      assert.ok(checks.has(name), paths + " must run " + name);
+      assert.ok(summary.includes("`" + checks.get(name) + "`"), "Missing reproduction for " + name);
+    }
+    if (!selection.frontend) assert.equal(checks.has("React hooks"), false);
+    if (!selection.windows) assert.equal(checks.has("Clippy"), false);
+  }
+  assert.deepEqual(classifyChanges(cases[0][0]), {frontend:false,windows:false,notices:false});
+});
+
+// Exercise the actual workflow so a green classifier cannot hide a removed step.
+function missingRules(yaml) {
+  const commands = [
+    ["contracts", "node tools/integration-audit/verify-parity.mjs", "IPC parity"],
+    ["frontend", "npm run lint:hooks", "React hooks"],
+    ["frontend", "npm run typecheck", "TypeScript"],
+    ["frontend", "npm test", "Frontend tests"],
+    ["rust", "cargo fmt --all --check", "Format"],
+    ["rust", "cargo clippy --profile ci --workspace --all-targets -- -D warnings", "Clippy"],
+    ["rust", "node tools/ci/rust-edges.mjs", "Crate boundaries"],
+    ["rust", "cargo test --profile ci --locked --workspace --no-fail-fast", "Workspace tests"],
+    ["rust", "cargo clippy -p knegiswhisper --lib --tests --features tauri-test --profile ci --locked -- -D warnings", "Desktop IPC lint"],
+    ["rust", "cargo test --profile ci -p knegiswhisper --lib --features tauri-test", "Desktop IPC"],
+    ["rust", "node tools/ci/native-windows.mjs", "Native WebViews"],
+    ["rust", "node tools/ci/performance.mjs --samples 11 --runner windows-ci --baselines tools/ci/performance-baselines", "Local performance"],
+  ];
+  const repro = new Map(selectedChecks(classifyChanges(["Cargo.toml"])));
+  const jobs = yaml.replaceAll("\r", "").split(/^  ([\w-]+):\n/gm);
+  return commands.flatMap(([job, command, name]) => {
+    const section = jobs[jobs.indexOf(job) + 1] ?? "";
+    return section.split("\n").some(line => line.trim() === "run: " + command)
+      ? [] : [name + " missing from " + job + ". Run " + repro.get(name)];
+  });
+}
+
+test("actual jobs enforce the selected rules and explain a deliberately deleted gate", () => {
+  const yaml = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.deepEqual(missingRules(yaml), []);
+  const broken = yaml.replace("run: npm run lint:hooks", "run: echo skipped")
+    .replace("run: node tools/ci/rust-edges.mjs", "run: echo skipped");
+  assert.deepEqual(missingRules(broken), [
+    "React hooks missing from frontend. Run npm --prefix apps/desktop run lint:hooks",
+    "Crate boundaries missing from rust. Run node tools/ci/rust-edges.mjs",
+  ]);
+  assert.match(yaml, /needs\.changes\.outputs\.frontend == 'true'/);
+  assert.match(yaml, /needs\.changes\.outputs\.windows == 'true'/);
+  assert.match(yaml, /workflow_dispatch' && '\["windows-latest","macos-latest","ubuntu-latest"\]' \|\| '\["windows-latest"\]'/);
 });

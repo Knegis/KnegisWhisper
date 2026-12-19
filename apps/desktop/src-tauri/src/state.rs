@@ -22,6 +22,8 @@ pub struct AppState {
     recording_directory: std::path::PathBuf,
     #[cfg(test)]
     test_import_scratch: Option<Arc<tempfile::TempDir>>,
+    pub(crate) incidents: crate::diagnostics::Incidents,
+    pub(crate) downloads: crate::activity::DownloadProgress,
     pub(crate) transcript_pages:
         Arc<tokio::sync::Mutex<kw_notes_core::transcript_page::PendingPages>>,
 }
@@ -64,6 +66,9 @@ impl AppState {
         }
         tracing::info!(path = %path.display(), "opening the database");
         let db = open_database(&path).await?;
+        let policy = kw_network_policy::NetworkPolicy::new()
+            .context("could not set up the network policy")?;
+        crate::processing::restore(&db, &policy).await?;
         Ok(Self {
             db,
             credentials: if kw_storage::paths::debug_profile().is_some() {
@@ -71,11 +76,12 @@ impl AppState {
             } else {
                 Arc::new(OsCredentialStore::new())
             },
-            policy: kw_network_policy::NetworkPolicy::new()
-                .context("could not set up the network policy")?,
+            policy,
             recording_directory: kw_notes_core::recordings::recording_dir(),
             #[cfg(test)]
             test_import_scratch: None,
+            incidents: Default::default(),
+            downloads: Default::default(),
             transcript_pages: Default::default(),
         })
     }
@@ -90,12 +96,14 @@ impl AppState {
             policy: kw_network_policy::NetworkPolicy::new()?,
             recording_directory: kw_notes_core::recordings::recording_dir(),
             test_import_scratch: Some(Arc::new(tempfile::tempdir()?)),
+            incidents: Default::default(),
+            downloads: Default::default(),
             transcript_pages: Default::default(),
         })
     }
 
-    /// Reopen a disposable native-test database without using the user's profile.
-    #[cfg(all(test, windows, feature = "tauri-test"))]
+    /// Reopen a disposable test database without using the user's profile.
+    #[cfg(test)]
     pub(crate) fn with_test_db(mut self, db: Db) -> Self {
         self.db = db;
         self

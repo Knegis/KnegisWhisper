@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { answerQuitAboutUnsavedWork, onQuitAsksAboutUnsavedWork } from "../lib/ipc";
 import { SettingsDraftRegistry, answerQuit, type SettingsDraft } from "../lib/settingsDrafts";
 import { listenUntilDisposed } from "../lib/tauriEvents";
+import type { AutosaveStatus } from "../lib/useAutosave";
 
 type DraftContext = { registry: SettingsDraftRegistry; request: (action: () => void) => Promise<boolean> };
 const Context = createContext<DraftContext | null>(null);
@@ -75,7 +76,7 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
 }
 
 /** Register unsaved work that a page switch must save or discard first (KNEG-587). */
-export function useUnsavedWork(entry: SettingsDraft, refresh: readonly unknown[]): void {
+export function useUnsavedWork(entry: SettingsDraft, saveStatus: AutosaveStatus, secondaryStatus: AutosaveStatus): void {
   const registry = useContext(Context)?.registry;
   const id = useId();
   const latest = useRef(entry); latest.current = entry;
@@ -84,7 +85,7 @@ export function useUnsavedWork(entry: SettingsDraft, refresh: readonly unknown[]
     dirty: () => latest.current.dirty(), settle: () => latest.current.settle(),
     save: () => latest.current.save(), discard: () => latest.current.discard(),
   }), [registry, id]);
-  useLayoutEffect(() => { registry?.notify(); }, [registry, ...refresh]);
+  useLayoutEffect(() => { registry?.notify(); }, [registry, entry.label, saveStatus, secondaryStatus]);
 }
 
 /** Serialize writes, expose their failures and register the current form operations. */

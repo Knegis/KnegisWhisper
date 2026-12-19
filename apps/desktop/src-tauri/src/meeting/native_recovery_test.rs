@@ -48,7 +48,7 @@ fn native_recovery_report(proof: State<'_, Proof>, passed: bool, message: String
     proof.finished.store(passed, Ordering::SeqCst);
 }
 #[test]
-#[ignore = "requires interactive Windows and the worktree Vite server on 5198"]
+#[ignore = "requires Windows WebView2 in a disposable profile"]
 fn recovered_provider_and_lightweight_notes_cross_native_ipc() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("recordings");
@@ -92,7 +92,8 @@ fn recovered_provider_and_lightweight_notes_cross_native_ipc() {
       await invoke('native_recovery_report',{passed:true,message:'recovery provenance, metadata list and committed update passed'});
     })().catch(error=>window.__TAURI_INTERNALS__.invoke('native_recovery_report',{passed:false,message:String(error)}));"#;
     let mut context = tauri::generate_context!();
-    context.config_mut().build.dev_url = Some("http://127.0.0.1:5198/".parse().unwrap());
+    context.config_mut().build.dev_url = None;
+    context.set_assets(Box::new(crate::window_ipc_native_test::Page));
     context.config_mut().app.windows[0].visible = false;
     context.config_mut().app.windows[0].create = true;
     context.config_mut().app.windows[0].data_directory = Some(temp.path().join("webview"));

@@ -10,9 +10,9 @@ use std::{collections::BTreeMap, fmt, ops::Range};
 use ts_rs::TS;
 
 pub const MAX_RAW_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ROWS: usize = 65_536;
+pub(crate) const MAX_ROWS: usize = 65_536;
 const PAGE_ROWS: usize = 256;
-const PAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const PAGE_BYTES: usize = 1024 * 1024;
 const VIEW_BYTES: usize = 32 * 1024 * 1024;
 const INVALID: &str = "The stored transcript is not a list of valid segments.";
 const LIMIT: &str = "This transcript exceeds the size supported by the transcript viewer.";

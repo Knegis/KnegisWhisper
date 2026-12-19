@@ -4,16 +4,19 @@ import {
   folderShareImport, folderShareCancel, folderShareDismiss, folderShareShowExport,
   type Folder, type ShareOptions, type SharePreview, type ShareStatus,
 } from "../lib/ipc";
-import { sharingActive, sharingBytes, sharingStage } from "../lib/folderSharing";
+import { ShareScope } from "./ShareScope";
+import { contentChoices, presets, sharingActive, sharingBytes, sharingSelection, sharingStage } from "../lib/folderSharing";
 import "./FolderSharing.css";
 
 type Props = { folder: Folder | null; trigger: HTMLElement | null; importRequest: number; close: () => void; flush: () => Promise<void>; imported: (folderId: number) => Promise<void> };
-const contentChoices: [keyof ShareOptions, string][] = [["personalNotes", "Personal notes"], ["summaries", "Summaries"], ["transcripts", "Transcripts"], ["recordings", "Recordings"]];
 
 export function FolderSharing({ folder, trigger, importRequest, close, flush, imported }: Props) {
-  const [preview, setPreview] = useState<SharePreview | null>(null);
+  const [loaded, setPreview] = useState<(SharePreview & { folderId: number }) | null>(null);
+  const preview = loaded?.folderId === folder?.id ? loaded : null;
+  const folderId = useRef(folder?.id);
+  folderId.current = folder?.id;
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [options, setOptions] = useState<ShareOptions>({ personalNotes: true, summaries: true, transcripts: true, recordings: true });
+  const [options, setOptions] = useState<ShareOptions>(presets["Summary only"]);
   const [status, setStatus] = useState<ShareStatus | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -25,27 +28,30 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
   const opener = useRef<HTMLElement | null>(null);
   const callbacks = useRef({ imported, close, flush });
   callbacks.current = { imported, close, flush };
-  const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
-  const run = async (action: () => Promise<unknown>) => {
+  const fail = useCallback((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)), []);
+  const run = useCallback(async (action: () => Promise<unknown>) => {
     setError(null); setPending(true);
     try { await action(); } catch (cause) { fail(cause); } finally { setPending(false); }
-  };
+  }, [fail]);
   useEffect(() => {
+    setOptions(presets["Summary only"]);
+    setSelected(new Set());
     if (!folder) { setPreview(null); return; }
     let live = true;
     setError(null); setPreview(null); setMinimized(false);
     void folderSharePreview(folder.id).then(value => {
       if (!live) return;
-      setPreview(value); setSelected(new Set(value.notes.map(note => note.id))); setOptions(value.options);
+      setPreview({ ...value, folderId: folder.id });
+      setSelected(new Set(value.notes.map(note => note.id)));
     }).catch(cause => { if (live) fail(cause); });
     return () => { live = false; };
-  }, [folder]);
+  }, [folder, fail]);
   useEffect(() => {
     if (!importRequest || importStarted.current === importRequest) return;
     importStarted.current = importRequest;
     setMinimized(false);
     void run(async () => { await folderSharePickImport(); setStatus(await folderShareStatus()); });
-  }, [importRequest]);
+  }, [importRequest, run]);
   const poll = useCallback(async () => {
     try {
       const value = await folderShareStatus();
@@ -55,7 +61,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
         await callbacks.current.imported(value.folderId);
       }
     } catch (cause) { fail(cause); }
-  }, []);
+  }, [fail]);
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -63,7 +69,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
     void tick();
     return () => { live = false; clearTimeout(timer); };
   }, [poll]);
-  useEffect(() => { if (status?.stage === "awaiting-confirmation") setName(status.preview?.folderName ?? "Shared folder"); }, [status?.operationId, status?.stage]);
+  useEffect(() => { if (status?.stage === "awaiting-confirmation") setName(status.preview?.folderName ?? "Shared folder"); }, [status?.operationId, status?.stage, status?.preview?.folderName]);
   const visible = (folder !== null || status !== null || pending || error !== null) && !(minimized && status && sharingActive(status.stage) && status.stage !== "awaiting-confirmation");
   useEffect(() => {
     const node = dialog.current;
@@ -72,7 +78,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
       opener.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
       node.showModal();
     } else if (!visible && node.open) { node.close(); }
-  }, [visible]);
+  }, [visible, trigger]);
   const dismiss = async () => {
     if (status && sharingActive(status.stage)) { await folderShareCancel(status.operationId); await poll(); return; }
     if (status) await folderShareDismiss(status.operationId);
@@ -81,8 +87,23 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
   const exportReady = folder !== null && preview !== null && !status;
   const importReady = status?.stage === "awaiting-confirmation";
   const done = status !== null && !sharingActive(status.stage);
-  const selectedNotes = preview?.notes.filter(note => selected.has(note.id)) ?? [];
-  const missing = options.recordings && selectedNotes.some(note => note.recordingMissing);
+  const selection = sharingSelection(preview?.notes ?? [], options, selected);
+  const saveSnapshot = async () => {
+    if (!folder || !preview || selection.missing || !selection.ids.length) return;
+    await callbacks.current.flush();
+    if (folderId.current !== folder.id) return;
+    const fresh = await folderSharePreview(folder.id);
+    if (folderId.current !== folder.id) return;
+    if (fresh.folderName !== preview.folderName || JSON.stringify(fresh.notes) !== JSON.stringify(preview.notes)) {
+      setPreview({ ...fresh, folderId: folder.id });
+      setOptions(presets["Summary only"]);
+      setSelected(new Set());
+      throw new Error("The folder changed. Review the updated notes and choose what to include again.");
+    }
+    await folderShareExport(folder.id, selection.ids, selection.effective);
+    setStatus(await folderShareStatus());
+    callbacks.current.close();
+  };
   return <dialog ref={dialog} className="folder-sharing" aria-labelledby="folder-sharing-title" onClose={() => {
     const from = opener.current;
     // Resizing can hide the list panel while the dialog is open. The hidden panel stays
@@ -95,19 +116,10 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
     <h2 id="folder-sharing-title">{status?.direction === "import" ? "Import shared folder" : folder || status?.direction === "export" ? "Share folder" : "Folder sharing"}</h2>
     <div className="folder-sharing-body">
     {folder && !status && <>
-      <p>Creates a copy you can send. Later changes aren’t shared automatically.</p>
+      <p>Recipients get a snapshot. Later changes stay on your computer.</p>
       {!preview && !error && <p role="status">Reading folder…</p>}
-      {preview && <>
-        <h3>{preview.folderName}</h3>
-        <p>{selected.size} of {preview.notes.length} notes selected · approximately {sharingBytes(selectedNotes.reduce((sum, note) => sum + note.textBytes + (options.recordings ? note.recordingBytes : 0), 0))}</p>
-        <p className="muted">Estimate includes all note text; excluding text can make the file smaller.</p>
-        <fieldset disabled={pending}><legend>include</legend>{contentChoices.map(([key, label]) => <label key={key}><input type="checkbox" checked={options[key]} onChange={event => setOptions(value => ({ ...value, [key]: event.target.checked }))} />{label}</label>)}</fieldset>
-        {!options.transcripts && options.summaries && <p>Summary source links will be removed because transcripts aren’t included.</p>}
-        <div className="folder-sharing-selection"><button type="button" disabled={pending} onClick={() => setSelected(new Set(preview.notes.map(note => note.id)))}>Select all</button><button type="button" disabled={pending} onClick={() => setSelected(new Set())}>Select none</button></div>
-        <div className="folder-sharing-notes">{preview.notes.map(note => <label key={note.id}><input type="checkbox" disabled={pending} checked={selected.has(note.id)} onChange={event => setSelected(value => { const next = new Set(value); if (event.target.checked) next.add(note.id); else next.delete(note.id); return next; })} /><span>{note.title || "Untitled note"}{note.recordingMissing && <small>Recording unavailable</small>}</span><span>{sharingBytes(note.recordingBytes)}</span></label>)}</div>
-        <p>Titles, dates and participant names are included. This file has no password protection.</p>
-        {missing && <p role="alert">A selected recording is unavailable. Restore it, exclude its note, or uncheck Recordings.</p>}
-      </>}
+      {preview && <ShareScope preview={preview} options={options} pending={pending} selection={selection}
+        selected={selected} setSelected={setSelected} setOptions={setOptions} />}
     </>}
     {importReady && status.preview && <>
       <p>Imports a separate copy. Existing folders and notes won’t change.</p>
@@ -122,7 +134,7 @@ export function FolderSharing({ folder, trigger, importRequest, close, flush, im
     {(error || status?.error) && <p role="alert">{error ?? status?.error}</p>}
     </div>
     <div className="folder-sharing-actions">
-      {exportReady && <button type="button" className="primary" disabled={pending || selected.size === 0 || missing} onClick={() => { void run(async () => { await callbacks.current.flush(); await folderShareExport(folder.id, [...selected], options); setStatus(await folderShareStatus()); callbacks.current.close(); }); }}>Save sharing file…</button>}
+      {exportReady && <button type="button" className="primary" disabled={pending || !selection.ids.length || selection.missing} onClick={() => void run(saveSnapshot)}>Save sharing file…</button>}
       {importReady && <button type="button" className="primary" disabled={pending || !name.trim()} onClick={() => { void run(async () => { await folderShareImport(status.operationId, name); await poll(); }); }}>Import folder</button>}
       {status?.savedTo && <button type="button" onClick={() => { void run(() => folderShareShowExport(status.operationId)); }}>Show in folder</button>}
       {status && sharingActive(status.stage) && !importReady && <button type="button" disabled={pending} onClick={() => setMinimized(true)}>Keep working</button>}

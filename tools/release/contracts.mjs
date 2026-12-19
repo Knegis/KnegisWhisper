@@ -2,7 +2,9 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 const checks = [
-  ["--test", "tools/ci/changes.test.mjs", "tools/ci/entry.test.mjs"],
+  ["--test", "tools/ci/changes.test.mjs", "tools/ci/entry.test.mjs", "tools/ci/rust-edges.test.mjs",
+    "tools/ci/workflows.test.mjs", "tools/ci/performance.test.mjs", "tools/ci/reliability.test.mjs"],
+  ["--test", "tools/visual-check/run-all.test.mjs", "tools/visual-check/browser.test.mjs"],
   ["tools/integration-audit/verify-parity.mjs"],
   ["tools/settings-audit/scan.mjs"],
   ["tools/integration-audit/verify-binaries.mjs"],
@@ -21,7 +23,10 @@ const checks = [
 for (const args of checks) {
   const result = spawnSync(process.execPath, args, { stdio: "inherit" });
   if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.status !== 0) {
+    console.error("Reproduce with node " + args.join(" "));
+    process.exit(result.status ?? 1);
+  }
 }
 const manifest = JSON.parse(readFileSync("config/integration-manifest.json", "utf8"));
 const baseline = JSON.parse(readFileSync("config/upstream-integration-baseline.json", "utf8"));

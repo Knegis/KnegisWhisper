@@ -176,7 +176,7 @@ impl kw_local_api::runtime::Runtime for DesktopRuntime {
                     crate::meeting::MeetingPlan::default(),
                     crate::meeting::CalendarLinkChoice::Auto,
                     None,
-                    guard.as_deref(),
+                    guard,
                 )
                 .await
                 .map_err(unavailable)?,

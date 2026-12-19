@@ -1,12 +1,11 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { forgetVoiceQuestion } from "../lib/destructiveQuestions";
 import { askConfirm } from "./ConfirmDialog";
 import { deleteKnownVoice, getKnownVoicesStatus, renameKnownVoice, repairKnownVoices, setKnownVoicesEnabled } from "../lib/ipc";
 import { useRefresh } from "../lib/useRefresh";
 
 export function KnownVoices({ refreshKey }: { refreshKey: string }) {
-  const load = useCallback(() => getKnownVoicesStatus(), [refreshKey]);
-  const { data, error, guard } = useRefresh(load);
+  const { data, error, guard } = useRefresh(getKnownVoicesStatus, refreshKey);
   const [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<unknown>) => {
     if (busy) return;

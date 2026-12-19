@@ -59,7 +59,12 @@ fn allowed(label: &str, command: &str) -> bool {
         "meeting" => matches!(
             command,
             "meeting_status"
+                | "meeting_change_language"
+                | "meeting_panel_register"
+                | "meeting_indicator_ack"
+                | "meeting_notes_flush_ack"
                 | "meeting_notes_get"
+                | "meeting_notes_stage"
                 | "meeting_notes_update"
                 | "meeting_notification_placement_save"
                 | "meeting_accept_offer"

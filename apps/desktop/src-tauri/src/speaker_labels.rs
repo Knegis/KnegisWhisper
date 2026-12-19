@@ -179,6 +179,7 @@ async fn run(state: &AppState, job: &Job) -> Result<(), String> {
     let path =
         kw_notes_core::recordings::resolve(state.recording_directory(), &recording.storage_key)
             .ok_or("Invalid recording name.")?;
+    let _lease = kw_notes_core::recordings::ownership::reading(&path)?;
     if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
         return Err(format!(
             "The recording is no longer at {}, and speaker labels are worked out from it.",

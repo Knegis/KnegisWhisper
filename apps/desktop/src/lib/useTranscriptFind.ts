@@ -88,7 +88,7 @@ export function useTranscriptFind({ rows, visible, playing, follow, onReleaseFol
   // typed key. What in the browser stops it is not traced. `useReveal` finishes a glide stopped
   // short, so a step's glide (Enter, Previous, Next) reaches its line all the same (KNEG-455 item 6).
   useLayoutEffect(() => {
-    if (matches.length === 0) return;
+    if (matches.length === 0 || position?.matches === matches) return;
     let start: number | null;
     if (was !== undefined) {
       start = current;
@@ -105,8 +105,7 @@ export function useTranscriptFind({ rows, visible, playing, follow, onReleaseFol
     if (start === null || next === undefined) return;
     if (was !== undefined && next.row === was.row && next.start === was.start) setPosition({ matches, ordinal: start });
     else goToMatch(matches, start, "instant");
-    // `was` and `current` are read as they are when the matches change; they changing alone moves nothing.
-  }, [matches, goToMatch]);
+  }, [matches, goToMatch, position, was, current, asideRef, rowRefs]);
 
   // Enter, Shift+Enter, Previous and Next: the next or the previous match, round from the last to the first.
   const step = (direction: 1 | -1) => {

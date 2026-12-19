@@ -1,5 +1,6 @@
 import { SettingsDraftsProvider, useSettingsNavigation } from "./components/SettingsDrafts";
 import { TitleBar } from "./components/TitleBar";
+import { PendingPaste } from "./components/PendingPaste";
 import type { SummarySetupTarget } from "./lib/ipc";
 import { LanguagePopup } from "./components/LanguagePopup";
 /**
@@ -70,10 +71,11 @@ import { PageHeader } from "./components/PageHeader";
 import { BackToSettings, SettingsSheet } from "./components/SettingsSheet";
 import { ConfirmHost } from "./components/ConfirmDialog";
 import { PanelCollapsed } from "./components/SplitView";
-import { getDiagnostics, getMeetingStatus, getRecoverableRecordings, onMeetingState, type Diagnostics, type MeetingState } from "./lib/ipc";
+import { getDiagnostics, getRecoverableRecordings, onMeetingEditUnconfirmed, onMeetingIndicatorLost, type Diagnostics } from "./lib/ipc";
+import { useMeetingSession } from "./lib/useMeetingSession";
 import { interruptedNotice } from "./lib/interruptedNotice";
 import { eyebrowOf, railOf, type ViewId } from "./lib/navigation";
-import { defaultDestination, initialHistory, navigationHistory, settingsReturnDestination } from "./lib/navigationHistory";
+import { defaultDestination, initialHistory, navigationHistory, settingsReturnDestination, type Destination } from "./lib/navigationHistory";
 import { PAGES } from "./lib/pages";
 import { currentSurface } from "./lib/surface";
 import { installIdleScrollbars } from "./lib/idleScrollbars";
@@ -92,7 +94,11 @@ import { IntegrationsMcp } from "./views/IntegrationsMcp";
 import { Meetings } from "./views/Meetings";
 import { Vocabulary } from "./views/Vocabulary";
 import { Notes } from "./views/Notes";
+import { Activity } from "./views/Activity";
+import { Home } from "./views/Home";
 import { NotesUpload } from "./views/NotesUpload";
+import { SettingsPrivacy } from "./views/SettingsPrivacy";
+import { SettingsLanguages, SettingsMicrophone } from "./views/SettingsAudio";
 import { SettingsMeetings } from "./views/SettingsMeetings";
 import { SettingsIntelligence } from "./views/SettingsIntelligence";
 import { SettingsIntelligenceLocal } from "./views/SettingsIntelligenceLocal";
@@ -167,26 +173,39 @@ function renderView(
   view: ViewId,
   diagnostics: Diagnostics,
   select: (id: ViewId) => void,
-  searchNoteRequest: { id: number; transcriptRow: number | null; summaryFocus?: boolean } | null,
+  searchNoteRequest: { id: number; transcriptRow: number | null; summaryFocus?: boolean; recognitionFocus?: boolean } | null,
   openNote: (id: number, transcriptRow?: number) => void,
   openSummarySetup: (id: number, target: SummarySetupTarget) => void,
   summaryFocus: number | undefined,
+  destination: Destination,
+  visit: (target: Destination) => void,
 ): ReactNode {
   switch (view) {
     case "dictation":
       return <DictationView onGoTo={select} />;
+    case "privacy":
+      return <SettingsPrivacy onGoTo={select} />;
+    case "microphone":
+      return <SettingsMicrophone />;
+    case "languages":
+      return <SettingsLanguages />;
     case "shortcuts":
       return <SettingsShortcuts hook={diagnostics.modifierOnlyShortcuts} />;
     case "meetings":
-      return <Meetings onGoTo={select} onOpenNote={openNote} />;
+      return <Meetings onGoTo={select} onOpenNote={openNote}
+        onReviewSummary={noteId => visit({ view: "notes", noteId, summaryFocus: true })} />;
     case "meeting-settings":
       return <SettingsMeetings onGoToVocabulary={() => select("vocabulary")} />;
     case "notes":
       return <Notes openRequest={searchNoteRequest} onOpenNote={openNote} onImport={() => select("notes-upload")} onSummarySetup={openSummarySetup} />;
     case "vocabulary":
       return <Vocabulary />;
+    case "home":
+      return <Home onGoTo={select} onOpenNote={openNote} />;
+    case "activity":
+      return <Activity visit={visit} />;
     case "notes-upload":
-      return <NotesUpload onOpenNote={openNote} />;
+      return <NotesUpload onOpenNote={openNote} retryOf={destination.retryOf ?? null} onActivity={() => select("activity")} />;
     case "providers":
       return <SettingsProviders onGoTo={select} />;
     case "transcription":
@@ -242,7 +261,7 @@ function Shell() {
   // `PAGES[view]`.
   const page = PAGES[view];
   // A new request for each destination, so a row chosen again is shown again (KNEG-406).
-  const searchNoteRequest = useMemo(() => destination.noteId === undefined ? null : { id: destination.noteId, transcriptRow: destination.transcriptRow ?? null, ...(destination.summaryFocus ? { summaryFocus: true } : {}) }, [destination]);
+  const searchNoteRequest = useMemo(() => destination.noteId === undefined ? null : { id: destination.noteId, transcriptRow: destination.transcriptRow ?? null, ...(destination.summaryFocus ? { summaryFocus: true } : {}), ...(destination.recognitionFocus ? { recognitionFocus: true } : {}) }, [destination]);
   const openNote = useCallback((id: number, transcriptRow?: number) => navigate({ type: "visit", destination: { view: "notes", noteId: id, ...(transcriptRow === undefined ? {} : { transcriptRow }) } }), [navigate]);
 
   /*
@@ -314,29 +333,20 @@ function Shell() {
   // Rust announces the meeting's state wherever the window is, so the pill can
   // say so from any page. The first read covers a window opened mid-meeting.
   // Only while audio is being captured: stalled and finishing record nothing.
-  const capturing = (state: MeetingState) => state === "recording" || state === "recording-without-transcript";
-  const [meetingRecording, setMeetingRecording] = useState(false);
+  const { state: meetingState } = useMeetingSession();
+  const meetingRecording = meetingState === "recording" || meetingState === "recording-without-transcript";
   useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    // A meeting cut short -- the application ended while it ran or was being
-    // saved -- has no note, only a row on the Meetings page. Said from every
-    // other screen too, so it is not taken for deleted. Read at launch and
-    // whenever a meeting or a recovery ends; the list is empty while one runs.
-    const readInterrupted = () => {
-      void getRecoverableRecordings().then((found) => { if (!disposed) setCutShort(interruptedNotice(found)); }).catch(() => {});
-    };
-    void getMeetingStatus().then((status) => { if (!disposed) setMeetingRecording(capturing(status.state)); }).catch(() => {});
-    readInterrupted();
-    void onMeetingState((state) => {
-      if (disposed) return;
-      setMeetingRecording(capturing(state));
-      if (state === "idle") readInterrupted();
-    }).then((unlisten) => {
-      if (disposed) unlisten(); else stop = unlisten;
-    });
-    return () => { disposed = true; stop?.(); };
-  }, []);
+    if (meetingState !== "idle") return;
+    let active = true;
+    void getRecoverableRecordings()
+      .then(found => { if (active) setCutShort(interruptedNotice(found)); })
+      .catch(() => { /* Meetings shows storage errors with a retry. */ });
+    return () => { active = false; };
+  }, [meetingState]);
+  const [editUnconfirmed, setEditUnconfirmed] = useState(false);
+  useEffect(() => onMeetingEditUnconfirmed(() => setEditUnconfirmed(true)), []);
+  const [indicatorLost, setIndicatorLost] = useState(false);
+  useEffect(() => onMeetingIndicatorLost(() => setIndicatorLost(true)), []);
   const [cutShort, setCutShort] = useState<string | null>(null);
   const [cutShortDismissed, setCutShortDismissed] = useState(false);
   // Not on Meetings: that page says it itself, beside the row that recovers it.
@@ -361,7 +371,20 @@ function Shell() {
     <>{titlebar}<div className="frame">
       <main className="card">{card}</main>
     </div>
-    {cutShortNotice}
+    {indicatorLost && <div className="interrupted-notice" role="alert">
+      <p>The meeting window stopped responding. Recording was stopped to protect your privacy.</p>
+      <div className="interrupted-notice-actions">
+        <button type="button" className="secondary" onClick={() => { select("meetings"); setIndicatorLost(false); }}>Check meeting</button>
+        <button type="button" onClick={() => setIndicatorLost(false)}>Dismiss</button>
+      </div>
+    </div>}
+    {editUnconfirmed && !indicatorLost && <div className="interrupted-notice" role="alert">
+      <p>The meeting window couldn’t confirm the last edit. Check the saved notes.</p>
+      <button type="button" className="secondary" onClick={() => { select("meetings"); setEditUnconfirmed(false); }}>Review meeting</button>
+      <button type="button" onClick={() => setEditUnconfirmed(false)}>Dismiss</button>
+    </div>}
+    {!indicatorLost && !editUnconfirmed && cutShortNotice}
+    <PendingPaste />
     <SettingsSheet open={sheetOpen} view={view} version={diagnostics?.appVersion ?? null} onSelect={selectFromSheet} onHide={() => setSheetOpen(false)} onDismiss={dismissSheet} /></>
   );
 
@@ -382,7 +405,7 @@ function Shell() {
 
   const boundary = (
     <ViewBoundary view={view} onReset={() => select("diagnostics")}>
-      {renderView(view, diagnostics, select, searchNoteRequest, openNote, openSummarySetup, summarySetup?.nonce)}
+      {renderView(view, diagnostics, select, searchNoteRequest, openNote, openSummarySetup, summarySetup?.nonce, destination, target => navigate({ type: "visit", destination: target }, target.noteId === undefined))}
     </ViewBoundary>
   );
 

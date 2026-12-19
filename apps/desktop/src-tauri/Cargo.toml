@@ -143,6 +143,9 @@ sqlx.workspace = true
 # `reqwest::RequestBuilder`, and building a HEAD request means naming the method.
 reqwest.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

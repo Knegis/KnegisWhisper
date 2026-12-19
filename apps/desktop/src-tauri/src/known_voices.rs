@@ -181,9 +181,13 @@ pub async fn known_voice_delete(state: State<'_, AppState>, id: i64) -> Result<(
 }
 #[tauri::command]
 pub async fn known_voices_repair(
+    app: tauri::AppHandle,
     asr: State<'_, std::sync::Arc<crate::local_asr::LocalAsr>>,
 ) -> Result<(), String> {
-    crate::voice_runtime::install(&asr).await
+    let download = crate::activity::Download::begin(&app, "voices", "voice-matching").await?;
+    download
+        .finish(crate::voice_runtime::install(&asr).await)
+        .await
 }
 fn request_for(
     wav: &std::path::Path,

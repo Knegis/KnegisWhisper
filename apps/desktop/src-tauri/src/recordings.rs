@@ -235,6 +235,10 @@ pub(crate) fn serve<R: tauri::Runtime>(
             return;
         };
 
+        let Ok(_lease) = kw_notes_core::recordings::ownership::reading(&path) else {
+            responder.respond(response(StatusCode::CONFLICT, Vec::new()));
+            return;
+        };
         responder.respond(response_for(&request, &path));
     });
 }

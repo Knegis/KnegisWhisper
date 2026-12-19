@@ -330,51 +330,63 @@ pub async fn diarization_install_model(
         .cloned()
         .ok_or_else(|| format!("{model_id} is not a diarization model in the registry"))?;
 
-    let emit = |progress: InstallProgress| {
-        if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
-            tracing::warn!(error = %err, "could not report install progress");
-        }
-    };
+    let download = crate::activity::Download::begin(&app, "speakers", &model_id).await?;
+    let result = async {
+        let emit = |progress: InstallProgress| {
+            match &progress {
+                InstallProgress::Server { written, total }
+                | InstallProgress::Model { written, total, .. } => download.bytes(*written, *total),
+                InstallProgress::Extracting => download.phase("extracting"),
+                InstallProgress::Verifying => download.phase("verifying"),
+                InstallProgress::Done => download.phase("finishing"),
+            }
+            if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
+                tracing::warn!(error = %err, "could not report install progress");
+            }
+        };
 
-    // The same archive `local_asr` installs. Guarded rather than unconditional
-    // for the reason KNEG-113 records: an unconditional call can only ever
-    // succeed on the first install.
-    if installed_cli().is_none() {
-        let (spec, asset) = asr
-            .catalog
-            .resolve(SIDECAR)
+        // The same archive `local_asr` installs. Guarded rather than unconditional
+        // for the reason KNEG-113 records: an unconditional call can only ever
+        // succeed on the first install.
+        if installed_cli().is_none() {
+            let (spec, asset) = asr
+                .catalog
+                .resolve(SIDECAR)
+                .map_err(|err| err.to_string())?;
+            kw_sidecar::install(&asr.policy, spec, asset, &cli_root(), &mut |p| {
+                emit(match p {
+                    kw_sidecar::install::Progress::Downloading { written, total } => {
+                        InstallProgress::Server { written, total }
+                    }
+                    kw_sidecar::install::Progress::Verifying => InstallProgress::Verifying,
+                    kw_sidecar::install::Progress::Extracting => InstallProgress::Extracting,
+                });
+            })
+            .await
             .map_err(|err| err.to_string())?;
-        kw_sidecar::install(&asr.policy, spec, asset, &cli_root(), &mut |p| {
+        }
+
+        diarization_models::install(&asr.policy, &model, &models_root(), &mut |p| {
             emit(match p {
-                kw_sidecar::install::Progress::Downloading { written, total } => {
-                    InstallProgress::Server { written, total }
+                diarization_models::Progress::Downloading { written, total } => {
+                    InstallProgress::Model {
+                        id: model_id.clone(),
+                        written,
+                        total,
+                    }
                 }
-                kw_sidecar::install::Progress::Verifying => InstallProgress::Verifying,
-                kw_sidecar::install::Progress::Extracting => InstallProgress::Extracting,
+                diarization_models::Progress::Verifying => InstallProgress::Verifying,
+                diarization_models::Progress::Extracting => InstallProgress::Extracting,
             });
         })
         .await
         .map_err(|err| err.to_string())?;
+
+        emit(InstallProgress::Done);
+        Ok(())
     }
-
-    diarization_models::install(&asr.policy, &model, &models_root(), &mut |p| {
-        emit(match p {
-            diarization_models::Progress::Downloading { written, total } => {
-                InstallProgress::Model {
-                    id: model_id.clone(),
-                    written,
-                    total,
-                }
-            }
-            diarization_models::Progress::Verifying => InstallProgress::Verifying,
-            diarization_models::Progress::Extracting => InstallProgress::Extracting,
-        });
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-
-    emit(InstallProgress::Done);
-    Ok(())
+    .await;
+    download.finish(result).await
 }
 
 /// Turn speaker labels on or off for future meetings.

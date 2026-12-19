@@ -55,6 +55,8 @@ type Sink = futures::stream::SplitSink<Socket, Message>;
 
 /// One provider session: two sockets, and everything read from them.
 pub struct OpenAiRealtime {
+    #[cfg(test)]
+    test_sockets: Option<std::sync::Mutex<std::collections::VecDeque<Socket>>>,
     credentials: Arc<dyn CredentialStore>,
     config: Option<MeetingProviderConfig>,
     /// One connection per capture. `None` until `connect`.
@@ -138,6 +140,8 @@ impl OpenAiRealtime {
     #[must_use]
     pub fn new(credentials: Arc<dyn CredentialStore>) -> Self {
         Self {
+            #[cfg(test)]
+            test_sockets: None,
             credentials,
             config: None,
             mic: None,
@@ -168,6 +172,19 @@ impl OpenAiRealtime {
                 provider: PROVIDER_ID.to_owned(),
                 detail: "no session configuration".to_owned(),
             })?;
+
+        #[cfg(test)]
+        if let Some(sockets) = &self.test_sockets {
+            let socket = sockets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front()
+                .ok_or_else(|| MeetingError::Disconnected {
+                    provider: PROVIDER_ID.to_owned(),
+                    detail: "no next test connection".into(),
+                })?;
+            return self.attach(socket, source, config).await;
+        }
 
         // Through the boundary, every time a socket is opened -- not once at
         // startup. A blocked host must not become reachable by reconnecting.
@@ -209,6 +226,15 @@ impl OpenAiRealtime {
                     detail: socket_error(&err),
                 })?;
 
+        self.attach(socket, source, config).await
+    }
+
+    async fn attach(
+        &self,
+        socket: Socket,
+        source: AudioSource,
+        config: &MeetingProviderConfig,
+    ) -> Result<Connection, MeetingError> {
         let (mut sink, stream) = socket.split();
 
         let model = config.model.as_deref().unwrap_or(DEFAULT_MODEL);
@@ -507,6 +533,10 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
             return Err(fault.into_error(PROVIDER_ID));
         }
 
+        Ok(self.take_retained())
+    }
+
+    fn take_retained(&mut self) -> MeetingTranscript {
         let kept = self.utterances.finish();
 
         let duration = self
@@ -516,7 +546,7 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
 
         let mut transcript = openai::transcript(kept.events, duration, reconnects);
         transcript.gaps = transcript.gaps.saturating_add(kept.gaps);
-        Ok(transcript)
+        transcript
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {
@@ -567,6 +597,245 @@ mod tests {
             key_ref: kw_security::KeyRef::new("openai"),
             sample_rate: 24_000,
         }
+    }
+
+    // Two real TCP endpoints on loopback with synthetic frames. No handshake,
+    // service key, DNS lookup or paid service participates in this check.
+    async fn pair() -> (Socket, Socket) {
+        use tokio_tungstenite::{tungstenite::protocol::Role, MaybeTlsStream};
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) =
+            tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+        let client = MaybeTlsStream::Plain(client.unwrap());
+        let server = MaybeTlsStream::Plain(server.unwrap().0);
+        tokio::join!(
+            Socket::from_raw_socket(client, Role::Client, Some(websocket_config())),
+            Socket::from_raw_socket(server, Role::Server, Some(websocket_config())),
+        )
+    }
+
+    async fn expect_close(peer: &mut Socket) {
+        assert!(matches!(
+            peer.next().await,
+            Some(Ok(Message::Close(_))) | None
+        ));
+    }
+
+    #[tokio::test]
+    async fn loopback_rotation_releases_old_readers_and_preserves_each_sources_words() {
+        use std::time::Duration;
+        tokio::time::timeout(Duration::from_secs(12), async {
+            let (events, mut captions) = mpsc::unbounded_channel();
+            let mut provider = OpenAiRealtime::new(store()).with_live_events(events);
+            let mut clients = std::collections::VecDeque::new();
+            let mut peers = std::collections::VecDeque::new();
+            for _ in 0..4 {
+                let (client, server) = pair().await;
+                clients.push_back(client);
+                peers.push_back(server);
+            }
+            provider.test_sockets = Some(std::sync::Mutex::new(clients));
+            provider.connect(config()).await.unwrap();
+            let mut seen = Vec::new();
+            let mut readers = Vec::new();
+            for (round, words) in [
+                ["first microphone", "first system"],
+                ["second microphone", "second system"],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if round == 1 {
+                    // Advance the clock by a full session without sleeping.
+                    provider.clock = Some(SessionClock::new(
+                        Some(Duration::from_secs(3600)),
+                        Instant::now() - Duration::from_secs(3600),
+                    ));
+                }
+                for (offset, (source, text)) in [AudioSource::Mic, AudioSource::System]
+                    .into_iter()
+                    .zip(words)
+                    .enumerate()
+                {
+                    let chunk = AudioChunk {
+                        pcm: vec![u8::try_from(round * 2 + offset + 1).unwrap(); 4800],
+                        source,
+                    };
+                    let frame = openai::frame_for(&chunk);
+                    provider.send_audio(chunk).await.unwrap();
+                    let peer = peers.get_mut(round * 2 + offset).unwrap();
+                    let update = peer.next().await.unwrap().unwrap();
+                    assert!(update.into_text().unwrap().contains("session.update"));
+                    let bytes = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<serde_json::Value>(&bytes).unwrap(),
+                        frame
+                    );
+                    // Reuse the remote ID across the two devices and generations.
+                    peer.send(Message::Text(
+                        serde_json::json!({
+                          "type":"conversation.item.input_audio_transcription.completed",
+                          "transcript":text, "item_id":"same", "content_index":0
+                        })
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+                    let event = captions.recv().await.unwrap();
+                    assert_eq!(event.text, text);
+                    assert_eq!(event.source, source);
+                    readers.push(Arc::downgrade(&provider.connection(source).unwrap().closed));
+                    seen.push(text);
+                }
+            }
+            let saved = provider.finish().await.unwrap();
+            assert_eq!(saved.reconnects, 1);
+            assert_eq!(saved.gaps, 0);
+            assert_eq!(
+                saved
+                    .events
+                    .iter()
+                    .map(|event| event.text.as_str())
+                    .collect::<Vec<_>>(),
+                seen
+            );
+            for peer in &mut peers {
+                expect_close(peer).await;
+            }
+            while readers.iter().any(|reader| reader.upgrade().is_some()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a socket, reader or transcript did not settle");
+    }
+
+    // Accelerate the session clock only. The production client must replace
+    // both actual sockets and deliver every sample to the correct peer.
+    #[tokio::test]
+    #[ignore = "65 minutes of two-lane PCM traffic over local WebSockets"]
+    async fn sustained_loopback_rotation() {
+        use base64::Engine as _;
+        use std::time::Duration;
+
+        const SECONDS: usize = 3900;
+        const SWITCH: usize = 3480;
+        const HZ: usize = 24_000;
+        tokio::time::timeout(Duration::from_secs(240), async {
+            let (events, mut captions) = mpsc::unbounded_channel();
+            let mut provider = OpenAiRealtime::new(store()).with_live_events(events);
+            let mut clients = std::collections::VecDeque::new();
+            let mut peers = Vec::new();
+            for _ in 0..4 {
+                let (client, server) = pair().await;
+                clients.push_back(client);
+                peers.push(server);
+            }
+            provider.test_sockets = Some(std::sync::Mutex::new(clients));
+            provider.connect(config()).await.unwrap();
+            let mut received = [0usize; 2];
+            for second in 0..SECONDS {
+                if second == SWITCH {
+                    provider.clock = Some(SessionClock::new(
+                        Some(Duration::from_secs(3600)),
+                        Instant::now() - Duration::from_secs(SWITCH as u64),
+                    ));
+                }
+                for (lane, source) in [AudioSource::Mic, AudioSource::System]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let marker = u16::try_from(2 * second + lane + 1).unwrap().to_le_bytes();
+                    let pcm = marker.repeat(HZ);
+                    let peer = peers
+                        .get_mut(usize::from(second >= SWITCH) * 2 + lane)
+                        .unwrap();
+                    let send = provider.send_audio(AudioChunk {
+                        source,
+                        pcm: pcm.clone(),
+                    });
+                    let read = async {
+                        if second == 0 || second == SWITCH {
+                            let update = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                            assert!(update.contains("session.update"));
+                        }
+                        let frame = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                        let value: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                        assert_eq!(
+                            value.get("type").and_then(serde_json::Value::as_str),
+                            Some("input_audio_buffer.append")
+                        );
+                        base64::engine::general_purpose::STANDARD
+                            .decode(value.get("audio").unwrap().as_str().unwrap())
+                            .unwrap()
+                    };
+                    let (sent, decoded) = tokio::join!(send, read);
+                    sent.unwrap();
+                    assert!(decoded == pcm, "Wrong payload on lane {lane} at {second} s");
+                    *received.get_mut(lane).unwrap() += decoded.len() / 2;
+                    if second == SWITCH - 1 || second == SWITCH {
+                        let text = format!("lane {lane} second {second}");
+                        peer.send(Message::Text(
+                            serde_json::json!({
+                                "type":"conversation.item.input_audio_transcription.completed",
+                                "transcript":text, "item_id":"same", "content_index":0
+                            })
+                            .to_string(),
+                        ))
+                        .await
+                        .unwrap();
+                        let event = captions.recv().await.unwrap();
+                        assert_eq!((event.source, event.text), (source, text));
+                    }
+                }
+            }
+            let saved = provider.finish().await.unwrap();
+            assert_eq!(saved.reconnects, 1);
+            assert_eq!(saved.gaps, 0);
+            assert_eq!(saved.events.len(), 4);
+            assert_eq!(received, [SECONDS * HZ; 2]);
+            for peer in &mut peers {
+                expect_close(peer).await;
+            }
+            println!(
+                "KW_LOOPBACK {}",
+                serde_json::json!({
+                    "seconds":SECONDS, "switchSecond":SWITCH, "hz":HZ, "samples":received,
+                    "reconnects":saved.reconnects, "gaps":saved.gaps, "sessions":2
+                })
+            );
+        })
+        .await
+        .expect("loopback transfer did not settle");
+    }
+
+    #[tokio::test]
+    async fn interrupted_second_connection_does_not_leave_the_first_reader_running() {
+        use std::time::Duration;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut provider = OpenAiRealtime::new(store());
+            let (first, mut peer) = pair().await;
+            provider.test_sockets = Some(std::sync::Mutex::new([first].into()));
+            assert!(provider.connect(config()).await.is_err());
+            assert!(provider.mic.is_none() && provider.system.is_none());
+            while Arc::strong_count(&provider.utterances) > 1 {
+                tokio::task::yield_now().await;
+            }
+            assert!(peer
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap()
+                .contains("session.update"));
+            assert!(!matches!(peer.next().await, Some(Ok(Message::Text(_)))));
+        })
+        .await
+        .expect("the first socket stayed open");
     }
 
     #[tokio::test]

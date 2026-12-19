@@ -17,6 +17,40 @@ Compare the hash with the checksum file from the same release. The installer
 is unsigned, requires administrator rights and targets Windows 11 x64. Read the
 release's installation notes and [known limitations](KNOWN_LIMITATIONS.md).
 
+## Trying the unreleased changes
+
+These steps apply to the Product Excellence source build. The published
+v0.2.0 preview predates these changes.
+
+1. Open **Dictation**. The setup guide suggests a local speech model and
+   shows the download size before you decide. Install it, check your microphone
+   and try the shortcut in a blank document. If an insertion fails, check
+   History or use **Copy transcript**. With history off or a failed history
+   write, copy the temporary result before dismissing it or quitting the app.
+2. In **Settings > Privacy**, review where each step sends speech or text.
+   **Local only** keeps transcription, cleanup and summaries on your computer.
+   It can disable remote options. Turning it off leaves those choices in place.
+   Downloads, calendar sync, updates and files you share can still use the network.
+   **Advanced** in Settings opens model, provider and diagnostic controls.
+3. In **Meetings**, choose a multilingual local Whisper model for live
+   language changes. During recording, select the language people are speaking.
+   The time beside the choice tells you when it took effect. Earlier speech keeps
+   its original language. Changing the default in Settings affects new meetings.
+4. To correct a whole meeting, keep its recording. In **Notes**, open the
+   meeting, select **Re-transcribe**, choose the spoken language and an
+   installed local model. Review the proposed transcript before accepting it.
+   This runs speech recognition again. Your personal notes stay in place.
+   Deleted recordings cannot be used for correction.
+5. Check **Activity** for unfinished work, review requests and recovery
+   options. Use **Home** to reopen a note or start work. Hide recent titles
+   in **Settings > Privacy** before sharing your screen.
+6. Review decisions and next steps against the transcript before sharing.
+   Folder sharing starts with **Summary only**. **Standard** adds transcripts.
+   **Everything** also includes personal notes and recordings. Check the
+   listed notes and contents before saving a snapshot.
+
+The following instructions describe setup in the published preview.
+
 ## Your first local dictation
 
 The first time KnegisWhisper opens, **Dictation** shows a short setup: where

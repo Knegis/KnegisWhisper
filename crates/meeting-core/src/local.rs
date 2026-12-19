@@ -513,6 +513,17 @@ impl LocalWindowProvider {
         Ok(())
     }
 
+    async fn settle_sources(&mut self, minimum: Duration) -> Result<(), MeetingError> {
+        for source in [AudioSource::Mic, AudioSource::System] {
+            if let Some(window) = self.feed(source).flush(minimum) {
+                self.transcribe(&window.samples, window.start_seconds, source, true)
+                    .await?;
+            }
+            self.nothing_heard(source);
+        }
+        Ok(())
+    }
+
     /// The length of the session, from the furthest either source reached.
     fn duration_seconds(&self) -> f64 {
         let mic = self.mic.lag().as_secs_f64() + self.mic.consumed_seconds();
@@ -569,6 +580,22 @@ impl MeetingTranscriptionProvider for LocalWindowProvider {
         self.drain_windows(chunk.source).await
     }
 
+    async fn switch_language(&mut self, language: Option<String>) -> Result<(), MeetingError> {
+        if self.state != State::Running {
+            return Err(MeetingError::Disconnected {
+                provider: PROVIDER_ID.to_owned(),
+                detail: "The session is not running.".to_owned(),
+            });
+        }
+        if self.language != language {
+            // Even a short tail advances the source clock. Flush the old
+            // stitching seam before using an independent language prompt.
+            self.settle_sources(Duration::ZERO).await?;
+            self.language = language;
+        }
+        Ok(())
+    }
+
     async fn source_resumes(
         &mut self,
         source: AudioSource,
@@ -608,24 +635,25 @@ impl MeetingTranscriptionProvider for LocalWindowProvider {
 
     async fn finish(&mut self) -> Result<MeetingTranscript, MeetingError> {
         // The tail of each source, marked final because nothing will revise it.
-        for source in [AudioSource::Mic, AudioSource::System] {
-            if let Some(window) = self.feed(source).flush(MINIMUM_TAIL) {
-                self.transcribe(&window.samples, window.start_seconds, source, true)
-                    .await?;
-            }
-            // With no tail, the words held from the last window are the end.
-            self.nothing_heard(source);
-        }
-
+        self.settle_sources(MINIMUM_TAIL).await?;
         self.state = State::Finished;
 
-        Ok(MeetingTranscript {
+        Ok(self.take_retained())
+    }
+
+    fn finish_budget(&self) -> std::time::Duration {
+        // Both the mic and loopback may have a final window to transcribe.
+        std::time::Duration::from_secs(30)
+    }
+
+    fn take_retained(&mut self) -> MeetingTranscript {
+        MeetingTranscript {
             events: std::mem::take(&mut self.events),
             duration_seconds: self.duration_seconds(),
             // Nothing to reconnect to.
             reconnects: 0,
             gaps: self.gaps,
-        })
+        }
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {
@@ -684,6 +712,7 @@ mod tests {
         /// Sample count of each WAV it was handed, so a test can check the
         /// window arithmetic reached it intact.
         seen: Mutex<Vec<usize>>,
+        languages: Mutex<Vec<Option<String>>>,
         /// How long each call takes, for reproducing a model that cannot keep up.
         delay: Duration,
     }
@@ -693,6 +722,7 @@ mod tests {
             Arc::new(Self {
                 replies: Mutex::new(replies),
                 seen: Mutex::new(Vec::new()),
+                languages: Mutex::default(),
                 delay: Duration::ZERO,
             })
         }
@@ -702,6 +732,7 @@ mod tests {
             Arc::new(Self {
                 replies: Mutex::new(Vec::new()),
                 seen: Mutex::new(Vec::new()),
+                languages: Mutex::default(),
                 delay,
             })
         }
@@ -716,13 +747,17 @@ mod tests {
         async fn transcribe(
             &self,
             wav: Vec<u8>,
-            _language: Option<&str>,
+            language: Option<&str>,
             _prompt: Option<&str>,
         ) -> Result<Inference, String> {
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
             }
             // 44-byte header, two bytes a sample.
+            self.languages
+                .lock()
+                .unwrap()
+                .push(language.map(str::to_owned));
             self.seen.lock().unwrap().push((wav.len() - 44) / 2);
 
             let mut replies = self.replies.lock().unwrap();
@@ -805,6 +840,76 @@ mod tests {
             pcm: vec![0_u8; RATE * seconds * 2],
             source,
         }
+    }
+
+    #[tokio::test]
+    async fn a_live_switch_flushes_both_tracks_once_at_the_next_boundary() {
+        let scripted = Scripted::saying(
+            ["one", "two", "tre", "fyra"]
+                .map(|s| Inference::Text(s.to_owned()))
+                .into(),
+        );
+        let mut provider = LocalWindowProvider::new(Arc::clone(&scripted) as Arc<_>);
+        provider.connect(config()).await.unwrap();
+        let (mut tx, rx) = crate::feed::channel(true);
+        let line = rx.languages(Some("en".to_owned()));
+        let stats = rx.stats();
+        let offer = |tx: &mut crate::feed::Sender, size| tx.offer(vec![0.1; size], vec![0.2; size]);
+        offer(&mut tx, RATE);
+        line.request(0, "sv").unwrap();
+        // Both of these blocks carry the request. The recording thread never waits for acknowledgement.
+        offer(&mut tx, RATE / 4);
+        offer(&mut tx, RATE);
+        assert_eq!(line.snapshot().current, "en");
+        drop(tx);
+        let result = rx.deliver(&mut provider, 16_000).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), stats.language_changed())
+            .await
+            .unwrap();
+        assert_eq!(line.snapshot().current, "sv");
+        assert_eq!(line.snapshot().since, 20_000);
+        assert_eq!(line.history().len(), 2);
+        assert_eq!(result.gaps, 0);
+        assert_eq!(stats.buffered_bytes(), 0);
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two", "tre", "fyra"]
+        );
+        assert!(result.events.iter().all(|e| e.is_final));
+        assert_eq!(
+            *scripted.seen.lock().unwrap(),
+            [20_000, 20_000, 16_000, 16_000]
+        );
+        assert_eq!(
+            *scripted.languages.lock().unwrap(),
+            ["en", "en", "sv", "sv"].map(|s| Some(s.to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_flush_preserves_the_prior_language_and_any_completed_words() {
+        let scripted = Scripted::saying(vec![
+            Inference::Text("earlier words".into()),
+            Inference::Rejected {
+                status: 500,
+                body: "test".into(),
+            },
+        ]);
+        let mut provider = LocalWindowProvider::new(scripted);
+        provider.connect(config()).await.unwrap();
+        let (mut tx, rx) = crate::feed::channel(true);
+        let line = rx.languages(Some("en".to_owned()));
+        line.request(0, "sv").unwrap();
+        tx.offer(vec![0.1; RATE], vec![0.2; RATE]);
+        drop(tx);
+        assert!(rx.deliver(&mut provider, 16_000).await.is_err());
+        assert_eq!(line.snapshot().current, "en");
+        assert_eq!(line.history().len(), 1);
+        assert_eq!(provider.take_retained().events[0].text, "earlier words");
     }
 
     #[tokio::test]

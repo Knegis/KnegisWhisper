@@ -45,6 +45,28 @@ const readSource = (relative) => {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 };
 
+test("a missing setup transaction removes all three claims on local_server_start", () => {
+  const data = inputs();
+  data.backend["local_model.rs"] = data.backend["local_model.rs"].replace("setup::remember(", "missing(");
+  const missing = violations(data).filter(item => item.rule === "command-does-not-write-the-key").map(item => item.key);
+  assert.deepEqual(missing.sort(), ["transcription.localModel", "transcription.route", "transcription.sherpaModel"]);
+});
+
+test("privacy writer needs both the actual transaction and its summary write", () => {
+  for (const [call, key] of [["apply(", "processing.localOnly"], ["summary::save_local_only(", "reasoning.summaries"]]) {
+    const data = inputs();
+    data.backend["processing.rs"] = data.backend["processing.rs"].replace(call, "missing(");
+    assert.ok(violations(data).some(item => item.rule === "command-does-not-write-the-key" && item.key === key));
+  }
+});
+
+test("a settings page using the shared meeting writer loses reachability if the writer drops a call", () => {
+  const data = inputs();
+  data.readSource = path => path.endsWith("/meetingSetup.ts")
+    ? readSource(path).replace("setMeetingProvider(", "missing(") : readSource(path);
+  assert.ok(violations(data).some(item => item.rule === "unreachable-writer" && item.key === "meetings.provider"));
+});
+
 /** The real inputs, cloned so a test can mutate them freely. */
 function inputs() {
   const backend = backendSources(REPO_ROOT);
@@ -90,6 +112,14 @@ test("a declared key with no command that writes it is caught", () => {
     found.some((v) => v.rule === "unwritable-key" && v.key === "history.enabled"),
     `expected unwritable-key, got ${JSON.stringify(rules(found))}`
   );
+});
+
+test("a new setting inside an extracted module is checked too", () => {
+  const i = inputs();
+  const source = i.backend["dictation/routing.rs"];
+  assert.match(source, /fn dictation_set_route/);
+  i.backend["dictation/routing.rs"] += `\nfn surprise() { settings::set(pool, "unexpected.key", &false); }`;
+  assert.ok(violations(i).some(v => v.rule === "unlisted-key" && v.key === "unexpected.key"));
 });
 
 /* ------------------------------------------------- the scanner fails closed */

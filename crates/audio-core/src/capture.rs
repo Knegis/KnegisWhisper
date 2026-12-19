@@ -181,6 +181,7 @@ impl Buffer {
 /// indicator lit and rightly alarm the user.
 pub struct Capture {
     stream: cpal::Stream,
+    permit: Option<crate::CapturePermit>,
     buffer: Arc<Mutex<Buffer>>,
     /// Reads the buffer's meter without its lock, and without keeping it
     /// alive: it answers `None` once this capture is dropped.
@@ -204,7 +205,27 @@ impl std::fmt::Debug for Capture {
 
 impl Capture {
     /// Start recording from `device_name`, or the default device.
+    pub fn play(&self) -> Result<(), CaptureError> {
+        if self.permit.as_ref().is_some_and(|p| !p.accepting()) {
+            return Err(CaptureError::Stream("Recording permission expired".into()));
+        }
+        self.stream
+            .play()
+            .map_err(|e| CaptureError::Stream(e.to_string()))
+    }
+
     pub fn start(device_name: Option<&str>) -> Result<Self, CaptureError> {
+        let capture = Self::prepare(device_name, None)?;
+        capture.play()?;
+        Ok(capture)
+    }
+
+    /// Build the stream without starting it. If the driver supplies early
+    /// samples, the callback ignores them until the permit is granted.
+    pub fn prepare(
+        device_name: Option<&str>,
+        permit: Option<crate::CapturePermit>,
+    ) -> Result<Self, CaptureError> {
         let host = cpal::default_host();
 
         let device = match device_name {
@@ -240,13 +261,10 @@ impl Capture {
             "starting microphone capture"
         );
 
-        let stream = Self::build_stream(&device, &config, Arc::clone(&buffer))?;
-        stream
-            .play()
-            .map_err(|e| CaptureError::Stream(e.to_string()))?;
-
+        let stream = Self::build_stream(&device, &config, Arc::clone(&buffer), permit.clone())?;
         Ok(Self {
             stream,
+            permit,
             buffer,
             level,
             device_name,
@@ -283,6 +301,7 @@ impl Capture {
         device: &cpal::Device,
         config: &cpal::SupportedStreamConfig,
         buffer: Arc<Mutex<Buffer>>,
+        permit: Option<crate::CapturePermit>,
     ) -> Result<cpal::Stream, CaptureError> {
         // A device error mid-recording is logged, not propagated: there is
         // nowhere to propagate to from an audio callback, and the samples
@@ -296,13 +315,20 @@ impl Capture {
         macro_rules! build {
             ($sample:ty, $convert:expr) => {{
                 let buffer = Arc::clone(&buffer);
+                let permit = permit.clone();
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[$sample], _| {
+                        if permit.as_ref().is_some_and(|p| !p.accepting()) {
+                            return;
+                        }
                         let converted: Vec<f32> = data.iter().copied().map($convert).collect();
                         // Recover from a poisoned lock rather than panicking in
                         // an audio callback.
                         let mut guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+                        if permit.as_ref().is_some_and(|p| !p.accepting()) {
+                            return;
+                        }
                         guard.push(&converted);
                     },
                     on_error,

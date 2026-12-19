@@ -144,11 +144,25 @@
       "reachable": false,
       "note": "Not listed on Settings > Shortcuts since 2026-11-24 (KNEG-571): the screen shows only the actions commands::hotkeys does not report as unhandled, and nothing handles this one. hotkey_set and hotkey_set_mode still accept it, so the key is honoured and no screen changes it. It becomes reachable: true by itself the day the action is handled, because the list is HotkeyReport.unhandled and nothing in the frontend."
     },
+    "privacy.hideHomeTitles": {
+      "what": "Hide note and calendar titles on Home, including before sharing a screen. Titles stay hidden during capture.",
+      "writtenBy": ["home_set_titles_hidden"],
+      "ui": "Settings > Privacy > Home",
+      "reachable": true
+    },
+    "processing.localOnly": {
+      "what": "Prevent sending audio or text off this computer for dictation, imports, meetings, cleanup and summaries. Select local speech and turn off remote text processing together.",
+      "writtenBy": ["processing_set_local_only"],
+      "ui": "Settings > Privacy",
+      "reachable": true
+    },
     "transcription.route": {
       "what": "Where dictation audio goes (the local engine, or a named cloud provider and model), and Dictation's languages: local Whisper decodes with them, and a cloud route is sent the language when exactly one is chosen and detects it otherwise (KNEG-370). Imports share both.",
       "writtenBy": [
+        "processing_set_local_only",
         "dictation_set_route",
         "dictation_use_local",
+        "local_server_start",
         "dictation_set_cloud_provider",
         "dictation_set_local_language"
       ],
@@ -166,7 +180,8 @@
     "transcription.sherpaModel": {
       "what": "The selected sherpa-onnx (Parakeet) model, or empty for none. A selected sherpa model wins over a running whisper server.",
       "writtenBy": [
-        "sherpa_use_model"
+        "sherpa_use_model",
+        "local_server_start"
       ],
       "ui": "Settings > Transcription > Local",
       "reachable": true
@@ -182,6 +197,7 @@
     "reasoning.cleanup": {
       "what": "Whether a dictation is tidied by a reasoning model afterwards, and which provider and model do it.",
       "writtenBy": [
+        "processing_set_local_only",
         "reasoning_set_cleanup"
       ],
       "ui": "Settings > Intelligence",
@@ -240,6 +256,7 @@
     "meetings.provider": {
       "what": "The meeting provider, chosen on Settings > Meetings or in the Meetings page control bar. Remembered across restarts. Read by the callers of meeting_start, not by Rust at start: the Meetings page (which also writes it, from its provider chip) starts a meeting with it when it can be used, and the notification window's Record button starts an offered meeting with it too.",
       "writtenBy": [
+        "processing_set_local_only",
         "meeting_set_provider"
       ],
       "ui": "Settings > Meetings",
@@ -347,6 +364,7 @@
     "reasoning.summaries": {
       "what": "Automatic meeting summaries, independent model/endpoint selection, language and context budget.",
       "writtenBy": [
+        "processing_set_local_only",
         "summary_settings_set"
       ],
       "ui": "Settings > Intelligence > Summaries",

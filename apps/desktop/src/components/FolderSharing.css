@@ -13,6 +13,12 @@
 .folder-sharing .folder-sharing-body label { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14.5px; }
 /* As a settings page draws one: the platform's box, sized, in the band colour. */
 .folder-sharing input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; accent-color: var(--band); }
+.folder-sharing-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.folder-sharing-presets button { min-height: 36px; margin: 0; padding: 0 16px; background: var(--control); }
+.folder-sharing-presets button[aria-pressed="true"] { background: var(--text); color: var(--panel); }
+.folder-sharing-count { padding: 12px 16px; margin-bottom: 10px; background: var(--control); border-radius: 16px; }
+.folder-sharing-count p { margin: 0; }
+.folder-sharing-count p:first-child, .folder-sharing .sharing-private { font-weight: 500; }
 .folder-sharing-selection, .folder-sharing-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .folder-sharing-selection { margin: 0 0 12px; }
 .folder-sharing-selection button { height: 32px; margin: 0; padding: 0 14px; background: var(--control); font-size: 13px; letter-spacing: .04em; }

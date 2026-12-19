@@ -1,32 +1,8 @@
-/**
- * The first-run setup guide, on Dictation (KNEG-329).
- *
- * A new profile opened on "Press Control Win to dictate" with nothing saying
- * what would happen, into which application, or where the audio would go. It
- * also read as ready while set to a cloud service with no key, and the first
- * dictation failed. This is three steps, in the order a first dictation needs
- * them, each of which says what is true now and offers the one thing to do
- * about it:
- *
- * 1. Where speech becomes text: on this computer, or at a service.
- * 2. The microphone: a five-second check, nothing recorded.
- * 3. A first try, with what was heard shown here as well as typed.
- *
- * Rules it holds to (the issue's):
- *
- * - **Nothing downloads and nothing is sent because of the guide.** It links
- *   to where a model is installed; it does not install one. A key is saved
- *   where it is typed and sends nothing until the service is chosen and used.
- * - **It can be skipped at any point, and is not shown again** once closed.
- * - **It never says more than the page.** Step one is done by the same reading
- *   `dictationReadiness` uses (`lib/setupGuide.ts`).
- *
- * It draws and asks; it writes nothing itself. The page it sits on does the
- * dismissing, because the settings gate looks for that writer there
- * (`tools/settings-audit`, rule F).
- */
+/** First dictation, KNEG-329 and KNEG-653. Opening the guide never starts
+ * an installation or contacts a transcription service. */
 
 import { useState } from "react";
+import { RecommendedSpeech, type SetupContext } from "./RecommendedSpeech";
 
 import type { RouteChoice } from "../lib/dictationRoute";
 import { checkMicrophone, type MicrophoneCheck, type ProviderSummary, type RouteReport } from "../lib/ipc";
@@ -49,7 +25,16 @@ export function SetupGuide({
   onUseService,
   onKeySaved,
   onClose,
-}: {
+  localReady,
+  holdShortcut,
+  localOnly,
+  settingUp,
+  ...setup
+}: SetupContext & {
+  localReady: boolean;
+  localOnly: boolean;
+  holdShortcut: boolean;
+  settingUp: boolean;
   route: RouteReport;
   providers: readonly ProviderSummary[];
   choices: ReadonlyMap<string, RouteChoice>;
@@ -68,7 +53,8 @@ export function SetupGuide({
   /** Finished or skipped. */
   onClose: () => void;
 }) {
-  const where = routeStep(route, providers);
+  const where = routeStep(route, providers, localReady);
+  const [change, setChange] = useState(false);
   // Services a key could make usable; one whose client is not built is left out.
   const services = providers.filter((p) => p.dispatch.state !== "needs-client");
   const inUse = route.isLocal ? null : (providers.find((p) => p.id === route.destination)?.id ?? null);
@@ -98,7 +84,7 @@ export function SetupGuide({
         <div className="setup-heading">
           <h2 id="setup-guide-title" className="section-label">set up</h2>
           <p className="setup-intro">
-            Three steps to a first dictation. Nothing is downloaded or sent until you choose it.
+            Three steps to your first dictation. Choose a destination before you start.
           </p>
         </div>
         <span className="setup-count" aria-label={`${done} of 3 steps done`}>{done} / 3</span>
@@ -110,18 +96,15 @@ export function SetupGuide({
           <div className="setup-body">
             <h3 className="setup-title">Where your speech becomes text</h3>
             <p className="setup-state">{where.line}</p>
-            {where.done ? null : (
+            {where.done && !change ? (
+              <button type="button" className="pill" onClick={() => setChange(true)}>Change setup</button>
+            ) : (
               <div className="setup-choices">
-                <div className="setup-choice">
-                  <p className="setup-choice-name">On this computer</p>
-                  <p className="muted">Audio never leaves it. You install a speech model first.</p>
-                  <button type="button" className="pill" onClick={onOpenTranscription}>
-                    Choose a model to install
-                  </button>
-                </div>
-                {services.length > 0 ? (
-                  <div className="setup-choice">
-                    <p className="setup-choice-name">At a cloud service</p>
+                <RecommendedSpeech {...setup} manual={onOpenTranscription} refresh={onKeySaved} />
+                {localOnly ? <p className="muted">Local only is on. Cloud services are disabled in Privacy.</p> : services.length > 0 ? (
+                  <details>
+                  <summary>Set up a cloud service</summary>
+                  <fieldset aria-label="Cloud setup" className="setup-choice" disabled={settingUp || setup.held}>
                     <p className="muted">Nothing to install. Your audio is sent to the service you pick, with a key from your account there.</p>
                     <select
                       aria-label="Cloud service"
@@ -148,7 +131,8 @@ export function SetupGuide({
                         </button>
                       </>
                     ) : null}
-                  </div>
+                  </fieldset>
+                  </details>
                 ) : null}
               </div>
             )}
@@ -170,7 +154,7 @@ export function SetupGuide({
               <p className="setup-state">A five-second check that it hears you. Nothing is recorded and nothing is sent.</p>
             )}
             {checkProblem ? <FailureLine text="The microphone couldn't be checked." detail={checkProblem} /> : null}
-            <button type="button" className="pill" disabled={listening} onClick={testMicrophone}>
+            <button type="button" className="pill" disabled={listening || setup.held} onClick={testMicrophone}>
               {listening ? "Listening…" : check ? "Test again" : "Test the microphone"}
             </button>
           </div>
@@ -183,13 +167,15 @@ export function SetupGuide({
             {where.done ? (
               <p className="setup-state">
                 {pressable.length > 0 ? (
-                  <>Press <Keycaps accelerators={[...pressable]} />, say a sentence, and press it again.</>
+                  <>
+                    {canInsert && "Click in a blank document in another app, such as Notepad. "}
+                    {holdShortcut ? "Hold" : "Press"} <Keycaps accelerators={[...pressable]} />, say a sentence,
+                    {holdShortcut ? " then release the shortcut." : " then press it again."}
+                    {canInsert ? " Check that the words appear there." : " Your words appear here."}
+                  </>
                 ) : (
-                  <>Press Start dictation below, say a sentence, and press Stop.</>
-                )}{" "}
-                {canInsert
-                  ? "Your words are typed wherever the cursor is, in any application, and shown here."
-                  : "Your words are shown here; this computer can't type them into other applications."}
+                  <>Press Start dictation below, say a sentence, and press Stop. Set up a shortcut in Settings to practice in another app.</>
+                )}
               </p>
             ) : (
               <p className="setup-state">Once step 1 is done, a first dictation can be made here.</p>

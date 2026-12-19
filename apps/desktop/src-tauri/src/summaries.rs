@@ -169,6 +169,14 @@ fn summary_readiness_checks_routes_assets_and_credentials_without_requiring_auto
 
 fn readiness(state: &AppState, llm: &LocalLlm, settings: &SummarySettings) -> SummaryReadiness {
     let resolved = route(settings);
+    if state.policy().processing().local_only()
+        && resolved.as_ref().is_ok_and(|route| !route.on_device())
+    {
+        return SummaryReadiness::NeedsSetup {
+            reason: "Local only is on. Choose a local text model in Summary settings.".into(),
+            target: SummarySetupTarget::SummarySettings,
+        };
+    }
     let local_problem = if matches!(resolved, Ok(ChatRoute::Local))
         && !(llm.running_model().as_deref() == Some(settings.model.as_str())
             && llm.running_port().is_some())
@@ -363,7 +371,7 @@ mod hint_tests {
     }
 }
 
-fn route(settings: &SummarySettings) -> Result<ChatRoute, String> {
+pub(crate) fn route(settings: &SummarySettings) -> Result<ChatRoute, String> {
     settings.validate()?;
     kw_reasoning_core::resolve_chat(
         kw_provider_registry::registry().map_err(|e| e.to_string())?,
@@ -392,8 +400,10 @@ pub async fn summary_settings_set(
     state: State<'_, AppState>,
     settings: SummarySettings,
 ) -> Result<(), String> {
+    let mut on_device = true;
     if settings.enabled || !settings.model.is_empty() {
         let candidate = route(&settings)?;
+        on_device = candidate.on_device();
         crate::reasoning::authorize_transcript_destination(
             &app,
             state.credentials(),
@@ -402,6 +412,9 @@ pub async fn summary_settings_set(
         )
         .await?;
     }
+    let policy = state.policy().processing();
+    let _change = policy.summary_settings().map_err(|e| e.to_string())?;
+    policy.ensure(on_device).map_err(|e| e.to_string())?;
     summary::save_settings(state.db().pool(), &settings)
         .await
         .map_err(|e| e.to_string())?;
@@ -421,6 +434,11 @@ pub async fn note_summary_generate(
     replace_edited: bool,
     retry: bool,
 ) -> Result<SummaryState, String> {
+    let _enqueue = state
+        .policy()
+        .processing()
+        .summary_settings()
+        .map_err(|e| e.to_string())?;
     let settings: SummarySettings = kw_storage::settings::get_or(
         state.db().pool(),
         SUMMARY_SETTINGS_KEY,
@@ -428,6 +446,11 @@ pub async fn note_summary_generate(
     )
     .await
     .map_err(|e| e.to_string())?;
+    state
+        .policy()
+        .processing()
+        .ensure(route(&settings)?.on_device())
+        .map_err(|e| e.to_string())?;
     if let SummaryReadiness::NeedsSetup { reason, .. } = readiness(&state, &llm, &settings) {
         return Err(reason);
     }
@@ -454,16 +477,18 @@ pub async fn note_summary_cancel(
     Ok(())
 }
 #[tauri::command]
-pub async fn note_summary_update(
-    app: AppHandle,
+pub async fn note_summary_update<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: i64,
     revision: i64,
     content: String,
-) -> Result<SummaryState, String> {
+) -> Result<SummaryState, kw_notes_core::write_error::WriteError> {
     // The reply is what this edit committed, read in its own transaction, never
     // a later writer's revision: the pane judges its writes by it (plan 1 T2).
-    let committed = summary::edit_and_state(state.db().pool(), id, revision, &content).await?;
+    let committed = summary::edit_and_state(state.db().pool(), id, revision, &content)
+        .await
+        .inspect_err(|error| state.incidents.write(error))?;
     let _ = app.emit(SUMMARY_EVENT, id);
     Ok(committed)
 }
@@ -542,6 +567,18 @@ async fn generate(
     let settings: SummarySettings =
         serde_json::from_str(&job.settings_json).map_err(|_| "Summary settings are invalid.")?;
     let destination = route(&settings)?;
+    let _job = state
+        .policy()
+        .processing()
+        .enter_when_ready(destination.on_device())
+        .await
+        .map_err(|e| e.to_string())?;
+    if !summary::active(state.db().pool(), job)
+        .await
+        .unwrap_or(false)
+    {
+        return Err("The summary or its source changed. Review it before retrying.".into());
+    }
     let segments: Vec<kw_notes_core::transcript::Segment> =
         serde_json::from_str(&job.source_transcript)
             .map_err(|_| "The saved transcript format is invalid.")?;
@@ -683,7 +720,8 @@ async fn generate(
         &mappings,
         &kw_notes_core::transcript::SpeakerLabels::default(),
     );
-    let mut markdown = final_summary.markdown();
+    let mut markdown = final_summary
+        .markdown_with_evidence(|index| segments.get(index).map(|row| row.text.as_str()));
     for row in display_rows {
         let label = row
             .start_seconds

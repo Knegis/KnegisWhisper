@@ -1,5 +1,37 @@
 import { KnownVoices } from "../components/KnownVoices";
 import { useSettingsDraft } from "../components/SettingsDrafts";
+import { useCallback, useRef, useState } from "react";
+import { LearnMore } from "../components/LearnMore";
+import { ProviderKeyForm } from "../components/ProviderKeyForm";
+import { Row } from "../components/Row";
+import {
+  getMeetingDetectLists,
+  installDiarizationModel,
+  resetMeetingNotificationPlacement,
+  setDiarizationEnabled,
+  setMeetingDeleteRecordings,
+  setMeetingDetectLists,
+  setMeetingLanguage,
+  setMeetingPrompt,
+} from "../lib/ipc";
+import {
+  availabilityLabel,
+  detectedLabel,
+  diarizationBlocker,
+  diarizationRoleDetail,
+  keytermLabel,
+  keytermReviewLabel,
+  languageRequiredWarning,
+  meetingIsLive,
+  microphoneValue,
+} from "../lib/labels";
+import { AUTOMATIC_MODEL, meetingModelDetail, meetingModelOptions } from "../lib/meetingModel";
+import { onePerLine } from "../lib/useMeetingReview";
+import { useRefresh } from "../lib/useRefresh";
+import { listNames, placeName } from "../lib/detectLists";
+import { meetingSession, useMeetingSession } from "../lib/useMeetingSession";
+import { applyMeetingChoice, meetingEngines, meetingSettings, useProviderReview } from "../lib/meetingSetup";
+
 /**
  * Settings > Meetings: how meetings are transcribed, detected and labelled.
  *
@@ -26,7 +58,7 @@ import { useSettingsDraft } from "../components/SettingsDrafts";
  * with the button.
  *
  * And one from the other direction: a meeting can start while this screen is
- * open -- from the notification window -- so it follows `onMeetingState` and
+ * open -- from the notification window -- so it follows the shared session and
  * disables the provider and the language while a meeting is live, rather than
  * showing fields for settings the running meeting has already been started
  * with. (The meeting hotkey starts nothing yet: `shortcuts.rs` dispatches it
@@ -50,53 +82,6 @@ import { useSettingsDraft } from "../components/SettingsDrafts";
  * the screen.
  */
 
-import { useCallback, useRef, useState } from "react";
-
-import { LearnMore } from "../components/LearnMore";
-import { ProviderKeyForm } from "../components/ProviderKeyForm";
-import { Row } from "../components/Row";
-import {
-  getDiarizationStatus,
-  getLocalStatus,
-  getMeetingDeleteRecordings,
-  getMeetingDetectLists,
-  getMeetingKeyterms,
-  getMeetingLanguage,
-  getMeetingLocalModel,
-  getMeetingProvider,
-  getMeetingProviders,
-  getMeetingStatus,
-  getSherpaStatus,
-  installDiarizationModel,
-  onMeetingState,
-  resetMeetingNotificationPlacement,
-  setDiarizationEnabled,
-  setMeetingDeleteRecordings,
-  setMeetingDetectLists,
-  setMeetingLanguage,
-  setMeetingLocalModel,
-  setMeetingPrompt,
-  setMeetingProvider,
-  type MeetingState,
-} from "../lib/ipc";
-import {
-  availabilityLabel,
-  detectedLabel,
-  diarizationBlocker,
-  diarizationRoleDetail,
-  keytermLabel,
-  keytermReviewLabel,
-  languageRequiredWarning,
-  meetingIsLive,
-  microphoneValue,
-} from "../lib/labels";
-import { AUTOMATIC_MODEL, meetingModelDetail, meetingModelOptions } from "../lib/meetingModel";
-import { selectProvider } from "../lib/meetingProvider";
-import { onePerLine, useMeetingReview } from "../lib/useMeetingReview";
-import { useRefresh } from "../lib/useRefresh";
-import { listNames, placeName } from "../lib/detectLists";
-import { useTauriEvent } from "../lib/useTauriEvent";
-
 /** "2 of 4 used": the count in the pixel face, as the numbers on these screens are. */
 function pixelCount(value: string) {
   const parts = /^(\d+ of \d+)( .*)$/.exec(value);
@@ -104,32 +89,14 @@ function pixelCount(value: string) {
 }
 
 export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () => void }) {
+  const { status, state, problem, fresh } = useMeetingSession(true);
   const load = useCallback(async () => {
-    const [providers, status, language, keyterms, detect, diarization, provider, deleteRecordings] =
-      await Promise.all([
-        getMeetingProviders(),
-        getMeetingStatus(),
-        getMeetingLanguage(),
-        getMeetingKeyterms(),
-        getMeetingDetectLists(),
-        getDiarizationStatus(),
-        getMeetingProvider(),
-        getMeetingDeleteRecordings(),
-      ]);
-    return { providers, status, language, keyterms, detect, diarization, provider, deleteRecordings };
+    const [preferences, detect] = await Promise.all([meetingSettings(), getMeetingDetectLists()]);
+    return { ...preferences, detect };
   }, []);
-
   const { data, error, reload, guard, fail } = useRefresh(load);
-  const loadModels = useCallback(async () => {
-    const [local, sherpa, chosen] = await Promise.all([getLocalStatus(), getSherpaStatus(), getMeetingLocalModel()]);
-    return { local, sherpa, chosen };
-  }, []);
-  const models = useRefresh(loadModels);
-  /** The model being saved, shown until the read after it; `null` otherwise. */
+  const models = useRefresh(meetingEngines);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
-
-  /** Live meeting state, which arrives by event between reads. */
-  const [state, setState] = useState<MeetingState | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   // `null` means "not yet touched" -- the loaded, saved value is shown until
   // the user types something, the same idea `chosen` already uses for the
@@ -154,34 +121,9 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
     }
   };
 
-  // Only the state, and only so the provider and the language can be
-  // disabled while a meeting is live. The meeting's own events -- the
-  // transcript, the outcome -- are the Meetings page's; nothing on this screen
-  // changes when a meeting ends.
-  useTauriEvent(onMeetingState, setState);
-
-  // Computed defensively before `data` is known to have loaded, and reused
-  // below once it has, so the review hook can sit above the loading guard
-  // rather than after it -- a hook cannot be called only on some renders.
-  const usable = (data?.providers ?? []).filter(
-    (p) => p.availability.state === "available",
-  );
-  // The saved choice wins over the first usable provider, and a choice made
-  // on this visit wins over the saved one. `lib/meetingProvider.ts` says why
-  // the fallback never writes (KNEG-317).
-  const { selected, savedUnusable } = selectProvider(
-    chosen,
-    data?.provider ?? null,
-    usable.map((p) => p.id),
-  );
+  const { usable, selected, savedUnusable, selectedProvider, savedProvider, review } = useProviderReview(data, chosen, languageDraft);
   const effectiveLanguage = languageDraft ?? data?.language ?? "";
-  const effectiveKeytermsText = (data?.keyterms ?? []).join("\n");
-  const review = useMeetingReview(selected, effectiveLanguage, effectiveKeytermsText);
-  // Asked of `meetingIsLive`, the same question the Meetings page asks before
-  // it offers Start, so the two screens cannot disagree about whether a
-  // meeting is running. Above the loading guard for the effect below.
-  const recording = meetingIsLive(state ?? data?.status.state ?? "idle");
-  // A meeting started elsewhere freezes configuration, but keeps the draft for after it ends.
+  const recording = state === "starting" || (state !== null && meetingIsLive(state));
   const languageSaved = useRef<string | null>(null);
   const providerSaved = useRef<{ value: string | null } | null>(null);
   const listsSaved = useRef<{ allow: string[]; block: string[] } | null>(null);
@@ -190,7 +132,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   const listsNow = useRef({ allow: allowDraft, block: blockDraft }); listsNow.current = { allow: allowDraft, block: blockDraft };
   const persistLanguage = async () => {
     const submitted = languageNow.current;
-    if (submitted === null) return;
+    if (submitted === null || submitted.trim() === (languageSaved.current ?? data?.language)) return;
     if (recording) throw new Error("Wait until the meeting ends to save its language.");
     await setMeetingLanguage(submitted.trim()); languageSaved.current = submitted.trim();
     // Keep the acknowledged value visible even if the following read fails.
@@ -200,7 +142,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
     const submitted = providerNow.current;
     if (submitted === null) return;
     if (recording) throw new Error("Wait until the meeting ends to change its provider.");
-    await setMeetingProvider(submitted); providerSaved.current = { value: submitted };
+    await applyMeetingChoice({ provider: submitted }, models.reload); providerSaved.current = { value: submitted };
     await reload();
   };
   const persistLists = async () => {
@@ -218,25 +160,25 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   const providerGuard = useSettingsDraft({ label: "Meeting provider", dirty: chosen !== null && chosen !== (providerSaved.current?.value ?? data?.provider ?? null), save: persistProvider, discard: () => setChosen(providerSaved.current?.value ?? data?.provider ?? null) });
   const listsDirty = (allowDraft !== null || blockDraft !== null) && JSON.stringify({ allow: onePerLine(allowDraft ?? data?.detect.allow.join("\n") ?? ""), block: onePerLine(blockDraft ?? data?.detect.block.join("\n") ?? "") }) !== JSON.stringify(listsSaved.current ?? data?.detect);
   const listGuard = useSettingsDraft({ label: "Meeting detection lists", order: 2, dirty: listsDirty, save: persistLists, discard: () => { setAllowDraft(listsSaved.current?.allow.join("\n") ?? null); setBlockDraft(listsSaved.current?.block.join("\n") ?? null); } });
-  if (!data) {
+  const chooseProvider = (id: string) => {
+    providerNow.current = id;
+    setChosen(id);
+    void providerGuard.run(persistProvider).catch(fail);
+  };
+  if (!data || !status || !fresh) {
     return (
       <div className="view">
-        {error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}
+        {error || problem ? <p className="error">{error ?? problem}</p> : <p className="muted">Loading…</p>}
       </div>
     );
   }
 
-  const { providers, status, detect, diarization } = data;
+  const { providers, detect, diarization } = data;
   const effectiveAllowText = allowDraft ?? detect.allow.join("\n");
   const effectiveBlockText = blockDraft ?? detect.block.join("\n");
-  const selectedProvider = providers.find((p) => p.id === selected) ?? null;
-  // The services a key would make usable, with the slot each one reads.
   const needKey = providers.flatMap((provider) =>
     provider.availability.state === "needs-credential" ? [{ provider, slot: provider.availability.slot }] : [],
   );
-  const savedProvider = savedUnusable
-    ? (providers.find((p) => p.id === savedUnusable) ?? null)
-    : null;
   const keytermReview =
     review && selectedProvider
       ? keytermReviewLabel(review, selectedProvider.keyterms)
@@ -264,7 +206,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
   const persistDetectLists = () => listGuard.run(persistLists);
   // Leaving a list box saves it, but only when it changed: an unchanged blur, as when Never
   // count takes the focus, would otherwise reload every meeting setting for nothing.
-  const saveListsOnBlur = () => { if (listsDirty) void guard(persistDetectLists); };
+  const saveListsOnBlur = () => { if (listsDirty) void persistDetectLists().catch(fail); };
   // A running application's name put on the second list, and off the first, then saved
   // (KNEG-635). Saved through the lists' own guard, which reloads once and says Saved or
   // Couldn't save; undone in the text box below, where the name stays.
@@ -309,11 +251,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
               disabled={recording}
               onChange={(e) => {
                 const id = e.target.value;
-                setChosen(id);
-                // Saved on change rather than at Start, so a choice survives
-                // a restart even when no meeting was recorded after making it
-                // -- and so the Meetings page, which reads it back, names it.
-                void providerGuard.run(async () => { await setMeetingProvider(id); providerSaved.current = { value: id }; await reload(); }).catch(fail);
+                chooseProvider(id);
               }}
             >
               {usable.map((p) => (
@@ -372,11 +310,10 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
                   setModelChoice(id);
                   void modelGuard
                     .run(async () => {
-                      await setMeetingLocalModel(id === AUTOMATIC_MODEL ? null : id);
-                      await models.reload();
+                      await applyMeetingChoice({ model: id === AUTOMATIC_MODEL ? null : id }, models.reload);
                     })
                     .catch(fail)
-                    .finally(() => setModelChoice(null));
+                    .finally(() => setModelChoice(active => active === id ? null : active));
                 }}
               >
                 {meetingModelOptions(models.data.local.models, models.data.chosen).map((option) => (
@@ -435,8 +372,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
                 type="button"
                 onClick={() => {
                   const id = selectedProvider.id;
-                  setChosen(id);
-                  void providerGuard.run(async () => { await setMeetingProvider(id); providerSaved.current = { value: id }; await reload(); }).catch(fail);
+                  chooseProvider(id);
                 }}
               >
                 {`Use ${selectedProvider.name}`}
@@ -563,7 +499,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
                   const enabled = e.target.checked;
                   void preferencesGuard.run(async () => {
                     await setMeetingPrompt(enabled);
-                    await reload();
+                    await meetingSession.refresh();
                   }, "notification").catch(fail);
                 }}
               />

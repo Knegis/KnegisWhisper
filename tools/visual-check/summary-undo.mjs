@@ -18,7 +18,7 @@ import { connectCdp } from "./cdp.mjs";
 import { delay, reload, waitFor } from "./interactions.mjs";
 import { clickText, openNotesEntry, removeFixtureBanner, scriptConfirm } from "./snippets.mjs";
 
-const NOTE = 102, TITLE = "Customer call — Nordbank";
+const NOTE = 101, TITLE = "Weekly sync — platform";
 const CONFLICT = "The summary changed elsewhere since your last save. Retry save to replace it with your draft.";
 const options = parseShellArgs(process.argv.slice(2)), out = resolve(options.out);
 await mkdir(out, { recursive: true });
@@ -42,6 +42,17 @@ const HARNESS = `(() => {
   t.direct = (command, args) => original(command, args);
   const gate = name => name ? new Promise(release => { t.holds[name] = release; }) : Promise.resolve();
   internals.invoke = async (command, args, options) => {
+    if (t.action && command === 'summary_readiness_get') return { state: 'ready' };
+    if (t.action && command === 'note_summary_generate') {
+      const current = await original('note_summary_get', { id: args.id });
+      await gate('generate');
+      return { ...current, status: 'queued' };
+    }
+    if (t.action && command === 'note_summary_cancel') {
+      await gate('cancel');
+      t.action = null;
+      return null;
+    }
     if (command === 'note_summary_update') {
       t.calls.push('update ' + args.revision + ' ' + args.content);
       const mode = t.updates.shift() ?? {};
@@ -57,7 +68,7 @@ const HARNESS = `(() => {
       if (mode.fail) { await gate(mode.hold); throw new Error('Synthetic read failure'); }
       const reply = await original(command, args, options);
       await gate(mode.hold);
-      return reply;
+      return t.action === 'cancel' ? { ...reply, status: 'processing' } : reply;
     }
     if (command === 'note_summary_export') t.calls.push('export');
     return original(command, args, options);
@@ -131,6 +142,23 @@ async function scenario(name, run) {
 const A = "Alpha summary.", B = "Alpha summary. Beta", Bw = `${B}\n`;
 
 try {
+  for (const action of ["cancel", "generate"]) {
+    await scenario(`a late ${action} reply cannot replace a newer draft before autosave`, async () => {
+      await open(A);
+      await page(`window.__t2.action = '${action}'; window.__t2.tick()`);
+      const label = action === "cancel" ? "Cancel" : "Regenerate summary";
+      await waitFor(c, `[...document.querySelectorAll('.summary-toolbar button')].some(b => b.textContent === '${label}' && !b.disabled)`, label);
+      await page(clickText(".summary-toolbar button", label));
+      await held(action);
+      await type(" Beta"); await changed("Saving…", B); await scheduled();
+      await release(action); await settled();
+      assert.equal(await shown(), B);
+      await fire(); await settled();
+      assert.deepEqual(await stored(), { revision: 2, content: Bw });
+      assert.equal(await status(), "Saved");
+    });
+  }
+
   await scenario("A to B to A before the debounce settles with no write", async () => {
     await open(A);
     await type(" Beta"); await changed("Saving…", B); await scheduled();

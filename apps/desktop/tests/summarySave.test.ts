@@ -17,6 +17,15 @@ import {
 // real pane, its autosave lane and the dev fixtures is checked in headless Edge
 // by tools/visual-check/summary-undo.mjs.
 
+test("structured errors control recovery even when the displayed words change", () => {
+  assert.equal(classify({ code: "missing", message: "Summary changed. Reload before saving." }), "refused");
+  assert.equal(classify({ code: "trashed", message: "Återställ anteckningen först." }), "refused");
+  assert.equal(classify({ code: "rejected", message: "Invalid length" }), "refused");
+  assert.equal(classify({ code: "unknown-commit", message: "This note no longer exists." }), "unknown");
+  assert.equal(classify({ code: "conflict", message: "Ändrad i ett annat fönster" }), "conflict");
+  assert.equal(classify({ code: "future-error", message: "Summary changed. Reload before saving." }), "unknown");
+});
+
 const plain: Base = { raw: "A", ready: "A" };
 const normalised: Base = { raw: "* item", ready: "- item" };
 

@@ -260,6 +260,14 @@ pub struct WindowsPaste;
 
 #[cfg(target_os = "windows")]
 impl crate::insertion::PasteKeystroke for WindowsPaste {
+    fn destination(&self) -> Option<usize> {
+        windows_impl::focused()
+    }
+
+    fn direct(&self, text: &str, destination: Option<usize>) -> Result<(), PlatformError> {
+        windows_impl::send_unicode(text, destination)
+    }
+
     fn send(&self) -> Result<(), PlatformError> {
         windows_impl::send_ctrl_v()
     }
@@ -278,12 +286,12 @@ mod windows_impl {
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VK_CONTROL, VK_V,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowDisplayAffinity, GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        GWL_EXSTYLE, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE,
+        GetGUIThreadInfo, GetWindowDisplayAffinity, GetWindowLongPtrW, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, GUITHREADINFO, GWL_EXSTYLE, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE,
     };
 
     fn hwnd(window: NativeWindow) -> HWND {
@@ -407,6 +415,85 @@ mod windows_impl {
         Ok(true)
     }
 
+    // GetGUIThreadInfo(0) reports the foreground queue's focused window. Only
+    // use this handle for comparison. No message is sent to a cached target.
+    pub(super) fn focused() -> Option<usize> {
+        let mut info = GUITHREADINFO {
+            cbSize: u32::try_from(size_of::<GUITHREADINFO>()).ok()?,
+            ..Default::default()
+        };
+        // SAFETY: the initialized size describes an exclusive, live buffer.
+        unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+        (!info.hwndFocus.is_invalid() && !info.hwndActive.is_invalid())
+            .then_some(info.hwndFocus.0 as usize)
+    }
+
+    // https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-keybdinput
+    // VK_PACKET carries UTF-16 units. Never synthesize Enter, Tab or shortcuts.
+    fn unicode_events(text: &str) -> Result<Vec<INPUT>, PlatformError> {
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || text.encode_utf16().count() > 16_384
+        {
+            return Err(PlatformError::DirectInputUnavailable);
+        }
+        Ok(text
+            .encode_utf16()
+            .flat_map(|unit| {
+                [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wScan: unit,
+                            dwFlags: flags,
+                            ..Default::default()
+                        },
+                    },
+                })
+            })
+            .collect())
+    }
+
+    pub(super) fn send_unicode(
+        text: &str,
+        destination: Option<usize>,
+    ) -> Result<(), PlatformError> {
+        let events = unicode_events(text)?;
+        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput
+        // Don't release keys the user holds or retry a partial send.
+        let modified = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .into_iter()
+            .any(|key| {
+                // SAFETY: all five values are valid virtual-key codes.
+                unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+            });
+        if modified || destination.is_none() || destination != focused() {
+            return Err(PlatformError::DirectInputUnavailable);
+        }
+        send_keys(&events)
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn unicode_delivery_uses_pairs_including_surrogates_and_refuses_control_keys() {
+        let text = "Åäö 🦊";
+        let events = unicode_events(text).unwrap();
+        assert_eq!(events.len(), text.encode_utf16().count() * 2);
+        for ([down, up], unit) in events.as_chunks::<2>().0.iter().zip(text.encode_utf16()) {
+            // SAFETY: unicode_events initializes the keyboard member of each union.
+            let (down, up) = unsafe { (down.Anonymous.ki, up.Anonymous.ki) };
+            assert_eq!(down.wVk.0, 0);
+            assert_eq!(down.wScan, unit);
+            assert_eq!(up.wScan, unit);
+            assert_eq!(down.dwFlags, KEYEVENTF_UNICODE);
+            assert_eq!(up.dwFlags, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+        }
+        for blocked in ["", "send\r", "send\n", "tab\t", "\0"] {
+            assert!(unicode_events(blocked).is_err());
+        }
+    }
+
     pub(super) fn send_ctrl_v() -> Result<(), PlatformError> {
         // Ctrl down, V down, V up, Ctrl up -- as one SendInput call, so nothing
         // can interleave between the modifier and the key.
@@ -431,11 +518,15 @@ mod windows_impl {
             key(VK_CONTROL, KEYEVENTF_KEYUP),
         ];
 
+        send_keys(&inputs)
+    }
+
+    fn send_keys(inputs: &[INPUT]) -> Result<(), PlatformError> {
         let size = i32::try_from(core::mem::size_of::<INPUT>()).map_err(|_| {
             PlatformError::TextInsertion("INPUT struct size does not fit in an i32".to_owned())
         })?;
 
-        let sent = unsafe { SendInput(&inputs, size) };
+        let sent = unsafe { SendInput(inputs, size) };
 
         // SendInput returns how many events it managed to insert. A short count
         // means something blocked the input -- most often UIPI, when the

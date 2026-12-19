@@ -13,6 +13,8 @@
 //! file: it moves the note to Trash (`crate::trash`), recording and all.
 
 use std::ffi::OsStr;
+pub mod companions;
+pub mod ownership;
 use std::path::{Path, PathBuf};
 
 use kw_storage::StorageError;
@@ -217,40 +219,88 @@ async fn deletion_connection(pool: &SqlitePool) -> Result<DeletionConnection, sq
     ))
 }
 
+/// Flush committed note text before deleting its remaining file copy.
+/// Short busy timeout, independent of the application's writer pool.
+pub async fn checkpoint_before_delete(pool: &SqlitePool) -> Result<(), PurgeError> {
+    let mut connection = deletion_connection(pool)
+        .await
+        .map_err(StorageError::from)?;
+    checkpoint(connection.as_mut()).await
+}
+
+async fn checkpoint(connection: &mut SqliteConnection) -> Result<(), PurgeError> {
+    let (busy, log, checkpointed): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
+        .fetch_one(connection)
+        .await
+        .map_err(StorageError::from)?;
+    if checkpointed_everything(busy, log, checkpointed) {
+        Ok(())
+    } else {
+        Err(PurgeError::NotOnDisk)
+    }
+}
+
 async fn purge_one(
     connection: &mut SqliteConnection,
     id: i64,
     directory: &Path,
 ) -> Result<u64, PurgeError> {
-    let (busy, log, checkpointed): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(StorageError::from)?;
-    if !checkpointed_everything(busy, log, checkpointed) {
-        return Err(PurgeError::NotOnDisk);
-    }
+    checkpoint(connection).await?;
     let mut tx = connection
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(StorageError::from)?;
-    let key: Option<String> = sqlx::query_scalar(
-        "DELETE FROM note_recordings WHERE note_id IN
-             (SELECT id FROM notes WHERE trashed_at IS NOT NULL AND id=?)
-         RETURNING storage_key",
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT storage_key, MAX(meeting) FROM (
+            SELECT storage_key,note_id,original_filename IS NULL AS meeting FROM note_recordings
+            UNION ALL SELECT storage_key,note_id,1 FROM meeting_provisional_notes
+         ) JOIN notes ON notes.id=note_id
+         WHERE notes.trashed_at IS NOT NULL AND notes.id=? GROUP BY storage_key ORDER BY storage_key",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(StorageError::from)?;
+    let mut files = Vec::new();
+    for (key, meeting) in rows {
+        let conflict: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM note_recordings WHERE storage_key=?1 AND note_id<>?2
+             UNION ALL SELECT 1 FROM meeting_provisional_notes WHERE storage_key=?1 AND note_id<>?2)")
+            .bind(&key).bind(id).fetch_one(&mut *tx).await.map_err(StorageError::from)?;
+        if conflict {
+            return Err(PurgeError::RecordingKept);
+        }
+        // An invalid legacy key names no application file. Purge its row only.
+        let Some(path) = resolve(directory, &key) else {
+            continue;
+        };
+        let lease = ownership::exclusive(&path).map_err(|_| PurgeError::RecordingKept)?;
+        files.push((path, meeting, lease));
+    }
+    let mut guards = Vec::new();
+    let mut targets = Vec::new();
+    for (path, meeting, _) in &files {
+        if *meeting && path.extension().is_some_and(|ext| ext == "wav") {
+            targets.extend(companions::paths_for(path).map_err(|_| PurgeError::RecordingKept)?);
+        }
+        targets.push(path.clone());
+    }
+    for path in &targets {
+        if let Some(guard) =
+            companions::guard_delete(path).map_err(|_| PurgeError::RecordingKept)?
+        {
+            guards.push(guard);
+        }
+    }
     let deleted = sqlx::query("DELETE FROM notes WHERE trashed_at IS NOT NULL AND id=?")
         .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(StorageError::from)?
         .rows_affected();
-    if let Some(key) = key {
-        if let Err(error) = remove_file(directory, &key).await {
-            tracing::warn!(storage_key = %key, error = %error, "could not delete a recording in Trash");
+    for path in &targets {
+        if let Err(error) = companions::remove_if_present(path) {
+            tracing::warn!(%error, "could not delete a recording in Trash");
             tx.rollback().await.map_err(StorageError::from)?;
             return Err(PurgeError::RecordingKept);
         }
@@ -323,17 +373,9 @@ async fn delete_attached_inner(
     let failed =
         |error: sqlx::Error| format!("could not delete the recording's attachment: {error}");
     let mut connection = deletion_connection(pool).await.map_err(failed)?;
-    let (busy, log, checkpointed): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
-        .fetch_one(connection.as_mut())
-        .await
-        .map_err(failed)?;
-    if !checkpointed_everything(busy, log, checkpointed) {
-        return Err(
-            "the note couldn't yet be confirmed as written to disk, so its recording was kept \
-             with it"
-                .to_owned(),
-        );
-    }
+    checkpoint(connection.as_mut()).await.map_err(|_| {
+        "The note couldn't yet be confirmed as written to disk, so its recording was kept with it.".to_owned()
+    })?;
     let mut tx = connection
         .as_mut()
         .begin_with("BEGIN IMMEDIATE")
@@ -355,6 +397,17 @@ async fn delete_attached_inner(
             "refused to delete a recording with an invalid name: {key}"
         ));
     };
+    let _lease = ownership::exclusive(&path)?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM meeting_provisional_notes WHERE storage_key=?)",
+    )
+    .bind(&key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(failed)?;
+    if pending {
+        return Err("This recording is still needed for meeting recovery.".into());
+    }
     if let Some(details) = details {
         sqlx::query(ADD_DETAILS)
             .bind(details)
@@ -461,14 +514,25 @@ pub async fn attach_and_get(
     duration_seconds: Option<f64>,
     original_filename: Option<&str>,
 ) -> Result<NoteRecording, StorageError> {
-    attach_on(
-        pool,
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let active: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notes WHERE id=? AND trashed_at IS NULL)")
+            .bind(note_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !active {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
+    let attachment = attach_on(
+        &mut *tx,
         note_id,
         storage_key,
         duration_seconds,
         original_filename,
     )
-    .await
+    .await?;
+    tx.commit().await?;
+    Ok(attachment)
 }
 
 pub(crate) async fn attach_on<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
@@ -1109,6 +1173,59 @@ mod tests {
             0,
             "asked about nothing, nothing goes"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_locked_file_keeps_the_entire_recording_family_for_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for locked in [
+            "wav",
+            "meeting.json",
+            "languages.json",
+            "unfinished",
+            "notes.md",
+        ] {
+            let db = db().await;
+            let dir = tempfile::tempdir().unwrap();
+            let wav = dir.path().join("held.wav");
+            let id = crate::provisional::create(
+                db.pool(),
+                &crate::notes::NewNote::default(),
+                "held.wav",
+            )
+            .await
+            .unwrap();
+            crate::trash::trash(db.pool(), id).await.unwrap();
+            let files = [
+                "wav",
+                "notes.md",
+                "meeting.json",
+                "languages.json",
+                "unfinished",
+            ];
+            for extension in files {
+                std::fs::write(wav.with_extension(extension), extension).unwrap();
+            }
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(wav.with_extension(locked))
+                .unwrap();
+            assert!(matches!(
+                delete_forever(db.pool(), id, dir.path()).await,
+                Err(PurgeError::RecordingKept)
+            ));
+            drop(handle);
+            for extension in files {
+                assert_eq!(
+                    std::fs::read_to_string(wav.with_extension(extension)).unwrap(),
+                    extension
+                );
+            }
+            assert!(delete_forever(db.pool(), id, dir.path()).await.unwrap());
+            assert!(files.iter().all(|ext| !wav.with_extension(ext).exists()));
+        }
     }
 
     #[tokio::test]

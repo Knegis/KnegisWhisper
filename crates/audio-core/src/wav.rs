@@ -166,9 +166,15 @@ const DATA_SIZE_OFFSET: u64 = 40;
 /// Encode mono `f32` samples as a 16-bit PCM WAV.
 #[must_use]
 pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    wrap_pcm(&encode_pcm(samples), sample_rate, 1)
+}
+
+/// Signed little-endian PCM for streaming. Shares the file writer's quantizer.
+#[must_use]
+pub fn encode_pcm(samples: &[f32]) -> Vec<u8> {
     let mut pcm = Vec::with_capacity(samples.len() * 2);
     pcm_bytes(samples, &mut pcm);
-    wrap_pcm(&pcm, sample_rate, 1)
+    pcm
 }
 
 /// Decode little-endian 16-bit PCM back to `f32`, the inverse of the encoder.

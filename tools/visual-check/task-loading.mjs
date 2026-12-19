@@ -41,7 +41,7 @@ try {
   })()`);
   for (const scheme of ['light', 'dark']) for (const width of [720,1280]) for (const task of ['Dictation','Meetings']) {
     await c.send('Emulation.setDeviceMetricsOverride', {width, height: width === 720 ? 520 : 800, deviceScaleFactor:1, mobile:false});
-    await c.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:scheme}]});
+    await c.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:scheme},{name:'prefers-reduced-motion',value:'no-preference'}]});
     await notes(); await gate(task); await watchFirstPlaceholder(); await pill(task);
     await waitFor(c, 'window.__firstPlaceholder !== null');
     assert.deepEqual(await c.evaluate('window.__firstPlaceholder'), { details: 'false', visibility: 'hidden' });

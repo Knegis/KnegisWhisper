@@ -50,7 +50,9 @@ export type RouteStep = { done: boolean; line: string };
 export function routeStep(
   route: Pick<RouteReport, "isLocal" | "destination" | "problem">,
   providers: readonly Pick<ProviderSummary, "id" | "name" | "configured">[],
+  localReady = true,
 ): RouteStep {
+  if (route.isLocal && !localReady) return { done: false, line: "Choose a local speech model to get started." };
   if (route.problem) return { done: false, line: "Nothing is chosen yet." };
   if (route.isLocal) return { done: true, line: "On this computer. Your audio stays here." };
   const service = providers.find((p) => p.id === route.destination);

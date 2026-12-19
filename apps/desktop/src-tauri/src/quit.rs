@@ -47,8 +47,6 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// `lib/ipc.ts` speaks it: asked on the first, answered on the second.
 const FLUSH_NOTES: &str = "meeting-notes-flush";
 const NOTES_FLUSHED: &str = "meeting-notes-flushed";
-/// As long as the Meetings page gives the window to answer.
-const FLUSH_WITHIN: Duration = Duration::from_secs(5);
 
 /// The main window's unsaved-work handshake, as `answerQuit` in
 /// `lib/settingsDrafts.ts` speaks it: asked on the first, answered on the
@@ -94,7 +92,7 @@ const fn step(state: MeetingState) -> Step {
         MeetingState::Recording
         | MeetingState::RecordingWithoutTranscript
         | MeetingState::Stalled => Step::AskRecording,
-        MeetingState::Finishing => Step::AskSaving,
+        MeetingState::Starting | MeetingState::Finishing => Step::AskSaving,
     }
 }
 
@@ -455,22 +453,6 @@ fn act(app: &AppHandle, answer: Answer, before: u64) {
             tauri::async_runtime::spawn(async move {
                 let meetings = app.state::<Arc<MeetingRuntime>>().inner().clone();
                 if answer == Answer::StopAndSave {
-                    if let Err(reason) = flush_typed_notes(&app, FLUSH_WITHIN).await {
-                        // Not stopped: stopping now could lose what was typed
-                        // last. The meeting window's own Stop says the same
-                        // and offers the way on.
-                        if requests().is_waiting(wait) {
-                            stay_open(
-                                &app,
-                                &format!(
-                                    "{reason}\n\nThe meeting is still being recorded and \
-                                     KnegisWhisper has not quit. Stop the meeting from its \
-                                     window, then quit."
-                                ),
-                            );
-                        }
-                        return;
-                    }
                     // An error here means the meeting stopped some other way
                     // while the question was open. Either way, wait it out.
                     if let Err(error) = meetings.stop().await {

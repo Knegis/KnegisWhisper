@@ -475,3 +475,14 @@ export function recentPicture(id: number): "dusk" | "streak" | "orb" {
   const pictures = ["dusk", "streak", "orb"] as const;
   return pictures[((id % 3) + 3) % 3] ?? "dusk";
 }
+
+
+/** Keep provider diagnostics and meeting content off the shareable indicator. */
+export function captionInterruption(reason: string | null | undefined): string {
+  if (reason?.includes("fell behind")) return "Captions stopped. The transcriber fell behind.";
+  if (reason?.includes("could not be written")) return "Captions stopped. Some audio couldn’t be saved.";
+  if (reason?.includes("stopped accepting audio") || reason?.includes("resume in time")) {
+    return "Captions stopped. The transcriber didn’t respond.";
+  }
+  return "Captions stopped. Check Meetings for details.";
+}
