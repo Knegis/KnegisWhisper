@@ -1,0 +1,19 @@
+.activity-view { display: flex; flex-direction: column; gap: 24px; }
+.activity-view > section { margin: 0; }
+.activity-overview, .activity-row, .activity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.activity-overview, .activity-row { justify-content: space-between; }
+.activity-overview, .activity-meta { color: var(--muted); font-size: 14px; }
+.activity-list { display: grid; gap: 2px; padding: 0; margin: 10px 0 0; list-style: none; }
+.activity-row, .activity-empty, .activity-recovery { padding: 16px 20px; border-radius: var(--r-row); background: var(--control); }
+.activity-row:first-child { border-start-start-radius: var(--r-card); border-start-end-radius: var(--r-card); }
+.activity-row:last-child { border-end-start-radius: var(--r-card); border-end-end-radius: var(--r-card); }
+.activity-row > :first-child { min-width: 0; flex: 1 1 260px; overflow-wrap: anywhere; }
+.activity-row .pill, .activity-empty .pill { background: var(--panel); }
+.activity-row .pill:hover:not(:disabled), .activity-empty .pill:hover:not(:disabled) { background: var(--control-hover); }
+.activity-row strong { font-weight: 500; }
+.activity-meta { line-height: 1.5; margin-top: 4px; }
+.activity-meta time { display: inline-block; font-size: 12px; margin-inline-start: 4px; }
+.activity-empty { padding-block: 32px; text-align: center; }
+.activity-empty p { margin: 8px 0 20px; }
+.activity-recovery { margin-block: 10px; }
+.activity-recovery .processing-route { padding: 0; margin-top: 8px; }

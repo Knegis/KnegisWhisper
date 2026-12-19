@@ -6,33 +6,39 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use kw_notes_core::{notes, recordings, NoteRecording};
+use kw_notes_core::{notes, recordings, write_error::WriteError, NoteRecording};
 use kw_storage::Db;
 
-pub(crate) async fn ensure_available(db: &Db, id: i64) -> Result<(), String> {
-    let Some(note) = notes::get(db.pool(), id)
+pub(crate) async fn ensure_available(db: &Db, id: i64) -> Result<(), WriteError> {
+    let unavailable =
+        |_| WriteError::rejected("Could not check the note. The original recording is unchanged.");
+    let note = notes::get(db.pool(), id)
         .await
-        .map_err(|e| format!("Could not read the note: {e}"))?
-    else {
-        return Err("This note no longer exists.".to_owned());
-    };
-    // A note in Trash is read-only until it is restored (KNEG-401).
+        .map_err(unavailable)?
+        .ok_or_else(WriteError::missing)?;
     if note.trashed_at.is_some() {
-        return Err("This note is in Trash. Restore it to attach a recording.".to_owned());
+        return Err(WriteError::trashed());
+    }
+    if kw_notes_core::provisional::claimed(db.pool(), id)
+        .await
+        .map_err(unavailable)?
+    {
+        return Err(WriteError::conflict("This note has a pending recording. Finish processing or recover it in Meetings before attaching another recording."));
     }
     if recordings::get(db.pool(), id)
         .await
-        .map_err(|e| format!("Could not read the recording: {e}"))?
+        .map_err(unavailable)?
         .is_some()
     {
-        return Err(
-            "This note already has a recording. Existing recordings are not replaced.".to_owned(),
-        );
+        return Err(WriteError::conflict(
+            "This note already has a recording. Existing recordings are not replaced.",
+        ));
     }
     Ok(())
 }
 
 pub(crate) struct PendingCopy {
+    _lease: tokio::sync::OwnedRwLockReadGuard<()>,
     pub(crate) path: PathBuf,
     pub(crate) key: String,
     pub(crate) original_name: String,
@@ -110,13 +116,25 @@ pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
     Ok(u64::try_from(available).unwrap_or(u64::MAX))
 }
 
-pub(crate) fn prepare_copy(source: &Path, directory: &Path) -> Result<PendingCopy, String> {
-    prepare_copy_with_space(source, directory, available_bytes)
+pub(crate) async fn prepare_copy(
+    db: &Db,
+    source: PathBuf,
+    directory: PathBuf,
+) -> Result<PendingCopy, String> {
+    let key = recordings::ownership::reserve_copy(db.pool())
+        .await
+        .map_err(|_| "Could not reserve space for a recording copy.")?;
+    tokio::task::spawn_blocking(move || {
+        prepare_copy_with_space(&source, &directory, key, available_bytes)
+    })
+    .await
+    .map_err(|_| "Recording copy failed. The original file is unchanged.")?
 }
 
 fn prepare_copy_with_space(
     source: &Path,
     directory: &Path,
+    key: String,
     mut space: impl FnMut(&Path) -> std::io::Result<u64>,
 ) -> Result<PendingCopy, String> {
     let mut input = kw_security::private_directory::open_picker_input(source)
@@ -148,9 +166,9 @@ fn prepare_copy_with_space(
     if size > free.saturating_sub(FREE_SPACE_RESERVE) {
         return Err("Insufficient free space to attach this recording.".into());
     }
-    let key = format!("{}.wav", uuid::Uuid::new_v4());
     let path =
         recordings::resolve(directory, &key).ok_or("Could not generate a recording filename.")?;
+    let lease = recordings::ownership::reading(&path)?;
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -160,6 +178,7 @@ fn prepare_copy_with_space(
         .open(&path)
         .map_err(|e| format!("Could not create the recording copy: {e}"))?;
     let mut pending = PendingCopy {
+        _lease: lease,
         path,
         key,
         original_name,
@@ -209,22 +228,38 @@ pub(crate) async fn from_selection(
     id: i64,
     selected: Option<PathBuf>,
     directory: PathBuf,
-) -> Result<Option<NoteRecording>, String> {
+) -> Result<Option<NoteRecording>, WriteError> {
     let Some(source) = selected else {
         return Ok(None);
     };
     tokio::spawn(async move {
         ensure_available(&db, id).await?;
-        let mut pending = tokio::task::spawn_blocking(move || prepare_copy(&source, &directory))
-            .await.map_err(|e| format!("Recording copy failed: {e}"))??;
-        // Foreign key and unique constraints enforce eligibility again after
-        // the copy, including simultaneous attachment and note deletion.
-        let recording = recordings::attach_and_get(db.pool(), id, &pending.key,
-            Some(pending.duration), Some(&pending.original_name)).await
-            .map_err(|e| format!("Could not attach the recording. The note may have been deleted or already attached: {e}"))?;
+        let mut pending = prepare_copy(&db, source, directory).await.map_err(WriteError::rejected)?;
+        // After publication starts a cancelled future cannot tell whether SQLite
+        // committed. Leave the reserved path for startup to reconcile.
         pending.committed = true;
+        let result = recordings::attach_and_get(db.pool(), id, &pending.key,
+            Some(pending.duration), Some(&pending.original_name)).await;
+        let recording = match result {
+            Ok(row) => row,
+            Err(_) => {
+                // Commit may have succeeded. Do not remove the file on the
+                // strength of a lost acknowledgement or a failed read-back.
+                match recordings::get(db.pool(), id).await {
+                    Ok(Some(row)) if row.storage_key == pending.key => row,
+                    Ok(_) => {
+                        pending.committed = false;
+                        ensure_available(&db, id).await?;
+                        return Err(WriteError::rejected("Could not attach the recording. The original file is unchanged."));
+                    }
+                    Err(_) => {
+                        return Err(WriteError::unknown("Attachment could not be confirmed. Reopen this note before trying again."));
+                    }
+                }
+            }
+        };
         Ok(Some(recording))
-    }).await.map_err(|e| format!("Recording attachment failed: {e}"))?
+    }).await.map_err(|_| WriteError::unknown("Check this note for a recording before retrying attachment."))?
 }
 
 #[cfg(test)]
@@ -251,7 +286,7 @@ mod tests {
             .unwrap();
         let directory = fixture.path().join("recordings");
         let mut checks = 0;
-        let result = prepare_copy_with_space(&source, &directory, |dir| {
+        let result = prepare_copy_with_space(&source, &directory, "copy.wav".into(), |dir| {
             checks += 1;
             if checks < 3 {
                 return Ok(u64::MAX);
@@ -273,7 +308,13 @@ mod tests {
         let selected = dir.path().join("invalid.wav");
         let recordings = dir.path().join("recordings");
         std::fs::write(&selected, b"fixture").unwrap();
-        assert!(prepare_copy(&selected, &recordings).is_err());
+        assert!(prepare_copy_with_space(
+            &selected,
+            &recordings,
+            "copy.wav".into(),
+            available_bytes
+        )
+        .is_err());
         assert!(!recordings.exists());
     }
 
@@ -337,8 +378,8 @@ mod tests {
             .is_some());
         assert!(copy.exists(), "in Trash, the note keeps its recording");
         assert_eq!(
-            ensure_available(&db, id).await.unwrap_err(),
-            "This note is in Trash. Restore it to attach a recording."
+            ensure_available(&db, id).await.unwrap_err().code,
+            kw_notes_core::write_error::WriteCode::Trashed
         );
 
         assert!(invoke("notes_delete_forever"));

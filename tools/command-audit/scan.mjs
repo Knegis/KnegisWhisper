@@ -47,16 +47,16 @@
  *   node tools/command-audit/scan.mjs [--json]
  */
 
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { registeredCommands, matchDelimiter } from "../settings-audit/scan.mjs";
+import { registeredCommands, matchDelimiter, backendSources as readSources, BACKEND_DIR } from "../settings-audit/scan.mjs";
 import { isEntryPoint } from "../ci/entry.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-export const BACKEND_DIR = "apps/desktop/src-tauri/src";
+export { BACKEND_DIR };
 export const LIB = `${BACKEND_DIR}/lib.rs`;
 export const COMMANDS = `${BACKEND_DIR}/commands.rs`;
 
@@ -77,18 +77,7 @@ const PATH_TYPE = /^(Option<)?(String|PathBuf|&str|&Path)>?$/;
 
 /** Every `.rs` file in the desktop backend, as `{ file, source }`. */
 export function backendSources(root = REPO_ROOT) {
-  const dir = join(root, BACKEND_DIR);
-  const found = [];
-  const walk = (at, prefix) => {
-    for (const entry of readdirSync(at, { withFileTypes: true })) {
-      const path = join(at, entry.name);
-      if (entry.isDirectory()) walk(path, `${prefix}${entry.name}/`);
-      else if (entry.name.endsWith(".rs"))
-        found.push({ file: `${prefix}${entry.name}`, source: readFileSync(path, "utf8") });
-    }
-  };
-  walk(dir, "");
-  return found;
+  return Object.entries(readSources(root)).map(([file, source]) => ({ file, source }));
 }
 
 /**

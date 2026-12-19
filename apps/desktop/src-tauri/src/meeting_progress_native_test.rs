@@ -60,7 +60,8 @@ fn native_meeting_progress_and_settings_ipc() {
       if(!rejected||(await invoke('summary_settings_get')).language!=='sv')throw Error('Invalid settings changed committed value');
       const result=await invoke('meeting_recover_recording',{storageKey:'20261012-120000-a1b2c3d4.wav'});
       if(result.outcome!=='saved')throw Error('Typed recording did not recover');
-      await new Promise(resolve=>setTimeout(resolve,300));
+      const deadline=Date.now()+5000;
+      while(!updates.some(update=>!update.progress) && Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));
       const stages=updates.filter(update=>update.progress).map(update=>update.progress.stage);
       for(const stage of ['preparing-recording','transcribing-recording','saving-note'])if(!stages.includes(stage))throw Error('Missing '+stage);
       if(stages.includes('finishing-live-transcript'))throw Error('Reported work that did not run');
@@ -81,6 +82,9 @@ fn native_meeting_progress_and_settings_ipc() {
             .parse()
             .unwrap(),
     );
+    let url = context.config().build.dev_url.as_ref().unwrap();
+    assert_eq!(url.scheme(), "http");
+    assert_eq!(url.host_str(), Some("127.0.0.1"));
     context.config_mut().app.windows[0].visible = false;
     context.config_mut().app.windows[0].create = true;
     context.config_mut().app.windows[0].data_directory = Some(profile.join("webview"));

@@ -33,7 +33,25 @@ Timestamp links open the Transcript tab, select the supporting row and use exist
 playback when retained audio is available. References are navigation aids, not proof
 that a model's claim is correct. Generated Markdown is escaped before rendering.
 
-Summary edits autosave independently. Regeneration asks before replacing edited or
+Summary edits autosave independently, and what is stored is the latest text the editor
+shows (plan 1 T2). An undo is saved like any other edit, and going back to the stored text
+before the autosave fires cancels the queued save; until 2026-12-13 the undone edit was saved
+anyway (review finding X-5). A save replies with exactly the text and revision it committed.
+If a reply is lost, the next save reads the summary back first. It settles when storage
+already holds the latest text, writes the latest text when storage holds this pane's last
+attempt or is unchanged, and otherwise keeps the draft with a conflict shown. When the
+read-back finds exactly the attempted text at the next revision, the pane counts it as its
+own write, even if another editor saved identical text at that moment (owner decision D4,
+2026-12-13). A save refused because the summary changed elsewhere is not a lost reply: the
+draft stays, with "The summary changed elsewhere since your last save", and nothing is
+written until Retry save, which reads the summary again and saves the draft over it, or
+Discard. The editor's own form of the stored Markdown is no change: it ends the text with a
+newline the stored text may lack, and after an edit an undo can come back with an extra
+trailing blank line. Undoing back to it saves nothing, and an undo after a save writes back
+the exact stored text. A summary refresh that began before an edit or a save is dropped, so
+it can't bring back older text.
+
+Regeneration asks before replacing edited or
 imported summaries and keeps the old content until successful. Copy, Export Markdown
 and Export text apply to the summary. Transcript changes mark a summary outdated and
 disable its old source links, and so do changes to the note's people, which can be
@@ -68,6 +86,9 @@ name holding an `@` is taken for an address and left out.
 - `apps/desktop/src-tauri/src/summaries.rs`: one desktop-owned sequential worker,
   cancellation/invalidation, checkpoint reuse, provider routing and native exports.
 - `SummaryPane.tsx`, `SummarySettingsPanel.tsx`: separate settings, autosave and actions.
+  `lib/summarySave.ts` decides what each summary save writes and how it judges the reply;
+  `summary::edit_and_state` replies from inside the edit's own transaction, and
+  `summary::state` reads in one transaction (plan 1 T2).
 
 The prompt also asks for topics: the subjects discussed, in order, each a title of at most six
 words and the source ID of the row where it starts (KNEG-449, `prompt_version` 3). A topic that
@@ -112,6 +133,12 @@ Passed locally:
   output, code-fenced JSON, refusal and truncation. Sidecar readiness regression checks
   both 503 and 200 responses while preserving generic listener-health behavior.
 - Desktop TypeScript check/production build and all 24 frontend tests.
+- Plan 1 T2 (2026-12-13): `summary::tests` cover the edit's reply while another writer
+  waits and a state read from one snapshot; `apps/desktop/tests/summarySave.test.ts`
+  covers the save decisions; `tools/visual-check/summary-undo.mjs` drives the pane in
+  headless Edge with held timers and replies (15 cases, dev fixtures). The real-app undo
+  case in `summary-smoke.mjs` was added then but not run. The mounted-editor tests the plan
+  puts in T10a wait for that task.
 - Clippy with warnings denied; settings, command-grant and capability audits.
 - Native Windows WebView2 in a disposable profile with a synthetic HTTP provider:
   automatic generation, long-transcript hierarchical requests, separate persistence,

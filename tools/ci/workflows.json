@@ -1,0 +1,223 @@
+[
+  {
+    "id": "setup",
+    "label": "First local dictation",
+    "boundaries": "Speech service, microphone and paste receiver are scripted. Check one insertion and reopened route and history.",
+    "checks": {
+      "desktop": [
+        "local_model::setup::tests::download_cannot_grow_after_consent",
+        "meeting::runtime_harness::sustained::dictation::first_local_dictation_delivers_once_and_reopens_with_history"
+      ],
+      "browser": [
+        "first-dictation"
+      ]
+    }
+  },
+  {
+    "id": "paste",
+    "label": "Dictation and screenshot recovery",
+    "boundaries": "Scripted clipboard and history faults. The separate Windows station uses real clipboard formats with a hidden native edit control in another process. WM_PASTE substitutes for physical keys.",
+    "checks": {
+      "app": [
+        "dictation::tests::a_failed_paste_keeps_the_transcript_in_history",
+        "dictation::tests::a_failed_paste_without_a_row_is_recoverable_until_explicit_dismissal"
+      ],
+      "desktop": [
+        "dictation::tests::interrupted_input_reopens_once_only_when_history_is_enabled",
+        "dictation::tests::a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success"
+      ],
+      "station": [
+        "private_station_image_and_text_round_trip"
+      ],
+      "browser": [
+        "support-details"
+      ]
+    }
+  },
+  {
+    "id": "meeting",
+    "label": "Meeting Stop and Quit",
+    "boundaries": "Scripted dual inputs and provider. Block writes, race Stop with exit in both orders and check the WAV, device release and one durable note.",
+    "checks": {
+      "desktop": [
+        "meeting::runtime_harness::a_stopped_meeting_is_saved_whole_and_its_effects_happen_in_this_order",
+        "meeting::runtime_harness::stop_releases_both_devices_and_saves_the_last_draft_despite_a_held_write",
+        "meeting::runtime_harness::quit_before_stop_and_overlapping_recovery_never_duplicate_audio_or_text",
+        "meeting::runtime_harness::unconfirmed_stop_is_reported_without_claiming_capture_ended",
+        "meeting::runtime_harness::a_missing_indicator_prevents_any_device_open"
+      ],
+      "browser": [
+        "meeting-take-notes",
+        "meeting-window-save"
+      ]
+    }
+  },
+  {
+    "id": "recovery",
+    "label": "Interrupted recording and live text",
+    "boundaries": "Scripted recognition failure, blocked file write and lost reply. Verify the retained words and recovery claim.",
+    "checks": {
+      "desktop": [
+        "meeting::runtime_harness::exit_keeps_the_recording_and_notes_and_a_restart_recovers_them",
+        "meeting::runtime_harness::provider_and_recorder_failure_keep_a_recoverable_snapshot",
+        "meeting::runtime_harness::empty_final_results_preserve_live_text_with_or_without_typed_notes",
+        "meeting::runtime_harness::exit_with_a_blocked_sidecar_preserves_the_final_edit_in_the_recoverable_note"
+      ],
+      "restart": [
+        "finalization_preserves_edits_and_trash_without_replaying_a_completed_claim"
+      ],
+      "browser": [
+        "meeting-recordings"
+      ]
+    }
+  },
+  {
+    "id": "edit",
+    "label": "Edit, search, restore and permanent deletion",
+    "boundaries": "Mock webview invoking production commands. Drop note and summary acknowledgements. Reopen SQLite, check indexed edits and reject stale versions.",
+    "checks": {
+      "desktop": [
+        "commands::workflow_ipc_tests::lost_edit_replies_conflicts_search_and_trash_survive_reopening"
+      ],
+      "notes": [
+        "summary::tests::edit_errors_distinguish_rejected_conflicting_trashed_and_missing_notes",
+        "summary::tests::edits_cancellation_and_source_changes_reject_late_results"
+      ],
+      "restart": [
+        "recovery_keeps_the_last_generated_or_edited_summary_and_rejects_late_replies"
+      ],
+      "browser": [
+        "note-changed-elsewhere",
+        "note-draft-navigation",
+        "summary-undo",
+        "workflow-races",
+        "search-controls",
+        "trash"
+      ]
+    }
+  },
+  {
+    "id": "import",
+    "label": "File import and playback",
+    "boundaries": "Scripted recognition, real private copy and playback response. Reject database writes, restart and inspect both originals and copies.",
+    "checks": {
+      "desktop": [
+        "media::retained_import_tests::imports_commit_audio_and_note_together_and_play_through_existing_protocol",
+        "media::retained_import_tests::database_failure_rolls_back_note_and_removes_copy",
+        "recording_attach::tests::attaches_unicode_wav_preserves_original_and_plays_through_protocol",
+        "recording_attach::tests::space_lost_during_attachment_removes_the_partial_copy"
+      ],
+      "restart": [
+        "import_recovery_keeps_only_published_copies_and_never_touches_other_files"
+      ],
+      "browser": [
+        "note-playback"
+      ]
+    }
+  },
+  {
+    "id": "sharing",
+    "label": "Snapshot and import",
+    "boundaries": "Mock webview and file selection. Inspect real packages for excluded content, independent copies, cancellation and staging rollback.",
+    "checks": {
+      "desktop": [
+        "sharing::ipc_tests::sharing_ipc_enforces_window_and_operation_identity_and_imports_once"
+      ],
+      "notes": [
+        "sharing::tests::all_content_combinations_exclude_private_data_and_restore_without_jobs",
+        "sharing::tests::round_trip_preserves_sources_audio_search_dates_and_independent_copies",
+        "sharing::tests::rollback_and_startup_recovery_remove_only_uncommitted_files",
+        "sharing::tests::selection_missing_recording_and_cancel_are_explicit"
+      ],
+      "browser": [
+        "folder-sharing"
+      ]
+    }
+  },
+  {
+    "id": "ownership",
+    "label": "Attachment, Trash and discard",
+    "boundaries": "Mock picker and temporary WAV. Force competing claims, pinned WAL, failed deletion and duplicate attempts. Verify exact surviving files.",
+    "checks": {
+      "desktop": [
+        "recording_attach::tests::concurrent_attachments_keep_exactly_one_copy_and_never_replace_it",
+        "recording_attach::tests::desktop_delete_moves_to_trash_and_delete_forever_removes_the_copy_through_real_ipc",
+        "meeting::discard::tests::a_pinned_wal_keeps_the_discard_marker_and_audio_until_the_receipt_is_durable",
+        "meeting::discard::tests::repeated_restarts_do_not_duplicate_discarded_notes_or_resurrect_a_purge"
+      ],
+      "notes": [
+        "provisional::tests::manual_attachment_and_recovery_cannot_both_claim_a_pending_note",
+        "provisional::tests::a_failed_attachment_rolls_back_the_claim_note_and_jobs",
+        "provisional::tests::restart_finishes_only_the_confirmed_deletion_after_unlink_failure",
+        "recordings::tests::a_database_failure_deletes_nothing"
+      ],
+      "windows": [
+        "recordings::tests::a_locked_file_keeps_the_entire_recording_family_for_retry"
+      ],
+      "browser": [
+        "meeting-discard",
+        "trash-partial"
+      ]
+    }
+  },
+  {
+    "id": "language",
+    "label": "Live language and saved correction",
+    "boundaries": "Scripted providers, real language boundary and candidate transactions. Check original, approval, cancellation, stale edits and reopen.",
+    "checks": {
+      "desktop": [
+        "meeting::runtime_harness::live_switches_keep_both_devices_and_reopen_with_the_same_timeline",
+        "meeting::runtime_harness::a_language_change_survives_exit_and_recovery_with_the_exact_sample_offset",
+        "meeting::runtime_harness::a_delayed_language_change_cannot_affect_another_session_or_interrupt_capture"
+      ],
+      "correction": [
+        "stale_attempts_and_cancellation_cannot_publish_after_restart",
+        "review_is_durable_and_approval_preserves_new_personal_text_edited_summary_and_provenance",
+        "a_changed_original_or_renamed_speaker_invalidates_the_review_but_never_overwrites_the_edit",
+        "trash_deleted_audio_or_queued_deletion_never_revives_a_candidate"
+      ],
+      "browser": [
+        "live-language",
+        "recognition"
+      ]
+    }
+  },
+  {
+    "id": "activity",
+    "label": "Consent, background work and results",
+    "boundaries": "Synthetic providers and interrupted jobs. Check local-only routing, download receipts, summary and import uniqueness, navigation, recap and title privacy.",
+    "checks": {
+      "desktop": [
+        "processing::tests::local_only_restores_on_restart_and_never_implicitly_reactivates_cloud",
+        "activity::tests::only_a_current_receipt_gets_bytes_and_aborted_commands_release_the_asset",
+        "meeting::runtime_harness::local_only_refuses_live_cloud_before_device_access_and_pins_an_active_meeting"
+      ],
+      "activity": [
+        "restarted_download_never_starts_automatically_and_old_results_cannot_finish_the_retry",
+        "restarting_and_retrying_an_import_has_exactly_one_successor_and_no_deleted_output",
+        "interrupted_summary_and_pending_meeting_keep_their_owners_after_reopening"
+      ],
+      "restart": [
+        "interrupted_speaker_pass_never_replaces_the_transcript_or_runs_twice"
+      ],
+      "browser": [
+        "activity",
+        "privacy-settings",
+        "summary-setup",
+        "meeting-recap",
+        "home"
+      ]
+    }
+  },
+  {
+    "id": "upgrade",
+    "label": "Upgrade and rollback",
+    "boundaries": "Synthetic historical SQLite databases through production migrations. Reopen twice, including after an induced failure.",
+    "checks": {
+      "upgrades": [
+        "clean_and_every_shipped_schema_upgrade_through_production_open",
+        "an_interrupted_migration_is_rolled_back_and_reopens_on_retry"
+      ]
+    }
+  }
+]

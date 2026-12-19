@@ -35,10 +35,10 @@ async fn stored(pool: &SqlitePool, id: i64) -> Result<Option<Stored>, String> {
 
 /// Only establish intent while the matching attachment is on a live note.
 pub async fn establish(pool: &SqlitePool, id: i64, key: &str, status: &str) -> Result<(), String> {
-    let changed = sqlx::query("INSERT INTO note_recording_state(note_id,storage_key,status) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM note_recordings r JOIN notes n ON n.id=r.note_id WHERE r.note_id=? AND r.storage_key=? AND n.trashed_at IS NULL) ON CONFLICT(note_id) DO UPDATE SET storage_key=excluded.storage_key,status=excluded.status,last_error=NULL")
+    let changed = sqlx::query("INSERT INTO note_recording_state(note_id,storage_key,status) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM note_recordings r JOIN notes n ON n.id=r.note_id WHERE r.note_id=? AND r.storage_key=?) ON CONFLICT(note_id) DO UPDATE SET storage_key=excluded.storage_key,status=excluded.status,last_error=NULL")
         .bind(id).bind(key).bind(status).bind(id).bind(key).execute(pool).await.map_err(|e| e.to_string())?.rows_affected();
     if changed == 0 {
-        return Err("The recording is no longer attached to a live note.".into());
+        return Err("The recording is no longer attached to this note.".into());
     }
     Ok(())
 }

@@ -4,6 +4,8 @@
  * chose to fix on 2026-12-05 (KNEG-511): a text field's edge at rest against the ground around
  * it, which must reach 3:1, and the gradient the live words are drawn in, which must reach 4.5:1
  * along its whole length on the ground it sits on. Both themes, at 1000x720.
+ * KNEG-695 gives only the two navigation searches button fills, tested against
+ * their adjacent controls instead of the form-field edge.
  *
  * The ground is read, not assumed: the first ancestor with an opaque background, with any
  * translucent fills above it composited in. A field's edge is the colour of its inset ring.
@@ -66,8 +68,12 @@ const fields = (required) => `(() => {
     const style = getComputedStyle(element);
     const edge = ringOf(style);
     const behind = ground(element);
+    const button = element.matches(".panel-search") ? "button.panel-action"
+      : element.matches(".app-titlebar .titlebar-search input") ? "button.nav-pill:not([aria-current]):not([aria-expanded=true]):not(:hover)" : null;
+    const peer = button && document.querySelector(button);
     return { field: (element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.className || element.tagName).toString().slice(0, 40),
       in: (element.parentElement?.className || element.parentElement?.tagName || '').toString().slice(0, 40), fill: style.backgroundColor,
+      button, peerFill: peer ? getComputedStyle(peer).backgroundColor : null, border: style.borderWidth,
       height: Math.round(element.getBoundingClientRect().height), edge: edge ? hex(over(edge, behind)) : null, ground: hex(behind),
       contrast: edge ? Math.round(ratio(over(edge, behind), behind) * 100) / 100 : 0 };
   };
@@ -127,7 +133,7 @@ const openNote = async (cdp) => {
   await cdp.evaluate(snippets.openNotesEntry(NOTE));
   await waitFor(cdp, "Boolean(document.querySelector('button.transcript-speaker'))", "the transcript's speakers");
 };
-const settled = () => new Promise((done) => setTimeout(done, 250));
+const settled = () => new Promise((done) => setTimeout(done, 400));
 
 /** Each screen names the field styles it must measure, as selectors. */
 const SCREENS = [
@@ -181,8 +187,8 @@ export async function runFieldEdges(options) {
         id += 1;
         const check = {
           id: String(id),
-          claim: `${scheme}: on ${screen.name}, every text field at rest has an edge of at least 3:1 against the ground around it, and no input inside a search box draws a second one.`,
-          expectation: `Each of ${screen.required.join(" | ")} measured; every field measured has an inset ring at least 1px wide, unblurred and unoffset, that is 3:1 or more on its ground; no input inside a search box has a box-shadow.`,
+          claim: `${scheme}: on ${screen.name}, the header and Notes searches match adjacent buttons. Other fields retain a 3:1 edge. No input draws a second ring.`,
+          expectation: `Each of ${screen.required.join(" | ")} measured; the two navigation searches have button fills and no ring. Each other field has an inset ring at least 1px wide, unblurred and unoffset, that is 3:1 or more on its ground; no input inside a search box has a box-shadow.`,
           note: `Fresh fixture load at ${screen.wide ? "1440x900" : "1000x720"}, banner removed, focus moved off any field; fields smaller than 40x20, off screen or with no fill (a title edited in place) are skipped, as are the meeting name on its own white fill and a select drawn as a button (the player's speed).`,
         };
         try {
@@ -192,8 +198,11 @@ export async function runFieldEdges(options) {
           await cdp.evaluate(snippets.removeFixtureBanner());
           report.header.fixtureBannerRemoved = true;
           await screen.open(cdp);
+          await settled(); // Let the previously active navigation button finish its transition.
           const measured = await cdp.evaluate(fields(screen.required));
-          const good = (field) => field !== null && field.edge !== null && field.contrast >= 3;
+          const good = field => field !== null && (field.button
+            ? field.edge === null && field.border === "0px" && field.peerFill === field.fill
+            : field.edge !== null && field.contrast >= 3);
           addCheck(report, { ...check, measured,
             matches: Object.values(measured.own).every(good) && measured.fields.every(good) && measured.innerRings.length === 0 });
         } catch (error) {

@@ -95,6 +95,11 @@ mod browser_portal_tests {
 pub enum PlatformError {
     #[error("clipboard: {0}")]
     Clipboard(String),
+    /// A known image with opaque formats, detected before any mutation.
+    #[error("the image cannot be temporarily replaced without losing data")]
+    PreserveImage,
+    #[error("the clipboard was left untouched and direct text input was unavailable")]
+    DirectInputUnavailable,
 
     #[error("could not deliver the paste keystroke: {0}")]
     TextInsertion(String),
@@ -145,6 +150,12 @@ pub fn text_inserter(
 }
 
 impl insertion::PasteKeystroke for Box<dyn insertion::PasteKeystroke> {
+    fn destination(&self) -> Option<usize> {
+        (**self).destination()
+    }
+    fn direct(&self, text: &str, destination: Option<usize>) -> Result<(), PlatformError> {
+        (**self).direct(text, destination)
+    }
     fn send(&self) -> Result<(), PlatformError> {
         (**self).send()
     }

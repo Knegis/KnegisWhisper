@@ -114,7 +114,7 @@ export function privacyLines(
       ? `Audio is sent to ${destinationName(route.destination)}`
       : route.isLocal || (route.problem ?? null) !== null
         ? "Audio stays on this computer"
-        : "Audio is sent to a server on your network",
+        : "Audio is sent to a server on this computer",
   ];
   if (cleanup?.state === "ready" && cleanup.leavesDevice && cleanup.caveat === null) {
     lines.push(`Text is sent to ${destinationName(cleanup.destination)} to tidy it up`);

@@ -510,6 +510,16 @@ impl MeetingTranscriptionProvider for LocalStreaming {
             return Err(fault.into_error(PROVIDER_ID));
         }
 
+        let mut transcript = self.take_retained();
+        transcript.gaps = u32::from(!mic_complete) + u32::from(!system_complete);
+        Ok(transcript)
+    }
+
+    fn finish_budget(&self) -> std::time::Duration {
+        FINISH_TIMEOUT + std::time::Duration::from_secs(5)
+    }
+
+    fn take_retained(&mut self) -> MeetingTranscript {
         let events = self
             .events
             .lock()
@@ -520,9 +530,7 @@ impl MeetingTranscriptionProvider for LocalStreaming {
             .started
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
 
-        let mut transcript = nemotron::transcript(events, duration);
-        transcript.gaps = u32::from(!mic_complete) + u32::from(!system_complete);
-        Ok(transcript)
+        nemotron::transcript(events, duration)
     }
 
     async fn cancel(&mut self) -> Result<(), MeetingError> {

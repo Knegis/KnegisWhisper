@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { listenUntilDisposed } from "../lib/tauriEvents";
 import { LocalLanguagePicker } from "./LocalLanguagePicker";
 import { LANGUAGE_NOTE_LEAD, languageNote } from "../lib/controlBar";
 import { languagesApply, localEngine } from "../lib/dictationRoute";
@@ -41,13 +42,12 @@ export function LanguagePopup() {
         .catch(() => { if (!disposed && mine === latest) setShown({ applies: true, note: LANGUAGE_NOTE_LEAD }); });
     };
     read();
-    const stopMenu = listen<boolean>("overlay-language-menu", event => { if (event.payload) read(); });
-    const stopLanguages = onLocalDictationLanguages(() => read());
-    return () => {
-      disposed = true;
-      void stopMenu.then(unlisten => unlisten());
-      void stopLanguages.then(unlisten => unlisten());
-    };
+    const stopMenu = listenUntilDisposed<boolean>(
+      handler => listen<boolean>("overlay-language-menu", event => handler(event.payload)),
+      open => { if (open) read(); },
+    );
+    const stopLanguages = listenUntilDisposed(onLocalDictationLanguages, read);
+    return () => { disposed = true; stopMenu(); stopLanguages(); };
   }, []);
   const close = () => { void setOverlayLanguageMenu(false); };
   useEffect(() => {

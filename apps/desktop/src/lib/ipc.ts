@@ -1,3 +1,4 @@
+import { writeCode, writeFailure } from "./writeError.js";
 import { readTranscriptPages } from "./transcriptPages.js";
 /**
  * Typed wrappers over the Tauri command boundary.
@@ -22,6 +23,18 @@ import { readTranscriptPages } from "./transcriptPages.js";
  */
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { RecognitionStatus, ReviewPage } from "../generated/ipc-types.js";
+import type { ActivitySnapshot } from "../generated/ipc-types.js";
+export const getActivity = () => invoke<ActivitySnapshot>("activity_snapshot");
+export const getRecognition = (noteId: number) => invoke<RecognitionStatus>("meeting_recognition_status", { noteId });
+export const startRecognition = (noteId: number, model: string, language: string, previous: string | null) =>
+  invoke<string>("meeting_recognition_start", { noteId, model, language, previous });
+export const reviewRecognition = (noteId: number, operation: string, offset: number) =>
+  invoke<ReviewPage>("meeting_recognition_review", { noteId, operation, offset });
+export const cancelRecognition = (noteId: number, operation: string) =>
+  invoke<void>("meeting_recognition_cancel", { noteId, operation });
+export const acceptRecognition = (noteId: number, operation: string, deleteAfter: boolean, confirmed: boolean) =>
+  invoke<void>("meeting_recognition_accept", { noteId, operation, confirmed, deleteAfter });
 import type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
 export type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
 export const folderSharePreview = (folderId: number) => invoke<SharePreview>("folder_share_preview", { folderId });
@@ -99,6 +112,7 @@ import type {
   InstallProgress,
   SpeechInstall,
   SpeechInstallSnapshot,
+  SpeechSetupOptions,
   KeytermSupport,
   LevelSession,
   LevelSource,
@@ -125,6 +139,7 @@ import type {
   MeetingProviderSummary,
   MeetingState,
   MeetingStatus,
+  LiveLanguage,
   FinalisationUpdate,
   FinalisationProgress,
   MicrophoneCheck,
@@ -149,6 +164,8 @@ import type {
   ProbeResult,
   ProviderStatus,
   ProviderSummary,
+  ProcessingStatus,
+  ProcessingStep,
   ReasoningDispatch,
   ReasoningModelSummary,
   ReasoningProviderSummary,
@@ -254,6 +271,7 @@ export type {
   InstallProgress,
   SpeechInstall,
   SpeechInstallSnapshot,
+  SpeechSetupOptions,
   KeytermSupport,
   LevelSession,
   LevelSource,
@@ -301,6 +319,8 @@ export type {
   ProbeResult,
   ProviderStatus,
   ProviderSummary,
+  ProcessingStatus,
+  ProcessingStep,
   ReasoningDispatch,
   ReasoningModelSummary,
   ReasoningProviderSummary,
@@ -427,6 +447,10 @@ export async function getMeetingProviders(): Promise<MeetingProviderSummary[]> {
   return invoke<MeetingProviderSummary[]>("meeting_providers");
 }
 
+export function changeMeetingLanguage(sessionId: string, revision: number, language: string): Promise<LiveLanguage> {
+  return invoke<LiveLanguage>("meeting_change_language", { sessionId, revision, language });
+}
+
 export async function getMeetingStatus(): Promise<MeetingStatus> {
   return invoke<MeetingStatus>("meeting_status");
 }
@@ -485,11 +509,57 @@ export async function onMeetingPlanChanged(handler: () => void): Promise<Unliste
   return listen("meeting-plan-changed", () => handler());
 }
 
-export async function stopMeeting(): Promise<MeetingOutcome> {
-  return invoke<MeetingOutcome>("meeting_stop");
+type IndicatorRequest = { sessionId: string; documentId: string; requestId: string };
+let registration: Promise<string> | undefined;
+export function registerMeetingPanel(): Promise<string> {
+  registration ??= invoke<string>("meeting_panel_register").catch((error: unknown) => {
+    registration = undefined;
+    throw error;
+  });
+  return registration;
 }
-export async function updateMeetingNotes(markdown: string): Promise<void> { return invoke("meeting_notes_update", { markdown }); }
-export async function getMeetingNotes(): Promise<string> { return invoke<string>("meeting_notes_get"); }
+
+export function onMeetingIndicator(handler: (challenge: IndicatorRequest) => void): UnlistenFn {
+  return onWindowMessage("meeting-indicator-request", handler);
+}
+
+export async function acknowledgeMeetingIndicator(challenge: IndicatorRequest): Promise<void> {
+  return invoke("meeting_indicator_ack", challenge);
+}
+
+export function onMeetingNotesHandoff(handler: (challenge: IndicatorRequest) => void): UnlistenFn {
+  return onWindowMessage("meeting-notes-handoff", handler);
+}
+
+export async function handoffMeetingEdit(challenge: IndicatorRequest, edit: MeetingEdit | null): Promise<void> {
+  if (challenge.documentId !== await registerMeetingPanel()) throw new Error("Meeting window changed");
+  if (edit?.sessionId === challenge.sessionId) await updateMeetingNotes(edit, true);
+  return invoke("meeting_notes_flush_ack", challenge);
+}
+
+export function onMeetingEditUnconfirmed(handler: () => void): UnlistenFn {
+  return onWindowMessage("meeting-edit-unconfirmed", handler);
+}
+
+export function onMeetingIndicatorLost(handler: () => void): UnlistenFn {
+  return onWindowMessage("meeting-indicator-lost", handler);
+}
+
+export type MeetingEdit = { sessionId: string; revision: number; markdown: string };
+export async function stopMeeting(sessionId: string | null, edit?: MeetingEdit): Promise<MeetingOutcome> {
+  const lastEdit = edit?.sessionId === sessionId ? [edit.revision, edit.markdown] : null;
+  const documentId = registration ? await registration : null;
+  return invoke<MeetingOutcome>("meeting_stop", { sessionId, documentId, lastEdit });
+}
+export async function updateMeetingNotes(edit: MeetingEdit, stageOnly = false): Promise<void> {
+  const request = { ...edit, documentId: await registerMeetingPanel() };
+  if (stageOnly) return invoke("meeting_notes_stage", request);
+  return invoke("meeting_notes_update", request);
+}
+export async function pendingMeetingDraft(dismiss: string | null = null): Promise<[string, string] | null> {
+  return invoke("meeting_pending_draft", { dismiss });
+}
+export async function getMeetingNotes(sessionId: string): Promise<string> { return invoke<string>("meeting_notes_get", { sessionId, documentId: await registerMeetingPanel() }); }
 
 type MeetingNotesFlush = { requestId: string; error: string | null };
 let nextMeetingNotesFlush = 0;
@@ -546,8 +616,9 @@ export function onMeetingNotesFocus(handler: () => void): UnlistenFn {
   return onWindowMessage<null>("meeting-notes-focus", () => handler());
 }
 
-export async function cancelMeeting(): Promise<void> {
-  return invoke("meeting_cancel");
+export async function cancelMeeting(sessionId: string | null): Promise<void> {
+  if (!sessionId) throw new Error("Wait for the current meeting to load before discarding it.");
+  return invoke("meeting_cancel", { sessionId });
 }
 
 export async function onMeetingState(
@@ -1006,18 +1077,13 @@ export async function createNote(request: NewNote): Promise<number> {
 }
 
 /** Returns whether the note existed. */
-/**
- * The sentence `notes_update` refuses an editor's save with when the note was changed elsewhere
- * since the editor read it, as `CHANGED_ELSEWHERE` in `commands.rs` writes it (KNEG-598).
- */
-export const NOTE_CHANGED_ELSEWHERE = "This note was changed outside this window since you opened it.";
-export const changedElsewhere = (error: unknown) => (error instanceof Error ? error.message : String(error)).includes(NOTE_CHANGED_ELSEWHERE);
+export const changedElsewhere = (cause: unknown) => writeCode(cause) === "conflict";
 
 export async function updateNote(
   id: number,
   request: NoteUpdate,
 ): Promise<boolean> {
-  return invoke<boolean>("notes_update", { id, request });
+  return invoke<boolean>("notes_update", { id, request }).catch(writeFailure);
 }
 
 /**
@@ -1107,7 +1173,7 @@ export async function getNoteRecording(
 
 /** Rust picks and copies the original WAV; cancellation returns null. */
 export async function attachNoteRecording(id: number): Promise<NoteRecording | null> {
-  return invoke<NoteRecording | null>("note_recording_attach_from_dialog", { id });
+  return invoke<NoteRecording | null>("note_recording_attach_from_dialog", { id }).catch(writeFailure);
 }
 
 /**
@@ -1190,6 +1256,11 @@ export async function exportNoteToFile(
 
 /* ------------------------------------------------------------------ settings */
 
+export const getHomeTitlesHidden = () => invoke<boolean>("home_titles_hidden");
+export async function setHomeTitlesHidden(hidden: boolean): Promise<void> {
+  return invoke<void>("home_set_titles_hidden", { hidden });
+}
+
 export async function getSetting(key: string): Promise<unknown> {
   return invoke<unknown>("settings_get", { key });
 }
@@ -1254,6 +1325,10 @@ export async function pickImportFile(
 }
 
 /* ---------------------------------------------------------------- dictation */
+
+export function pendingPaste(dismiss: number | null = null): Promise<[number, string] | null> {
+  return invoke("dictation_pending_paste", { dismiss });
+}
 
 export async function getDictationState(): Promise<SessionState> {
   return invoke<SessionState>("dictation_state");
@@ -1360,12 +1435,21 @@ export async function getLocalStatus(): Promise<LocalStatus> {
 }
 
 /** Download and verify the server and one model. Returns how it was verified. */
-export async function installLocalModel(modelId: string): Promise<string> {
-  return invoke<string>("local_model_install", { modelId });
+export async function installLocalModel(modelId: string, approvedBytes?: number): Promise<string> {
+  return invoke<string>("local_model_install", { modelId, approvedBytes });
 }
 
-export async function startLocalServer(modelId: string): Promise<number> {
-  return invoke<number>("local_server_start", { modelId });
+export async function getSpeechSetupOptions(): Promise<SpeechSetupOptions> {
+  return invoke("speech_setup_options");
+}
+
+/** After startup, store the engine, route and language in one transaction. */
+export async function activateSpeechSetup(modelId: string, setupLanguages: string[]): Promise<number> {
+  return startLocalServer(modelId, setupLanguages);
+}
+
+export async function startLocalServer(modelId: string, setupLanguages?: string[]): Promise<number> {
+  return invoke<number>("local_server_start", { modelId, setupLanguages });
 }
 
 export async function stopLocalServer(): Promise<void> {
@@ -1402,7 +1486,7 @@ export async function installSherpaModel(modelId: string): Promise<void> {
 }
 
 /** Send dictation to one installed sherpa model. */
-export async function useSherpaModel(modelId: string): Promise<void> {
+export async function selectSherpaModel(modelId: string): Promise<void> {
   return invoke<void>("sherpa_use_model", { modelId });
 }
 
@@ -1410,7 +1494,7 @@ export async function useSherpaModel(modelId: string): Promise<void> {
  * Record meetings with one installed streaming model.
  *
  * A separate call writing a separate setting, not a second use of
- * {@link useSherpaModel}: the two engines run different models, and one
+ * {@link selectSherpaModel}: the two engines run different models, and one
  * selection would mean choosing a Parakeet model for dictation silently
  * changed what a meeting recorded with.
  *
@@ -1418,7 +1502,7 @@ export async function useSherpaModel(modelId: string): Promise<void> {
  * 630 MB model loaded by a settings click is a cost the click did not
  * advertise.
  */
-export async function useSherpaStreamModel(modelId: string): Promise<void> {
+export async function selectSherpaStreamModel(modelId: string): Promise<void> {
   return invoke<void>("sherpa_use_stream_model", { modelId });
 }
 
@@ -1546,15 +1630,17 @@ export async function installMediaImportSidecar(
 /** Convert a local audio file with ffmpeg, then transcribe it. */
 export async function importAudioFile(
   path: string,
+  retryOf?: string | null,
 ): Promise<MediaImportResult> {
-  return invoke<MediaImportResult>("media_import_audio", { path });
+  return invoke<MediaImportResult>("media_import_audio", { path, retryOf: retryOf ?? null });
 }
 
 /** Convert a local video file with ffmpeg (which drops the video track), then transcribe it. */
 export async function importVideoFile(
   path: string,
+  retryOf?: string | null,
 ): Promise<MediaImportResult> {
-  return invoke<MediaImportResult>("media_import_video", { path });
+  return invoke<MediaImportResult>("media_import_video", { path, retryOf: retryOf ?? null });
 }
 
 /** Progress of installing a media-import sidecar, or of a running import. */
@@ -1568,12 +1654,20 @@ export async function onMediaImportProgress(
 
 /* ------------------------------------------------------------------- route */
 
+export async function getProcessingStatus(): Promise<ProcessingStatus> {
+  return invoke<ProcessingStatus>("processing_status");
+}
+
+export async function setLocalOnly(localOnly: boolean): Promise<void> {
+  return invoke<void>("processing_set_local_only", { localOnly });
+}
+
 export async function getDictationRoute(): Promise<RouteReport> {
   return invoke<RouteReport>("dictation_route");
 }
 
 /** Point dictation at the local model, or back at the configured provider. */
-export async function useLocalModel(useLocal: boolean): Promise<void> {
+export async function setLocalModelEnabled(useLocal: boolean): Promise<void> {
   return invoke<void>("dictation_use_local", { useLocal });
 }
 
@@ -1813,7 +1907,7 @@ export async function setSummarySettings(settings: SummarySettings): Promise<voi
 export const getNoteSummary = (id: number) => invoke<SummaryState>("note_summary_get", { id });
 export const generateNoteSummary = (id: number, revision: number, replaceEdited: boolean, retry: boolean) => invoke<SummaryState>("note_summary_generate", { id, revision, replaceEdited, retry });
 export const cancelNoteSummary = (id: number) => invoke<void>("note_summary_cancel", { id });
-export const updateNoteSummary = (id: number, revision: number, content: string) => invoke<SummaryState>("note_summary_update", { id, revision, content });
+export const updateNoteSummary = (id: number, revision: number, content: string) => invoke<SummaryState>("note_summary_update", { id, revision, content }).catch(writeFailure);
 export const exportNoteSummary = (id: number, format: "md" | "txt") => invoke<string | null>("note_summary_export", { id, format });
 export const onNoteSummaryChanged = (handler: (id: number) => void) => listen<number>("note-summary-changed", event => handler(event.payload));
 

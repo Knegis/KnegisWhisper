@@ -35,7 +35,18 @@ try {
   await wait("Boolean(document.querySelector('.notes-context-menu'))");
   await cdp.evaluate(clickText(".notes-context-menu button", "Share folder…"));
   await wait("Boolean(document.querySelector('dialog[open] .folder-sharing-notes input'))");
-  await check("All notes and content selected", "[...document.querySelectorAll('dialog[open] input[type=checkbox]')].every(input => input.checked)");
+  const checked = names => `JSON.stringify([...document.querySelectorAll('dialog[open] fieldset label')].filter(el=>el.querySelector('input').checked).map(el=>el.textContent)) === ${JSON.stringify(JSON.stringify(names))}`;
+  const preset = name => cdp.evaluate(clickText("dialog[open] .folder-sharing-presets button", name));
+  const summaryOnly = checked(["Summaries"]);
+  await check("Default includes only summaries", summaryOnly);
+  await check("Recipients get a snapshot and see the content count", "document.querySelector('.folder-sharing').innerText.includes('snapshot') && document.querySelector('.folder-sharing-count').innerText.includes('1 of')");
+  const firstFolder = await cdp.evaluate("document.querySelector('.folder-sharing h3').textContent");
+  await preset("Standard");
+  await check("Standard excludes personal text and audio", checked(["Summaries","Transcripts"]));
+  await preset("Everything");
+  await check("Everything explicitly adds private text and audio", checked(["Summaries","Transcripts","Personal notes","Recordings"]));
+  await check("Private content is disclosed", "document.querySelector('.sharing-private').textContent.includes('personal notes and recordings')");
+  await preset("Standard");
   await cdp.evaluate(clickText("dialog[open] button", "Select none"));
   await check("An empty selection cannot export", "[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Save sharing file…').disabled");
   await cdp.evaluate(clickText("dialog[open] button", "Select all"));
@@ -45,6 +56,7 @@ try {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await check("Sharing dialog fits minimum window", "(() => {const dialog=document.querySelector('dialog[open]');const rect=dialog.getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight&&dialog.scrollWidth<=dialog.clientWidth})()");
   await cdp.screenshot(resolve(out, "share-narrow.png"));
+  await preset("Everything");
   await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await wait("!document.querySelector('dialog[open]')");
   await wait("document.activeElement?.getAttribute('aria-controls')==='list-panel'");
@@ -55,12 +67,14 @@ try {
   await wait("!document.querySelector('#list-panel').hidden");
   // The press hands focus to the panel's own toggle on the next frame; a menu opened before that loses it.
   await wait("document.activeElement?.matches('button.list-toggle')");
-  await cdp.evaluate(clickSelector(".notes-folder-more"));
+  await cdp.evaluate("document.querySelectorAll('.notes-folder-more')[1].click()");
   await wait("Boolean(document.querySelector('.notes-context-menu'))");
   await cdp.evaluate(clickText(".notes-context-menu button", "Share folder…"));
   await wait("Boolean(document.querySelector('dialog[open] .folder-sharing-notes input'))");
+  await check("A different folder discards previous Everything consent", summaryOnly + " && document.querySelector('.folder-sharing h3').textContent !== " + JSON.stringify(firstFolder));
   await cdp.evaluate(clickText("dialog[open] button", "Save sharing file…"));
   await wait("document.querySelector('dialog[open]')?.textContent.includes('Copying notes and recordings')");
+  await check("Export sends the safe fields to the native command", "(async()=>{const {preview:{options:o}}=await window.__TAURI_INTERNALS__.invoke('folder_share_status'); return o.summaries && !o.recordings && !o.transcripts && !o.personalNotes})()");
   await cdp.evaluate(clickText("dialog[open] button", "Keep working"));
   await wait("!document.querySelector('dialog[open]')");
   await cdp.evaluate(clickText("button.nav-pill", "Dictation"));

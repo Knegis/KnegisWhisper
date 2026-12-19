@@ -12,6 +12,10 @@ use ts_rs::TS;
 
 use crate::overlay::{self, OverlayStatus};
 
+mod incidents;
+pub use incidents::Incident;
+pub(crate) use incidents::{Incidents, Issue};
+
 /// Whether the OS credential store is usable.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(
@@ -27,6 +31,7 @@ pub enum CredentialStoreStatus {
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
+    pub recent: Vec<Incident>,
     pub app_version: &'static str,
     pub os: &'static str,
     pub arch: &'static str,
@@ -134,11 +139,11 @@ fn probe_credential_store() -> CredentialStoreStatus {
         Ok(_) | Err(CredentialError::NotFound(_)) => CredentialStoreStatus::Available {
             backend: credential_backend(),
         },
-        Err(CredentialError::NoBackend { detail }) => {
-            CredentialStoreStatus::Unavailable { reason: detail }
-        }
-        Err(other) => CredentialStoreStatus::Unavailable {
-            reason: other.to_string(),
+        Err(CredentialError::NoBackend { .. }) => CredentialStoreStatus::Unavailable {
+            reason: "The operating system has no accessible credential store. Enable it or use an installed local model.".into()
+        },
+        Err(_) => CredentialStoreStatus::Unavailable {
+            reason: "Unlock your operating system credential store and reopen Settings. Existing notes are unaffected.".into(),
         },
     }
 }
@@ -156,6 +161,7 @@ pub fn diagnostics(app: AppHandle) -> Diagnostics {
     let cache = kw_storage::paths::model_cache_dir();
 
     Diagnostics {
+        recent: Incidents::for_app(&app).recent(),
         app_version: env!("CARGO_PKG_VERSION"),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,

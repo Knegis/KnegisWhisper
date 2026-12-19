@@ -184,6 +184,11 @@ impl<'a> Chat<'a> {
         // and only that purpose may use plaintext HTTP to a private address --
         // so getting this wrong makes a local llama.cpp server unreachable, with
         // the policy layer refusing the scheme before anything is sent.
+        let _request = self
+            .policy
+            .processing()
+            .enter_when_ready(route.on_device())
+            .await?;
         let (provider, base_url, key_ref, shape, purpose) = match route {
             ChatRoute::CortiModels => {
                 let saved = crate::corti::ModelsKey::load(self.credentials).map_err(|detail| {
@@ -917,6 +922,36 @@ mod tests {
                 assert!(provider.contains("could not be read"), "{provider}");
             }
             other => panic!("expected a configuration error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn local_only_refuses_summaries_and_cleanup_before_credentials_or_a_request() {
+        let policy = NetworkPolicy::new().unwrap();
+        policy.processing().change().unwrap().commit(true);
+        let creds = MemoryCredentialStore::new();
+        let route = ChatRoute::Provider {
+            id: "openai".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            key_ref: KeyRef::new("openai").unwrap(),
+        };
+        for chat in [
+            Chat::new(&policy, &creds),
+            Chat::new(&policy, &creds).for_summary(),
+        ] {
+            let result = chat
+                .complete(
+                    registry(),
+                    &route,
+                    "fixture",
+                    vec![],
+                    &RequestOptions::default(),
+                )
+                .await;
+            assert!(matches!(
+                result,
+                Err(ChatError::Policy(kw_network_policy::PolicyError::LocalOnly))
+            ));
         }
     }
 

@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub mod managed_peer;
+mod processing;
+pub use processing::{DestinationChange, ProcessingChange, ProcessingPolicy};
 
 /// Why a request is being made. Mirrors `allowedEgressPurposes` in
 /// `config/forbidden-domains.json`.
@@ -129,6 +131,10 @@ impl RequestPurpose {
 /// Why a request was refused before it left the process.
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
+    #[error("Local only is on. Choose a model on this device or change Privacy settings before trying again.")]
+    LocalOnly,
+    #[error("Processing settings are in use. Wait for recording or processing to finish, then try again.")]
+    ProcessingBusy,
     #[error("url could not be parsed: {0}")]
     InvalidUrl(#[from] url::ParseError),
 
@@ -623,11 +629,17 @@ pub async fn read_success_text(
 /// Shared network policy for remote and local HTTP requests.
 #[derive(Debug, Clone)]
 pub struct NetworkPolicy {
+    processing: ProcessingPolicy,
     client: reqwest::Client,
     direct: reqwest::Client,
 }
 
 impl NetworkPolicy {
+    #[must_use]
+    pub const fn processing(&self) -> &ProcessingPolicy {
+        &self.processing
+    }
+
     /// Build the client.
     ///
     /// No cookie store and no redirect-following by default: cookies would let a
@@ -645,6 +657,7 @@ impl NetworkPolicy {
                 .timeout(Duration::from_secs(300))
         };
         Ok(Self {
+            processing: ProcessingPolicy::default(),
             client: builder().build()?,
             direct: {
                 let loopback = [
@@ -670,6 +683,16 @@ impl NetworkPolicy {
         url: &str,
     ) -> Result<reqwest::RequestBuilder, PolicyError> {
         let validated = validate(url, purpose)?;
+        if self.processing.local_only()
+            && matches!(
+                purpose,
+                RequestPurpose::UserConfiguredAiProvider
+                    | RequestPurpose::UserConfiguredTranscriptionProvider
+                    | RequestPurpose::ExplicitlyConfiguredSelfHostedEndpoint
+            )
+        {
+            self.processing.ensure(self_hosted_stays_on_device(url))?;
+        }
         tracing::debug!(
             purpose = purpose.as_str(),
             host = validated.host_str().unwrap_or("<none>"),
@@ -1385,6 +1408,57 @@ mod tests {
             !destination.exists(),
             "the content-length check runs before the file is created, so nothing should exist"
         );
+    }
+
+    #[tokio::test]
+    async fn interrupted_speech_download_is_removed_and_can_be_retried() {
+        // Use the ordinary bounded downloader with the loopback purpose.
+        // Production model downloads still require approved public HTTPS.
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let interrupted = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.readable().await.unwrap();
+            let mut request = [0; 1024];
+            let _bytes = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.write_all(&[1; 2048]).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let asset = dir.path().join("model");
+        let policy = NetworkPolicy::new().unwrap();
+        let result = policy
+            .download_to_file_bounded(
+                SELF_HOSTED,
+                &format!("http://{addr}/model"),
+                &asset,
+                8192,
+                &mut |_, _| {},
+            )
+            .await;
+        interrupted.await.unwrap();
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let addr = serve_body(8192, true).await;
+        let download = policy
+            .download_to_file_bounded(
+                SELF_HOSTED,
+                &format!("http://{addr}/model"),
+                &asset,
+                8192,
+                &mut |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(download.bytes, 8192);
+        assert_eq!(std::fs::read(&asset).unwrap(), vec![b'x'; 8192]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@ use std::time::Duration;
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::{Assets, Manager, Wry};
 
-struct Page;
+pub(crate) struct Page;
 impl Assets<Wry> for Page {
     fn get(&self, _: &AssetKey) -> Option<Cow<'_, [u8]>> {
         Some(Cow::Borrowed(

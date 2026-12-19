@@ -16,7 +16,7 @@ import {
   progressLabel,
   recheckOutcomeLabel,
   refreshOutcomeLabel,
-  useForDetail,
+  modelPurposeDetail,
   verifiedPlain,
 } from "../src/lib/labels.js";
 
@@ -89,8 +89,8 @@ test("before an install, how the download will be checked reads as a phrase", ()
 });
 
 test("a local model says what it is for, not what it runs on", () => {
-  assert.equal(useForDetail("dictation"), "For dictation");
-  assert.equal(useForDetail("meetings"), "For meetings, word by word");
+  assert.equal(modelPurposeDetail("dictation"), "For dictation");
+  assert.equal(modelPurposeDetail("meetings"), "For meetings, word by word");
 });
 
 test("a text model's state leads with what matters, and keeps sizes and checksums for Details", () => {

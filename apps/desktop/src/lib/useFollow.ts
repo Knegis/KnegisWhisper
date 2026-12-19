@@ -53,13 +53,13 @@ export function useFollow({
     if (!visible || !follow) return;
     if (renameOpen) { onReleaseFollow(); return; }
     if (takeRecentre()) {
-      const target = activeIndex ?? currentIndex;
+      const target = activeIndex ?? latest.current.currentIndex;
       if (target !== null) reveal(target, "center");
       return;
     }
     if (shownBefore && activeIndex !== null && !lineInBand(activeIndex)) reveal(activeIndex, "center");
     // `currentIndex` is read as it is when one of these changes; it changing alone moves nothing.
-  }, [activeIndex, follow, visible, takeRecentre, reveal, lineInBand, renameOpen, onReleaseFollow]);
+  }, [activeIndex, follow, visible, latest, takeRecentre, reveal, lineInBand, renameOpen, onReleaseFollow]);
 
   // The transcript coming on screen -- the Transcript tab opened, or the layout switched so it is
   // in the column -- brings back the line the player is at, playing or paused, when it is out of
@@ -73,7 +73,7 @@ export function useFollow({
   // Anything shown in the meantime wins the same way. Declared after the effect above, so a line
   // that effect reveals counts as shown before this one takes its count.
   useLayoutEffect(() => {
-    if (!visible || sourcePending) return;
+    if (!visible || latest.current.sourcePending) return;
     const revealsThen = revealCount();
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
@@ -85,7 +85,7 @@ export function useFollow({
     });
     return () => cancelAnimationFrame(frame);
     // `sourcePending` is read as it is when one of these changes; it changing alone moves nothing.
-  }, [visible, reveal, revealCount, lineInBand, renameOpen]);
+  }, [visible, latest, reveal, revealCount, lineInBand, renameOpen]);
 
   // What counts as the person scrolling the transcript (`lib/followScroll.ts`): input events on
   // whatever scrolls it, while it is on screen. Not `scroll` events, which Follow's own scrolls

@@ -409,21 +409,36 @@ export function violations({
 
   // --- the source side ------------------------------------------------------
   const sites = callSites(backend);
-  // The summary command writes the setting and cancels queued jobs in one
-  // transaction owned by notes-core. Count only writes present in the actual
-  // helper and only while the registered command actually calls it.
-  const summarySource = backend["summaries.rs"] ?? "";
-  const summaryFns = functions(summarySource);
-  const setter = summaryFns.findIndex(fn => fn.name === "summary_settings_set" && fn.isCommand);
-  if (setter >= 0) {
-    const body = summarySource.slice(summaryFns[setter].at, summaryFns[setter + 1]?.at);
-    if (/\bsummary::save_settings\s*\(/.test(body)) {
-      const file = "crates/notes-core/src/summary.rs";
-      const writes = callSites({ [file]: readSource(file) ?? "" })
-        .filter(site => site.fn === "save_settings" && site.op === "set");
-      sites.push(...writes.map(site => ({ ...site, fn: "summary_settings_set", isCommand: true })));
+  // Trace only the explicit transactional helpers used by these commands.
+  // Removing the call or the underlying write must fail the audit.
+  const bodyOf = (source, name, command = false) => {
+    const fns = functions(source);
+    const index = fns.findIndex(fn => fn.name === name && fn.isCommand === command);
+    return index === -1 ? "" : source.slice(fns[index].at, fns[index + 1]?.at);
+  };
+  const writes = (file, source, helper, command) => {
+    for (const site of callSites({ [file]: source })) {
+      if (site.fn === helper && site.op === "set") sites.push({ ...site, fn: command, isCommand: true });
+    }
+  };
+  const summaryCore = "crates/notes-core/src/summary.rs";
+  const setSummary = bodyOf(backend["summaries.rs"] ?? "", "summary_settings_set", true);
+  if (/\bsummary::save_settings\s*\(/.test(setSummary)) {
+    writes(summaryCore, readSource(summaryCore) ?? "", "save_settings", "summary_settings_set");
+  }
+  const start = bodyOf(backend["local_model.rs"] ?? "", "local_server_start", true);
+  if (/\bsetup::remember\s*\(/.test(start)) {
+    writes("local_model/setup.rs", backend["local_model/setup.rs"] ?? "", "remember", "local_server_start");
+  }
+  const processing = backend["processing.rs"] ?? "";
+  const command = "processing_set_local_only";
+  if (/\bapply\s*\(/.test(bodyOf(processing, command, true))) {
+    writes("processing.rs", processing, "apply", command);
+    if (/\bsummary::save_local_only\s*\(/.test(bodyOf(processing, "apply"))) {
+      writes(summaryCore, readSource(summaryCore) ?? "", "save_local_only", command);
     }
   }
+
   const seen = new Map(); // key -> ["file:line", ...]
   const writtenByCommand = new Map(); // command -> Set(key)
   const genericCommands = new Set();
@@ -639,7 +654,13 @@ export function violations({
     }
     const reached = writers.some((command) => {
       const wrapper = ipcWrapper(command, ipc);
-      return wrapper !== null && usesWrapper(component, wrapper);
+      if (wrapper === null) return false;
+      if (usesWrapper(component, wrapper)) return true;
+      if (!/from ["']\.\.\/lib\/meetingSetup["']/.test(component)
+          || !usesWrapper(component, "applyMeetingChoice")) return false;
+      const shared = readSource("apps/desktop/src/lib/meetingSetup.ts") ?? "";
+      const action = /export async function applyMeetingChoice\b[\s\S]*?\n\}/.exec(shared)?.[0];
+      return !!action && usesWrapper(action, wrapper);
     });
     if (!reached) {
       fail(
@@ -679,9 +700,16 @@ function readIfPresent(relative) {
 export function backendSources(root = REPO_ROOT) {
   const dir = join(root, BACKEND_DIR);
   const out = {};
-  for (const name of readdirSync(dir)) {
-    if (name.endsWith(".rs")) out[name] = readFileSync(join(dir, name), "utf8");
-  }
+  const walk = (at, prefix) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) walk(path, prefix + entry.name + "/");
+      else if (entry.isFile() && entry.name.endsWith(".rs")) {
+        out[prefix + entry.name] = readFileSync(path, "utf8");
+      }
+    }
+  };
+  walk(dir, "");
   return out;
 }
 

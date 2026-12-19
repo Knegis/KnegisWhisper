@@ -11,22 +11,11 @@
 //! outside a running application can construct a `tauri::AppHandle`, so logic
 //! reachable only through one is untestable by construction.
 
+#[cfg(test)]
 use kw_audio_core::wav;
 use kw_meeting_core::{AudioSource, Client, MeetingTranscript};
 use kw_network_policy::NetworkPolicy;
 use kw_transcription_core::local::WhisperServer;
-
-/// Mono `f32` as the 16-bit PCM a provider takes.
-///
-/// The rate is only carried in the header this then strips, so it changes
-/// nothing about the bytes — but passing it means the call site says what rate
-/// the samples are, which is the thing that was wrong here before.
-pub(super) fn pcm_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    // Through the encoder and back out, so there is one clamp-and-scale in the
-    // workspace rather than a second copy that could round differently.
-    let wav = wav::encode_wav(samples, sample_rate);
-    wav.get(44..).unwrap_or_default().to_vec()
-}
 
 /// One transcript segment in the shape `notes_core::transcript` already reads.
 ///
@@ -58,6 +47,7 @@ pub(super) struct SavedTranscript {
     pub(super) segments: Vec<kw_notes_core::transcript::Segment>,
     pub(super) speaker_note: Option<String>,
     pub(super) from_partials: bool,
+    pub(super) partial_note: Option<String>,
     pub(super) used_streaming: bool,
 }
 
@@ -149,23 +139,39 @@ pub(super) async fn select_transcript(
             segments,
             speaker_note: None,
             from_partials: false,
+            partial_note: None,
             used_streaming: true,
         };
     }
 
     match offline.await {
-        Ok((segments, speaker_note)) => SavedTranscript {
-            segments,
-            speaker_note,
-            from_partials: false,
-            used_streaming: false,
-        },
+        Ok((mut segments, speaker_note)) => {
+            segments.retain(|segment| !segment.text.trim().is_empty());
+            if segments.is_empty() {
+                let live = running_segments(transcript);
+                return SavedTranscript {
+                    from_partials: !live.is_empty(),
+                    segments: live,
+                    speaker_note: None,
+                    partial_note: None,
+                    used_streaming: false,
+                };
+            }
+            SavedTranscript {
+                segments,
+                speaker_note,
+                from_partials: false,
+                partial_note: None,
+                used_streaming: false,
+            }
+        }
         Err(error) => {
             tracing::warn!(%error, "the whole-recording pass failed; keeping the live transcript");
             SavedTranscript {
                 segments: running_segments(transcript),
                 speaker_note: None,
                 from_partials: true,
+                partial_note: None,
                 used_streaming: false,
             }
         }
@@ -477,6 +483,78 @@ mod tests {
         assert_eq!(saved.segments.len(), 2);
     }
 
+    #[tokio::test]
+    async fn a_failed_whole_pass_saves_each_cloud_utterance_once_as_the_reader_finished_it() {
+        // Since the cloud readers assemble one entry per utterance (review
+        // finding X-3), `finish` hands over finals and unfinished speech once
+        // each, and the running transcript saves exactly that: no partial
+        // beside its final. A capture that carried no utterance identities at
+        // all hands over its finals the same way (review finding X-R19), so a
+        // meeting with no typed notes and no local engine still saves a note
+        // here rather than reaching `keep`'s `NothingTranscribed`.
+        let finished = MeetingTranscript {
+            events: vec![
+                kw_meeting_core::TranscriptEvent {
+                    text: "Hello there.".into(),
+                    is_final: true,
+                    timestamp: 1.0,
+                    speaker: None,
+                    source: AudioSource::Mic,
+                },
+                kw_meeting_core::TranscriptEvent {
+                    text: "Good morning.".into(),
+                    is_final: true,
+                    timestamp: 2.0,
+                    speaker: Some("A".into()),
+                    source: AudioSource::System,
+                },
+                kw_meeting_core::TranscriptEvent {
+                    text: "and then".into(),
+                    is_final: false,
+                    timestamp: 9.0,
+                    speaker: None,
+                    source: AudioSource::Mic,
+                },
+            ],
+            duration_seconds: 10.0,
+            reconnects: 0,
+            gaps: 0,
+        };
+        for provider in [
+            "openai-realtime",
+            "assemblyai-realtime",
+            "deepgram-realtime",
+        ] {
+            let saved = select_transcript(provider, &finished, None, true, async {
+                Err("no local engine is available".into())
+            })
+            .await;
+            assert!(saved.from_partials, "{provider}");
+            assert!(!saved.used_streaming, "{provider}");
+            let rows: Vec<_> = saved
+                .segments
+                .iter()
+                .map(|segment| {
+                    (
+                        segment.text.as_str(),
+                        segment.timestamp,
+                        segment.source.as_deref(),
+                        segment.speaker.as_deref(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                vec![
+                    ("Hello there.", Some(1.0), Some("mic"), None),
+                    ("Good morning.", Some(2.0), Some("system"), Some("A")),
+                    ("and then", Some(9.0), Some("mic"), None),
+                ],
+                "{provider}"
+            );
+        }
+    }
+
     /* ------------------------------------- where it was transcribed (KNEG-368) */
 
     #[tokio::test]
@@ -581,7 +659,7 @@ mod tests {
         // goes through `encode_wav` and strips the header. If that ever stops
         // producing 44 bytes of header, this catches it.
         let samples = vec![0.0_f32, 0.5, -0.5, 1.0, -1.0];
-        let pcm = pcm_bytes(&samples, wav::TARGET_SAMPLE_RATE);
+        let pcm = wav::encode_pcm(&samples);
         assert_eq!(pcm.len(), samples.len() * 2);
         assert_eq!(wav::from_pcm(&pcm).len(), samples.len());
 

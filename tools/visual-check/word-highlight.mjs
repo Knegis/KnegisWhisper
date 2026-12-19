@@ -235,14 +235,14 @@ export async function runWordHighlight(options) {
       const rows = await openNote(cdp);
       const words = rows[0].words;
       await playRow(cdp, rows, 0, 0.8);
+      await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
       const plain = (await cdp.evaluate(snippets.wordHighlightState())).rows[0].transition;
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
       const reduced = (await cdp.evaluate(snippets.wordHighlightState())).rows[0].transition;
       const first = await sample(cdp, words, 0);
       await delay(SAMPLE_GAP_MS);
       const second = await sample(cdp, words, 0);
-      // .01ms is `styles.css`' reduced-motion rule for every element: a transition no one can see, set !important over `.transcript-word`'s own `transition: none`.
-      const zero = (value) => typeof value === "string" && value.split(",").every((part) => Number.parseFloat(part) <= 0.00001);
+      const zero = (value) => typeof value === "string" && value.split(",").every((part) => Number.parseFloat(part) === 0);
       return {
         measured: { transition: { plain, reduced }, samples: [first, second] },
         matches: typeof plain === "string" && !zero(plain) && zero(reduced)

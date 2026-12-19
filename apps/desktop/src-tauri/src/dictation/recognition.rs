@@ -1,0 +1,299 @@
+//! Route-specific transcription, local model borrowing and optional text cleanup.
+
+use super::*;
+
+/// Where the local model server is listening, when one is running.
+///
+/// Shared with the commands that start and stop it, so a dictation started a
+/// moment after the server came up sees it.
+pub type LocalPort = Arc<RwLock<Option<u16>>>;
+
+/// Executes a resolved route.
+pub struct RouteTranscriber {
+    db: Option<Db>,
+    policy: NetworkPolicy,
+    credentials: Arc<dyn CredentialStore>,
+    local_port: LocalPort,
+    local_model: Arc<RwLock<Option<String>>>,
+    local_sherpa: crate::local_asr::Selection,
+    /// How to start the whisper server again when the recorded one has gone.
+    ///
+    /// Not `Option`: a build that forgets to supply it is a build where a lost
+    /// server silently stays lost, which is the defect this field exists to fix.
+    /// Making it required means forgetting is a compile error instead.
+    revive: Arc<dyn crate::local_model::Revive>,
+    /// What a dictation holds while its request is with the whisper server, so
+    /// a model change is refused rather than stopping the server under it
+    /// (KNEG-414). See `local_model::ServerUsers`.
+    users: crate::local_model::ServerUsers,
+}
+
+impl std::fmt::Debug for RouteTranscriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteTranscriber").finish_non_exhaustive()
+    }
+}
+
+impl RouteTranscriber {
+    #[must_use]
+    pub const fn new(
+        policy: NetworkPolicy,
+        credentials: Arc<dyn CredentialStore>,
+        local_port: LocalPort,
+        local_model: Arc<RwLock<Option<String>>>,
+        local_sherpa: crate::local_asr::Selection,
+        revive: Arc<dyn crate::local_model::Revive>,
+        users: crate::local_model::ServerUsers,
+    ) -> Self {
+        Self {
+            policy,
+            credentials,
+            local_port,
+            local_model,
+            local_sherpa,
+            revive,
+            users,
+            db: None,
+        }
+    }
+
+    pub fn with_db(mut self, db: Db) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    /// Cheap readiness check for global shortcuts as well as button presses.
+    /// Startup still verifies integrity before loading a model. Never hash
+    /// gigabytes or start a new server on the hotkey path.
+    pub(super) async fn check_local_choice(&self, db: &Db) -> Result<(), String> {
+        if let Some(selected) = crate::local_asr::resolve(&self.local_sherpa) {
+            return selected.map(|_| ());
+        }
+        if self
+            .local_port
+            .read()
+            .ok()
+            .is_some_and(|port| port.is_some())
+        {
+            return Ok(());
+        }
+        crate::local_model::check_remembered(db).await
+    }
+
+    /// The whisper server to send audio to, starting a new one if the
+    /// recorded server has gone.
+    ///
+    /// Called only for [`Transport::Local`]. The health check is a loopback
+    /// round trip and the recovery starts a process, and someone dictating to a
+    /// cloud provider should pay for neither.
+    ///
+    /// With the dictation's use of the server, which the caller holds until the
+    /// answer is back (KNEG-414). Taken before the port is read: a model change
+    /// that is running is waited for, so the port is the new model's, and none
+    /// can begin until this dictation is done.
+    pub(super) async fn whisper_server(
+        &self,
+    ) -> Result<(WhisperServer, crate::local_model::ServerUse), String> {
+        let using = self
+            .users
+            .begin(crate::local_model::ServerUser::Dictation)
+            .await;
+        let recorded = self.local_port.read().ok().and_then(|held| *held);
+        let port = crate::local_model::ensure_whisper(&self.policy, recorded, self.revive.as_ref())
+            .await?;
+
+        let model = self.local_model.read().ok().and_then(|held| held.clone());
+        Ok((WhisperServer::new(self.policy.clone(), port, model), using))
+    }
+}
+
+/// Which local engine a `Transport::Local` request should go to.
+///
+/// One engine, chosen by one rule: a selected sherpa model wins, otherwise the
+/// whisper server if it is running, otherwise nothing. A sherpa model that is
+/// selected but cannot be built is an error rather than a quiet fall through to
+/// whisper -- audio going somewhere the screen did not name is the failure this
+/// ordering exists to prevent.
+///
+/// **`pub(crate)` since 2026-09-01, because a second caller needed the same
+/// rule and had been getting a different one.** `meeting.rs`'s whole-recording
+/// pass asked `WhisperServer` directly, so on a machine where a sherpa model was
+/// selected -- the documented "one local engine" state, and the one this
+/// project ships people into -- the pass failed with "the local model server is
+/// not running" and every meeting fell back to its live partials. Reusing this
+/// is the fix; a second copy of the rule would have been the bug again.
+pub(crate) fn local_engine(
+    sherpa: &crate::local_asr::Selection,
+    whisper: Option<WhisperServer>,
+) -> Result<Option<Box<dyn LocalTranscriber>>, String> {
+    match crate::local_asr::resolve(sherpa) {
+        Some(Ok(offline)) => Ok(Some(Box::new(offline))),
+        Some(Err(reason)) => Err(reason),
+        None => Ok(whisper.map(|w| Box::new(w) as Box<dyn LocalTranscriber>)),
+    }
+}
+
+#[async_trait::async_trait]
+impl Transcriber for RouteTranscriber {
+    async fn transcribe(
+        &self,
+        transport: &Transport,
+        wav: Vec<u8>,
+    ) -> Result<Transcribed, DictationError> {
+        let executor = Executor::new(&self.policy, self.credentials.as_ref());
+
+        // Resolved only for a local route. The executor consults the local
+        // engine in its `Transport::Local` arm and nowhere else, so building one
+        // for a dictation bound for a provider bought nothing and cost two
+        // things: a loopback health check on every cloud dictation, and — worse
+        // — a *cloud* dictation failing outright when a sherpa model was
+        // selected but could not be built, because that error was raised before
+        // anything looked at the transport.
+        //
+        // Attached only when an engine is actually available. Without that the
+        // executor answers `LocalNotAvailable`, which is the honest state — a
+        // local route with no server is not something to paper over.
+        //
+        // `_using` is the dictation's use of the whisper server. It is bound
+        // here, in the function's own scope, because the request is sent
+        // below: bound inside the arm it would end before the request did, and
+        // a model change could stop the server under it (KNEG-414).
+        let (local, _using) = match transport {
+            Transport::Local { .. } => {
+                let (whisper, using) = if crate::local_asr::resolve(&self.local_sherpa).is_some() {
+                    (None, None)
+                } else {
+                    let (server, using) = self
+                        .whisper_server()
+                        .await
+                        .map_err(DictationError::Transcription)?;
+                    (Some(server), Some(using))
+                };
+                (
+                    local_engine(&self.local_sherpa, whisper)
+                        .map_err(DictationError::Transcription)?,
+                    using,
+                )
+            }
+            _ => (None, None),
+        };
+        let executor = match &local {
+            Some(engine) => executor.with_local(engine.as_ref()),
+            None => executor,
+        };
+
+        let prompt = if matches!(transport, Transport::Local { .. })
+            && crate::local_asr::resolve(&self.local_sherpa).is_none()
+        {
+            let words = match &self.db {
+                Some(db) => kw_storage::dictionary::words(db.pool())
+                    .await
+                    .map_err(|e| DictationError::Transcription(e.to_string()))?,
+                None => Vec::new(),
+            };
+            kw_transcription_core::vocabulary::prepare("whisper", None, &words).prompt()
+        } else {
+            None
+        };
+        let transcript = match executor
+            .with_local_prompt(prompt.as_deref())
+            .transcribe(transport, wav)
+            .await
+        {
+            Ok(transcript) => transcript,
+            // The local model answered and heard no words. That is an empty
+            // transcript, which the session reports as "nothing was heard",
+            // not a failed dictation with a history row (KNEG-576).
+            Err(kw_transcription_core::executor::TranscriptionError::LocalEmpty) => {
+                return Ok(Transcribed {
+                    text: String::new(),
+                    provider: "local".to_owned(),
+                    model: None,
+                });
+            }
+            Err(err) => return Err(DictationError::Transcription(err.to_string())),
+        };
+
+        Ok(Transcribed {
+            text: transcript.text,
+            provider: transcript.provider,
+            model: transcript.model,
+        })
+    }
+}
+
+/* ------------------------------------------------------------------ cleanup */
+
+/// Tidies a transcript with a reasoning model, when the user has asked for it.
+///
+/// Holds the policy and the credential store rather than a `Chat`, because
+/// `Chat` borrows both and is a two-reference `const fn` to build — cheaper to
+/// construct per call than to keep a self-referential struct alive.
+pub struct ModelCleanup {
+    policy: NetworkPolicy,
+    credentials: Arc<dyn CredentialStore>,
+    /// Set while cleanup is switched on; holds the route and model to use.
+    configured: Arc<RwLock<Option<(kw_reasoning_core::ChatRoute, String)>>>,
+    /// Where a local model is listening, if one is.
+    ///
+    /// Reading it is also what tells the idle timer the server is wanted, so
+    /// cleanup running every minute keeps it alive and cleanup switched off
+    /// lets it stop.
+    local: crate::local_llm::LocalEndpoint,
+}
+
+impl std::fmt::Debug for ModelCleanup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelCleanup").finish_non_exhaustive()
+    }
+}
+
+impl ModelCleanup {
+    #[must_use]
+    pub const fn new(
+        policy: NetworkPolicy,
+        credentials: Arc<dyn CredentialStore>,
+        configured: Arc<RwLock<Option<(kw_reasoning_core::ChatRoute, String)>>>,
+        local: crate::local_llm::LocalEndpoint,
+    ) -> Self {
+        Self {
+            policy,
+            credentials,
+            configured,
+            local,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Cleanup for ModelCleanup {
+    async fn clean(&self, text: &str) -> String {
+        let Some((route, model)) = self.configured.read().ok().and_then(|held| held.clone()) else {
+            // Off. The raw transcript is the answer, not a failure.
+            return text.to_owned();
+        };
+
+        let Ok(registry) = kw_provider_registry::registry() else {
+            return text.to_owned();
+        };
+
+        let _local_lease = if matches!(route, kw_reasoning_core::ChatRoute::Local) {
+            Some(self.local.requests.lock().await)
+        } else {
+            None
+        };
+
+        // Read on every route, because the read is how a use is recorded, but
+        // only the local route is handed the server and its key.
+        let local = self.local.server();
+        let local = local.filter(|_| matches!(route, kw_reasoning_core::ChatRoute::Local));
+
+        // `Chat::cleanup` is already infallible by contract: it returns the
+        // original on any failure, because a cleanup that errors must not lose
+        // the transcript.
+        kw_reasoning_core::Chat::new(&self.policy, self.credentials.as_ref())
+            .with_local_server(local)
+            .cleanup(registry, &route, &model, text)
+            .await
+    }
+}

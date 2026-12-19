@@ -128,14 +128,42 @@ pub async fn record(
     entry: &NewTranscription,
     status: Status,
 ) -> Result<i64, StorageError> {
-    let id: i64 = sqlx::query_scalar(
+    insert(pool, entry, status, None)
+        .await?
+        .ok_or_else(|| sqlx::Error::RowNotFound.into())
+}
+
+/// Check retention in the same statement as the insert. A setting changed
+/// during cleanup or paste takes precedence over an earlier snapshot.
+pub async fn record_dictation(
+    pool: &SqlitePool,
+    entry: &NewTranscription,
+    status: Status,
+    history_key: &str,
+    raw_key: &str,
+) -> Result<Option<i64>, StorageError> {
+    insert(pool, entry, status, Some((history_key, raw_key))).await
+}
+
+async fn insert(
+    pool: &SqlitePool,
+    entry: &NewTranscription,
+    status: Status,
+    retention: Option<(&str, &str)>,
+) -> Result<Option<i64>, StorageError> {
+    let id = sqlx::query_scalar(
         "INSERT INTO transcriptions
             (text, raw_text, has_audio, audio_duration_ms, provider, model,
              status, error_message, error_code, route_kind)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         SELECT ?, CASE WHEN ? IS NULL OR EXISTS(
+             SELECT 1 FROM settings WHERE key=? AND trim(value)='true'
+         ) THEN ? END, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key=? AND trim(value) IS NOT 'true')
          RETURNING id",
     )
     .bind(&entry.text)
+    .bind(retention.map(|(_, raw)| raw))
+    .bind(retention.map(|(_, raw)| raw))
     .bind(&entry.raw_text)
     .bind(i64::from(entry.has_audio))
     .bind(entry.audio_duration_ms)
@@ -145,10 +173,35 @@ pub async fn record(
     .bind(&entry.error_message)
     .bind(&entry.error_code)
     .bind(&entry.route_kind)
-    .fetch_one(pool)
+    .bind(retention.map(|(enabled, _)| enabled))
+    .fetch_optional(pool)
     .await?;
 
     Ok(id)
+}
+
+pub const DELIVERY_UNCONFIRMED: &str = "delivery-unconfirmed";
+
+/// Finish a staged paste in place. A cleared history row must never be recreated.
+pub async fn finish_delivery(
+    pool: &SqlitePool,
+    id: i64,
+    status: Status,
+    message: Option<&str>,
+    code: Option<&str>,
+) -> Result<bool, StorageError> {
+    let result = sqlx::query(
+        "UPDATE transcriptions SET status=?,error_message=?,error_code=?
+        WHERE id=? AND error_code=? AND route_kind='dictation'",
+    )
+    .bind(status.as_str())
+    .bind(message)
+    .bind(code)
+    .bind(id)
+    .bind(DELIVERY_UNCONFIRMED)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// The most recent entries, newest first.
@@ -406,6 +459,34 @@ mod tests {
 
         record(p, &entry("hello"), Status::Completed).await.unwrap();
         assert!(any_with_text(p).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn stale_history_and_raw_choices_cannot_override_the_current_settings() {
+        let db = db().await;
+        let p = db.pool();
+        let row = NewTranscription {
+            raw_text: Some("private raw".into()),
+            ..entry("clean")
+        };
+        let save = || record_dictation(p, &row, Status::Completed, "test.history", "test.raw");
+        let id = save().await.unwrap().unwrap();
+        assert_eq!(get(p, id).await.unwrap().unwrap().raw_text, None);
+        crate::settings::set(p, "test.raw", &true).await.unwrap();
+        let id = save().await.unwrap().unwrap();
+        assert_eq!(
+            get(p, id).await.unwrap().unwrap().raw_text.as_deref(),
+            Some("private raw")
+        );
+        crate::settings::set(p, "test.history", &false)
+            .await
+            .unwrap();
+        assert_eq!(save().await.unwrap(), None);
+        crate::settings::set(p, "test.history", &"invalid")
+            .await
+            .unwrap();
+        assert_eq!(save().await.unwrap(), None);
+        assert_eq!(count(p).await.unwrap(), 2);
     }
 
     #[tokio::test]

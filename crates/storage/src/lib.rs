@@ -23,6 +23,7 @@
 //! would mean either a `DATABASE_URL` in CI or a generated artifact to keep
 //! fresh. The schema is asserted by tests instead.
 
+pub mod activity;
 pub mod dictionary;
 pub mod import;
 pub mod jobs;
@@ -440,7 +441,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            applied, 23,
+            applied,
+            sqlx::migrate!("./migrations").iter().count() as i64,
             "each storage migration must be recorded exactly once"
         );
         second.close().await;

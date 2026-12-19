@@ -100,6 +100,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::capabilities::{capabilities, MeetingProviderCapabilities};
+use crate::utterances::{Frame, Revision};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     TranscriptEvent,
@@ -233,10 +234,16 @@ pub enum Incoming {
     Ready,
     /// Transcript for one message: whether the provider considers it settled,
     /// and who the provider says is speaking, if the wire carried a label.
+    ///
+    /// `key` is the segment it belongs to, as `crate::utterances` keeps it:
+    /// the channel and the segment's `start`. UNVERIFIED like the rest of this
+    /// envelope -- see the module documentation. `None` when the frame carries
+    /// no usable start.
     Transcript {
         text: String,
         is_final: bool,
         speaker: Option<String>,
+        key: Option<String>,
     },
     /// The server reported an error. Carried rather than logged, because a
     /// meeting silently producing no transcript is the failure to avoid — a
@@ -289,6 +296,46 @@ fn first_word_speaker(value: &Value) -> Option<String> {
     Some(speaker.to_string())
 }
 
+/// The segment a `Results` message belongs to: its channel and its `start`,
+/// in seconds.
+///
+/// Interim results for one stretch of audio share a start, and its final
+/// carries the same one; the next segment starts later. The start is
+/// normalised as a finite number, so `1.50` and `1.5` are one segment, and a
+/// start that is absent, not a number or not finite is no identity at all. A
+/// missing `channel_index` is channel zero: this client sends one channel.
+/// UNVERIFIED -- see the module documentation.
+fn segment_key(value: &Value) -> Option<String> {
+    let start = value
+        .get("start")
+        .and_then(Value::as_f64)
+        .filter(|start| start.is_finite())?;
+    let channel = match value.get("channel_index") {
+        None => 0,
+        Some(index) => index.get(0).and_then(Value::as_u64)?,
+    };
+    // Adding zero turns -0 into 0, so a start of minus zero is the same
+    // segment as zero. `Display` prints the shortest text that reads back as
+    // the same number, so one start is always one key.
+    Some(format!("{channel}@{}", start + 0.0))
+}
+
+/// The frame a reader keeps for one transcript message. This provider's
+/// interim results are previews, each replacing the segment's text so far.
+pub(crate) fn frame(
+    text: String,
+    is_final: bool,
+    speaker: Option<String>,
+    key: Option<String>,
+) -> Frame {
+    Frame {
+        text,
+        speaker,
+        key,
+        revision: Revision::preview_or_final(is_final),
+    }
+}
+
 /// Read one server message.
 ///
 /// Pure, so every shape is covered without a socket. The envelope itself (a
@@ -326,6 +373,7 @@ pub fn interpret(frame: &str) -> Incoming {
                 text,
                 is_final,
                 speaker,
+                key: segment_key(&value),
             }
         }
         "Metadata" => Incoming::Ready,
@@ -417,18 +465,19 @@ pub fn frame_bytes(chunk: &AudioChunk) -> &[u8] {
 /// exists in this module for that reason -- the same shape as
 /// [`crate::assemblyai::transcript`].
 ///
-/// `gaps` is `TranscriptBudget::gaps` from the socket layer: how many stretches
-/// of audio went untranscribed because the session's retention ceiling was
-/// full. It is a parameter rather than a hardcoded `0` as of KNEG-109 — bounding
-/// untrusted provider output is deliberate, and so is saying what the bound
-/// cost. `keep` in `meeting.rs` turns a non-zero count into a paragraph on the
+/// `gaps` is the socket layer's count of unresolved losses in what it kept
+/// (`crate::utterances`): stretches of transcript the session's retention
+/// ceiling refused and nothing later recovered, and stretches of captions with
+/// no utterance identity on a capture that otherwise had one. It is a parameter
+/// rather than a hardcoded `0` as of KNEG-109 — bounding untrusted provider
+/// output is deliberate, and so is saying what the bound cost. `keep` in `meeting.rs` turns a non-zero count into a paragraph on the
 /// saved note, which is the whole reason `MeetingTranscript::gaps` exists.
 ///
 /// Nothing is dropped on the way *out*: audio either reaches the socket or the
 /// session ends. Three things end it and none of them skips ahead — a send that
 /// fails, an error frame the provider sent, and a first frame this client could
-/// not read. See `crate::fault`. So every gap this can report came from the
-/// ceiling on the way in.
+/// not read. See `crate::fault`. So every gap this can report came from what
+/// arrived, not from what was sent.
 #[must_use]
 pub fn transcript(
     events: Vec<TranscriptEvent>,
@@ -675,6 +724,7 @@ mod tests {
                 text: "the quick".to_owned(),
                 is_final: false,
                 speaker: None,
+                key: None,
             }
         );
 
@@ -687,6 +737,7 @@ mod tests {
                 text: "the quick brown fox".to_owned(),
                 is_final: true,
                 speaker: None,
+                key: None,
             }
         );
     }
@@ -794,8 +845,54 @@ mod tests {
                 text: String::new(),
                 is_final: false,
                 speaker: None,
+                key: None,
             }
         );
+    }
+
+    #[test]
+    fn a_results_message_is_identified_by_its_channel_and_segment_start() {
+        // The utterance identity `crate::utterances` keys on: interim results
+        // for one segment and its final share it, the next segment does not.
+        let key = |frame: &str| match interpret(frame) {
+            Incoming::Transcript { key, .. } => key,
+            other => panic!("{other:?}"),
+        };
+        let interim = key(
+            r#"{"type":"Results","channel_index":[0,1],"start":1.5,"duration":0.4,
+                "is_final":false,"channel":{"alternatives":[{"transcript":"the"}]}}"#,
+        );
+        let settled = key(
+            r#"{"type":"Results","channel_index":[0,1],"start":1.50,"duration":2.1,
+                "is_final":true,"channel":{"alternatives":[{"transcript":"the end"}]}}"#,
+        );
+        assert_eq!(interim.as_deref(), Some("0@1.5"));
+        assert_eq!(interim, settled, "1.50 and 1.5 are one start");
+        assert_eq!(
+            key(r#"{"type":"Results","channel_index":[0,1],"start":3.6,"is_final":false}"#)
+                .as_deref(),
+            Some("0@3.6"),
+            "the next segment is another utterance"
+        );
+        assert_eq!(
+            key(r#"{"type":"Results","start":0,"is_final":false}"#).as_deref(),
+            Some("0@0"),
+            "a missing channel index is channel zero"
+        );
+        assert_eq!(
+            key(r#"{"type":"Results","start":-0.0,"is_final":false}"#).as_deref(),
+            Some("0@0"),
+            "minus zero is zero"
+        );
+        for no_identity in [
+            r#"{"type":"Results","is_final":true}"#,
+            r#"{"type":"Results","start":"1.5","is_final":true}"#,
+            r#"{"type":"Results","start":null,"is_final":true}"#,
+            r#"{"type":"Results","channel_index":["a"],"start":1.5,"is_final":true}"#,
+            r#"{"type":"Results","channel_index":[],"start":1.5,"is_final":true}"#,
+        ] {
+            assert_eq!(key(no_identity), None, "{no_identity}");
+        }
     }
 
     /* ----------------------------------------------------- configuration */

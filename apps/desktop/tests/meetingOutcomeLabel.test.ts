@@ -45,8 +45,13 @@ test("a saved meeting whose speaker labels are still coming says so", () => {
 test("what is missing from a saved transcript stays in view", () => {
   const label = meetingOutcomeLabel({ ...saved, gaps: 2, transcriptIsPartials: true });
   assert.match(label.text, /^Saved as a note \(5 min\)\./);
-  assert.match(label.text, /running one/);
-  assert.match(label.text, /2 stretch\(es\) of audio were never transcribed/);
+  assert.match(label.text, /may be missing or use live captions/);
+  // "May be": a cloud meeting's count can overstate a loss it could not rule
+  // out (review finding X-R20), and it names every cause the count has.
+  assert.match(label.text, /2 stretch\(es\) of audio may be missing from the transcript/);
+  assert.match(label.text, /fell behind/);
+  assert.match(label.text, /limit on how much transcript/);
+  assert.match(label.text, /captions couldn't be matched/);
   assert.doesNotMatch(label.text, /AppData|\.wav/);
 });
 

@@ -6,6 +6,13 @@ type AutosaveOptions<T extends object> = {
   save: (patch: Partial<T>) => Promise<void>;
   delayMs?: number | undefined;
   paused?: boolean;
+  /**
+   * Opt-in. When a write rejects while a newer patch is waiting, this is asked
+   * once, instead of stopping: `true` carries on with the newer patch, `false`
+   * stops with the failure as usual. The summary pane uses it to reconcile a
+   * lost reply through a read-back (plan 1 T2).
+   */
+  onFailureWithNewerEdit?: ((cause: unknown) => boolean) | undefined;
 };
 
 type Autosave<T extends object> = {
@@ -17,6 +24,10 @@ type Autosave<T extends object> = {
   discard: () => void;
   hasPending: () => boolean;
   settle: () => Promise<void>;
+  /** Nothing is left to save: drop the waiting patch and any failure, and say Saved. */
+  markSaved: () => void;
+  /** Whether a write is in flight. */
+  isSaving: () => boolean;
 };
 
 function message(error: unknown): string {
@@ -32,8 +43,11 @@ export function useAutosave<T extends object>({
   save,
   delayMs = 800,
   paused = false,
+  onFailureWithNewerEdit,
 }: AutosaveOptions<T>): Autosave<T> {
   const saveRef = useRef(save);
+  const onFailureRef = useRef(onFailureWithNewerEdit);
+  onFailureRef.current = onFailureWithNewerEdit;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const delayRef = useRef(delayMs);
@@ -41,7 +55,6 @@ export function useAutosave<T extends object>({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef(false);
   const failureRef = useRef<string | null>(null);
-  const rerunRef = useRef(false);
   const activeSaveRef = useRef<Promise<void> | null>(null);
   const [status, setStatus] = useState<AutosaveStatus>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +73,6 @@ export function useAutosave<T extends object>({
     clearTimer();
     if (pausedRef.current) return Promise.resolve();
     if (inFlightRef.current) {
-      rerunRef.current = true;
       return activeSaveRef.current ?? Promise.resolve();
     }
 
@@ -68,7 +80,6 @@ export function useAutosave<T extends object>({
     if (patch === null) return Promise.resolve();
     pendingRef.current = null;
     inFlightRef.current = true;
-    rerunRef.current = false;
     setStatus("saving");
     setError(null);
 
@@ -76,14 +87,21 @@ export function useAutosave<T extends object>({
       try {
         await saveRef.current(patch);
         failureRef.current = null;
-        if (pendingRef.current !== null || rerunRef.current) {
+        if (pendingRef.current !== null) {
           inFlightRef.current = false;
           await run();
           return;
         }
         setStatus("saved");
       } catch (cause) {
+        const newer = pendingRef.current !== null;
         pendingRef.current = { ...patch, ...(pendingRef.current ?? {}) };
+        if (newer && onFailureRef.current?.(cause) === true) {
+          failureRef.current = null;
+          inFlightRef.current = false;
+          await run();
+          return;
+        }
         failureRef.current = message(cause);
         setError(failureRef.current);
         setStatus("failed");
@@ -120,7 +138,7 @@ export function useAutosave<T extends object>({
     await flush();
   }, [flush]);
 
-  const hasPending = useCallback(() => pendingRef.current !== null, []);
+  const hasPending = useCallback(() => inFlightRef.current || pendingRef.current !== null, []);
   const settle = useCallback(async () => {
     // Only new debounced edits save on navigation; failed drafts await a decision (KNEG-587).
     try { if (timerRef.current !== null) await flush(); else await activeSaveRef.current; }
@@ -135,5 +153,7 @@ export function useAutosave<T extends object>({
   }, [flush]);
 
   const discard = useCallback(() => { clearTimer(); pendingRef.current = null; failureRef.current = null; setError(null); setStatus("idle"); }, [clearTimer]);
-  return { status, error, schedule, flush, retry, discard, hasPending, settle };
+  const markSaved = useCallback(() => { clearTimer(); pendingRef.current = null; failureRef.current = null; setError(null); setStatus("saved"); }, [clearTimer]);
+  const isSaving = useCallback(() => inFlightRef.current, []);
+  return { status, error, schedule, flush, retry, discard, hasPending, settle, markSaved, isSaving };
 }

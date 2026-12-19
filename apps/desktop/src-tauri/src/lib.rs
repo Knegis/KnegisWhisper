@@ -12,6 +12,7 @@
 //! tests are explicitly invoked by the user, never run at startup.
 //! See `docs/NETWORK_BOUNDARY.md`.
 
+mod activity;
 mod audio_level;
 mod automation;
 mod autostart;
@@ -49,6 +50,7 @@ mod microphone_check;
 mod overlay;
 mod persistent_overlay;
 mod picked_input;
+mod processing;
 mod quit;
 mod reasoning;
 mod recording_attach;
@@ -118,7 +120,18 @@ fn warn_if_nothing_serves_the_frontend(app: &tauri::App) {
     }
 }
 
-fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+#[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+mod benchmark;
+
+#[derive(Clone, Copy)]
+enum Launch {
+    Interactive,
+    #[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+    Isolated,
+}
+
+fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
+    let interactive = matches!(launch, Launch::Interactive);
     // Before anything that touches the data folder. The plugin above
     // lets a second copy through if it arrives before the first has
     // made its signalling window; this does not (`single_instance.rs`).
@@ -167,6 +180,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .context("could not read the configured hotkeys")?;
 
     let db = state.db().clone();
+    tauri::async_runtime::block_on(kw_notes_core::recordings::ownership::recover_copies(
+        db.pool(),
+        state.recording_directory(),
+    ))?;
     app.manage(
         tauri::async_runtime::block_on(sharing::SharingRuntime::recover(&state))
             .map_err(|e| anyhow::anyhow!(e))?,
@@ -331,6 +348,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // demand: one created at the moment a meeting is detected would
     // appear a second late and, on Windows, would steal focus while its
     // webview initialised.
+    app.manage(meeting::indicator::Panel::default());
     meeting_window::initialize(&handle);
     match meeting_window::create(&handle) {
         Ok(window) => {
@@ -366,7 +384,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
     app.manage(updater::LastCheck::default());
-    updater::start_automatic(handle.clone(), state.clone());
+    if interactive {
+        updater::start_automatic(handle.clone(), state.clone());
+    }
 
     // Empty at startup, and only `pick_import_file` ever adds to it:
     // the three commands that take a file path refuse anything this
@@ -413,6 +433,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(calendars);
 
     // Off unless the user has switched it on. See local_api.rs.
+    tauri::async_runtime::block_on(kw_notes_core::correction::interrupt(db.pool()))?;
+    tauri::async_runtime::block_on(kw_storage::activity::interrupt_downloads(db.pool()))?;
     tauri::async_runtime::block_on(kw_storage::jobs::interrupt_unfinished(db.pool()))?;
     tauri::async_runtime::block_on(media_import.recover_jobs())?;
     tauri::async_runtime::block_on(automation::clean_job_scratch(
@@ -428,7 +450,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::block_on(api.start_if_enabled());
     app.manage(api);
 
-    tray::create(&handle).context("could not create the tray icon")?;
+    if interactive {
+        tray::create(&handle).context("could not create the tray icon")?;
+    }
 
     // The overlay is created up front so its capture-exclusion state is
     // a fact about a real window by the time the user opens settings,
@@ -437,8 +461,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     match overlay::create(&handle) {
         Ok(window) => {
             let status = overlay::apply_treatments(&window);
-            if let Err(error) = persistent_overlay::reconcile(&handle, true) {
-                tracing::warn!(%error, "could not restore microphone overlay");
+            if interactive {
+                if let Err(error) = persistent_overlay::reconcile(&handle, true) {
+                    tracing::warn!(%error, "could not restore microphone overlay");
+                }
             }
             tracing::info!(
                 capture_exclusion = ?status.capture_exclusion,
@@ -456,7 +482,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Held in state so a settings change replaces the hook rather than
     // trying to install a second one, which Windows refuses.
     let hooks = std::sync::Arc::new(shortcuts::Hooks::new(portal_enabled));
-    let registrations = shortcuts::register_all(&handle, &bindings, &hooks);
+    let registrations = if interactive {
+        shortcuts::register_all(&handle, &bindings, &hooks)
+    } else {
+        Vec::new()
+    };
     app.manage(std::sync::Arc::clone(&hooks));
     let live = registrations.iter().filter(|r| r.is_live()).count();
     tracing::info!(live, total = registrations.len(), "hotkeys registered");
@@ -471,8 +501,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find(|window| window.label == "main")
         .ok_or_else(|| anyhow::anyhow!("main window is missing from the configuration"))?;
-    tauri::WebviewWindowBuilder::from_config(&handle, main)
-        .context("could not configure the main window")?
+    let builder = tauri::WebviewWindowBuilder::from_config(&handle, main)
+        .context("could not configure the main window")?;
+    #[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+    let builder = if interactive {
+        builder
+    } else {
+        builder.on_document_title_changed(benchmark::title_changed)
+    };
+    builder
         .build()
         .context("could not create the main window")?;
 
@@ -513,6 +550,25 @@ pub fn run() -> anyhow::Result<()> {
         }));
     }
 
+    desktop(builder, context, Launch::Interactive)
+        .context("the application could not be built")?
+        .run(|app, event| {
+            if matches!(
+                &event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                app.state::<sharing::SharingRuntime>().close();
+            }
+            automation::on_event(app, event);
+        });
+    Ok(())
+}
+
+fn desktop(
+    builder: tauri::Builder<tauri::Wry>,
+    context: tauri::Context<tauri::Wry>,
+    launch: Launch,
+) -> tauri::Result<tauri::App> {
     builder
         .register_asynchronous_uri_scheme_protocol(recordings::SCHEME, recordings::serve)
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -526,8 +582,9 @@ pub fn run() -> anyhow::Result<()> {
             // launching by hand.
             None,
         ))
-        .setup(|app| match setup(app) {
+        .setup(move |app| match setup(app, launch) {
             Ok(()) => Ok(()),
+            Err(error) if !matches!(launch, Launch::Interactive) => Err(error),
             Err(error) => {
                 startup_failure::report(error.as_ref());
                 // Exit directly: the run callbacks require state that a failed
@@ -537,6 +594,17 @@ pub fn run() -> anyhow::Result<()> {
             }
         })
         .on_window_event(|window, event| {
+            if window.label() == meeting_window::LABEL {
+                if let Some(panel) = window.try_state::<meeting::indicator::Panel>() {
+                    match event {
+                        tauri::WindowEvent::CloseRequested { api, .. } if panel.protected() => {
+                            api.prevent_close()
+                        }
+                        tauri::WindowEvent::Destroyed => panel.replace(),
+                        _ => {}
+                    }
+                }
+            }
             // Closing the dashboard hides it. Dictation is a background service;
             // quitting is done from the tray, explicitly.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -552,8 +620,12 @@ pub fn run() -> anyhow::Result<()> {
         })
         .invoke_handler(window_ipc::authorize(tauri::generate_handler![
             diagnostics::diagnostics,
+            commands::home_titles_hidden,
+            commands::home_set_titles_hidden,
             commands::settings_get,
             commands::settings_set,
+            processing::processing_status,
+            processing::processing_set_local_only,
             commands::settings_keys,
             commands::hotkeys,
             commands::hotkey_set_portal,
@@ -646,6 +718,7 @@ pub fn run() -> anyhow::Result<()> {
             dictation::dictation_set_local_language,
             dictation::dictation_set_cloud_provider,
             dictation::dictation_toggle,
+            dictation::dictation_pending_paste,
             dictation::overlay_toggle,
             persistent_overlay::overlay_preferences,
             persistent_overlay::overlay_preferences_set,
@@ -659,6 +732,7 @@ pub fn run() -> anyhow::Result<()> {
             microphone_check::microphone_check,
             dictation::insertion_supported,
             local_model::local_model_status,
+            local_model::setup::speech_setup_options,
             local_model::local_model_install,
             local_model::local_server_start,
             local_model::local_server_stop,
@@ -692,11 +766,23 @@ pub fn run() -> anyhow::Result<()> {
             media::media_import_audio,
             media::media_import_video,
             meeting::meeting_providers,
+            activity::activity_snapshot,
+            meeting::correction::meeting_recognition_status,
+            meeting::correction::meeting_recognition_start,
+            meeting::correction::meeting_recognition_cancel,
+            meeting::correction::meeting_recognition_review,
+            meeting::correction::meeting_recognition_accept,
+            meeting::language::meeting_change_language,
             meeting::meeting_status,
             meeting::meeting_recoverable_recordings,
             meeting::meeting_recover_recording,
             meeting::meeting_delete_recording,
+            meeting::indicator::meeting_panel_register,
+            meeting::indicator::meeting_indicator_ack,
+            meeting::indicator::meeting_notes_flush_ack,
+            meeting::draft::meeting_notes_stage,
             meeting::draft::meeting_notes_update,
+            meeting::draft::meeting_pending_draft,
             meeting::draft::meeting_notes_get,
             meeting_window::meeting_notification_placement_save,
             meeting_window::meeting_notification_placement_reset,
@@ -748,23 +834,14 @@ pub fn run() -> anyhow::Result<()> {
             calendar::calendar_set_selected,
         ]))
         .build(context)
-        .context("the application could not be built")?
-        .run(|app, event| {
-            if matches!(
-                &event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
-                app.state::<sharing::SharingRuntime>().close();
-            }
-            automation::on_event(app, event);
-        });
-    Ok(())
 }
 
 #[cfg(all(test, feature = "tauri-test", target_os = "windows"))]
 mod meeting_progress_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]
 mod recording_state_native_test;
+#[cfg(all(test, windows, feature = "tauri-test"))]
+mod shortcut_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]
 mod summary_native_test;
 #[cfg(all(test, windows, feature = "tauri-test"))]

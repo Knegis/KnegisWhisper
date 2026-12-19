@@ -13,6 +13,150 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-13 — An undone summary edit is no longer saved, and a lost reply is read back (plan 1 T2)
+
+Review finding X-5 of the 2026-12-13 whole-repository review: undoing a summary edit before the
+800 ms autosave fired left the undone text queued, and it was saved. `SummaryPane`'s change handler
+returned early when the editor matched the stored text, without replacing the queued patch. Plan 1
+T2 (`docs/plans/2026-12-13-plan-1-fixes-outside-recording-r3.md`, untracked) also asked for the
+latest value to win across a save in flight and a failed reply, without overwriting another
+writer's change.
+
+**The backend reply is what was committed.** `note_summary_update` committed the edit, then read
+the summary again, so its reply could carry a later writer's revision. And `summary::state` read
+the note and the revision in separate queries. Now:
+
+* `summary::edit_and_state` reads the reply inside the edit's own transaction, before commit.
+* `summary::state` runs its reads in one read transaction, through `state_in`.
+
+The pane decides whether a write was its own from that pair: the attempted text at the pre-write
+revision + 1.
+
+**The pane writes the latest value, and judges every reply** (`lib/summarySave.ts`, one serial
+lane through `useAutosave`):
+
+* An edit that storage already holds, with no write in flight and the last outcome known, cancels
+  what is queued and settles as Saved. That is the X-5 fix.
+* A save always writes the editor's latest value, not the queued patch.
+* A delivered revision conflict is a known outcome, and it never goes through a read-back (review
+  finding X-R18). The draft stays, with "The summary changed elsewhere since your last save".
+  Nothing is written until Retry save, which reads the summary again and saves the draft over it,
+  or Discard, which now also puts the editor back to the stored text.
+* Any other failure leaves the outcome unknown. The next save reads the summary back first. It
+  settles if storage holds the latest text, and writes the latest text if storage holds the attempt
+  or is untouched. Anything else is a conflict.
+* Owner decision D4 (2026-12-13): after a lost reply, the attempted text at the next revision counts
+  as this pane's own, even if another editor saved identical text at that moment.
+* `useAutosave` gained an opt-in `onFailureWithNewerEdit`, so a lost reply with a newer edit queued
+  goes on to the read-back instead of stopping. The other users of the hook are unchanged.
+* A poll that began before an edit or a save, or that carries an older revision, is dropped.
+
+**The editor's form of the stored text.** The editor serialises Markdown on load, and its first text
+can differ from the stored text. That first text stands for the stored text: undoing back to it saves
+nothing, and after a save it is written back as the exact stored text. This only holds while storage
+still holds that text (review finding X-R21).
+
+**Deviation: trailing whitespace counts as no change.** The plan said a value equal to the stored
+text or to the editor's first text is unchanged. Measured in the browser check:
+
+* For a stored `* one\n* two`, the editor's first text ends in a newline.
+* After an edit, an undo comes back with an extra trailing blank line. The editor adds a trailing
+  empty paragraph outside its undo history.
+* Exact equality would save that blank line as a new revision.
+
+Whitespace at the very end of the document renders as nothing, so it counts as no change. Lists keep
+their `*` bullets in this editor. The plan's `* item` to `- item` was an example, not what happens.
+
+**Tested:**
+
+* `summary::tests`: `an_edit_replies_with_what_it_committed_while_another_writer_waits` and
+  `a_summary_state_is_read_from_one_snapshot`.
+  * The first uses the in-memory pool's single connection, first come first served, to put a waiting
+    writer between the commit and a read made after it.
+  * Against the old shape, an edit then a separate `state`, it fails: the reply reads `theirs` at
+    revision 3.
+  * A 200-round contention test, tried first, passed against the old shape too, and was dropped.
+* `tests/summarySave.test.ts`: 25 cases, covering the decisions and the save sequences with held
+  replies.
+* `tools/visual-check/summary-undo.mjs`: 15 cases in headless Edge against the dev fixtures, with
+  the debounce, the polls and every summary reply held by the check. Against the old pane and hook,
+  the first case fails: the undone edit stays queued.
+* The existing `summary-setup`, `transcript-topics`, `note-draft-navigation`,
+  `note-changed-elsewhere` and `three-issues` pass.
+
+**Not run, or waiting:**
+
+* `summary-smoke.mjs` has the simple undo case for the real application, but it wasn't run. A run
+  needs its own app build and a visible app with a global hotkey on the owner's desktop.
+* The mounted-editor tests the plan puts in T10a (Vitest and jsdom) wait for that task: the
+  normalisation no-op and the exact-text compensating write in a mounted `NoteEditor`.
+* Native undo in the installed app is plan 1 T5's owner check.
+
+## 2026-12-13 — Cloud captions are kept once per utterance when the whole pass fails (review X-3)
+
+Plan 1, task T1 (`docs/plans/2026-12-13-plan-1-fixes-outside-recording-r3.md`, untracked). For
+OpenAI, AssemblyAI and Deepgram meetings the note comes from the local whole-recording pass. When
+that pass fails, `running_segments` saves the running transcript instead, and the readers had kept
+every frame they forwarded. So a sentence was saved once per partial and once more as its final,
+and OpenAI's deltas sat beside their completed text. The 2026-12-13 whole-repository review found
+it (X-3).
+
+* **Assembled at the reader, not at save time.** Each reader hands its frames to one
+  `utterances::Utterances` store per session, keyed by the provider's own identity for the
+  utterance. `finish` returns one entry per utterance: the final where there was one, otherwise
+  the last text heard. Deduplicating in `running_segments` was rejected: by then the identity is
+  gone, interleaved deltas can't be rebuilt, and the same words genuinely said twice would merge.
+* **The identities.** OpenAI's `item_id` and `content_index`, AssemblyAI's `turn_order`, and
+  Deepgram's channel plus segment `start` as a normalised finite number. Each is the provider's
+  string, compared for equality. Keys are scoped by capture and socket generation, because an
+  OpenAI rotation opens new sockets that may reuse item IDs. A key over 256 bytes counts as none.
+  All three fields are read from documentation and fixtures. None has been checked against a live
+  frame, including OpenAI's, whose live run on 2026-08-28 predates this.
+* **Revisions.** OpenAI deltas are appended verbatim, whitespace included. AssemblyAI and Deepgram
+  previews replace the text. A final sets text and speaker. A late partial after the final is
+  ignored, a repeated final (AssemblyAI's formatted turn) replaces in place, and an empty final
+  settles with the last text heard. An empty or whitespace frame never takes a slot, so silence
+  consumes nothing, and an empty preview doesn't erase speech.
+* **Frames with no identity.** Forwarded live as before. On a capture whose other frames carry
+  identities they aren't kept: a replayed final and a second utterance with the same words can't
+  be told apart (review X-R12). Each stretch of them that carried text counts as a gap.
+* **A capture with no identities at all** keeps its finals in order, plus the text heard since
+  the last one, and counts no gap for them (review X-R19, the in-scope option). Without that, a
+  provider whose frames carry no recognised identity would end a meeting with no typed notes and
+  no local engine as `NothingTranscribed`, which is what a quiet room gets. Failing such a meeting
+  explicitly instead would change finalisation in `meeting.rs`, which belongs to plan 2. So that
+  stricter outcome waits for plan 2.
+* **Two budgets.** The live stream keeps `TranscriptBudget`, unchanged: cumulative, 16 MiB and
+  10,000 events, and admission before forwarding. It no longer counts gaps; its refusals are
+  counted for the debug line only. The retained store has its own ceilings, the same numbers. A
+  slot costs one event plus its text, speaker and key bytes, and a revision refunds the old charge,
+  so a long meeting of revisions no longer fills it. A refused revision changes nothing.
+* **Gaps are unresolved losses, decided at `finish`.** A key's refused revision that nothing
+  superseded (for OpenAI only a final supersedes a refused delta, because the missing words sit
+  inside the text). A refused new key that never got a slot. An anonymous stretch on an identified
+  capture. They count per capture stretch, so refusals on both captures at once are two. Up to 64
+  refused new keys per capture are remembered, so a later final that fits resolves its own refusal
+  (review X-R20). Past that bound, a stretch with a refusal that couldn't be remembered counts
+  whether or not its final fitted later, so a cloud count can overstate. The meeting outcome's
+  sentence in `labels.ts` now says the audio "may be missing" and names all three causes. The note
+  text in `meeting/save.rs` still names two; that file is outside plan 1's scope.
+* **Debug lines** at `finish`, under `KNEGISWHISPER_LOG=kw_meeting_core=debug`: one per keyed
+  utterance (capture, revisions, final or unfinished, and the 1-based row it became, for T5's owner
+  check, review X-R22), and one per capture (anonymous frames and how many had text, empty frames,
+  live and retained refusals). No text, speaker or key is logged.
+
+**Verified.** 37 new tests in `kw-meeting-core`. They drive the three production parsers and the
+store through the same `Reader::receive` the sockets call, including: interleaved captures,
+repeated words under two keys, whitespace deltas, late, duplicate and empty finals, unfinished
+speech, a rotation reusing IDs, anonymous frames per provider, the all-anonymous capture, every
+gap case with both X-R20 histories, exact byte and slot ceilings, contention between two threads,
+and an undrained live receiver whose final still saves. Each parser also gets an identity test.
+The source scan in `transcript_budget.rs` gave way to a behavioural test of admission before
+forwarding, plus a scan that every reader goes through `Reader::receive`, takes a generation per
+socket, and resets or clears the store. In the app, `select_transcript` with a failing whole pass
+saves exactly the rows a reader finished with. The outcome label test checks the new sentence.
+Not run: any live provider. T5 holds the owner's cloud-fallback check.
+
 ## 2026-12-11 — A dictation cut short at 30 minutes says so (KNEG-602)
 
 A dictation keeps at most 30 minutes of audio (`MAX_RECORDING_SECONDS`). After that the microphone

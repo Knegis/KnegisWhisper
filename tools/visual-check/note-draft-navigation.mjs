@@ -46,6 +46,11 @@ try {
       if (command === 'notes_update') {
         window.__noteWriteAttempts++;
         if (window.__failNoteWrites) throw Error('Synthetic note write failure');
+        if (window.__loseNoteReply) {
+          window.__loseNoteReply = false;
+          await original(command, args);
+          throw { code: "unknown-commit", message: "Synthetic acknowledgement lost" };
+        }
       }
       return original(command, args);
     };
@@ -64,6 +69,14 @@ try {
   await openNote(savedTitle);
   results.push("successful autosave navigates and persists");
 
+  await waitFor(c, 'Boolean(document.querySelector(".note-prose .ProseMirror[contenteditable=true]"))');
+  await c.evaluate('document.querySelector(".note-prose .ProseMirror").focus(); true');
+  await c.send("Input.insertText", {text:"Persistent body marker"});
+  await pill("Dictation"); await page("Dictation"); await noDialog();
+  await openNote(savedTitle);
+  await waitFor(c, 'document.querySelector(".note-prose .ProseMirror")?.textContent.includes("Persistent body marker")');
+  results.push("navigation immediately after a body edit keeps that edit");
+
   const debounceTitle = "Navigation fixture debounce";
   const beforeDebounce = await attempts();
   await editTitle(debounceTitle);
@@ -74,6 +87,18 @@ try {
   assert.equal(await c.evaluate("window.__draftDialogAppearances"), 0, "successful controls never open the dialog");
   await openNote(debounceTitle);
   results.push("navigation flushes a debounced edit without a dialog");
+
+  const beforeLost = await attempts();
+  await c.evaluate("window.__loseNoteReply = true");
+  const acknowledgedTitle = "Saved once despite losing the reply";
+  await editTitle(acknowledgedTitle);
+  await failed();
+  await c.evaluate(clickText(".save-status button", "Retry save"));
+  await waitFor(c, 'document.querySelector(".save-status[role=status]")?.textContent === "Saved"');
+  assert.equal(await attempts(), beforeLost + 1, "read-back confirms a committed edit without rewriting");
+  await pill("Dictation"); await page("Dictation"); await noDialog();
+  await openNote(acknowledgedTitle);
+  results.push("losing a committed reply does not duplicate or discard the edit");
 
   await c.evaluate("window.__failNoteWrites = true");
   const retryTitle = "Navigation fixture retained";

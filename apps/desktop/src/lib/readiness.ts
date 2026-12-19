@@ -101,8 +101,17 @@ export function dictationReadiness(i: {
    * The cloud speech services, for whether the one dictation is set to has a
    * key. Optional: without it this answers as it did before KNEG-329.
    */
+  localReady?: boolean;
   providers?: readonly Pick<ProviderSummary, "id" | "name" | "configured">[];
 }): Readiness<DictationFix> {
+  if (i.route.isLocal && i.localReady === false) {
+    return {
+      state: "needs-setup",
+      problem: "Set up local dictation.",
+      detail: "Choose an installed speech model or download the recommended one.",
+      fix: { view: "transcription", label: "Choose a model" },
+    };
+  }
   if (i.route.problem) {
     return {
       state: "needs-setup",

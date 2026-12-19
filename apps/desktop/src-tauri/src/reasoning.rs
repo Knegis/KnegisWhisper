@@ -76,7 +76,10 @@ impl CleanupSettings {
     ///
     /// Returns `Ok(None)` for "switched off", which is different from an error:
     /// off is a working configuration.
-    fn resolve(&self, registry: &Registry) -> Result<Option<(ChatRoute, String)>, String> {
+    pub(crate) fn resolve(
+        &self,
+        registry: &Registry,
+    ) -> Result<Option<(ChatRoute, String)>, String> {
         if !self.enabled {
             return Ok(None);
         }
@@ -635,13 +638,21 @@ pub async fn reasoning_set_cleanup(
         .await?;
     }
 
+    let policy = state.policy().processing();
+    let _change = crate::processing::edit(policy, &runtime)?;
+    if let Some((route, _)) = &resolved {
+        policy
+            .ensure(route.on_device())
+            .map_err(|e| e.to_string())?;
+    }
     kw_storage::settings::set(state.db().pool(), CLEANUP_SETTINGS_KEY, &settings)
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Ok(mut slot) = runtime.cleanup_slot().write() {
-        *slot = resolved;
-    }
+    *runtime
+        .cleanup_slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = resolved;
 
     Ok(describe(
         registry,

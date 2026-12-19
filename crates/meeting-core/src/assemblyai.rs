@@ -70,6 +70,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::capabilities::{capabilities, MeetingProviderCapabilities};
+use crate::utterances::{Frame, Revision};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
     TranscriptEvent,
@@ -160,10 +161,15 @@ pub enum Incoming {
     Ready,
     /// Transcript for one turn: whether the provider considers the turn ended,
     /// and who the provider says is speaking, if the wire carried a label.
+    ///
+    /// `key` is the turn it belongs to, as `crate::utterances` keeps it: the
+    /// turn's `turn_order`. UNVERIFIED like the rest of this envelope -- see
+    /// the module documentation. `None` when the frame carries no turn order.
     Transcript {
         text: String,
         is_final: bool,
         speaker: Option<String>,
+        key: Option<String>,
     },
     /// The server reported an error. Carried rather than logged, because a
     /// meeting silently producing no transcript is the failure to avoid — a
@@ -232,6 +238,7 @@ pub fn interpret(frame: &str) -> Incoming {
                 text,
                 is_final,
                 speaker,
+                key: turn_key(&value),
             }
         }
         "Error" => Incoming::Failed {
@@ -244,6 +251,34 @@ pub fn interpret(frame: &str) -> Incoming {
         other => Incoming::Other {
             kind: other.to_owned(),
         },
+    }
+}
+
+/// The turn a transcript frame belongs to: its `turn_order`, a whole number.
+///
+/// A formatted turn arrives as a second final with the same order, which is
+/// why the order and not the text is the identity. Anything else in that field
+/// is no identity at all. UNVERIFIED -- see the module documentation.
+fn turn_key(value: &Value) -> Option<String> {
+    value
+        .get("turn_order")
+        .and_then(Value::as_u64)
+        .map(|order| order.to_string())
+}
+
+/// The frame a reader keeps for one transcript message. This provider's
+/// partials are previews, each replacing the turn's text so far.
+pub(crate) fn frame(
+    text: String,
+    is_final: bool,
+    speaker: Option<String>,
+    key: Option<String>,
+) -> Frame {
+    Frame {
+        text,
+        speaker,
+        key,
+        revision: Revision::preview_or_final(is_final),
     }
 }
 
@@ -321,10 +356,12 @@ pub fn transcript(events: Vec<TranscriptEvent>, duration_seconds: f64) -> Meetin
         events,
         duration_seconds,
         reconnects: 0,
-        // Nothing is dropped by this client: audio either reaches the socket
+        // No audio is dropped on the way out: it either reaches the socket
         // or the session ends. Three things end it and none of them skips
         // ahead — a send that fails, an error frame the provider sent, and a
-        // first frame this client could not read. See `crate::fault`.
+        // first frame this client could not read. See `crate::fault`. What
+        // the socket layer could not keep on the way in it adds afterwards,
+        // from `crate::utterances`.
         gaps: 0,
     }
 }
@@ -477,6 +514,7 @@ mod tests {
                 text: "the quick".to_owned(),
                 is_final: false,
                 speaker: None,
+                key: None,
             }
         );
 
@@ -488,6 +526,7 @@ mod tests {
                 text: "the quick brown fox".to_owned(),
                 is_final: true,
                 speaker: None,
+                key: None,
             }
         );
     }
@@ -557,8 +596,34 @@ mod tests {
                 text: String::new(),
                 is_final: false,
                 speaker: None,
+                key: None,
             }
         );
+    }
+
+    #[test]
+    fn a_turn_is_identified_by_its_turn_order() {
+        // The utterance identity `crate::utterances` keys on. The formatted
+        // repeat of a turn carries the same order, so it replaces the turn
+        // rather than adding a second one.
+        let key = |frame: &str| match interpret(frame) {
+            Incoming::Transcript { key, .. } => key,
+            other => panic!("{other:?}"),
+        };
+        let partial =
+            key(r#"{"type":"Turn","turn_order":3,"transcript":"hel","end_of_turn":false}"#);
+        let formatted = key(r#"{"type":"Turn","turn_order":3,"turn_is_formatted":true,
+                "transcript":"Hello.","end_of_turn":true}"#);
+        assert_eq!(partial.as_deref(), Some("3"));
+        assert_eq!(partial, formatted);
+        for no_identity in [
+            r#"{"type":"Turn","transcript":"x","end_of_turn":true}"#,
+            r#"{"type":"Turn","turn_order":"3","transcript":"x","end_of_turn":true}"#,
+            r#"{"type":"Turn","turn_order":-1,"transcript":"x","end_of_turn":true}"#,
+            r#"{"type":"Turn","turn_order":1.5,"transcript":"x","end_of_turn":true}"#,
+        ] {
+            assert_eq!(key(no_identity), None, "{no_identity}");
+        }
     }
 
     /* ----------------------------------------------------- configuration */

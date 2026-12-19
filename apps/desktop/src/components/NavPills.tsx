@@ -5,11 +5,11 @@ function labelOf(id: RailId): string {
   return NAV.find((entry) => entry.id === id)?.label ?? id;
 }
 
-/** The three jobs, in `RAIL`'s order; Settings is drawn on its own, at the other end of the bar. */
+/** The main screens, in `RAIL`'s order; Settings is drawn on its own, at the other end of the bar. */
 const JOBS = RAIL.filter((id): id is Exclude<RailId, "settings"> => id !== "settings");
 
 /**
- * The three jobs as pills in the title bar: Dictation, Meetings, Notes.
+ * The main destinations in the title bar, including Home and Activity.
  *
  * They replace the rail. Exactly one reads as current when a job's screen is
  * showing -- `railOf(view)`, so Notes > Upload marks Notes -- and none does on

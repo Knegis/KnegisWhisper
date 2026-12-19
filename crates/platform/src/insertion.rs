@@ -23,6 +23,22 @@ use serde::Serialize;
 
 use crate::PlatformError;
 
+#[cfg(windows)]
+mod screenshot;
+
+/// Private clipboard contents, deliberately neither serializable nor printable.
+pub enum ClipboardSnapshot {
+    Text(Option<String>),
+    #[cfg(windows)]
+    Screenshot(Vec<(u32, Vec<u8>)>),
+}
+
+impl fmt::Debug for ClipboardSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClipboardSnapshot(<private>)")
+    }
+}
+
 /// How long to wait after sending the paste keystroke before restoring.
 ///
 /// The paste is asynchronous: the keystroke is delivered to the foreground
@@ -47,6 +63,14 @@ pub fn restore_delay() -> Duration {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ClipboardOwnership {
+    #[cfg(windows)]
+    token: u32,
+    #[cfg(windows)]
+    sequence: Option<std::num::NonZeroU32>,
+}
+
 /// Read and write the system clipboard.
 ///
 /// A trait because the restore rule above is the part worth testing, and testing
@@ -60,24 +84,33 @@ pub trait Clipboard: Send + Sync + fmt::Debug {
     }
 
     /// Snapshot and stage one paste. Native Windows returns the clipboard sequence number.
-    fn stage(&self, text: &str) -> Result<(Option<String>, Option<u32>), PlatformError> {
+    fn stage(
+        &self,
+        text: &str,
+    ) -> Result<(ClipboardSnapshot, Option<ClipboardOwnership>), PlatformError> {
         let original = self.read_text().ok().filter(|entry| !entry.is_empty());
         self.write_text(text)?;
-        Ok((original, None))
+        Ok((ClipboardSnapshot::Text(original), None))
     }
 
     fn restore_if_owned(
         &self,
-        original: Option<&str>,
+        original: &ClipboardSnapshot,
         pasted: &str,
-        _sequence: Option<u32>,
+        _sequence: Option<ClipboardOwnership>,
     ) -> Result<bool, PlatformError> {
         if self.read_text()? != pasted {
             return Ok(false);
         }
         match original {
-            Some(previous) => self.write_text(previous)?,
-            None => self.clear()?,
+            ClipboardSnapshot::Text(Some(previous)) => self.write_text(previous)?,
+            ClipboardSnapshot::Text(None) => self.clear()?,
+            #[cfg(windows)]
+            ClipboardSnapshot::Screenshot(_) => {
+                return Err(PlatformError::Clipboard(
+                    "Image restore unavailable.".into(),
+                ))
+            }
         }
         Ok(true)
     }
@@ -85,6 +118,14 @@ pub trait Clipboard: Send + Sync + fmt::Debug {
 
 /// Deliver the platform's paste keystroke to whatever window has focus.
 pub trait PasteKeystroke: Send + Sync + fmt::Debug {
+    /// Capture the destination before inspecting the clipboard.
+    fn destination(&self) -> Option<usize> {
+        None
+    }
+    /// Only available before any clipboard mutation or keystroke.
+    fn direct(&self, _text: &str, _destination: Option<usize>) -> Result<(), PlatformError> {
+        Err(PlatformError::DirectInputUnavailable)
+    }
     fn send(&self) -> Result<(), PlatformError>;
     /// What this actually sends, for logs and diagnostics.
     fn describe(&self) -> &'static str;
@@ -152,11 +193,32 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
             });
         }
 
-        let (original, sequence) = self.clipboard.stage(text)?;
+        let destination = self.keystroke.destination();
+        let (original, sequence) = match self.clipboard.stage(text) {
+            Err(PlatformError::PreserveImage) => {
+                self.keystroke.direct(text, destination)?;
+                return Ok(Insertion {
+                    keystroke_sent: true,
+                    clipboard: ClipboardRestore::NothingToRestore,
+                    method: "Direct Unicode input",
+                });
+            }
+            result => result?,
+        };
+        let mut loan = ClipboardLoan {
+            clipboard: &self.clipboard,
+            original,
+            sequence,
+            pasted: text,
+            active: true,
+        };
+        if destination.is_some() && self.keystroke.destination() != destination {
+            return Err(PlatformError::TextInsertion(
+                "The focused window changed.".into(),
+            ));
+        }
         if let Err(error) = self.keystroke.send() {
-            if let ClipboardRestore::Failed { error: restore } =
-                self.restore(original.as_deref(), text, sequence)
-            {
+            if let ClipboardRestore::Failed { error: restore } = loan.restore() {
                 return Err(PlatformError::TextInsertion(format!(
                     "{error}. Clipboard cleanup failed: {restore}"
                 )));
@@ -166,7 +228,7 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
 
         tokio::time::sleep(self.delay).await;
 
-        let restore = self.restore(original.as_deref(), text, sequence);
+        let restore = loan.restore();
 
         Ok(Insertion {
             keystroke_sent: true,
@@ -174,21 +236,37 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
             method: self.keystroke.describe(),
         })
     }
+}
 
-    /// The rule: put the original back only if the clipboard still holds what we
-    /// wrote.
-    fn restore(
-        &self,
-        original: Option<&str>,
-        pasted: &str,
-        sequence: Option<u32>,
-    ) -> ClipboardRestore {
-        match self.clipboard.restore_if_owned(original, pasted, sequence) {
+/// Cancellation during the keystroke delay also returns the borrowed clipboard.
+struct ClipboardLoan<'a, C: Clipboard> {
+    clipboard: &'a C,
+    original: ClipboardSnapshot,
+    sequence: Option<ClipboardOwnership>,
+    pasted: &'a str,
+    active: bool,
+}
+
+impl<C: Clipboard> ClipboardLoan<'_, C> {
+    fn restore(&mut self) -> ClipboardRestore {
+        self.active = false;
+        match self
+            .clipboard
+            .restore_if_owned(&self.original, self.pasted, self.sequence)
+        {
             Ok(true) => ClipboardRestore::Restored,
             Ok(false) => ClipboardRestore::SkippedUserChangedIt,
             Err(err) => ClipboardRestore::Failed {
                 error: err.to_string(),
             },
+        }
+    }
+}
+
+impl<C: Clipboard> Drop for ClipboardLoan<'_, C> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.restore();
         }
     }
 }
@@ -208,14 +286,13 @@ fn clipboard_error(error: clipboard_win::ErrorCode) -> PlatformError {
 }
 
 #[cfg(windows)]
-fn write_private_windows_text(text: &str) -> Result<(), PlatformError> {
+fn write_private_windows_text(text: &str, marker: &[u8]) -> Result<(), PlatformError> {
     let exclusion = clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
         .ok_or_else(|| {
             PlatformError::Clipboard("Could not apply clipboard privacy settings.".into())
         })?;
     clipboard_win::raw::set_string(text).map_err(clipboard_error)?;
-    if let Err(error) = clipboard_win::raw::set_without_clear(exclusion.get(), &0u32.to_ne_bytes())
-    {
+    if let Err(error) = clipboard_win::raw::set_without_clear(exclusion.get(), marker) {
         clipboard_win::empty().map_err(clipboard_error)?;
         return Err(clipboard_error(error));
     }
@@ -223,53 +300,84 @@ fn write_private_windows_text(text: &str) -> Result<(), PlatformError> {
 }
 
 #[cfg(windows)]
-fn restore_windows_text(original: Option<&str>) -> Result<(), PlatformError> {
+fn restore_windows(original: &ClipboardSnapshot) -> Result<(), PlatformError> {
     match original {
-        Some(previous) => write_private_windows_text(previous),
-        None => clipboard_win::empty().map_err(clipboard_error),
+        ClipboardSnapshot::Text(Some(previous)) => {
+            write_private_windows_text(previous, &0u32.to_ne_bytes())
+        }
+        ClipboardSnapshot::Text(None) => clipboard_win::empty().map_err(clipboard_error),
+        ClipboardSnapshot::Screenshot(formats) => screenshot::restore(formats),
     }
 }
 
 impl Clipboard for SystemClipboard {
     #[cfg(windows)]
-    fn stage(&self, text: &str) -> Result<(Option<String>, Option<u32>), PlatformError> {
+    fn stage(
+        &self,
+        text: &str,
+    ) -> Result<(ClipboardSnapshot, Option<ClipboardOwnership>), PlatformError> {
         use clipboard_win::{formats, Getter};
-        let _lock = clipboard_win::Clipboard::new_attempts(10).map_err(clipboard_error)?;
-        let previous = if clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
+        let lock = clipboard_win::Clipboard::new_attempts(10).map_err(clipboard_error)?;
+        let previous = if let Some(image) = screenshot::snapshot()? {
+            image
+        } else if clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
             let mut value = String::new();
             formats::Unicode
                 .read_clipboard(&mut value)
                 .map_err(clipboard_error)?;
-            Some(value)
+            ClipboardSnapshot::Text(Some(value))
         } else if clipboard_win::count_formats() == Some(0) {
-            None
+            ClipboardSnapshot::Text(None)
         } else {
             return Err(PlatformError::Clipboard(
                 "The clipboard contains non-text content that cannot be restored.".into(),
             ));
         };
-        if let Err(error) = write_private_windows_text(text) {
-            restore_windows_text(previous.as_deref())?;
+        // Windows synthesizes formats at CloseClipboard. A sequence captured
+        // before closing can be obsolete before the paste is even sent. Put a
+        // unique loan ID in our history-exclusion block (any bytes are valid).
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Err(error) = write_private_windows_text(text, &token.to_ne_bytes()) {
+            restore_windows(&previous)?;
             return Err(error);
         }
-        let sequence = clipboard_win::seq_num().map(std::num::NonZeroU32::get);
-        Ok((previous, sequence))
+        drop(lock);
+        Ok((
+            previous,
+            Some(ClipboardOwnership {
+                token,
+                sequence: clipboard_win::seq_num(),
+            }),
+        ))
     }
 
     #[cfg(windows)]
     fn restore_if_owned(
         &self,
-        original: Option<&str>,
+        original: &ClipboardSnapshot,
         pasted: &str,
-        sequence: Option<u32>,
+        sequence: Option<ClipboardOwnership>,
     ) -> Result<bool, PlatformError> {
         use clipboard_win::{formats, Getter};
         let _lock = clipboard_win::Clipboard::new_attempts(10).map_err(clipboard_error)?;
-        if let Some(version) = sequence {
-            if clipboard_win::seq_num().map(std::num::NonZeroU32::get) != Some(version) {
+        if let Some(owner) = sequence {
+            if owner.sequence.is_some() && clipboard_win::seq_num() != owner.sequence {
                 return Ok(false);
             }
-        } else {
+            let Some(format) =
+                clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
+            else {
+                return Ok(false);
+            };
+            let mut marker = [0; 4];
+            if clipboard_win::raw::get(format.get(), &mut marker) != Ok(marker.len())
+                || marker != owner.token.to_ne_bytes()
+            {
+                return Ok(false);
+            }
+        }
+        {
             if !clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
                 return Ok(false);
             }
@@ -281,7 +389,7 @@ impl Clipboard for SystemClipboard {
                 return Ok(false);
             }
         }
-        restore_windows_text(original)?;
+        restore_windows(original)?;
         Ok(true)
     }
 
@@ -408,6 +516,22 @@ mod tests {
     fn inserter<C: Clipboard>(c: C, k: FakeKeystroke) -> TextInserter<C, FakeKeystroke> {
         // Zero delay so the tests do not actually wait half a second.
         TextInserter::new(c, k, Duration::ZERO)
+    }
+
+    #[tokio::test]
+    async fn cancellation_returns_the_borrowed_clipboard() {
+        let inserter = TextInserter::new(
+            FakeClipboard::holding("prior"),
+            FakeKeystroke::default(),
+            Duration::from_secs(30),
+        );
+        {
+            let mut work = Box::pin(inserter.insert("dictated"));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(work.as_mut(), &mut cx).is_pending());
+            assert_eq!(inserter.clipboard.read_text().unwrap(), "dictated");
+        }
+        assert_eq!(inserter.clipboard.read_text().unwrap(), "prior");
     }
 
     #[tokio::test]

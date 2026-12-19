@@ -39,9 +39,16 @@ export function TitleBarSearch({ onOpenNote, onOpenMeaningSettings }: { onOpenNo
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false); };
+    // Text fields also match :focus-visible after a click. Keep the search
+    // pills' outline for keyboard navigation, including Ctrl+K in either pane.
+    const outside = (event: PointerEvent) => {
+      delete document.documentElement.dataset.searchKeyboard;
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    };
     const shortcut = (event: KeyboardEvent) => {
+      if (event.key === "Tab") document.documentElement.dataset.searchKeyboard = "";
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        document.documentElement.dataset.searchKeyboard = "";
         event.preventDefault(); input.current?.focus(); input.current?.select();
         // The field's own value, not `query`: this listener is registered once, and would read the first render's.
         if (input.current?.value.trim()) setOpen(true);
@@ -49,7 +56,11 @@ export function TitleBarSearch({ onOpenNote, onOpenMeaningSettings }: { onOpenNo
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", shortcut);
-    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", shortcut); };
+    return () => {
+      delete document.documentElement.dataset.searchKeyboard;
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", shortcut);
+    };
   }, []);
   useEffect(() => {
     if (!open) return;

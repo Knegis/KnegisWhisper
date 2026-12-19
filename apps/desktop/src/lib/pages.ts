@@ -48,9 +48,17 @@ export type Page = { title: string; intro: string };
  * type to the annotation.
  */
 export const PAGES = {
+  home: {
+    title: "Home",
+    intro: "Start a dictation or meeting, or pick up where you left off.",
+  },
   dictation: null,
   meetings: null,
   notes: null,
+  activity: {
+    title: "Activity",
+    intro: "Check progress, recover interrupted work or open a saved result.",
+  },
   vocabulary: {
     title: "Vocabulary",
     intro: "Names and terms that help transcription spell them right.",
@@ -58,6 +66,18 @@ export const PAGES = {
   "notes-upload": {
     title: "Import audio or video",
     intro: "Turn a recording into a note with a transcript.",
+  },
+  microphone: {
+    title: "Microphone",
+    intro: "Choose and test the input for dictation and meetings.",
+  },
+  languages: {
+    title: "Languages",
+    intro: "Choose how speech is recognised for dictation, imports and meetings.",
+  },
+  privacy: {
+    title: "Privacy",
+    intro: "Choose Local only or review which services receive your speech and text.",
   },
   shortcuts: {
     title: "Shortcuts",

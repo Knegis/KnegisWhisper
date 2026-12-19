@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   activeCall,
+  captionInterruption,
   discardQuestion,
   elapsedLabel,
   folderMenu,
@@ -458,4 +459,13 @@ test("what speaker labels cost is said only while they will run", () => {
   assert.equal(speakerLabelsNote({ ready: true, enabled: false }), null);
   assert.equal(speakerLabelsNote({ ready: false, enabled: true }), null);
   assert.equal(speakerLabelsNote(null), null);
+});
+
+
+test("caption failures give a safe reason on the recording indicator", () => {
+  assert.match(captionInterruption("Live transcription fell behind."), /fell behind/);
+  assert.match(captionInterruption("Some audio could not be written."), /saved/);
+  assert.match(captionInterruption("The transcriber stopped accepting audio."), /respond/);
+  assert.equal(captionInterruption("private remote details"), "Captions stopped. Check Meetings for details.");
+  assert.equal(captionInterruption(null), captionInterruption("private remote details"));
 });

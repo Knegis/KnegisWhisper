@@ -14,10 +14,13 @@ export function installSharingFixtures(): void {
       const folders = await original("folders_list") as Folder[];
       const folder = folders.find(value => value.id === args.folderId);
       const notes = await original("notes_list", { folderId: args.folderId }) as Note[];
-      return { folderName: folder?.name ?? "Shared folder", notes: notes.map(note => ({ id: note.id, title: note.title, recordingBytes: 320044, recordingMissing: false, textBytes: 1024 })), options: { personalNotes: true, summaries: true, transcripts: true, recordings: true }, totalBytes: notes.length * 321068 } satisfies SharePreview;
+      return { folderName: folder?.name ?? "Shared folder", notes: notes.map((note,index) => ({
+          id: note.id, title: note.title, recordingBytes: 320044, recordingMissing: false,
+          personalBytes: 125, summaryBytes: index === 0 ? 190 : 0, transcriptBytes: 310, sourceBytes: 0, textBytes: index === 0 ? 625 : 435,
+        })), options: { personalNotes: false, summaries: true, transcripts: false, recordings: false }, totalBytes: notes.length * 321068 } satisfies SharePreview;
     }
     if (command === "folder_share_export" || command === "folder_share_pick_import") {
-      const preview = command === "folder_share_pick_import" ? { folderName: "Shared project", notes: [{ id: 0, title: "Project meeting Åäö", recordingBytes: 320044, recordingMissing: false, textBytes: 956 }], options: { personalNotes: true, summaries: true, transcripts: true, recordings: true }, totalBytes: 321000 } satisfies SharePreview : null;
+      const preview = command === "folder_share_pick_import" ? { folderName: "Shared project", notes: [{ id: 0, title: "Project meeting Åäö", recordingBytes: 320044, recordingMissing: false, personalBytes: 125, summaryBytes: 200, transcriptBytes: 631, sourceBytes: 0, textBytes: 956 }], options: { personalNotes: true, summaries: true, transcripts: true, recordings: true }, totalBytes: 321000 } satisfies SharePreview : null;
       const operationId = `fixture-sharing-${++sequence}`;
       const slow = !preview && new URLSearchParams(window.location.search).has("sharingSlow");
       status = { operationId, direction: preview ? "import" : "export", stage: preview ? "awaiting-confirmation" : slow ? "copying" : "succeeded", bytesProcessed: 320044, preview, folderId: null, savedTo: preview || slow ? null : "C:\\Exports\\Project.knegis", error: null };

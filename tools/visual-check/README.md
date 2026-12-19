@@ -10,10 +10,19 @@ node tools/visual-check/run-all.mjs
 the page once to warm it, runs each fixture check in `CHECKS` one after another with the
 arguments it takes (`--list` shows them), and stops the server. It prints a line per check and exits 1 if any failed.
 Each check's output and log go to `target/visual-check/<timestamp>/`, which git ignores,
-with a `summary.json` beside them.
+with a `summary.json` beside them. It records the revision, operating system, Edge
+version, preferences, selected and excluded cases, and each completed result. Each
+launch records every attempt in `edge-starts.jsonl`, even when a second start works.
+An existing output directory gets a fresh attempt directory. CI uploads results for
+each workflow attempt separately and excludes browser profiles.
 
 - `--url <url>` uses a server that is already running and starts none.
 - `--only chip-menus,trash` runs the named checks.
+- `--port 9240` pins the Edge debugging port for checks using the shared runner.
+  Each run picks a free loopback port by default.
+- In PowerShell, set `$env:KW_VISUAL_REDUCED_MOTION='1'` before the command to
+  reproduce a reduced-motion desktop. Restore the original environment value
+  afterwards. The motion controls select both preferences explicitly.
 - `--list` prints what would run with its arguments, and the scripts in this folder the
   runner never runs, with the reason: `design-compare.mjs` needs the design boards, which
   aren't in this repository, and `app-windows.mjs`, `notes-smoke.mjs`, `summary-smoke.mjs`
@@ -28,7 +37,7 @@ to read.
 
 Every Edge started here is muted: `edgeArgs` in `browser.mjs` always passes `--mute-audio`
 (KNEG-594). No check needs sound, as they count `play()` calls and read the media element, and
-the fixture recordings are an audible tone. An Edge that shows no page within 10 seconds is
+the fixture recordings are an audible tone. An Edge that shows no matching page within 10 seconds is
 stopped and started once more, with 30. The first start after the runner's warm-up was seen to
 take longer than 10 seconds, failing a check that passed alone (KNEG-595). A second miss fails
 the check.
@@ -45,6 +54,8 @@ A pass is measured in headless Edge against dev fixtures, not in the Tauri windo
 ## Settings return and task loading
 
 `note-draft-navigation.mjs` checks saved and debounced note navigation, failed drafts with Stay and Save, and Discard without a write, using invented browser fixtures.
+
+`summary-undo.mjs` checks that the summary pane saves the latest value the editor shows, an undo included: across the debounce, a save in flight, a lost reply, a delivered conflict, a failed read-back and a stale poll (plan 1 T2). It holds the pane's debounce, its polls and every summary reply itself, against invented browser fixtures. `summary-smoke.mjs` has the simple undo case in the real application.
 
 `settings-return.mjs` checks Settings dismissal, saved-note return, unsaved drafts
 and title-bar click-through. `task-loading.mjs` checks delayed and failed reads,

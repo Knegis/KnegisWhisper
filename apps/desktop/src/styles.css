@@ -274,8 +274,10 @@
     animation-duration: .01ms !important;
     animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important;
-    transition-delay: 0s !important;
+    /* A nonzero duration here gives even unanimated elements a transition
+       on every property. Menu placement and panel toggles must be visible
+       immediately so keyboard focus can move in the same layout pass. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
@@ -598,6 +600,10 @@ button.chip-menu-footer:hover:not(:disabled) { background: var(--panel-hover); }
 .control-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 22px; padding: 18px 0 12px; border-bottom: 1px solid var(--rule); }
 .control-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
 .control-spacer { flex: 1 0 0; }
+.processing-route { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; min-width: 0; padding: 6px 0; color: var(--muted); font-size: 13px; line-height: 18px; }
+.processing-route strong { display: inline-flex; gap: 5px; align-items: center; color: var(--text); font-weight: 600; }
+.processing-route .control-privacy { padding: 0; }
+.processing-route .control-privacy li { min-width: 0; overflow-wrap: anywhere; }
 .control-privacy { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; min-width: 0; margin: 0; padding: 6px 8px; list-style: none; font-size: 13px; line-height: 18px; color: var(--muted); }
 .control-privacy li { display: inline-flex; align-items: center; gap: 6px; }
 .control-body { display: flex; flex-direction: column; gap: 14px; padding: 18px 26px 22px; }
@@ -2473,25 +2479,30 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .app-titlebar-buttons button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* A meeting that was cut short, said from any screen but Meetings: under the title bar, at the end, as the window's own notices are. */
 .interrupted-notice { position: fixed; top: calc(var(--titlebar-height) + 8px); right: 12px; z-index: 1000; width: min(26rem, calc(100vw - 24px)); padding: 14px 16px 12px; background: var(--panel); color: var(--text); border-radius: var(--r-card); box-shadow: var(--card-shadow); font-size: 13px; line-height: 20px; animation: kw-enter .5s var(--ease-enter) both; }
+.unsaved-notices { position: fixed; right: 12px; bottom: 16px; z-index: 1001; display: grid; gap: 8px; max-height: 55vh; overflow-y: auto; border-radius: var(--r-card); box-shadow: var(--card-shadow); }
+.unsaved-notices:empty { display: none; }
+.interrupted-notice.paste-recovery { position: static; overflow-wrap: anywhere; }
+.paste-recovery details { margin-top: 6px; }
+.paste-recovery details p { user-select: text; white-space: pre-wrap; }
+.paste-recovery summary { cursor: pointer; }
 .interrupted-notice p { margin: 0; }
 .interrupted-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .interrupted-notice button { margin: 0; height: 28px; padding: 0 12px; font-size: 13px; }
 .window-control-error { position: fixed; top: var(--titlebar-height); right: 12px; z-index: 1001; max-width: 32rem; padding: 12px 16px; background: var(--panel); color: var(--text); border-radius: var(--r-card); box-shadow: var(--card-shadow); animation: kw-enter .5s var(--ease-enter) both; }
 
 /*
- * The search field: always drawn, a 36px pill on the faint fill at the title
+ * The search field: always drawn, a 36px pill on the button fill at the title
  * bar's right, which turns white and widens a little while it has focus, as
  * oem.care's own search does. The icon and the "ctrl k" key sit over the
  * field's own padding with `pointer-events: none`, so a press on either lands
- * in the field. It shrinks rather than push the window buttons off a narrow
- * window. The results open directly under it at exactly its width (`left: 0;
- * right: 0`), so the two share both edges at any window size.
+ * in the field. The field shrinks before window controls move off screen.
+ * On smaller windows, results align to the right and keep enough room for a title.
  */
 .titlebar-search { position: relative; flex: 0 1 270px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
 .titlebar-search:focus-within { flex-basis: 360px; }
 .titlebar-search > .icon { position: absolute; left: 14px; top: 10px; pointer-events: none; }
-.app-titlebar .titlebar-search input { width: 100%; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--wash); box-shadow: var(--field-ring); color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
-.app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 6%); }
+.app-titlebar .titlebar-search input { width: 100%; text-overflow: ellipsis; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--control); box-shadow: none; color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
+.app-titlebar .titlebar-search input:focus { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
 .titlebar-search-key { position: absolute; top: 6px; right: 6px; height: 24px; padding: 0 9px; border-radius: var(--r-control); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); font: 12px/24px var(--font-mono); color: var(--text); pointer-events: none; }
 .titlebar-search input::-webkit-search-cancel-button {
   -webkit-appearance: none;
@@ -2524,10 +2535,23 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
  * and gives up its key: at the 720px minimum there is room for the jobs, the
  * Settings pill and the window buttons, and what is left of the field.
  */
+@media (max-width: 1040px) {
+  .app-titlebar-start, .app-titlebar-end, .nav-pills { gap: 6px; }
+  .app-titlebar .nav-pill { padding-inline: 10px; }
+}
+@media (max-width: 900px) {
+  .app-titlebar { padding-inline: 10px; gap: 8px; }
+  .app-titlebar .nav-pill { padding-inline: 8px; letter-spacing: 0; }
+  .app-titlebar .nav-pills, .app-titlebar .titlebar-history, .app-titlebar-buttons { margin-left: 0; gap: 2px; }
+}
 @media (max-width: 900px) {
   .app-titlebar { grid-template-columns: max-content minmax(0, 1fr); }
-  .app-titlebar-mark, .titlebar-search-key { display: none; }
+  .app-titlebar-mark { display: none; }
+}
+@media (max-width: 1100px) {
+  .titlebar-search-key { display: none; }
   .app-titlebar .titlebar-search input { padding-right: 10px; }
+  .titlebar-search-popup { min-width: 280px; left: auto; }
 }
 
 /*
@@ -3019,6 +3043,7 @@ dialog.settings-sheet[open] { display: flex; animation: kw-fade .35s var(--ease-
 dialog.settings-sheet::backdrop { background: radial-gradient(ellipse 60% 62% at 21% 100%, #9fcdb4 0 45%, rgb(159 205 180 / 0) 100%), radial-gradient(ellipse 44% 46% at 88% 102%, #cfe0c8 0 45%, rgb(207 224 200 / 0) 100%), radial-gradient(ellipse 36% 34% at 74% 3%, #e9ddf6 0 45%, rgb(233 221 246 / 0) 100%), var(--bg); }
 .settings-sheet-body { display: flex; flex-direction: column; flex: 1; min-height: min-content; padding: 8px 20px 40px; }
 .settings-sheet-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 20px 20px 0; }
+button.sheet-advanced { justify-self: start; white-space: nowrap; }
 button.sheet-close { justify-self: end; display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 36px; margin: 0; padding: 0; border-radius: var(--r-control); background: var(--control); }
 button.sheet-close:hover:not(:disabled) { background: var(--control-hover); }
 .settings-sheet-groups { display: flex; flex-direction: column; gap: 56px; width: 100%; max-width: 820px; margin: 0 auto; padding-top: 72px; }
@@ -3040,6 +3065,9 @@ button.sheet-tile[aria-current="page"] .sheet-tile-label::before { content: ""; 
 .art-keys > span { display: flex; gap: 6px; }
 .art-keys kbd { background: #fff; color: #000; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 16%); }
 .art-keys kbd.art-key-solid { padding: 0 34px; background: #000; color: #fff; box-shadow: none; }
+.sheet-tile-art[data-art="microphone"] { background: linear-gradient(135deg, #cdf2c8, #8cd8c5); color: #274938; }
+.sheet-tile-art[data-art="languages"] { background: linear-gradient(135deg, #ead7f5, #bba8ea); color: #473b76; }
+.sheet-tile-art[data-art="privacy"] { background: linear-gradient(135deg, #bad7fe, #e0ebfd); color: #204478; }
 .sheet-tile-art[data-art="meeting-settings"] { background: #7f6f8d; }
 .art-weather { position: absolute; left: 0; top: 0; width: 100%; height: 450%; background: var(--dusk); will-change: transform; animation: kw-weather 50s steps(150) infinite; }
 .art-label { position: relative; padding: 7px 14px; border-radius: var(--r-control); background: rgb(0 0 0 / 28%); color: #fff; font: 14px/1.3 var(--font-mono); }
@@ -3448,9 +3476,12 @@ button.panel-action > .icon { margin: 0 -3px; }
 .panel-list > button.panel-action { align-self: flex-start; }
 button.list-toggle { flex: none; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin: 0 0 0 auto; padding: 0; border-radius: 50%; background: transparent; color: var(--text); }
 button.list-toggle[data-collapsed="true"] { position: absolute; z-index: 2; top: 40px; left: 34px; margin: 0; background: var(--wash); animation: kw-fade .3s .2s var(--ease-out) both; }
-.panel-search { flex: none; gap: 9px; height: 40px; margin: 0; padding: 0 16px; background: var(--wash); box-shadow: var(--field-ring); color: var(--text); transition: background-color .3s ease, box-shadow .3s ease; }
-.panel-search:focus-within { background: var(--panel); box-shadow: var(--field-ring), 0 1px 8px rgb(0 0 0 / 5%); }
+.panel-search { flex: none; gap: 9px; height: 40px; margin: 0; padding: 0 16px; background: var(--control); box-shadow: none; color: var(--text); transition: background-color .3s ease, box-shadow .3s ease; }
+.panel-search:focus-within { background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 5%); }
 .panel-search input[type="search"] { font-size: 14px; }
+.app-titlebar .titlebar-search input:hover:not(:focus), .panel-search:hover:not(:focus-within) { background: var(--control-hover); }
+:root[data-search-keyboard] .app-titlebar .titlebar-search input:focus,
+:root[data-search-keyboard] .panel-search:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 .panel-section { display: flex; flex-direction: column; gap: 4px; }
 .panel-label { padding: 6px 6px 4px; font: 400 13px/1.3 var(--font-mono); letter-spacing: 0; }
 .panel-list { gap: 4px; padding: 0; }
@@ -3748,14 +3779,20 @@ button.import-open:hover:not(:disabled) { background: #fff; color: #000; filter:
 h1[tabindex="-1"]:focus { outline: none; }
 
 /* What a settings screen's main action looks like where the design draws Iris. */
-.content button.action-iris { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 0 24px; border-radius: var(--r-control); background: var(--iris); background-size: 250% 250%; color: #000; font-size: 14px; letter-spacing: 0; transition: background-position .6s var(--ease-out); }
-.content button.action-iris:hover:not(:disabled) { background: var(--iris); background-size: 250% 250%; background-position: 100% 50%; color: #000; }
+:is(.content, .setup-guide) button.action-iris { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 0 24px; border-radius: var(--r-control); background: var(--iris); background-size: 250% 250%; color: #000; font-size: 14px; letter-spacing: 0; transition: background-position .6s var(--ease-out); }
+:is(.content, .setup-guide) button.action-iris:hover:not(:disabled) { background: var(--iris); background-size: 250% 250%; background-position: 100% 50%; color: #000; }
 .action-spinner { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid rgb(0 0 0 / 25%); border-top-color: #000; animation: kw-spin .8s linear infinite; }
 
 /* Row values that are not a plain sentence. */
 .status-dot[data-tone="bad"] { background: var(--signal); box-shadow: none; }
 .status-dot[data-tone="off"] { background: color-mix(in srgb, var(--text) 30%, transparent); box-shadow: none; }
 .row-code { font-family: var(--font-code); font-size: 13px; overflow-wrap: anywhere; }
+.support-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 var(--font-code);
+  user-select: text;
+}
 .row-pixel { font: 16px/1.3 var(--font-mono); }
 .row-para { line-height: 1.5; }
 .row-prose { line-height: 2; }
@@ -4468,8 +4505,17 @@ button.calendar-settings-link { height: auto; min-height: 0; padding: 0; border-
 .setup-title { margin: 0; font-size: 17px; font-weight: 400; line-height: 1.6; }
 .setup-state { margin: 0; font-size: 15px; line-height: 1.5; color: var(--muted); }
 .setup-step[data-done="true"] .setup-state { color: var(--text); }
-.setup-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; width: 100%; }
+.setup-choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; width: 100%; }
 .setup-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 16px 18px; border-radius: 24px; background: var(--wash, var(--control)); }
+.setup-local .action-iris { min-height: 40px; padding: 0 18px; }
+.setup-language { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.setup-recommendation { display: grid; gap: 4px; }
+.setup-recommendation strong { font-weight: 500; }
+.setup-recommendation .setup-size { margin-top: 4px; }
+fieldset.setup-choice { margin: 8px 0 0; min-width: 0; border: 0; }
+.setup-choices summary { cursor: pointer; font-size: 15px; }
+.setup-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setup-local .action-iris:disabled { opacity: .7; }
 .setup-choice-name { margin: 0; font-size: 16px; }
 .setup-choice .muted { margin: 0; font-size: 14px; }
 .content .setup-choice select, .setup-choice select { margin: 0; max-width: 100%; }

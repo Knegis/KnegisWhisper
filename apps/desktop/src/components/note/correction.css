@@ -1,0 +1,21 @@
+.note-transcription-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.note-transcription-actions .note-correction { display: inline-flex; gap: 6px; align-items: center; margin: 0; font-size: 13px; padding-inline: 12px; }
+dialog.correction-dialog {
+  width: min(568px, calc(100vw - 48px)); max-height: calc(100vh - 60px);
+  padding: 28px; border: 0; color: var(--text); background: var(--panel);
+  border-radius: var(--r-card); box-shadow: var(--card-shadow); font-size: 14px; line-height: 1.5;
+}
+dialog.correction-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.correction-heading, .correction-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.correction-heading h2 { font: inherit; margin: 0; font-size: 22px; }
+.correction-dialog > p { margin: 16px 0; }
+.correction-dialog [role=status]:empty { display: none; }
+.correction-fields { display: flex; flex-wrap: wrap; gap: 12px; }
+.correction-fields label { display: grid; min-width: 0; flex: 1 1 180px; gap: 6px; }
+.correction-fields select { width: 100%; min-width: 0; max-width: 100%; }
+.correction-lines { max-height: min(30vh, 300px); overflow: auto; padding: 8px 14px; background: var(--control); border-radius: var(--r-row); }
+.correction-lines p { display: grid; grid-template-columns: 46px 1fr; margin: 10px 0; gap: 10px; overflow-wrap: anywhere; user-select: text; }
+.correction-lines p span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.correction-confirm { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0; }
+.correction-confirm input { flex: none; }
+.correction-dialog > button { margin: 6px 6px 0 0; }

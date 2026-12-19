@@ -25,7 +25,8 @@ import { LocalLanguagePicker } from "../components/LocalLanguagePicker";
  * others.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { useSpeechInstallations } from "../lib/useSpeechInstallations";
 
 import { FailureLine } from "../components/FailureLine";
 import { LearnMore } from "../components/LearnMore";
@@ -45,17 +46,14 @@ import {
   installLocalModel,
   installSherpaModel,
   onInstallProgress,
-  getSpeechInstallations,
-  onSpeechInstallations,
-  type SpeechInstall,
   onLocalDictationLanguages,
   refreshLocalServer,
   setCloudProvider,
   startLocalServer,
   stopLocalServer,
-  useLocalModel,
-  useSherpaModel,
-  useSherpaStreamModel,
+  setLocalModelEnabled,
+  selectSherpaModel,
+  selectSherpaStreamModel,
   type Dispatch,
   type ProviderSummary,
 } from "../lib/ipc";
@@ -149,21 +147,7 @@ export function SettingsTranscription({
   }, []);
 
   const { data, error, reload, guard } = useRefresh(load);
-  const [jobs, setJobs] = useState<SpeechInstall[]>([]);
-  useEffect(() => {
-    let disposed = false;
-    let revision = -1;
-    let stop: (() => void) | undefined;
-    const accept = (next: Awaited<ReturnType<typeof getSpeechInstallations>>) => {
-      if (!disposed && next.revision >= revision) { revision = next.revision; setJobs(next.jobs); }
-    };
-    void onSpeechInstallations(accept).then(async unlisten => {
-      if (disposed) { unlisten(); return; }
-      stop = unlisten;
-      accept(await getSpeechInstallations());
-    }).catch(() => {});
-    return () => { disposed = true; stop?.(); };
-  }, []);
+  const jobs = useSpeechInstallations();
   const [installing, setInstalling] = useState<string | null>(null);
   /**
    * Which model's Install button started the run in progress.
@@ -245,12 +229,12 @@ export function SettingsTranscription({
         // Dictation route menu's too (`lib/routeChoice.ts`).
         await chooseWhisperRoute(row.id, startLocalServer);
       } else if (row.usedFor === "meetings") {
-        // No `useLocalModel` beside it: choosing a meeting model says nothing
+        // No `setLocalModelEnabled` beside it: choosing a meeting model says nothing
         // about where dictation goes, and flipping the dictation route here
         // would be the silent cross-setting this split exists to prevent.
-        await useSherpaStreamModel(row.id);
+        await selectSherpaStreamModel(row.id);
       } else {
-        await chooseParakeetRoute(row.id, useSherpaModel);
+        await chooseParakeetRoute(row.id, selectSherpaModel);
       }
     });
   };
@@ -694,7 +678,7 @@ export function SettingsTranscription({
                 // nothing changed. In the other order the route had
                 // already moved to a provider beside a "Not now".
                 await stopLocalServer();
-                await useLocalModel(false);
+                await setLocalModelEnabled(false);
               });
             }}
           >

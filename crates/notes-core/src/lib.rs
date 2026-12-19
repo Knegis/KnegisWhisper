@@ -14,6 +14,8 @@
 //!
 //! [`trash`] is where a deleted note waits until it is emptied (KNEG-401).
 
+pub mod activity;
+pub mod correction;
 pub mod document;
 pub mod notes;
 pub mod people;
@@ -29,6 +31,7 @@ pub mod speakers;
 pub mod transcript;
 pub mod transcript_page;
 pub mod trash;
+pub mod write_error;
 
 pub use notes::{
     escape_query, search, Folder, NewNote, Note, NoteUpdate, SearchHit, SearchHitRow, TranscribedBy,

@@ -16,7 +16,7 @@ export function useNotesLibrary<T>(load: () => Promise<T>) {
       if (alive.current && token === generation.current) { setData(fresh); setRevision(value => value + 1); }
     } catch (cause) { if (token === generation.current) fail(cause); }
   }, [load, fail]);
-  useEffect(() => { alive.current = true; void reload(); return () => { alive.current = false; ++generation.current; }; }, [reload]);
+  useEffect(() => { alive.current = true; void reload(); return () => { alive.current = false; generation.current += 1; }; }, [reload]);
   const guard = useCallback(async (work: () => Promise<unknown>) => {
     setError(null);
     try { await work(); await reload(); } catch (cause) { fail(cause); }

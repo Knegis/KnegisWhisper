@@ -56,6 +56,9 @@ function boundaryOnlyCi() {
   const source = ciSource().replaceAll(
     "--features tauri-test,windows-uninstall",
     "--features windows-uninstall"
+  ).replace(
+    "cargo clippy -p knegiswhisper --lib --tests --features tauri-test --profile ci",
+    "cargo clippy -p knegiswhisper --lib --tests --profile ci"
   );
   assert.ok(source.includes(THE_STEP), "the boundary-test step is no longer in ci.yml");
   assert.equal(
@@ -134,10 +137,7 @@ test("KNEG-556: uninstall steps still enable tauri-test without the boundary-tes
 });
 
 test("a commented-out step enables nothing, in either spelling", () => {
-  // The load-bearing rule. This repository's own CI triggers are commented out,
-  // and the log is explicit that nothing is being checked while they are. A gate
-  // that counted comments would call the defect fixed the moment somebody wrote
-  // the fix into one.
+  // A commented step cannot prove that CI builds the feature.
   //
   // Both spellings are checked because the first draft only handled the first,
   // and this test found it: `run: # cargo ...` left the flag on a line whose

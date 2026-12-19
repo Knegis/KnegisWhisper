@@ -8,6 +8,23 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- On Windows, dictation can paste text while preserving supported screenshot
+  formats. If insertion fails, copy the transcript even when history is off.
+  Temporary copies last until dismissal or app exit.
+- Stop ends audio capture before waiting for notes to save. Interrupted
+  recordings and incomplete work are easier to find in Activity. Editors
+  keep newer changes when a save is delayed or another window edits the note.
+- Change the spoken language during a meeting with multilingual local
+  Whisper. With retained audio, run transcription again in Notes and review
+  the new transcript before replacing the old one.
+- Check meeting decisions and next steps against their sources. Folder
+  sharing now starts with summaries and previews the included content.
+- Try the guided local setup, check processing destinations under Privacy
+  and use Local only for speech, cleanup and summaries. Home offers shortcuts
+  to recent work. Dictation remains the initial view.
+- The header and Notes search fields match nearby buttons and keep the
+  existing motion. Reduced motion also keeps menus and transcripts usable.
+
 - A dictation keeps at most 30 minutes. One that runs longer now says so: on the floating
   microphone, on Dictation and in its history row, only the first 30 minutes were kept. Before, the
   rest was dropped and only the log said so. Finishing a dictation with a button now shows its

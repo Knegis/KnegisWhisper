@@ -181,7 +181,7 @@ mod tests {
     // The settings keys and `Db` live in the parent, which owns the storage
     // side of a meeting. Named here rather than moved, because a key is read by
     // the runtime as well and one copy is one thing to keep in step.
-    use super::super::{KEYTERMS_KEY, LANGUAGE_KEY};
+    use super::super::LANGUAGE_KEY;
     use kw_storage::Db;
     // Only for `resolve_key_ref`'s tests, to call `set`/`contains` on a
     // `MemoryCredentialStore` by trait method rather than a fully-qualified
@@ -374,18 +374,16 @@ mod tests {
                 .unwrap(),
             ""
         );
-        assert!(
-            kw_storage::settings::get_or(pool, KEYTERMS_KEY, Vec::<String>::new())
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(kw_storage::dictionary::words(pool)
+            .await
+            .unwrap()
+            .is_empty());
 
         kw_storage::settings::set(pool, LANGUAGE_KEY, &"sv".to_owned())
             .await
             .unwrap();
-        let keyterms = vec!["Sprint".to_owned(), "Q3 roadmap".to_owned()];
-        kw_storage::settings::set(pool, KEYTERMS_KEY, &keyterms)
+        let keyterms = vec!["Q3 roadmap".to_owned(), "Sprint".to_owned()];
+        kw_storage::dictionary::replace(pool, &keyterms)
             .await
             .unwrap();
 
@@ -395,12 +393,7 @@ mod tests {
                 .unwrap(),
             "sv"
         );
-        assert_eq!(
-            kw_storage::settings::get_or(pool, KEYTERMS_KEY, Vec::<String>::new())
-                .await
-                .unwrap(),
-            keyterms
-        );
+        assert_eq!(kw_storage::dictionary::words(pool).await.unwrap(), keyterms);
     }
 
     #[test]

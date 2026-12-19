@@ -1,14 +1,16 @@
+import { listenUntilDisposed } from "../lib/tauriEvents";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clock } from "../MeetingNotification";
-import { confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
+import { handoffMeetingEdit, onMeetingNotesHandoff, confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingEdit, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
 import { calendarNoticeLabels, calendarProviderLabel, eventTitle, upcomingTime } from "../lib/upcoming";
 import type { LiveRow } from "../lib/liveTranscript";
 import { useAutosave } from "../lib/useAutosave";
 import { Icon } from "./Icon";
+import { LiveLanguageControl } from "./LiveLanguageControl";
 import { NoteEditor } from "./NoteEditor";
 
-type CalendarStatus = Pick<MeetingStatus, "sessionId" | "plan" | "calendarNotice" | "calendarChoices">;
-type MeetingPanelProps = { session: number; elapsed: number; detail: string; alert: boolean; transcriptAllowed: boolean; rows: LiveRow[]; initialNotes: string | null; onProblem: (message: string) => void; calendarStatus: CalendarStatus | null };
+type CalendarStatus = Pick<MeetingStatus, "sessionId" | "plan" | "calendarNotice" | "calendarChoices" | "state" | "liveLanguage">;
+type MeetingPanelProps = { stalled: boolean; session: number; elapsed: number; detail: string; alert: boolean; transcriptAllowed: boolean; rows: LiveRow[]; initialNotes: string | null; onProblem: (message: string) => void; calendarStatus: CalendarStatus | null };
 const TABS = ["notes", "transcript"] as const;
 type Tab = typeof TABS[number];
 
@@ -17,7 +19,7 @@ function LiveTranscriptList({ rows, container, active, nearBottom }: { rows: Liv
     const element = container.current;
     if (!element || !active) return;
     if (nearBottom.current) element.scrollTop = element.scrollHeight;
-  }, [rows, container, active]);
+  }, [rows, container, active, nearBottom]);
   return <ol className="transcript-rows">{rows.map(row => <li key={row.id} className={row.committed ? undefined : "transcript-row-muted"}>
     <span className="transcript-clock">{clock(row.startSeconds)}</span>
     <span className="transcript-line">{row.speaker && <span className="transcript-speaker">{row.speaker}</span>}{row.speaker ? " " : null}<span dir="auto">{row.text}</span></span>
@@ -59,40 +61,48 @@ export function CalendarRecordingLine({ status }: { status: CalendarStatus }) {
   </div>;
 }
 
-export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowed, rows, initialNotes, onProblem, calendarStatus }: MeetingPanelProps) {
+export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcriptAllowed, rows, initialNotes, onProblem, calendarStatus }: MeetingPanelProps) {
   const [tab, setTab] = useState<Tab>("notes");
   const [revealedSession, setRevealedSession] = useState<number | null>(null);
   const showDetails = transcriptAllowed || revealedSession === session;
-  const draft = useRef<{ session: number; content: string } | null>(null);
-  const content = draft.current?.session === session ? draft.current.content : initialNotes;
+  const draft = useRef<MeetingEdit | null>(null);
+  const sessionId = calendarStatus?.sessionId ?? null;
+  const content = draft.current?.sessionId === sessionId ? draft.current.markdown : initialNotes;
   const [stopProblem, setStopProblem] = useState<string | null>(null);
-  /** Stop was pressed while the latest edit could not be saved (KNEG-592). */
-  const [stopHeldBySave, setStopHeldBySave] = useState(false);
+  const stopping = useRef(false);
+  const [stopPending, setStopPending] = useState(false);
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const body = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
-  const save = useCallback(async (patch: Partial<{ content: string }>) => {
-    if (patch.content !== undefined) await updateMeetingNotes(patch.content);
+  const save = useCallback(async (patch: Partial<{ edit: MeetingEdit }>) => {
+    if (patch.edit) await updateMeetingNotes(patch.edit);
   }, []);
-  const autosave = useAutosave<{ content: string }>({ save });
+  const autosave = useAutosave<{ edit: MeetingEdit }>({ save });
+  const { flush } = autosave;
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | undefined;
-    void onMeetingNotesFlush(requestId => {
+    const stop = listenUntilDisposed(onMeetingNotesFlush, requestId => {
       void (async () => {
         let error: string | null = null;
-        try { await autosave.flush(); }
+        try { await flush(); }
         catch (cause) { error = String(cause); }
         if (active) await confirmMeetingNotesFlush(requestId, error);
       })().catch(cause => { if (active) onProblem(String(cause)); });
-    }).then(stop => { if (active) unlisten = stop; else stop(); })
-      .catch(cause => { if (active) onProblem(String(cause)); });
-    return () => { active = false; unlisten?.(); };
-  }, [autosave.flush, onProblem]);
+    }, cause => onProblem(String(cause)));
+    return () => { active = false; stop(); };
+  }, [flush, onProblem]);
   // Take notes in the main window (KNEG-369): the notes tab, and the keyboard in the editor, or on
   // the button that shows the notes when they are covered for a screen share. Never uncovered from
   // here: that stays the person's own press in this window. A request made while the notes are
   // still loading, or the editor still being built, waits for it rather than being lost.
+  useEffect(() => onMeetingNotesHandoff(challenge => {
+    if (!sessionId || challenge.sessionId !== sessionId) return;
+    if (body.current) body.current.inert = true;
+    void handoffMeetingEdit(challenge, draft.current).catch(() => {
+      if (body.current) body.current.inert = false;
+    });
+  }), [sessionId]);
+
   const [focusWanted, setFocusWanted] = useState(false);
   const [editorReady, setEditorReady] = useState<number | null>(null);
   useEffect(() => onMeetingNotesFocus(() => { setTab("notes"); setFocusWanted(true); }), []);
@@ -109,53 +119,48 @@ export function MeetingPanel({ session, elapsed, detail, alert, transcriptAllowe
     setTab(next);
     if (focus) tabs.current[next]?.focus();
   };
-  // Stop saves what was typed first, so the note has the last edit. When that
-  // save fails, the meeting goes on recording and the window says so, with
-  // Stop recording anyway, as the Meetings page offers it (KNEG-418, KNEG-592):
-  // otherwise this window could not end a meeting while its notes can't save.
-  const stopNow = async () => {
+  const stop = async () => {
+    if (stopping.current) return;
+    stopping.current = true;
+    setStopPending(true);
     try {
-      await stopMeeting();
+      await stopMeeting(sessionId, draft.current ?? undefined);
       setStopProblem(null);
-      setStopHeldBySave(false);
     } catch (err) {
       const message = String(err);
       setStopProblem(message);
       onProblem(message);
+    } finally {
+      stopping.current = false;
+      setStopPending(false);
     }
-  };
-  const stop = async () => {
-    try {
-      await autosave.flush();
-    } catch (err) {
-      setStopHeldBySave(true);
-      onProblem(String(err));
-      return;
-    }
-    await stopNow();
   };
 
   return <div className="notify notify-recording notify-panel" data-tauri-drag-region="deep">
     <div className="notify-header" title="Drag to move">
-      <span className="indicator indicator-recording" aria-hidden="true" />
-      <span className="notify-body"><strong>Recording {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
-      <button type="button" className="notify-record" onClick={() => { void stop(); }}>Stop<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
+      <span className={stalled ? "indicator" : "indicator indicator-recording"} aria-hidden="true" />
+      <span className="notify-body" data-recording-indicator><strong>{stalled ? "Stopped" : "Recording"} {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
+      <button type="button" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
     {showDetails && calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}
+    {showDetails && calendarStatus ? <LiveLanguageControl key={sessionId} status={calendarStatus} /> : null}
     <div className="notify-panel-body" data-tauri-drag-region="false" ref={body} onScroll={() => {
       const element = body.current;
       if (element && tab === "transcript") nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;
     }}>
       {autosave.status === "failed" && <p className="save-status error" role="alert">Couldn't save: {autosave.error} <button type="button" onClick={() => { void autosave.retry().catch(() => undefined); }}>Retry save</button></p>}
       {stopProblem && <p className="save-status error" role="alert">{stopProblem}</p>}
-      {stopHeldBySave && autosave.status === "failed" && <p className="save-status caveat" role="status">The meeting is still recording, because your latest notes couldn't be saved. Stop recording anyway saves the meeting with the notes the app already has; your most recent edit may be missing. <button type="button" onClick={() => { void stopNow(); }}>Stop recording anyway</button></p>}
       <section id={`meeting-${session}-panel-notes`} role="tabpanel" aria-labelledby={`meeting-${session}-tab-notes`} hidden={tab !== "notes"}>
         {!showDetails ? <div>
           <p>This window may appear in screen shares. Your notes and calendar details are hidden.</p>
           <button type="button" onClick={() => setRevealedSession(session)}>Show notes and calendar for this meeting</button>
-        </div> : content === null ? <p role="status">Loading your notes…</p> : <div className="note-editor-host"><NoteEditor key={session} noteId={session} initialContent={content} onReady={() => setEditorReady(session)} onChange={value => {
-          draft.current = { session, content: value };
-          autosave.schedule({ content: value });
+        </div> : content === null || !sessionId ? <p role="status">Loading your notes…</p> : <div className="note-editor-host"><NoteEditor key={session} noteId={session} initialContent={content} onReady={() => setEditorReady(session)} onChange={value => {
+          const revision = Math.max((draft.current?.revision ?? 0) + 1, Math.floor((performance.timeOrigin + performance.now()) * 1000));
+          const edit = { sessionId, revision, markdown: value };
+          draft.current = edit;
+          // Main-window Stop and Quit read this in-memory snapshot, even during a slow disk save.
+          void updateMeetingNotes(edit, true).catch(() => { /* The debounced save retries and reports errors. */ });
+          autosave.schedule({ edit });
         }} /></div>}
       </section>
       <section id={`meeting-${session}-panel-transcript`} role="tabpanel" aria-labelledby={`meeting-${session}-tab-transcript`} hidden={tab !== "transcript"}>

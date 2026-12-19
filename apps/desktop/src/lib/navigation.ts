@@ -1,122 +1,36 @@
 /**
- * The navigation tree, the title bar's pills drawn from it, and the `ViewId`
- * union derived from it.
- *
- * # Three jobs and Settings
- *
- * The pills answer one question: what is this application for. That is three
- * things -- `Dictation`, `Meetings`, `Notes` -- and everything else is
- * configuring one of those three or exposing the application to another
- * program. So the title bar carries four pills (`RAIL` below): the three jobs
- * at its left, and `Settings` at its right. A flat list of thirteen peers,
- * which is what this was before grouping, cannot say that; every screen read
- * as equally important because every screen was one indistinguishable row.
- *
- * `Settings` opens a sheet of tiles over the window (`SETTINGS_PANEL`), and
- * every screen under either of `NAV`'s two groups is a tile there, in one of
- * four sections. **Developer is a section inside that sheet, not a pill**: four
- * machine-facing screens are not a fifth job, and a pill of their own would
- * put them level with the three that are. The groups themselves are unchanged
- * -- `NAV` is still the source of their order and of every label, and
- * `config/ui-surfaces.json` still files the surfaces under the same names.
- * The pills replaced a rail, and the sheet a list panel; the constants keep
- * those older names.
- *
- * # Where each screen went, and why
- *
- * - **Calendar is Settings, not Developer.** It is an OAuth client-ID paste, a
- *   connect and a sync -- configuring an account, which is what the rest of
- *   Settings is.
- * - **Local text models is Settings, not Developer**, which is not the
- *   obvious answer: it is the screen that installs a llama.cpp build, which
- *   sounds machine-facing. It is filed here because `config/ui-surfaces.json`
- *   calls its surface `settings.intelligence.local` and files it directly
- *   under `Settings > Intelligence`. A sheet that disagreed with the config
- *   describing the same screen would be a second, quieter answer to "where
- *   does this live". It is also a user action -- install a model, pick one --
- *   rather than a developer one.
- * - **Vocabulary is Settings, not top-level.** It is a dictionary that
- *   Transcription and Meetings both read, not a job of its own the way
- *   Dictation, Meetings and Notes are -- a colleague reaches it to fix how a
- *   name gets spelled, which is configuration, not a destination.
- * - **Developer is the four machine-facing surfaces**: an HTTP API on
- *   loopback, a CLI binary, an MCP stdio server, and the diagnostics dump.
- *   What they have in common is that their audience is another program, which
- *   is why they sit under their own heading at the foot of the Settings sheet.
- * - **Import is an inner view of Notes, not a pill.** It has no job of
- *   its own -- it exists to put a recording into the writing space Notes
- *   already is -- so it is reached from Notes' own toolbar and empty state
- *   (`INNER_VIEWS` below) rather than sitting beside it in the title bar as a
- *   fourth job.
- *
- * # The Settings order
- *
- * `NAV`'s order is the settings for the three jobs first -- Shortcuts
- * (Dictation's), Meetings, and Vocabulary, which dictation and meetings both
- * read -- and the setup screens after them: Transcription, Cleanup &
- * summaries, Local text models, then Providers and Calendar. The sheet lays
- * them out in that order (`SETTINGS_PANEL`).
- *
- * # The ids are mostly unchanged
- *
- * Every destination the flat array had keeps the id it used there --
- * `meetings` is still the top-level Meetings, which now opens the recording task
- * rather than its configuration. `shortcuts` and `meeting-settings` are new,
- * because the shortcut editor and the meeting configuration had no screen of
- * their own until they moved out of Dictation and Meetings; the second is not
- * called `meetings` because that id is taken, and the unique-id test is the
- * only thing that would catch the clash. `notes-upload` is the one id that
- * left `NAV` entirely, for `INNER_VIEWS` below -- it is still a `ViewId` and
- * still the id `App.tsx`'s switch renders, but it is no longer a destination
- * the navigation lists on its own. The ids are internal -- the names that have to
- * stay stable are the surface ids in `config/ui-surfaces.json`, and those
- * live on the components, not here -- but keeping them identical means
- * `onGoToProviders` and the error boundary's reset target keep working
- * without a translation table between two sets of names for one screen.
- */
-
-/**
- * The tree.
- *
- * `as const` with **no type annotation**, and both halves of that are
- * load-bearing. The literal types are what let `ViewId` below be exactly the
- * leaf ids -- excluding `settings` and `developer`, which are group
- * headers and not destinations. And a `readonly` tuple is what makes
- * `group.children[0]` a real element type: this project compiles with
- * `noUncheckedIndexedAccess`, under which indexing an *array* yields
- * `T | undefined`, but indexing a tuple at a known position does not.
- * Annotating this `readonly NavEntry[]` would quietly cost both.
+ * Top-level work and the two Settings sections. All saved destination ids
+ * remain stable, including the internal developer group for Advanced. The
+ * settings sheet presents everyday tasks before provider and runtime details.
  */
 export const NAV = [
+  { id: "home", label: "Home" },
   { id: "dictation", label: "Dictation" },
   { id: "meetings", label: "Meetings" },
   { id: "notes", label: "Notes" },
+  { id: "activity", label: "Activity" },
   {
     id: "settings",
     label: "Settings",
     children: [
+      { id: "microphone", label: "Microphone" },
+      { id: "languages", label: "Languages" },
+      { id: "intelligence", label: "Cleanup & summaries" },
+      { id: "privacy", label: "Privacy" },
       { id: "shortcuts", label: "Shortcuts" },
-      // Visually "Meetings", like the top-level entry above; to a screen
-      // reader "Meetings settings", so the Meetings pill and this one's tile
-      // in the Settings sheet -- both visible at once -- do not share a name.
-      // The suffix follows the visible label, so the name still contains it
-      // (WCAG 2.5.3, label in name).
       { id: "meeting-settings", label: "Meetings", srSuffix: " settings" },
       { id: "vocabulary", label: "Vocabulary" },
-      { id: "transcription", label: "Transcription" },
-      { id: "intelligence", label: "Cleanup & summaries" },
-      { id: "local-llm", label: "Local text models" },
-      { id: "providers", label: "Providers" },
       { id: "calendar", label: "Calendar" },
     ],
   },
   {
     id: "developer",
-    label: "Developer",
+    label: "Advanced",
     children: [
+      { id: "transcription", label: "Transcription" },
+      { id: "local-llm", label: "Local text models" },
+      { id: "providers", label: "Providers" },
       { id: "api", label: "Local API" },
-      // Named for what they are to someone who has not met the acronym;
-      // the acronym stays where it is the thing you would search for.
       { id: "cli", label: "CLI" },
       { id: "mcp", label: "MCP" },
       { id: "diagnostics", label: "Diagnostics" },
@@ -261,14 +175,14 @@ export function eyebrowOf(view: ViewId): string | null {
 }
 
 /**
- * The title bar's pills: the three jobs, then `Settings`.
+ * Home, the three jobs, Activity and Settings.
  *
  * Written out rather than derived from `NAV`, because it is not `NAV`'s
  * top level -- `developer` is a top-level group there and is not a pill
  * here. The labels are still `NAV`'s: `NavPills.tsx` reads them from the tree.
  * The name is the rail's, which these pills replaced.
  */
-export const RAIL = ["dictation", "meetings", "notes", "settings"] as const;
+export const RAIL = ["home", "dictation", "meetings", "notes", "activity", "settings"] as const;
 
 export type RailId = (typeof RAIL)[number];
 
@@ -296,6 +210,6 @@ export function railOf(view: ViewId): RailId {
  * holds the rest -- every screen of both groups on exactly one tile, in order.
  */
 export const SETTINGS_PANEL = [
-  { heading: "settings", views: ["shortcuts", "meeting-settings", "vocabulary", "transcription", "intelligence", "local-llm", "providers", "calendar"] },
-  { heading: "developer", views: ["api", "cli", "mcp", "diagnostics"] },
+  { heading: "settings", views: ["microphone", "languages", "intelligence", "privacy", "shortcuts", "meeting-settings", "vocabulary", "calendar"] },
+  { heading: "advanced", views: ["transcription", "local-llm", "providers", "api", "cli", "mcp", "diagnostics"] },
 ] as const satisfies readonly { heading: string; views: readonly ViewId[] }[];

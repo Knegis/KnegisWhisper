@@ -84,9 +84,29 @@ pub enum Outcome {
     Cancelled,
     /// It failed. The message is safe to show.
     Failed {
+        /// The desktop adapter maps this to guidance without parsing provider errors.
+        #[serde(skip)]
+        #[ts(skip)]
+        at: SessionState,
         message: String,
         history_id: Option<i64>,
     },
+}
+
+/// Public diagnostics for external text delivery. No provider response,
+/// dictated text, window title or clipboard data enters these messages.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum InsertionFailure {
+    #[error("Automatic paste is unavailable on this platform.")]
+    Unsupported,
+    #[error("The clipboard was busy or couldn’t be restored safely.")]
+    Clipboard,
+    #[error("The image was left on the clipboard. Direct text input was unavailable.")]
+    PreservedImage,
+    #[error(
+        "The destination couldn’t accept the text. Check for a partial insertion before copying."
+    )]
+    Destination,
 }
 
 /// Failures that stop a dictation.
@@ -107,8 +127,8 @@ pub enum DictationError {
     #[error("transcription failed: {0}")]
     Transcription(String),
 
-    #[error("could not insert the text: {0}")]
-    Insertion(String),
+    #[error(transparent)]
+    Insertion(InsertionFailure),
 }
 
 /* --------------------------------------------------------------- the seams */
@@ -214,6 +234,16 @@ pub trait History: Send + Sync {
         false
     }
 
+    /// Persist successful recognition before attempting external input, if
+    /// the history implementation can update that same row after insertion.
+    async fn stage_delivery(&self, _entry: &HistoryEntry) -> Option<i64> {
+        None
+    }
+
+    async fn finish_delivery(&self, id: i64, _entry: HistoryEntry) -> Option<i64> {
+        Some(id)
+    }
+
     /// Write a row and return its id.
     async fn record(&self, entry: HistoryEntry) -> Option<i64>;
 }
@@ -257,6 +287,9 @@ struct RecordingState {
     phase: SessionState,
     generation: u64,
     started_route: Option<Transport>,
+    // Kept only until acknowledged or process exit. Never include these in events,
+    // diagnostics or settings, and never replace an earlier failure with a later one.
+    pending: std::collections::VecDeque<(u64, String)>,
 }
 
 impl std::fmt::Debug for Dictation {
@@ -287,6 +320,7 @@ impl Dictation {
                 phase: SessionState::Idle,
                 generation: 0,
                 started_route: None,
+                pending: Default::default(),
             }),
             operation: tokio::sync::Mutex::new(()),
         }
@@ -295,6 +329,21 @@ impl Dictation {
     #[must_use]
     pub fn state(&self) -> SessionState {
         self.snapshot().0
+    }
+
+    /// Only the main window can retrieve the oldest undelivered dictation.
+    /// An acknowledgement from a stale window cannot clear the next item.
+    #[must_use]
+    pub fn pending_paste(&self, dismiss: Option<u64>) -> Option<(u64, String)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .pending
+            .front()
+            .is_some_and(|(id, _)| Some(*id) == dismiss)
+        {
+            state.pending.pop_front();
+        }
+        state.pending.front().cloned()
     }
 
     /// A control taking action after an await must still refer to this recording.
@@ -395,12 +444,14 @@ impl Dictation {
     async fn finish_using(&self, generation: u64, supplied: Option<&Transport>) -> Outcome {
         let Ok(_operation) = self.operation.try_lock() else {
             return Outcome::Failed {
+                at: SessionState::Idle,
                 message: DictationError::Busy.to_string(),
                 history_id: None,
             };
         };
         if self.snapshot() != (SessionState::Recording, generation) {
             return Outcome::Failed {
+                at: SessionState::Idle,
                 message: DictationError::NotRecording.to_string(),
                 history_id: None,
             };
@@ -417,6 +468,7 @@ impl Dictation {
         } else {
             self.recorder.cancel().await;
             Outcome::Failed {
+                at: SessionState::Idle,
                 message: "No transcription destination was recorded at capture start.".into(),
                 history_id: None,
             }
@@ -481,35 +533,40 @@ impl Dictation {
         #[allow(clippy::cast_possible_wrap)]
         let duration = capture.duration_ms as i64;
 
+        let entry = HistoryEntry {
+            text: cleaned.clone(),
+            raw_text: self.raw_for_history(&raw, &cleaned).await,
+            provider: Some(transcribed.provider),
+            model: transcribed.model,
+            duration_ms: Some(duration),
+            error: None,
+            failed: false,
+            kept_minutes,
+        };
+        let enabled = self.history.enabled().await;
+        let staged = if enabled {
+            self.history.stage_delivery(&entry).await
+        } else {
+            None
+        };
         let insertion = match self.inserter.insert(&cleaned).await {
             Ok(result) => result,
             Err(err) => {
-                // The text exists; only the paste failed. Recording it means the
-                // user can still copy it out of the history rather than losing
-                // what they said.
+                let cause = match err {
+                    DictationError::Insertion(cause) => cause,
+                    _ => InsertionFailure::Destination,
+                };
+                tracing::warn!(?cause, "dictation insertion failed");
                 return self
                     .fail(
-                        err.to_string(),
+                        cause.to_string(),
                         Some(duration),
-                        Some((cleaned, raw, transcribed.provider, transcribed.model)),
+                        Some((entry, enabled, staged)),
                     )
                     .await;
             }
         };
-
-        let history_id = self
-            .write_history(HistoryEntry {
-                text: cleaned.clone(),
-                raw_text: self.raw_for_history(&raw, &cleaned).await,
-                provider: Some(transcribed.provider),
-                model: transcribed.model,
-                duration_ms: Some(duration),
-                error: None,
-                failed: false,
-                kept_minutes,
-            })
-            .await;
-
+        let history_id = self.delivered(entry, enabled, staged).await;
         Outcome::Inserted {
             text: cleaned,
             clipboard_restored: insertion.clipboard_restored,
@@ -531,45 +588,66 @@ impl Dictation {
         self.history.keep_raw_text().await.then(|| raw.to_owned())
     }
 
-    /// Record a failure and return the outcome.
-    ///
-    /// A failed dictation still gets a history row: a dictation that vanished
-    /// without a trace is the worst outcome, because the user cannot tell
-    /// whether the microphone, the network, or the provider was at fault.
+    /// Confirm the staged row, or try one write if history was enabled but staging failed.
+    async fn delivered(
+        &self,
+        entry: HistoryEntry,
+        enabled: bool,
+        staged: Option<i64>,
+    ) -> Option<i64> {
+        if let Some(id) = staged {
+            self.history.finish_delivery(id, entry).await
+        } else if enabled {
+            self.write_history(entry).await
+        } else {
+            None
+        }
+    }
+
     async fn fail(
         &self,
         message: String,
         duration_ms: Option<i64>,
-        recovered: Option<(String, String, String, Option<String>)>,
+        recovered: Option<(HistoryEntry, bool, Option<i64>)>,
     ) -> Outcome {
-        let (text, raw, provider, model) = match recovered {
-            Some((text, raw, provider, model)) => (text, Some(raw), Some(provider), model),
-            None => (String::new(), None, None, None),
+        let (undelivered, history_id) = match recovered {
+            Some((mut entry, enabled, staged)) => {
+                let text = entry.text.clone();
+                entry.failed = true;
+                entry.error = Some(message.clone());
+                entry.kept_minutes = None;
+                (Some(text), self.delivered(entry, enabled, staged).await)
+            }
+            None => (
+                None,
+                self.write_history(HistoryEntry {
+                    text: String::new(),
+                    raw_text: None,
+                    provider: None,
+                    model: None,
+                    duration_ms,
+                    error: Some(message.clone()),
+                    failed: true,
+                    kept_minutes: None,
+                })
+                .await,
+            ),
         };
-
-        let raw_text = match raw {
-            Some(raw) => self.raw_for_history(&raw, &text).await,
-            None => None,
+        tracing::warn!(has_transcript = undelivered.is_some(), "dictation failed");
+        let message = match (undelivered, history_id) {
+            (Some(text), None) => {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let id = state.generation;
+                state.pending.push_back((id, text));
+                format!("Couldn’t paste. {message} Open KnegisWhisper to copy your unsaved transcript before quitting.")
+            }
+            (Some(_), Some(_)) => {
+                format!("Couldn’t paste. {message} Copy your transcript from Dictation history.")
+            }
+            (None, _) => message,
         };
-
-        let history_id = self
-            .write_history(HistoryEntry {
-                text,
-                raw_text,
-                provider,
-                model,
-                duration_ms,
-                error: Some(message.clone()),
-                failed: true,
-                // A failure's row says why it failed; that it was also cut
-                // short is in the log.
-                kept_minutes: None,
-            })
-            .await;
-
-        tracing::warn!(error = %message, "dictation failed");
-
         Outcome::Failed {
+            at: self.state(),
             message,
             history_id,
         }
@@ -742,7 +820,7 @@ mod tests {
     impl Inserter for FakeInserter {
         async fn insert(&self, text: &str) -> Result<InsertionResult, DictationError> {
             if self.fails {
-                return Err(DictationError::Insertion("no foreground window".to_owned()));
+                return Err(DictationError::Insertion(InsertionFailure::Destination));
             }
             self.inserted.lock().unwrap().push(text.to_owned());
             Ok(InsertionResult {
@@ -755,6 +833,7 @@ mod tests {
     struct FakeHistory {
         on: AtomicBool,
         keep_raw: AtomicBool,
+        fail_write: bool,
         rows: Mutex<Vec<HistoryEntry>>,
     }
 
@@ -778,6 +857,9 @@ mod tests {
         }
 
         async fn record(&self, entry: HistoryEntry) -> Option<i64> {
+            if self.fail_write {
+                return None;
+            }
             let mut rows = self.rows.lock().unwrap();
             rows.push(entry);
             Some(rows.len() as i64)
@@ -1164,6 +1246,7 @@ mod tests {
 
         match outcome {
             Outcome::Failed {
+                at: SessionState::Transcribing,
                 message,
                 history_id,
             } => {
@@ -1177,6 +1260,48 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].failed);
         assert!(rows[0].error.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_failed_paste_without_a_row_is_recoverable_until_explicit_dismissal() {
+        for history in [
+            FakeHistory::default(),
+            FakeHistory {
+                fail_write: true,
+                ..FakeHistory::enabled()
+            },
+        ] {
+            let h = harness(
+                FakeRecorder::with(speech()),
+                FakeTranscriber::saying("private sentence"),
+                FakeInserter {
+                    fails: true,
+                    ..Default::default()
+                },
+                history,
+                FakeCleanup { uppercase: true },
+                true,
+            );
+            h.dictation.start().await.unwrap();
+            let outcome = h.dictation.finish(&route()).await;
+            assert!(matches!(
+                outcome,
+                Outcome::Failed {
+                    history_id: None,
+                    ..
+                }
+            ));
+            assert!(!format!("{outcome:?}").contains("PRIVATE SENTENCE"));
+            assert!(
+                matches!(&outcome, Outcome::Failed {message, ..} if message.contains("partial insertion") && !message.contains("history"))
+            );
+            assert!(h.history.rows.lock().unwrap().is_empty());
+            let (id, text) = h.dictation.pending_paste(None).unwrap();
+            assert_eq!(text, "PRIVATE SENTENCE");
+            assert_eq!(h.dictation.pending_paste(Some(id + 1)), Some((id, text)));
+            assert!(h.dictation.pending_paste(Some(id)).is_none());
+            assert!(h.dictation.pending_paste(None).is_none());
+        }
     }
 
     #[tokio::test]
@@ -1199,6 +1324,7 @@ mod tests {
         let outcome = h.dictation.finish(&route()).await;
         assert!(matches!(outcome, Outcome::Failed { .. }));
 
+        assert!(h.dictation.pending_paste(None).is_none());
         let rows = h.history.rows.lock().unwrap();
         assert_eq!(
             rows[0].text, "important sentence",

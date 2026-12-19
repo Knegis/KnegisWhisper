@@ -145,7 +145,9 @@ device: string,
  */
 unverified: boolean, } | { "state": "no-device", mechanism: string, reason: string, } | { "state": "unsupported", reason: string, };
 
-export type Diagnostics = { appVersion: string, os: string, arch: string, webviewVersion: string | null, credentialStore: CredentialStoreStatus,
+export type Incident = { code: string, reference: string, problem: string, action: string, };
+
+export type Diagnostics = { recent: Array<Incident>, appVersion: string, os: string, arch: string, webviewVersion: string | null, credentialStore: CredentialStoreStatus,
 /**
  * The live state of the real overlay window, not a prediction about the
  * platform. Before the window exists this reports `created: false` and
@@ -512,6 +514,16 @@ model: string | null, references: Array<SummaryReference>,
  */
 topics: Array<SummaryTopic>, };
 
+export type WriteCode = "conflict" | "missing" | "trashed" | "rejected" | "unknown-commit";
+
+export type WriteRecovery = "review" | "copy" | "restore" | "retry" | "read-back";
+
+export type WriteError = { code: WriteCode, message: string, recovery: WriteRecovery,
+/**
+ * False means the caller must read storage before deciding what survived.
+ */
+unchanged: boolean, reference: string, };
+
 /**
  * What a note shows of its speaker labels. `None` for a note that never
  * asked for them.
@@ -648,6 +660,10 @@ leavesDevice: boolean,
  */
 caveat: string | null, } | { "state": "problem", reason: string, };
 
+export type ProcessingStep = { "state": "off" } | { "state": "unknown" } | { "state": "blocked" } | { "state": "configured", provider: string, onDevice: boolean, };
+
+export type ProcessingStatus = { localOnly: boolean, speech: ProcessingStep, cleanup: ProcessingStep, meeting: ProcessingStep, summary: ProcessingStep, automaticSummaries: boolean, };
+
 /**
  * Everything the Intelligence screen shows.
  */
@@ -764,7 +780,7 @@ languageRequired: boolean, sessionLimitSeconds: number | null, };
 /**
  * What a meeting session is doing.
  */
-export type MeetingState = "idle" | "recording" | "recording-without-transcript" | "stalled" | "finishing";
+export type MeetingState = "starting" | "idle" | "recording" | "recording-without-transcript" | "stalled" | "finishing";
 
 /**
  * Which captures are actually running.
@@ -882,9 +898,25 @@ export type CalendarLinkNotice = "overlap" | "choice-unavailable" | "calendar-un
  */
 export type RecordingRemoval = "deleted" | "kept-incomplete" | "kept-untranscribed" | "deleted-update-failed" | "delete-failed";
 
-export type Stage = "preparing-recording" | "finishing-live-transcript" | "transcribing-recording" | "saving-note";
+export type Stage = "preparing-recording" | "stop-unconfirmed" | "closing-recording" | "finishing-live-transcript" | "transcribing-recording" | "saving-note";
 
 export type Kind = "stop" | "recovery";
+
+export type ActivityKind = "import" | "summary" | "speakers" | "meeting" | "download" | "recording-cleanup" | "recognition";
+
+export type ActivityRecord = { kind: ActivityKind, operation: string, stage: string, noteId: number | null, title: string | null, destination: string | null, completed: number | null, total: number | null, updatedAt: string, };
+
+export type ActivitySnapshot = { records: Array<ActivityRecord>, meeting: MeetingState, finalisation: FinalisationUpdate, };
+
+export type RecognitionJob = { operation: string, stage: string, model: string, language: string, reason: string | null, deleteAfter: boolean, };
+
+export type ReviewLine = { start: number, text: string, };
+
+export type ReviewPage = { rows: Array<ReviewLine>, total: number, };
+
+export type RecognitionStatus = { job: RecognitionJob | null, unavailable: string | null, deleteAfter: boolean, };
+
+export type LiveLanguage = { revision: number, current: string, requested: string | null, sinceSeconds: number, unavailable: string | null, warning?: string, };
 
 export type FinalisationProgress = { operationId: number, kind: Kind, stage: Stage, elapsedSeconds: number, };
 
@@ -893,7 +925,7 @@ export type FinalisationUpdate = { revision: number, progress: FinalisationProgr
 /**
  * What can be said about the meeting session.
  */
-export type MeetingStatus = { sessionId: string | null, calendarNotice: CalendarLinkNotice | null, calendarChoices: Array<CandidateEvent>, state: MeetingState, finalisation: FinalisationUpdate,
+export type MeetingStatus = { liveLanguage: LiveLanguage | null, sessionId: string | null, calendarNotice: CalendarLinkNotice | null, calendarChoices: Array<CandidateEvent>, state: MeetingState, finalisation: FinalisationUpdate,
 /**
  * Why the live transcription stopped, when it has.
  *
@@ -995,7 +1027,7 @@ reconnects: number,
  * True when the whole-file pass failed and the overlapping live
  * partials were saved instead.
  */
-transcriptIsPartials: boolean,
+transcriptIsPartials: boolean, languageNotice?: string,
 /**
  * True when the folder chosen before Start was deleted before the
  * note was saved, so the note is in no folder (KNEG-365).
@@ -1029,7 +1061,12 @@ unwrittenSeconds: number, } | { "outcome": "nothing-transcribed", recordingPath:
  */
 reconnects: number, } | { "outcome": "cancelled", noteId: number | null, } | { "outcome": "failed", message: string, };
 
-export type RecoverableRecording = { storageKey: string, hasNotes: boolean,
+export type RecoverableRecording = { storageKey: string,
+/**
+ * A separate discard needs attention. Carried once, on the first row,
+ * so the original list response remains compatible with older clients.
+ */
+cleanupWarning?: string, hasNotes: boolean,
 /**
  * The note that holds this meeting's typed notes and running transcript,
  * saved when it was stopped (KNEG-562). `None` for a recording with no note.
@@ -1629,11 +1666,8 @@ destination: string,
  */
 isLocal: boolean,
 /**
- * Whether audio leaves the user's own control on this route. False for
- * the local model, and also for an `HttpBatch` endpoint on a private host
- * (`is_private_host`): that audio does leave this machine, for a server
- * on the user's network, so a screen must not read false as "stays on
- * this computer" without also checking `is_local` (KNEG-352).
+ * LAN servers receive audio off this device. Only loopback and managed
+ * on-device recognition keep audio on this computer.
  */
 leavesDevice: boolean,
 /**
@@ -1809,6 +1843,8 @@ installDir: string, installDirFellBack: boolean,
  * sentence, for Diagnostics.
  */
 runtime: LocalRuntime, };
+
+export type SpeechSetupOptions = { cpuThreads: number, runtimeBytes: number | null, remembered: string | null, };
 
 /**
  * What a refresh of a local server binary did.

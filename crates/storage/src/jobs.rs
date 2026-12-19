@@ -32,10 +32,27 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<Job>, StorageErro
 /// Record desktop ownership before any preparation or audio work starts.
 /// No source path or picker grant is persisted.
 pub async fn create_desktop(pool: &SqlitePool, id: &str) -> Result<(), StorageError> {
-    sqlx::query("INSERT INTO import_jobs (id, stage, origin) VALUES (?, 'preparing', 'desktop')")
-        .bind(id)
-        .execute(pool)
-        .await?;
+    create_attempt(pool, id, None).await
+}
+
+/// Atomically consume a failed desktop attempt. Two windows, a delayed IPC
+/// reply or a stale Activity card must never produce two outputs. Only the
+/// next attempt can retry again. A deleted success is still a success.
+pub async fn create_attempt(
+    pool: &SqlitePool,
+    id: &str,
+    retry_of: Option<&str>,
+) -> Result<(), StorageError> {
+    let claim=sqlx::query("INSERT INTO import_jobs(id,stage,origin,retry_of)
+        SELECT ?1,'preparing','desktop',?2 WHERE ?2 IS NULL OR EXISTS(
+           SELECT 1 FROM import_jobs WHERE id=?2 AND origin='desktop' AND stage='failed' AND note_id IS NULL
+           AND NOT EXISTS(SELECT 1 FROM import_jobs WHERE retry_of=?2))")
+        .bind(id).bind(retry_of).execute(pool).await?;
+    if claim.rows_affected() != 1 {
+        return Err(StorageError::Import(
+            "This attempt is no longer available. Open Activity to see the latest result.".into(),
+        ));
+    }
     Ok(())
 }
 

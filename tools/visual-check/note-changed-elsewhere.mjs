@@ -158,6 +158,22 @@ export async function runNoteChangedElsewhere(options) {
       const after = await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('notes_get', { id: ${id} }).then(n => ({ title: n.title, length: n.content.trim().length }))`);
       return { measured: after, matches: after.title === "Copied then renamed" && after.length > 0 };
     });
+    await run({ id: "8", claim: "A failed replacement requires fresh consent before another external edit can be replaced.",
+      expectation: "An uncertain write shows Retry save. Retry detects a newer API title and leaves it intact.",
+      note: "The first guarded overwrite is refused by the IPC fixture after read-back." }, async () => {
+      await cdp.evaluate(apiRename(id, "Remote v1"));
+      await typeTitle(cdp, "Draft v1");
+      await waitFor(cdp, `${ALERT}.includes('changed outside this window')`, "first conflict", 5000);
+      await cdp.evaluate(snippets.stubInvoke({ reject: { notes_update: "Synthetic delivery failure" } }));
+      await cdp.evaluate(`(${BUTTON("Keep my version")}).click(); true`);
+      await waitFor(cdp, `Boolean(${BUTTON("Retry save")})`, "plain retry after a failed replacement", 5000);
+      await cdp.evaluate(snippets.stubInvoke({ reject: { notes_update: null } }));
+      await cdp.evaluate(apiRename(id, "Remote v2"));
+      await cdp.evaluate(`(${BUTTON("Retry save")}).click(); true`);
+      await waitFor(cdp, `Boolean(${BUTTON("Keep my version")})`, "second conflict", 5000);
+      const title = await cdp.evaluate(stored(id));
+      return { measured: { title }, matches: title === "Remote v2" };
+    });
   } catch (error) {
     addCheck(report, { id: "setup", claim: "The fixture browser starts.", expectation: "Headless Edge exposes the fixture page.", measured: { failedAt: error.message }, matches: false });
   } finally {

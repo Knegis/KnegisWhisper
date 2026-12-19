@@ -216,20 +216,12 @@ impl LocalAsr {
     }
 }
 
-/// Clear the sherpa selection, in memory and on disk.
-///
-/// Called when a whisper model is chosen, so that exactly one local engine is
-/// ever selected. See the module doc.
-pub async fn clear_selection(db: &kw_storage::Db, selected: &Selection) {
-    if let Ok(mut held) = selected.write() {
-        if held.is_none() {
-            return;
-        }
-        *held = None;
-    }
-    if let Err(err) = kw_storage::settings::set(db.pool(), SHERPA_MODEL_KEY, &String::new()).await {
-        tracing::warn!(error = %err, "could not clear the remembered sherpa model");
-    }
+/// Mirror the transaction that saved a Whisper choice and cleared the
+/// competing offline selection. The caller holds the processing change guard.
+pub fn clear_selection(selected: &Selection) {
+    *selected
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Where sherpa models are kept: beside the whisper ones, under the same
@@ -427,13 +419,7 @@ pub async fn sherpa_status(
         .await
         .ok()
         .filter(|id| !id.is_empty()),
-        // Off the async runtime: the first read per installed server starts it with `--help`.
-        stream_binds_loopback: tauri::async_runtime::spawn_blocking(
-            crate::sherpa_stream::installed_binds_loopback,
-        )
-        .await
-        .ok()
-        .flatten(),
+        stream_binds_loopback: crate::sherpa_stream::installed_binds_loopback().await,
         models_dir: root.display().to_string(),
     })
 }
@@ -457,49 +443,55 @@ pub async fn sherpa_install_model(
     // read.
     let model = model_named(&model_id)?;
 
-    let installing = crate::speech_install::Installing::begin(&app, &model_id)?;
-    let emit = |progress: InstallProgress| {
-        installing.update(&progress);
-        if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
-            tracing::warn!(error = %err, "could not report install progress");
-        }
-    };
+    let download = crate::activity::Download::begin(&app, "speech", &model_id).await?;
+    let result = async {
+        let installing = crate::speech_install::Installing::begin(&app, &model_id)?;
+        let emit = |progress: InstallProgress| {
+            download.speech(&progress);
+            installing.update(&progress);
+            if let Err(err) = app.emit(PROGRESS_EVENT, progress) {
+                tracing::warn!(error = %err, "could not report install progress");
+            }
+        };
 
-    if installed_cli().is_none() {
-        let (spec, asset) = asr
-            .catalog
-            .resolve(SIDECAR)
+        if installed_cli().is_none() {
+            let (spec, asset) = asr
+                .catalog
+                .resolve(SIDECAR)
+                .map_err(|err| err.to_string())?;
+            kw_sidecar::install(&asr.policy, spec, asset, &cli_root(), &mut |p| {
+                emit(match p {
+                    kw_sidecar::install::Progress::Downloading { written, total } => {
+                        InstallProgress::Server { written, total }
+                    }
+                    kw_sidecar::install::Progress::Verifying => InstallProgress::Verifying,
+                    kw_sidecar::install::Progress::Extracting => InstallProgress::Extracting,
+                });
+            })
+            .await
             .map_err(|err| err.to_string())?;
-        kw_sidecar::install(&asr.policy, spec, asset, &cli_root(), &mut |p| {
+        }
+
+        sherpa_models::install(&asr.policy, &model, &models_root(), &mut |p| {
             emit(match p {
-                kw_sidecar::install::Progress::Downloading { written, total } => {
-                    InstallProgress::Server { written, total }
-                }
-                kw_sidecar::install::Progress::Verifying => InstallProgress::Verifying,
-                kw_sidecar::install::Progress::Extracting => InstallProgress::Extracting,
+                sherpa_models::Progress::Downloading { written, total } => InstallProgress::Model {
+                    id: model_id.clone(),
+                    written,
+                    total,
+                },
+                sherpa_models::Progress::Extracting => InstallProgress::Extracting,
             });
         })
         .await
         .map_err(|err| err.to_string())?;
-    }
 
-    sherpa_models::install(&asr.policy, &model, &models_root(), &mut |p| {
-        emit(match p {
-            sherpa_models::Progress::Downloading { written, total } => InstallProgress::Model {
-                id: model_id.clone(),
-                written,
-                total,
-            },
-            sherpa_models::Progress::Extracting => InstallProgress::Extracting,
+        emit(InstallProgress::Done {
+            verified_by: crate::local_model::VerifiedBy::Digest,
         });
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-
-    emit(InstallProgress::Done {
-        verified_by: crate::local_model::VerifiedBy::Digest,
-    });
-    Ok(())
+        Ok(())
+    }
+    .await;
+    download.finish(result).await
 }
 
 /// Send dictation to one installed sherpa model.
@@ -510,18 +502,18 @@ pub async fn sherpa_install_model(
 #[tauri::command]
 pub async fn sherpa_use_model(
     state: State<'_, crate::state::AppState>,
+    runtime: State<'_, Arc<crate::dictation::DictationRuntime>>,
     asr: State<'_, Arc<LocalAsr>>,
     model_id: String,
 ) -> Result<(), String> {
+    let _route = crate::processing::edit(state.policy().processing(), &runtime)?;
     resolve_id(&model_id)?;
-
-    if let Ok(mut held) = asr.selected.write() {
-        *held = Some(model_id.clone());
-    }
     kw_storage::settings::set(state.db().pool(), SHERPA_MODEL_KEY, &model_id)
         .await
         .map_err(|err| err.to_string())?;
-
+    *asr.selected
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(model_id);
     Ok(())
 }
 

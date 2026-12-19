@@ -65,6 +65,8 @@ export function meetingStatus({
         notice: { label: "Stopped unexpectedly", value: "nothing is being recorded", ...clock },
         tile: "stopped",
       };
+    case "starting":
+      return { tone: "busy", notice: { label: "Starting", value: "Checking the meeting window and audio devices" }, tile: "preparing to record…" };
     case "finishing":
       return {
         tone: "busy",

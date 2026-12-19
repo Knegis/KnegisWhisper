@@ -91,6 +91,8 @@ import type {
   ProbeReport,
   ProviderSummary,
   ReasoningStatus,
+  ProcessingStatus,
+  ProcessingStep,
   RecoverableRecording,
   RouteReport,
   SessionState,
@@ -121,6 +123,7 @@ import { summaryConfigured } from "./summaryConfigured";
 /* ------------------------------------------------------------- capabilities */
 
 const DIAGNOSTICS: Diagnostics = {
+  recent: [],
   appVersion: "0.1.0-dev",
   os: "windows",
   arch: "x86_64",
@@ -648,6 +651,7 @@ const MEETING_PROVIDERS: MeetingProviderSummary[] = [
 const DICTATION_LANGUAGE_CODES = ["sv", "en", "da", "no", "fi", "de", "fr", "es"];
 
 let meetingStatus: MeetingStatus = {
+  liveLanguage: null,
   finalisation: { revision: 0, progress: null },
   state: "idle",
   transcriptFailure: null,
@@ -694,6 +698,14 @@ let meetingStatus: MeetingStatus = {
 };
 
 let meetingLanguage = "en";
+// Browser checks decide when the recorder acknowledges a language change.
+// Interactive fixture use keeps the normal delay.
+let holdNextLanguage = false;
+let confirmLanguage: (() => void) | null = null;
+function fixtureLanguage(provider: string, current = meetingLanguage) {
+  return { revision: 0, current, requested: null, sinceSeconds: 0,
+    unavailable: provider === "local" || provider === "meeting:local" ? null : "This live connection keeps its original language. Changing it could interrupt captions." };
+}
 let meetingLocalModel: string | null = null;
 let meetingProvider: string | null = null;
 /** Settings › Meetings' "Delete each recording once its transcript is saved", off as in Rust (KNEG-409). */
@@ -753,6 +765,7 @@ function fixtureStop(): MeetingOutcome {
     provider: null,
     plan: null,
     sessionId: null,
+    liveLanguage: null,
     calendarNotice: null,
     calendarChoices: [],
     elapsedSeconds: 0,
@@ -2044,7 +2057,20 @@ let setupGuidePending = new URLSearchParams(window.location.search).has("setup")
 // `?setup=new` is a profile with no keys at all, as a new install is: the
 // route still resolves to OpenAI, which is what the guide's first step and the
 // page's readiness have to say is not ready.
-if (new URLSearchParams(window.location.search).get("setup") === "new") {
+const setupProfile = new URLSearchParams(window.location.search).get("setup");
+let setupAttempts = 0;
+const setupDownloads: number[] = [];
+if (setupProfile === "interrupted") {
+  LOCAL_MODELS.serverInstalled = false;
+  LOCAL_MODELS.runningModel = null;
+  LOCAL_MODELS.port = null;
+  LOCAL_MODELS.models = ["base", "kb-whisper-base"].map(id => ({
+    id, name: id, installed: false, sizeMb: null, recommended: false, verifiedBy: "digest",
+  }));
+  SHERPA.selected = null;
+  dictationRoute.useLocal = true;
+}
+if (setupProfile === "new" || setupProfile === "interrupted") {
   for (const provider of PROVIDERS) provider.configured = false;
   for (const slot of CREDENTIAL_SLOTS) slot.stored = false;
 }
@@ -2053,7 +2079,44 @@ function windowMessage(name: string, detail: unknown) {
   window.dispatchEvent(new CustomEvent(name, { detail }));
 }
 
+let localOnly = false;
+function fixtureProcessing(): ProcessingStatus {
+  const configured = (provider: string, onDevice: boolean): ProcessingStep =>
+    localOnly && !onDevice ? { state: "blocked" } : { state: "configured", provider, onDevice };
+  const meeting = MEETING_PROVIDERS.find(item => item.id === meetingProvider);
+  const cleanup = REASONING.route;
+  const summaryLocal = summarySettings.selfHostedUrl?.trim()
+    ? fixtureEndpointStaysOnDevice(summarySettings.selfHostedUrl)
+    : !summarySettings.enterprise && ["local", "lan"].includes(summarySettings.provider);
+  return {
+    localOnly,
+    speech: configured(dictationRoute.useLocal ? "local speech model" : dictationRoute.provider, dictationRoute.useLocal),
+    cleanup: cleanup.state === "off" ? { state: "off" } : cleanup.state === "ready"
+      ? configured(cleanup.destination, !cleanup.leavesDevice) : { state: "unknown" },
+    meeting: meeting ? configured(meeting.name, !meeting.audioLeavesDevice) : { state: "unknown" },
+    summary: summaryConfigured(summarySettings)
+      ? configured(summarySettings.selfHostedUrl ? "self-hosted server" : summarySettings.provider, summaryLocal)
+      : { state: "unknown" },
+    automaticSummaries: summarySettings.enabled,
+  };
+}
+
 const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
+  processing_status: () => fixtureProcessing(),
+  processing_set_local_only: (a) => {
+    localOnly = arg<boolean>(a, "localOnly") ?? false;
+    if (localOnly) {
+      dictationRoute.useLocal = true;
+      meetingProvider = MEETING_PROVIDERS.find(p => !p.audioLeavesDevice)?.id ?? "local";
+      const current = fixtureProcessing();
+      if (current.cleanup.state === "blocked") {
+        REASONING.settings = { ...REASONING.settings, enabled: false };
+        REASONING.route = { state: "off" };
+      }
+      if (current.summary.state === "blocked") summarySettings = { ...summarySettings, enabled: false };
+    }
+    return null;
+  },
   /* capabilities */
   diagnostics: () => DIAGNOSTICS,
 
@@ -2185,6 +2248,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
               : `no key is stored for ${provider!.credentialSlot ?? provider!.id}. Cleanup will leave the transcript as it is until one is, on the Providers screen.`,
           };
     }
+    if (localOnly && route.state === "ready" && route.leavesDevice) throw new Error("Local only is on.");
     REASONING.settings = { ...settings };
     REASONING.route = route;
     return route;
@@ -2516,6 +2580,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   /* settings */
   // `search.semantic` is the fixture's own meaning-search switch, as Rust stores it (KNEG-634).
+  home_titles_hidden: () => SETTINGS.get("privacy.hideHomeTitles") === true,
+  home_set_titles_hidden: (a) => { SETTINGS.set("privacy.hideHomeTitles", arg<boolean>(a, "hidden")); return null; },
   settings_get: (a) => { const key = arg<string>(a, "key") ?? ""; return key === "search.semantic" ? semantic.enabled : SETTINGS.get(key) ?? null; },
   settings_set: (a) => {
     const key = arg<string>(a, "key");
@@ -2574,6 +2640,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   /* dictation */
   dictation_state: () => "idle" satisfies SessionState,
   overlay_toggle: () => undefined,
+  dictation_pending_paste: () => null,
   dictation_toggle: () =>
     ({
       outcome: "inserted",
@@ -2622,6 +2689,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   insertion_supported: () => true,
   dictation_route: () => resolvedRoute(),
   dictation_use_local: (a) => {
+    if (localOnly && !arg<boolean>(a, "useLocal")) throw new Error("Local only is on.");
     dictationRoute.useLocal = arg<boolean>(a, "useLocal") ?? false;
     return null;
   },
@@ -2629,6 +2697,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // without its environment and tenant -- so a screen's error path can be
   // seen; otherwise stored, and the route is off local, as in Rust.
   dictation_set_cloud_provider: (a) => {
+    if (localOnly) throw new Error("Local only is on.");
     const provider = arg<string>(a, "provider") ?? "";
     const model = arg<string>(a, "model") ?? "";
     if (!PROVIDERS.some((p) => p.id === provider && p.models.includes(model))) {
@@ -2699,7 +2768,22 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
   local_model_status: () => ({ ...LOCAL_MODELS }),
-  local_model_install: () => "whisper-large-v3-turbo-q5",
+  speech_setup_options: () => ({ cpuThreads: 6, runtimeBytes: 8_361_840, remembered: LOCAL_MODELS.runningModel }),
+  local_model_install: async a => {
+    if (setupProfile !== "interrupted") return "whisper-large-v3-turbo-q5";
+    const model = LOCAL_MODELS.models.find(m => m.id === arg<string>(a, "modelId"));
+    if (!model) throw new Error("Missing speech model.");
+    setupAttempts++;
+    setupDownloads.push(arg<number>(a, "approvedBytes") ?? -1);
+    LOCAL_MODELS.serverInstalled = true;
+    const progress: InstallProgress = { stage: "model", id: model.id, written: 22_000_000, total: 55_295_450 };
+    await emit("speech-installations", { revision: setupAttempts * 2, jobs: [{ id: model.id, progress }] });
+    await new Promise(resolve => setTimeout(resolve, 750));
+    await emit("speech-installations", { revision: setupAttempts * 2 + 1, jobs: [] });
+    if (setupAttempts === 1) throw new Error("Download interrupted.");
+    model.installed = true;
+    return "digest";
+  },
   // A second and a half before it answers, as a real server takes seconds to
   // load a model, so the route chip's "Starting …" and the held Start button
   // can be seen. The old server goes first, as `start_model` stops one
@@ -2717,6 +2801,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     LOCAL_MODELS.runtimeMessage = `Local model ${model.id} is ready on port 8178.`;
     LOCAL_MODELS.runtime = { state: "ready", model: model.id, port: 8178 };
     SHERPA.selected = null;
+    const languages = arg<string[]>(a, "setupLanguages");
+    if (languages) {
+      localLanguages = languages;
+      dictationRoute.useLocal = true;
+    }
     return 8178;
   },
   local_server_stop: () => {
@@ -2749,14 +2838,60 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   /* meetings */
   meeting_providers: () => MEETING_PROVIDERS,
+  meeting_panel_register: () => "fixture-panel",
+  meeting_indicator_ack: () => undefined,
+  meeting_notes_flush_ack: () => undefined,
+  meeting_recognition_status: args => ({
+    job: null, deleteAfter: false,
+    unavailable: noteRecordings.has(arg<number>(args, "noteId") ?? -1) ? null : "There is no recording attached to this meeting.",
+  }),
+  meeting_recognition_start: () => { throw Error("Speech recognition needs the installed app."); },
+  meeting_recognition_review: () => { throw Error("No replacement is ready."); },
+  meeting_recognition_cancel: () => null,
+  meeting_recognition_accept: () => { throw Error("No replacement is ready."); },
+  activity_snapshot: () => ({
+    records: [],
+    meeting: meetingStatus.state,
+    finalisation: meetingStatus.finalisation,
+  }),
   meeting_status: () => meetingStatus,
+  meeting_change_language: (a) => {
+    const { liveLanguage: active, sessionId } = meetingStatus;
+    const language = arg<string>(a, "language");
+    if (language === undefined || !sessionId || !active || active.unavailable || active.requested !== null ||
+        arg(a, "sessionId") !== sessionId || active.revision !== arg(a, "revision") || meetingStatus.state !== "recording") {
+      throw new Error("Check the current meeting and language.");
+    }
+    const pending = { ...active, requested: language, revision: active.revision + 1 };
+    meetingStatus = { ...meetingStatus, liveLanguage: pending };
+    void emit("meeting-plan-changed", null);
+    const acknowledge = () => {
+      if (meetingStatus.liveLanguage !== pending || meetingStatus.state !== "recording") return;
+      meetingStatus = { ...meetingStatus, liveLanguage: {
+        ...pending, requested: null, revision: pending.revision + 1, current: language, sinceSeconds: meetingStatus.elapsedSeconds + 7,
+      } };
+      void emit("meeting-plan-changed", null);
+    };
+    if (holdNextLanguage) {
+      holdNextLanguage = false;
+      confirmLanguage = acknowledge;
+    } else {
+      window.setTimeout(acknowledge, 750);
+    }
+    return pending;
+  },
   meeting_set_calendar: () => null,
   meeting_notes_get: () => meetingNotes,
+  meeting_pending_draft: () => null,
   // Rust refuses this unless a meeting is being recorded (`notes_can_open`).
   meeting_notes_focus: () => {
     if (!["recording", "recording-without-transcript", "stalled"].includes(meetingStatus.state)) {
       throw new Error("No meeting is being recorded, so there are no meeting notes to open.");
     }
+  },
+  meeting_notes_stage: (a) => {
+    meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
+    return null;
   },
   meeting_notes_update: (a) => {
     meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
@@ -2809,6 +2944,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     HANDLERS.meeting_start!({ provider: meetingProvider ?? "local", systemAudio: true });
   },
   meeting_start: (a) => {
+    if (localOnly && MEETING_PROVIDERS.find(p => p.id === a.provider)?.audioLeavesDevice !== false) throw new Error("Local only is on.");
     const wantsSystemAudio = arg<boolean>(a, "systemAudio") ?? false;
     const sources: Sources = {
       microphone: true,
@@ -2828,6 +2964,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       calendarNotice: null,
       calendarChoices: [],
       provider: arg<string>(a, "provider") ?? "meeting:deepgram",
+      liveLanguage: fixtureLanguage(arg<string>(a, "provider") ?? "meeting:deepgram"),
       plan: {
         title: fixtureMeetingTitle(arg<string | null>(a, "title")),
         folderId: arg<number | null>(a, "folderId") ?? null,
@@ -2847,7 +2984,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // outcome is announced as well as returned, as Rust's `stop` announces it:
   // that is what makes the page read Recent again. Not the `idle` state, for
   // the reason `meeting_cancel` gives.
-  meeting_stop: () => {
+  meeting_stop: (a) => {
+    const lastEdit = arg<[number, string]>(a, "lastEdit");
+    if (lastEdit) meetingNotes = lastEdit[1];
     stopFakeLevels("meeting");
     const outcome = fixtureStop();
     windowMessage("meeting-outcome", outcome);
@@ -2862,6 +3001,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       provider: null,
       plan: null,
       sessionId: null,
+      liveLanguage: null,
       calendarNotice: null,
       calendarChoices: [],
       elapsedSeconds: 0,
@@ -2975,6 +3115,7 @@ A fixture summary of "${note.title}", written without a model.
   },
   meeting_provider: () => meetingProvider,
   meeting_set_provider: (a) => {
+    if (localOnly && MEETING_PROVIDERS.find(p => p.id === a.provider)?.audioLeavesDevice !== false) throw new Error("Local only is on.");
     meetingProvider = arg<string>(a, "provider") ?? meetingProvider;
     return null;
   },
@@ -3157,6 +3298,12 @@ A fixture summary of "${note.title}", written without a model.
  * eventually ships.
  */
 const devConsole = {
+  setupReceipts() { return { downloads: [...setupDownloads], route: resolvedRoute(), languages: localLanguages, model: LOCAL_MODELS.runningModel }; },
+  firstDictation() {
+    windowMessage("dictation-outcome", {
+      outcome: "inserted", text: "My first sentence.", clipboardRestored: true, historyId: null, keptMinutes: null,
+    } satisfies Outcome);
+  },
   dictationState(state: SessionState) {
     fixtureDictating = state === "recording";
     void emit("dictation-state", state);
@@ -3236,6 +3383,23 @@ const devConsole = {
     void emit("meeting-progress", update);
     if (snapshot) windowMessage("meeting-state", meetingStatus.state);
   },
+  holdLanguage() {
+    if (holdNextLanguage || confirmLanguage) throw new Error("A language change is already waiting.");
+    holdNextLanguage = true;
+  },
+  releaseLanguage() {
+    if (!confirmLanguage) throw new Error("No language change is waiting.");
+    const acknowledge = confirmLanguage;
+    confirmLanguage = null;
+    acknowledge();
+  },
+  liveLanguage(provider = "local", code = "sv", deleteRecording = false) {
+    meetingStatus = {
+      ...meetingStatus, provider, liveLanguage: fixtureLanguage(provider, code),
+      plan: { title: null, folderId: null, liveProviderId: provider, deleteRecording, calendar: null },
+    };
+    void emit("meeting-plan-changed", null);
+  },
   meetingState(state: MeetingState) {
     // The failure sentence travels with the state rather than being a second
     // thing to remember to set: either failure state with an empty detail line
@@ -3249,6 +3413,8 @@ const devConsole = {
     meetingStatus = {
       ...meetingStatus,
       state,
+      sessionId: state === "idle" || state === "finishing" ? null : meetingStatus.sessionId ?? "fixture-session",
+      liveLanguage: state === "idle" || state === "finishing" ? null : meetingStatus.liveLanguage ?? fixtureLanguage("local"),
       offer: state === "idle" ? null : meetingStatus.offer,
       transcriptFailure:
         state === "recording-without-transcript"
@@ -3348,7 +3514,6 @@ const devConsole = {
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var kw: typeof devConsole | undefined;
 }
 
