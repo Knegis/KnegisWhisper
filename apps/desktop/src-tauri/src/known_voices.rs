@@ -146,7 +146,10 @@ pub async fn known_voice_enroll(
         .ok_or("No usable speech for this speaker")?;
     // The worker verified the file before and after extraction. Recheck again at
     // the enrollment boundary; DB source, attachment, and generation are checked in its transaction.
-    if crate::voice_worker::hash_file(&wav)? != source.sha256 {
+    let current_hash = tokio::task::spawn_blocking(move || crate::voice_worker::hash_file(&wav))
+        .await
+        .map_err(|e| e.to_string())??;
+    if current_hash != source.sha256 {
         return Err("Recording changed during enrollment".into());
     }
     voices::enroll(
