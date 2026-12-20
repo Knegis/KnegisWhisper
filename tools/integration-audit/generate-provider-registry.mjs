@@ -1368,38 +1368,22 @@ for (const id of Object.keys(SHERPA_PINS)) {
 }
 
 /**
- * The two speaker-diarization models, measured 2026-09-01.
- *
- * Here rather than in the baseline for the reason `SHERPA_PINS` gives: the
- * baseline is a frozen record of what upstream had, and upstream pinned
- * nothing. `role` is here for a second reason -- it is not a fact about the
- * upstream registry at all, it is which of the two jobs a file does, and
- * deriving it from "the one with an extractDir" would be a rule that breaks the
- * first time a model ships differently.
- *
- * **Both digests are measurements.** `tools/model-pin/pin.mjs` fetched each
- * end to end, hashing as the bytes passed through and taking the length from
- * `stat` afterwards. Downloaded from the fixed Hugging Face commit and hashed
- * on 2026-11-24, the CAM++ mirror file matches the original pinned bytes,
- * unlike the replaced GitHub release asset. Re-measure with `--verify`.
- *
- * **Only the segmentation model is an archive**, so only it carries a
- * `maxExtractedSizeBytes`. Its real extracted footprint was measured at
- * 7,566,812 bytes across 11 files; 32 MiB leaves the same kind of headroom the
- * sherpa ceilings take, and errs high for the same reason -- being wrong low
- * rejects a legitimate install. The embedding model is a bare `.onnx` that is
- * never extracted, and a ceiling on it would describe a step that does not
- * happen.
- *
- * **There is one embedding model and it is English.** Measured the same day:
- * the segmentation model is language-independent, and the embedding model is
- * not. The release's Chinese four-speaker reference came back as three voices
- * through this English model and as four through the language-matched Chinese
- * one, same audio and same segmentation. So this pair is measured for English
- * meetings and nothing else, which
- * `crates/meeting-core/src/diarization.rs` says out loud and the screen that
- * offers it repeats.
+ * Keep the frozen upstream catalogue intact. Replace the original English
+ * CAM++ entry with the measured ResNet34 LM file. The immutable mirror
+ * downloaded on 2026-12-21 matched the benchmark model byte for byte.
  */
+const diarizationModels = Object.fromEntries(
+  Object.entries(R.diarizationModels).map(([id, model]) =>
+    id === "3dspeaker-campplus-en"
+      ? ["wespeaker-resnet34-lm-en", {
+          name: "WeSpeaker ResNet34 LM (English)",
+          fileName: "wespeaker_en_voxceleb_resnet34_LM.onnx",
+          sizeMb: 25.3,
+        }]
+      : [id, model]
+  )
+);
+
 const DIARIZATION_PINS = {
   "sherpa-onnx-pyannote-segmentation-3-0": {
     role: "segmentation",
@@ -1407,11 +1391,11 @@ const DIARIZATION_PINS = {
     expectedSizeBytes: 6_958_444,
     maxExtractedSizeBytes: 32 * 1024 * 1024,
   },
-  "3dspeaker-campplus-en": {
-    downloadUrl: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+  "wespeaker-resnet34-lm-en": {
+    downloadUrl: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx",
     role: "embedding",
-    sha256: "357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b",
-    expectedSizeBytes: 29_596_978,
+    sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
+    expectedSizeBytes: 26_530_589,
     maxExtractedSizeBytes: null,
   },
 };
@@ -1425,7 +1409,7 @@ for (const [id, pin] of Object.entries(DIARIZATION_PINS)) {
   }
 }
 
-const diarization = Object.entries(R.diarizationModels).map(([id, m]) => ({
+const diarization = Object.entries(diarizationModels).map(([id, m]) => ({
   files: MODEL_FILES[id] ?? [],
   id,
   name: m.name,
@@ -1435,7 +1419,7 @@ const diarization = Object.entries(R.diarizationModels).map(([id, m]) => ({
   // sherpa pins follow.
   extractDir: m.extractDir ?? null,
   // The other half of the same either/or: the embedding model is one file and
-  // the baseline names it, the segmentation model is an archive and does not.
+  // the catalogue names it, the segmentation model is an archive and does not.
   // Derived from neither -- reading the last path segment of a URL would be a
   // rule that works until a publisher adds a query string.
   fileName: m.fileName ?? null,
@@ -1447,14 +1431,14 @@ const diarization = Object.entries(R.diarizationModels).map(([id, m]) => ({
 }));
 
 for (const id of Object.keys(MODEL_FILES)) {
-  if (!(id in R.parakeetModels) && !(id in R.diarizationModels)) die("Unknown file-pin model " + id);
+  if (!(id in R.parakeetModels) && !(id in diarizationModels)) die("Unknown file-pin model " + id);
 }
 
 for (const id of Object.keys(DIARIZATION_PINS)) {
-  if (!(id in R.diarizationModels)) {
+  if (!(id in diarizationModels)) {
     die(
       `DIARIZATION_PINS has an entry for "${id}", which is not a model in the ` +
-        `baseline's diarizationModels. Fix the id, or remove the pin.`
+        `diarization catalogue. Fix the id, or remove the pin.`
     );
   }
 }

@@ -6,27 +6,10 @@
 //! process, which is the split `kw_transcription_core::sherpa` follows and the
 //! reason `media.rs:1334-1340` gives for following it.
 //!
-//! ## What it costs, measured
-//!
-//! `sherpa-onnx-offline-speaker-diarization` reported a real-time factor of
-//! **0.081** on this machine over a 56.9-second recording — 4.6 seconds of CPU.
-//! Linear in the recording, so a one-hour meeting is roughly **five minutes**
-//! of work, on top of the whole-recording transcription pass.
-//!
-//! That is why this is off by default and says its cost on the screen: it is a
-//! second pass over the whole recording. It runs **after the note is saved**,
-//! as a job on the note (`crate::speaker_labels`), and not inside *Stop and
-//! transcribe* as it did until 2026-11-17 -- when a process that ended during
-//! those minutes left no note at all.
-//!
-//! ## English is the measured case
-//!
-//! The segmentation model is language-independent; the **embedding model is
-//! not**. Measured 2026-09-01: the release's Chinese four-speaker reference
-//! came back as three voices through the pinned English CAM++ model and as four
-//! through a language-matched one, same audio and same segmentation. Only the
-//! English model is pinned, so a meeting in another language gets worse speaker
-//! turns and the output does not say so. The screen says it instead.
+//! Speaker labels run as a separate job after saving the meeting note.
+//! Older installations can continue using CAM++ for anonymous labels.
+//! Its historical 0.081 real-time factor does not predict ResNet34 LM
+//! performance. The new model has only been evaluated on English podcasts.
 //!
 //! ## A label is never a name
 //!
@@ -138,10 +121,7 @@ const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
 /// How long the diarizer may run over a recording of `duration_seconds`.
 ///
-/// Measured at 0.081 of real time on one machine (the module doc). Ten
-/// minutes and the recording's own length is more than ten times that on an
-/// hour, and still an end: a process waiting on a dialog nobody can see, or
-/// stuck, is a failure the note can report rather than a job that never ends.
+/// Allow the full recording duration plus ten minutes for startup and slow CPUs.
 fn deadline(duration_seconds: f64) -> std::time::Duration {
     let recording = if duration_seconds.is_finite() {
         duration_seconds.clamp(0.0, 24.0 * 3600.0)
@@ -194,11 +174,11 @@ async fn read_bounded(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<V
 pub async fn turns(
     wav: &std::path::Path,
     duration_seconds: f64,
-) -> Result<Option<Vec<Turn>>, String> {
+) -> Result<Option<(Vec<Turn>, bool)>, String> {
     let Some(executable) = installed_cli() else {
         return Ok(None);
     };
-    let Some(models) = diarization_models::installed(&models_root(), shipped()?) else {
+    let Some(models) = diarization_models::installed_for_labels(&models_root(), shipped()?) else {
         return Ok(None);
     };
 
@@ -211,6 +191,12 @@ pub async fn turns(
 
     // One thread per physical core, up to the four past which it measured no
     // faster, rather than the CLI's default of one. See `kw_sidecar::cpu`.
+    let supports_voices = shipped()?.iter().any(|m| {
+        m.role == Some(kw_provider_registry::DiarizationRole::Embedding)
+            && m.file_name
+                .as_ref()
+                .is_some_and(|file| models.embedding.ends_with(file))
+    });
     let args = diarization::build_args(
         &models,
         wav,
@@ -272,7 +258,7 @@ pub async fn turns(
         &String::from_utf8_lossy(&stderr),
         exited_cleanly,
     )
-    .map(Some)
+    .map(|turns| Some((turns, supports_voices)))
     .map_err(|err| err.to_string())
 }
 
@@ -310,7 +296,8 @@ pub async fn diarization_status(
         cli_installed,
         // Both models and the binary. Asked of the same function the save path
         // asks, so the screen cannot say ready while `turns` returns `None`.
-        ready: cli_installed && diarization_models::installed(&root, shipped()?).is_some(),
+        ready: cli_installed
+            && diarization_models::installed_for_labels(&root, shipped()?).is_some(),
         models,
         enabled: is_enabled(state.db()).await,
         models_dir: root.display().to_string(),
@@ -408,7 +395,7 @@ pub async fn diarization_set_enabled(
                     .to_owned(),
             );
         }
-        if diarization_models::installed(&models_root(), shipped()?).is_none() {
+        if diarization_models::installed_for_labels(&models_root(), shipped()?).is_none() {
             return Err(
                 "Speaker labels need both models: the segmentation model and the speaker \
                  embedding model. Install whichever is missing."
@@ -424,7 +411,7 @@ pub async fn diarization_set_enabled(
 pub(crate) fn voice_model() -> Result<PathBuf, String> {
     diarization_models::installed(&models_root(), shipped()?)
         .map(|m| m.embedding)
-        .ok_or_else(|| "Install the speaker label models first".into())
+        .ok_or_else(|| "Install the ResNet34 LM speaker label model first".into())
 }
 pub(crate) fn voice_library() -> PathBuf {
     crate::voice_runtime::directory().join("sherpa-onnx-c-api.dll")

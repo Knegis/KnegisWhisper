@@ -1,6 +1,6 @@
 # Known voices implementation and validation
 
-KNEG-319, 2026-11-09. Returning speakers are matched after local diarization.
+KNEG-319, updated 2026-12-21. Returning speakers are matched after local diarization.
 The release policy in `crates/notes-core/src/known_voices.rs` remains `None`.
 Settings cannot enable recognition or enrollment until labeled validation passes.
 There is no settings or environment override.
@@ -62,11 +62,38 @@ Crash recovery never automatically runs native voice extraction. It may save
 original turn metadata for a later explicit Remember action. Worker inference
 errors still allow the normal recording disposition and note-save path.
 
-Extraction uses mono PCM16/16 kHz audio on diarization turns, excludes overlap,
-splits long turns into at most 30-second chunks, and skips chunks under one
-second. It normalizes 512-dimensional embeddings and forms a duration-weighted
-normalized centroid. The pipeline identity includes the pinned model SHA-256
-and extraction version. Native provider speaker labels bypass this pipeline.
+## ResNet34 LM and overlap handling
+
+New installations use WeSpeaker ResNet34 LM (English) for anonymous speaker
+labels. Settings > Meetings offers the new file to existing users. CAM++
+continues to provide anonymous labels until the upgrade. The installer
+keeps the previous file and checks the new one against the registry pin.
+Only turns produced with the current model qualify for Known voices.
+
+The worker processes mono PCM16 at 16 kHz. A sweep of sample boundaries
+keeps intervals covered by exactly one turn, even when another speaker
+interrupts briefly. Duplicate turns also exclude their shared samples.
+The final frame is clipped to the recording. Each remaining interval is
+split into chunks up to 30 seconds. Fragments shorter than one second
+are discarded. The worker combines normalized 256-dimensional embeddings
+into a duration-weighted normalized centroid per speaker.
+
+The pipeline identity includes the model digest and extraction version.
+Old 512-dimensional profiles remain visible and deletable. They cannot
+match or be converted. Remember a speaker again from a new recording once
+the feature is enabled. Provider-native labels bypass this pipeline.
+
+### Development check
+
+The Windows CI-profile worker ran against the six existing English podcast
+recordings with the pinned ResNet34 LM model and saved Sherpa turn output.
+Offline scoring of the worker output reproduced the exploratory result
+with 22 correct returning windows and 33 unassigned unfamiliar windows.
+Nine of 11 ambiguous windows received names. Those windows are unverified
+and excluded from accuracy. The exercise reused development data and a
+pilot threshold. Automatic naming stays disabled pending independent
+English, Swedish and live microphone validation. The app does not import
+the pilot policy.
 
 ## Separate Windows runtime
 
@@ -173,7 +200,7 @@ new recordings and reserve a new final set rather than tuning on the old test.
 These quality, live hardware, and packaged-app gates remain pending; no recognition
 accuracy or production-readiness claim is made by the automated smoke tests.
 
-## Automated validation of the remediation
+## Historical checks of the original CAM++ worker (2026-11-09)
 
 - 176 notes-core tests and two workflow tests passed, including no per-meeting
   caches, forget/disable races, repeated manual corrections, attachment changes,
@@ -213,4 +240,3 @@ server on port 5197 for the UI checks.
 
 Local evidence is in `.validation/`. Recognition-quality, live microphone,
 hour-long timing, and real clean-install/upgrade acceptance remain pending.
-The changes are not merged or pushed.

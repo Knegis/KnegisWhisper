@@ -17,7 +17,7 @@ def digest(path):
 
 
 def normalize(v):
-    if len(v) != 512 or not all(math.isfinite(x) for x in v):
+    if len(v) not in (256, 512) or not all(math.isfinite(x) for x in v):
         raise ValueError("invalid embedding")
     norm = math.sqrt(sum(x*x for x in v))
     if norm <= 1e-12:
@@ -50,9 +50,15 @@ def load(path, splits):
         if hashes[str(file)] != expected:
             raise ValueError("Embedding file changed from its manifest hash")
         sample = next((s for s in data["samples"] if s["speaker_id"] == row["speaker_id"]), None)
+        if sample:
+            expected = {"f32-le-normalized-256-v1": 256, "f32-le-normalized-512-v1": 512}
+            if len(sample["embedding"]) != expected.get(data["format"], len(sample["embedding"])):
+                raise ValueError("embedding format and width disagree")
         rows.append({**row, "vector": normalize(sample["embedding"]) if sample else None,
                      "seconds": sample["seconds"] if sample else 0,
                      "model": data["model_id"], "format": data["format"]})
+    if len({len(r["vector"]) for r in rows if r["vector"] is not None}) > 1:
+        raise ValueError("mixed embedding widths")
     identities = {(r["model"], r["format"]) for r in rows}
     if len(identities) != 1:
         raise ValueError("mixed or missing model identities")
@@ -86,7 +92,7 @@ def score(rows, policy, split):
         else:
             if known:
                 result["eligible_returning"] += 1
-            scores = sorted(((sum(a*b for a,b in zip(row["vector"],v)),p) for p,v in profiles.items()), reverse=True)
+            scores = sorted(((sum(a*b for a,b in zip(row["vector"],v,strict=True)),p) for p,v in profiles.items()), reverse=True)
             if scores and scores[0][0] >= policy["threshold"] and scores[0][0] - (scores[1][0] if len(scores)>1 else -1) >= policy["margin"]:
                 predicted=scores[0][1]
             if predicted == row["person"]:
@@ -110,7 +116,7 @@ def main():
     if a.phase == "calibrate":
         rows,hashes=load(a.manifest,{"enroll","calibrate"})
         candidates=[]
-        for threshold,margin,seconds in itertools.product([.8,.85,.9,.92,.95],[.05,.1,.15],[3.,5.,10.]):
+        for threshold,margin,seconds in itertools.product([.45,.5,.525,.55,.6,.65,.7,.75,.8,.85,.9,.92,.95],[.03,.05,.1,.15],[3.,5.,10.]):
             policy=dict(threshold=threshold,margin=margin,min_seconds=seconds)
             try:
                 report=score(rows,policy,"calibrate")

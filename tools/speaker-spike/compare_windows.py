@@ -12,7 +12,7 @@ from time import perf_counter
 from voice_windows import align, compare_all, contextual, corroborate, match, read_turns, separation
 
 
-# Bound each 512-float JSON response well below the 16 MiB worker limit.
+# Bound each JSON response (up to 512 floats per window) well below the 16 MiB worker limit.
 BATCH = 1024
 
 
@@ -102,6 +102,9 @@ def preflight(path):
 
 
 def run(args):
+    threshold = getattr(args, "threshold", .90)
+    if not 0 <= threshold <= 1:
+        raise ValueError("threshold must be between zero and one")
     started = perf_counter()
     records = preflight(args.manifest)
     timings = Counter(preflight=perf_counter() - started)
@@ -138,7 +141,7 @@ def run(args):
             timings[f"alignment_pairs_{setting}"] += perf_counter() - before
             for method, scores in methods.items():
                 before = perf_counter()
-                supported = contextual(scores, clean, direct[method])
+                supported = contextual(scores, clean, direct[method], threshold)
                 timings[f"context_{method}"] += perf_counter() - before
                 if method == "centroid":
                     # Keep exploratory counts separate so the first-pass report stays comparable.
@@ -152,7 +155,7 @@ def run(args):
                 for key, predicted in [(method, direct[method]), (method+"_context", supported)]:
                     summary["recognition"][key].update(tally(predicted, labels, profiles))
     timings["total"] = perf_counter() - started
-    return dict(model=models.pop(), results=report, recordings=recordings, seconds=timings,
+    return dict(model=models.pop(), threshold=threshold, results=report, recordings=recordings, seconds=timings,
                 corroborated=experimental)
 
 
@@ -160,4 +163,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("manifest", "app", "library", "model"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--threshold", type=float, default=.90)
     print(json.dumps(run(parser.parse_args()), indent=2))

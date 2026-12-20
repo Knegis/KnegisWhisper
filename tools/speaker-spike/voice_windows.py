@@ -55,11 +55,11 @@ def compare(profiles, windows, method):
     return compare_all(profiles, windows, Counter())[method]
 
 
-def match(scores):
+def match(scores, threshold=.90):
     ranked = sorted(scores, key=scores.get, reverse=True)
     first = ranked[0]
     runner = scores[ranked[1]] if len(ranked) > 1 else -1
-    if scores[first] >= .90 and scores[first] - runner >= .03:
+    if scores[first] >= threshold and scores[first] - runner >= .03:
         return first
     return None
 
@@ -96,12 +96,12 @@ def align(turns, count):
     return dominant, clean
 
 
-def contextual(scores, clean, initial=None):
+def contextual(scores, clean, initial=None, threshold=.90):
     """One meeting only. Never propagate a recovered match into another window."""
     if len(scores) != len(clean):
         raise ValueError("window count mismatch")
     if initial is None:
-        initial = [match(row) for row in scores]
+        initial = [match(row, threshold) for row in scores]
     result = initial.copy()
     for i, row in enumerate(scores):
         if initial[i] is not None or clean[i] is None:
@@ -119,7 +119,7 @@ def contextual(scores, clean, initial=None):
             continue
         pooled = {n: (row[n] + sum(scores[k][n] for k in support))/(1+len(support))
                   for n in row}
-        if match(pooled) == name:
+        if match(pooled, threshold) == name:
             result[i] = name
     return result
 

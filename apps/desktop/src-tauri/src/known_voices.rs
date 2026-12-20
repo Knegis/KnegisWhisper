@@ -244,14 +244,7 @@ async fn extract_with_policy(
             .ok_or("Invalid recording path")?,
         sha256: hash,
         pipeline: voices::MODEL_ID.into(),
-        turns: turns
-            .iter()
-            .map(|t| voices::VoiceTurn {
-                start_seconds: t.start_seconds,
-                end_seconds: t.end_seconds,
-                speaker: t.speaker,
-            })
-            .collect(),
+        turns: crate::voice_worker::recording_turns(turns, duration),
         duration,
     };
     let mut analysis = voices::Analysis {

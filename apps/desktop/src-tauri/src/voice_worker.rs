@@ -42,6 +42,22 @@ pub fn hash_file(path: &Path) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+/// Sherpa can report a final frame that extends slightly past the WAV.
+pub fn recording_turns(
+    turns: &[kw_meeting_core::diarization::Turn],
+    duration: f64,
+) -> Vec<VoiceTurn> {
+    turns
+        .iter()
+        .filter(|t| t.start_seconds < duration)
+        .map(|t| VoiceTurn {
+            start_seconds: t.start_seconds,
+            end_seconds: t.end_seconds.min(duration),
+            speaker: t.speaker,
+        })
+        .collect()
+}
+
 pub fn validate_request(r: &Request) -> Result<(), String> {
     if r.version != 1
         || !r.duration.is_finite()
@@ -100,11 +116,22 @@ fn worker() -> Result<(), String> {
     if hash_file(&request.wav)? != request.sha256 {
         return Err("Recording changed before extraction".into());
     }
-    let digest = kw_sidecar::Sha256Digest::parse(
-        "357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b",
-    )
-    .map_err(|e| e.to_string())?;
-    kw_sidecar::integrity::verify(&request.model, 29596978, &digest).map_err(|e| e.to_string())?;
+    let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
+    let pin = registry
+        .local_asr
+        .diarization
+        .iter()
+        .find(|m| m.id == "wespeaker-resnet34-lm-en")
+        .ok_or("Missing speaker model")?;
+    let hash = pin.sha256.as_deref().ok_or("Missing speaker model hash")?;
+    if !MODEL_ID.ends_with(&format!("-{hash}/exclusive-turn-centroid-v2")) {
+        return Err("Speaker model and voice profile versions disagree".into());
+    }
+    let digest = kw_sidecar::Sha256Digest::parse(hash).map_err(|e| e.to_string())?;
+    let size = pin
+        .expected_size_bytes
+        .ok_or("Missing speaker model size")?;
+    kw_sidecar::integrity::verify(&request.model, size, &digest).map_err(|e| e.to_string())?;
     let turns = request
         .turns
         .iter()
@@ -264,5 +291,37 @@ mod job {
                 let _ = CloseHandle(self.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod resnet_tests {
+    use super::*;
+    #[test]
+    fn bounds_final_frame_before_protocol_validation() {
+        use kw_meeting_core::diarization::Turn;
+        let clipped = recording_turns(
+            &[
+                Turn {
+                    start_seconds: 0.,
+                    end_seconds: 1.02,
+                    speaker: 1,
+                },
+                Turn {
+                    start_seconds: 1.,
+                    end_seconds: 1.04,
+                    speaker: 2,
+                },
+            ],
+            1.,
+        );
+        assert_eq!(
+            clipped,
+            [VoiceTurn {
+                start_seconds: 0.,
+                end_seconds: 1.,
+                speaker: 1
+            }]
+        );
     }
 }

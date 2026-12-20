@@ -4,6 +4,40 @@ use kw_meeting_core::diarization::Turn;
 use kw_notes_core::known_voices::Sample;
 use std::path::Path;
 
+/// Sweep half-open sample ranges. An interruption excludes only the shared
+/// samples. Track turn identities so duplicate turns for one speaker also
+/// count as overlap. Adjacent turns keep their original chunk boundaries.
+#[cfg(any(windows, test))]
+fn exclusive_ranges(turns: &[Turn], frames: u32) -> Vec<(u32, u32, u32)> {
+    let mut events = Vec::with_capacity(turns.len() * 2);
+    for (id, turn) in turns.iter().enumerate() {
+        let start = (turn.start_seconds * 16_000.0).round() as u32;
+        let end = ((turn.end_seconds * 16_000.0).round() as u32).min(frames);
+        if start < end {
+            events.push((start, true, id, turn.speaker));
+            events.push((end, false, id, turn.speaker));
+        }
+    }
+    events.sort_unstable();
+    let mut active = std::collections::BTreeMap::new();
+    let mut previous = 0;
+    let mut ranges = Vec::new();
+    for (at, entering, id, speaker) in events {
+        if at - previous >= 16_000 && active.len() == 1 {
+            if let Some((_, &only)) = active.first_key_value() {
+                ranges.push((previous, at, only));
+            }
+        }
+        if entering {
+            active.insert(id, speaker);
+        } else {
+            active.remove(&id);
+        }
+        previous = at;
+    }
+    ranges
+}
+
 pub fn extract(
     library: &Path,
     model: &Path,
@@ -144,32 +178,13 @@ pub fn extract(
         {
             return Err("Known voices needs a mono 16 kHz PCM16 meeting recording".into());
         }
-        let duration = f64::from(reader.duration()) / 16000.0;
         let mut clusters: BTreeMap<u32, (Vec<f32>, f64)> = BTreeMap::new();
-        for (index, turn) in turns.iter().enumerate() {
-            if !turn.start_seconds.is_finite()
-                || !turn.end_seconds.is_finite()
-                || turn.start_seconds < 0.0
-                || turn.end_seconds > duration
-                || turn.end_seconds <= turn.start_seconds
-            {
-                continue;
-            }
-            // Reject overlapping turns, including same-cluster duplicates.
-            if turns.iter().enumerate().any(|(other, t)| {
-                index != other
-                    && t.start_seconds < turn.end_seconds
-                    && t.end_seconds > turn.start_seconds
-            }) {
-                continue;
-            }
-            let mut start = turn.start_seconds;
-            while start + 1.0 <= turn.end_seconds {
-                let end = (start + 30.0).min(turn.end_seconds);
-                let count = ((end - start) * 16000.0) as usize;
-                reader
-                    .seek((start * 16000.0) as u32)
-                    .map_err(|e| e.to_string())?;
+        for (mut start, stop, speaker) in exclusive_ranges(turns, reader.duration()) {
+            while stop - start >= 16_000 {
+                let end = start.saturating_add(30 * 16_000).min(stop);
+                let count = (end - start) as usize;
+                let seconds = f64::from(end - start) / 16_000.0;
+                reader.seek(start).map_err(|e| e.to_string())?;
                 let samples: Vec<f32> = reader
                     .samples::<i16>()
                     .take(count)
@@ -198,12 +213,12 @@ pub fn extract(
                     free(result);
                     if let Some(vector) = vector {
                         let entry = clusters
-                            .entry(turn.speaker)
+                            .entry(speaker)
                             .or_insert_with(|| (vec![0.0; DIM], 0.0));
                         for (sum, value) in entry.0.iter_mut().zip(vector) {
-                            *sum += value * (end - start) as f32;
+                            *sum += value * seconds as f32;
                         }
-                        entry.1 += end - start;
+                        entry.1 += seconds;
                     }
                 }
                 start = end;
@@ -219,5 +234,46 @@ pub fn extract(
                 })
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(speaker: u32, start_seconds: f64, end_seconds: f64) -> Turn {
+        Turn {
+            speaker,
+            start_seconds,
+            end_seconds,
+        }
+    }
+
+    #[test]
+    fn short_interruptions_keep_both_sides_even_with_nested_overlap() {
+        let turns = [turn(1, 10., 11.), turn(0, 0., 40.), turn(2, 10.5, 12.)];
+        assert_eq!(
+            exclusive_ranges(&turns, 640_000),
+            [(0, 160_000, 0), (192_000, 640_000, 0)]
+        );
+    }
+
+    #[test]
+    fn duplicates_are_excluded_and_adjacent_turns_do_not_overlap() {
+        let turns = [
+            turn(1, 0., 2.),
+            turn(1, 0., 2.),
+            turn(0, 2., 3.),
+            turn(1, 3., 4.1),
+        ];
+        assert_eq!(
+            exclusive_ranges(&turns, 64_000),
+            [(32_000, 48_000, 0), (48_000, 64_000, 1)]
+        );
+    }
+
+    #[test]
+    fn subsecond_fragments_do_not_get_stitched_across_an_interruption() {
+        assert!(exclusive_ranges(&[turn(1, 0., 2.), turn(0, 0.9, 1.1)], 32_000).is_empty());
     }
 }

@@ -65,7 +65,10 @@ per setting, changing only the clustering threshold.
 
 The worker processes independent windows in memory. Compare the normalized
 mean reference, closest individual reference and mean of the top two scores
-per person at the same cosine floor (0.90) and lead (0.03). Context can
+per person at the same cosine floor and lead (0.03). The default floor
+of 0.90 reproduces the older CAM++ experiment. Pass `--threshold` with
+a separately calibrated value for the model under test. The exploratory
+ResNet34 LM run used 0.52543. This is not a production policy. Context can
 recover an unnamed window when its leading name agrees with nearby direct
 matches within two windows on either side. Each intervening window must
 have one diarizer label and at least four seconds of coverage. The pooled

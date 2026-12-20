@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 pub const KNOWN_VOICES_ENABLED_KEY: &str = "meetings.knownVoices";
-pub const FORMAT: &str = "f32-le-normalized-512-v1";
-pub const DIM: usize = 512;
-pub const MODEL_ID: &str = "sherpa-1.13.4/campplus-357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b/turn-centroid-v1";
+pub const FORMAT: &str = "f32-le-normalized-256-v1";
+pub const DIM: usize = 256;
+pub const MODEL_ID: &str = "sherpa-1.13.4/wespeaker-resnet34-lm-ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b/exclusive-turn-centroid-v2";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Policy {

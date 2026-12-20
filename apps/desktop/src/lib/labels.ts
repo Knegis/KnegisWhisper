@@ -1202,10 +1202,14 @@ export function diarizationRoleDetail(role: DiarizationRole | null): string {
  * "Not ready" on its own would leave a person pressing the same button twice.
  */
 export function diarizationBlocker(status: {
+  ready: boolean;
   cliInstalled: boolean;
   models: readonly { installed: boolean }[];
 }): string | null {
   const missing = status.models.filter((m) => !m.installed).length;
+  if (status.ready && missing > 0) {
+    return "Speaker labels use your existing CAM++ model. Install ResNet34 LM below to upgrade.";
+  }
   if (missing > 0) {
     return missing === status.models.length
       ? "Install both models below. The first one brings the runtime with it."

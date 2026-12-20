@@ -188,7 +188,7 @@ async fn run(state: &AppState, job: &Job) -> Result<(), String> {
     }
     let duration = recording.duration_seconds.unwrap_or_default();
 
-    let turns = match crate::diarization::turns(&path, duration).await {
+    let (turns, supports_voices) = match crate::diarization::turns(&path, duration).await {
         Ok(Some(turns)) => turns,
         Ok(None) => {
             return Err(
@@ -200,19 +200,23 @@ async fn run(state: &AppState, job: &Job) -> Result<(), String> {
         Err(error) => return Err(format!("Speaker labels could not be produced: {error}")),
     };
     let (after, mut detail) = label(&before, &turns, duration)?;
-    let samples = match crate::known_voices::extract(state.db(), &path, &turns, job.recognize).await
-    {
-        Ok(samples) => {
-            if samples.warning.is_some() {
-                detail.clone_from(&samples.warning);
+    // A concurrent model install must not rebrand legacy CAM++ turns as ResNet.
+    let samples = if !supports_voices {
+        kw_notes_core::known_voices::Analysis::default()
+    } else {
+        match crate::known_voices::extract(state.db(), &path, &turns, job.recognize).await {
+            Ok(samples) => {
+                if samples.warning.is_some() {
+                    detail.clone_from(&samples.warning);
+                }
+                samples
             }
-            samples
-        }
-        Err(error) => {
-            detail = Some(format!(
-                "Known voices could not run: {error}. Speaker labels were preserved."
-            ));
-            kw_notes_core::known_voices::Analysis::default()
+            Err(error) => {
+                detail = Some(format!(
+                    "Known voices could not run: {error}. Speaker labels were preserved."
+                ));
+                kw_notes_core::known_voices::Analysis::default()
+            }
         }
     };
     jobs::finish(pool, job, &before, &after, detail.as_deref(), &samples).await
@@ -386,7 +390,7 @@ mod tests {
         let duration = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
         drop(reader);
 
-        let turns = crate::diarization::turns(&wav, duration)
+        let (turns, _) = crate::diarization::turns(&wav, duration)
             .await
             .expect("the diarizer ran")
             .expect("the runtime and models are installed");

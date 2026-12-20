@@ -422,18 +422,16 @@ what proves the bytes. It removes a class of spurious failure and makes the URL 
 describe the same objects by construction.
 
 **Sherpa and diarization downloads now name fixed Hugging Face commits.** The four
-ASR models and pyannote segmentation use per-file manifests. The English CAM++
-embedding keeps its single-file layout and uses `csukuangfj/speaker-embedding-models`
-at commit `0743f301363dec56491a490f6d6cbc9d67f9a3bf` (KNEG-546). Measured
-2026-11-24 by downloading from that commit and hashing: 29,596,978 bytes, SHA-256
-`357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b`,
-byte-identical to the copy the application installed on the development machine
-on 2026-09-03, from the GitHub asset before it was replaced; Hugging Face's tree
-API stated the same size and `lfs.oid`. The rolling release asset was replaced on 2026-11-19
-with different bytes, causing the 2026-11-23 scheduled pin check to fail.
-The fixed commit preserves the original weights without changing size or digest.
+ASR models and pyannote segmentation use per-file manifests. The English WeSpeaker ResNet34 LM embedding uses
+`csukuangfj/speaker-embedding-models` at revision
+`7829dca2f727a909e19d85983779c16db91a8f98` (KNEG-319).
+The 2026-12-21 download matched the benchmark file at 26,530,589 bytes
+with SHA-256 `ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b`.
+The Rust installer verified the file in a temporary directory. Existing
+CAM++ installations still work for anonymous speaker labels until the
+user installs the new model.
 
-`--verify-stated` reads the tree at the pinned commit, including CAM++'s LFS
+`--verify-stated` reads the tree at the pinned commit, including ResNet34 LM's LFS
 metadata. No model GitHub release targets remain, so it makes no requests to
 `api.github.com`; this also removes the unauthenticated rate-limit failure from
 the scheduled workflow's third step on 2026-11-23. `--verify` still downloads and
@@ -442,8 +440,7 @@ hashes bytes. Read from the code: the single-file installer uses the same
 per-file installer; public HTTPS and validated redirects permit Hugging Face.
 The install-time size/digest checks still guard publication of the final file.
 
-Measured 2026-11-24: `node tools/model-pin/pin.mjs --verify --only 3dspeaker-campplus-en`
-re-downloaded the file from the fixed commit and it matched the committed pin.
+To repeat the ResNet34 LM check, run `node tools/model-pin/pin.mjs --verify --only wespeaker-resnet34-lm-en`.
 Measured 2026-11-24: `node tools/model-pin/pin.mjs --verify-stated` passed over
 57 objects in 42 tree requests and made no request to `api.github.com`.
 

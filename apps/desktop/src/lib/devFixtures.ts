@@ -1005,7 +1005,7 @@ let diarization: DiarizationStatus = {
   cliInstalled: false,
   models: [
     { id: "sherpa-onnx-pyannote-segmentation-3-0", name: "Pyannote Segmentation 3.0", role: "segmentation", sizeMb: 6.6, installed: false },
-    { id: "3dspeaker-campplus-en", name: "CAM++ Speaker Embedding (English)", role: "embedding", sizeMb: 28.2, installed: false },
+    { id: "wespeaker-resnet34-lm-en", name: "WeSpeaker ResNet34 LM (English)", role: "embedding", sizeMb: 25.3, installed: false },
   ],
   enabled: false,
   ready: false,

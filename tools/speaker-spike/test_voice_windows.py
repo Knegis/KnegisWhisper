@@ -15,6 +15,11 @@ class VoiceWindowsTests(unittest.TestCase):
         self.assertIsNone(match({"a": .92, "b": .91}))
         self.assertIsNone(match({"a": .89, "b": .12}))
 
+    def test_resnet_threshold_is_used_for_context_too(self):
+        rows = [{"a": .7, "b": .3}, {"a": .45, "b": .3}]
+        self.assertEqual(contextual(rows, [1, 1]), [None, None])
+        self.assertEqual(contextual(rows, [1, 1], threshold=.525), ["a", "a"])
+
     def test_nearest_keeps_individual_examples(self):
         a = [1., 0.] + [0.]*510
         b = [0., 1.] + [0.]*510

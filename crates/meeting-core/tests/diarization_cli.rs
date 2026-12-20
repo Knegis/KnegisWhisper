@@ -16,7 +16,7 @@
 //! ```text
 //! KW_SHERPA_DIARIZE=<...>/sherpa-onnx-offline-speaker-diarization.exe \
 //! KW_DIARIZE_SEGMENTATION=<...>/sherpa-onnx-pyannote-segmentation-3-0 \
-//! KW_DIARIZE_EMBEDDING=<...>/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx \
+//! KW_DIARIZE_EMBEDDING=<...>/wespeaker_en_voxceleb_resnet34_LM.onnx \
 //!   cargo test -p kw-meeting-core --test diarization_cli -- --ignored --nocapture
 //! ```
 //!

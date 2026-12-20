@@ -111,7 +111,7 @@
  *
  * The sherpa and diarization pins also use fixed Hugging Face commits. File
  * manifests are checked against the tree at their committed revisions; the
- * single-file CAM++ embedding is checked the same way, using `lfs.oid` and
+ * single-file ResNet34 LM embedding is checked the same way, using `lfs.oid` and
  * `lfs.size`. Downloaded from the fixed commit and hashed on 2026-11-24, the
  * mirror file matches the original pin, after the rolling GitHub asset was
  * replaced.

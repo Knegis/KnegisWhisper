@@ -90,6 +90,8 @@ async fn enabled_db() -> Db {
 #[test]
 fn matcher_rejects_invalid_ambiguous_and_unknown_vectors() {
     assert!(normalize(&vec![0.0; DIM]).is_none());
+    assert!(normalize(&vec![1.0; 512]).is_none());
+    assert_eq!(DIM, 256);
     assert!(normalize(&vec![f32::NAN; DIM]).is_none());
     assert!(decode(&[0; 4]).is_none());
     assert_eq!(choose(&vector(0), &[(1, vector(0))], policy()), Some(1));

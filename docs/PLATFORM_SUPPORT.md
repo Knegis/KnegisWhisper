@@ -1044,15 +1044,14 @@ credential and identify the Git author as Fangjun Kuang. This establishes an
 upstream-operated distribution account; no personal-account identity claim is
 needed. Checked 2026-11-10.
 
-The English CAM++ embedding model uses the single-file mirror at
-`csukuangfj/speaker-embedding-models`, commit
-`0743f301363dec56491a490f6d6cbc9d67f9a3bf` (KNEG-546). Measured 2026-11-24 by
-downloading from that commit and hashing: 29,596,978 bytes, SHA-256
-`357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b`,
-byte-identical to the copy the application installed on the development machine
-on 2026-09-03, from the GitHub asset before it was replaced. The tree API's
-`lfs.oid` and size agreed. The rolling release asset was replaced on 2026-11-19; its new bytes
-disagree with this pin. Installed paths, size and digest stay unchanged.
+The English WeSpeaker ResNet34 LM embedding uses
+`csukuangfj/speaker-embedding-models` at revision
+`7829dca2f727a909e19d85983779c16db91a8f98` (KNEG-319).
+The 2026-12-21 download matched the benchmark file at 26,530,589 bytes
+with SHA-256 `ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b`.
+The Rust installer verified the file in a temporary directory. Existing
+CAM++ installations still work for anonymous speaker labels until the
+user installs the new model.
 
 **What this proves and what it does not.** A matching digest proves equality to
 our pinned bytes, not who trained a model or its recognition quality. The six
@@ -1066,13 +1065,12 @@ The weekly `node tools/model-pin/pin.mjs --verify` downloads and hashes model
 bytes. `--verify-stated` compares committed sizes/digests with host metadata;
 it is a cheaper independent check, not a re-download of the large weights.
 For Git-tracked token files without LFS metadata, stated verification downloads
-and hashes the small file; ONNX files, including CAM++, are compared with LFS
+and hashes the small file; ONNX files, including ResNet34 LM, are compared with LFS
 digests at their pinned commits. No model targets remain on GitHub, so stated
 verification makes no GitHub API requests. Fixed commits do not guarantee
 permanent hosting or establish model quality.
 
-Measured 2026-11-24: `node tools/model-pin/pin.mjs --verify --only 3dspeaker-campplus-en`
-re-downloaded the file from the fixed commit and it matched the committed pin.
+To repeat the ResNet34 LM check, run `node tools/model-pin/pin.mjs --verify --only wespeaker-resnet34-lm-en`.
 Measured 2026-11-24: `node tools/model-pin/pin.mjs --verify-stated` passed over
 57 objects in 42 tree requests and made no request to `api.github.com`.
 
