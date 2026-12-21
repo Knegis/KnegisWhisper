@@ -27,7 +27,7 @@ const WINDOW = { width: 1000, height: 720 };
 const SMALL = { width: 720, height: 520 };
 const LABEL = "Speaker labels";
 const NEEDS_SETUP = "Speaker labels: needs setup";
-const START_ENABLED = "(() => { const start = document.querySelector('.control-start'); return Boolean(start) && !start.disabled; })()";
+const START_ENABLED = "(() => { const start = document.querySelector('.control-start'); return Boolean(start) && !start.disabled && start.textContent.trim() === 'Start recording'; })()";
 const LIVE = "Boolean(document.querySelector('.meeting-live'))";
 
 async function waitFor(cdp, expression, description, timeout = 10_000) {

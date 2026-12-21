@@ -37,7 +37,7 @@ const PROVIDER_SELECT = "Meeting provider";
 const INSTALLED = "whisper-small-q5";
 const NOT_INSTALLED = "whisper-medium-q5";
 const NOT_INSTALLED_PROBLEM = "The model chosen for meetings isn't installed.";
-const START_ENABLED = "(() => { const start = document.querySelector('.control-start'); return Boolean(start) && !start.disabled; })()";
+const START_ENABLED = "(() => { const start = document.querySelector('.control-start'); return Boolean(start) && !start.disabled && start.textContent.trim() === 'Start recording'; })()";
 const LIVE = "Boolean(document.querySelector('.meeting-live'))";
 
 async function waitFor(cdp, expression, description, timeout = 10_000) {

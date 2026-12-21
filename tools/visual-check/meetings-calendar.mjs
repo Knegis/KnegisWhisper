@@ -12,7 +12,8 @@ import * as snippets from "./snippets.mjs";
 import { isEntryPoint } from "../ci/entry.mjs";
 
 const delay = ms => new Promise(done => setTimeout(done, ms));
-const START = "Boolean(document.querySelector('.control-start:not(:disabled)'))";
+// Dictation has a Start of its own, so the Upcoming section says which page this is.
+const START = "Boolean(document.querySelector('.upcoming') && document.querySelector('.control-start:not(:disabled)'))";
 const OVERLAP = "Several meetings overlap, so this recording isn't linked.";
 const LINKED = "Linked to Platform standup";
 
