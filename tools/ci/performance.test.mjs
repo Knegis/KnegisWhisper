@@ -82,6 +82,25 @@ test("The reviewed local speech threshold table can be regenerated from raw obse
   assert.equal(compare(local,local).status,"pass");
 });
 
+test("A relaunched test reports its child's failure, not only its own", () => {
+  // The shape window_ipc_native_test printed on the hosted runner (KNEG-701).
+  const child = "thread 'main' (4) panicked at apps\\desktop\\src-tauri\\src\\window_ipc_native_test.rs:210:14:\n"
+    + 'called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "private path" }\n';
+  const stderr = "thread 'window_ipc' (3) panicked at apps\\desktop\\src-tauri\\src\\window_ipc_native_test.rs:110:13:\n"
+    + "running 1 test\nprivate dictation " + "x".repeat(9000) + "\n" + child + child
+    + "note: run with `RUST_BACKTRACE=1`\n";
+  const evidence = failureEvidence({ok:false,code:101,stdout:"",stderr});
+  assert.deepEqual(evidence, { reason:"panic",
+    location:"apps/desktop/src-tauri/src/window_ipc_native_test.rs:110:13",
+    panics:[
+      {reason:"panic",location:"apps/desktop/src-tauri/src/window_ipc_native_test.rs:110:13"},
+      {reason:"panic",location:"apps/desktop/src-tauri/src/window_ipc_native_test.rs:210:14",osError:2,kind:"NotFound"},
+    ] });
+  assert.doesNotMatch(JSON.stringify(evidence),/private/);
+  const many = Array.from({length:20},(_,i)=>`panicked at crates/notes-core/src/a.rs:${i+1}:1:\nprivate\n`).join("");
+  assert.equal(failureEvidence({ok:false,code:101,stdout:many,stderr:""}).panics.length,8);
+});
+
 test("First failure diagnostics use bounded metadata and omit private text", () => {
   const failed = { ok:false,code:101,ms:500,stdout:"private sentence",stderr:
     "thread panicked at C:\\Users\\private\\app\\apps\\desktop\\src-tauri\\src\\meeting\\test.rs:27:3:\nassertion failed: private note" };
