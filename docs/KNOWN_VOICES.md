@@ -11,7 +11,7 @@ The pilot is available only in a Windows debug build compiled with
 development profile before the policy becomes available. A profile path in
 the environment alone cannot enable it. Bundled preview builds refuse to
 open the normal database. Automatic naming remains opt-in in each new profile.
-The provisional policy uses the v3 scoring rule, a cosine floor of 0.52543074,
+The provisional policy uses the v3 scoring rule for direct matches, a cosine floor of 0.52543074,
 a 0.03 margin and at least three seconds of retained speech per speaker.
 The duration is a development choice pending calibration.
 
@@ -135,12 +135,44 @@ evenly into chunks of at most 10 seconds. Each normalized 256-dimensional
 embedding contributes in proportion to its duration, with half weight below
 three seconds. The minimum speech check uses actual retained seconds.
 
-For automatic naming, the normalized centroid must pass the score and margin
+For direct naming, the normalized centroid must pass the score and margin
 checks. At least one chunk must independently choose the same profile.
 A chunk that confidently chooses a different profile vetoes the entire
 group. An undecided chunk has no vote. This changes naming only. It leaves
 audio, transcript text and anonymous speaker turns intact. No laughter
 classifier runs in the app.
+
+### Within-meeting recovery in the preview
+
+After direct matching, the two longest distinct groups for a profile can
+serve as temporary references. Each must have at least six retained seconds,
+pass direct matching again at 0.65 cosine and 0.08 margin, and score at
+least 0.65 against the other. Already mapped and manually cleared groups
+are excluded before matching. The references expire at the end of the save.
+
+For unresolved groups with three to six retained seconds, require the best
+enrolled voice to be within 0.05 of the direct floor or above it, still
+winning by 0.03. Compare against the longest references for all qualifying
+voices, then against their second references. The centroid and at least one
+common chunk must choose that same voice in both comparisons at 0.55 cosine
+and 0.03 margin. Any confident conflicting chunk against the enrolled or
+temporary voices vetoes recovery. Recovered groups never become references.
+
+The Windows debug test `replay_preview` compares direct and final predictions
+in the native matcher. Run the test executable with
+`--ignored replay_preview --nocapture` and pipe a JSON pair of
+`[[profile_id, embedding], ...]` and an array of worker samples to stdin.
+The output contains eligible speaker IDs and both decisions. Keep inputs
+private. The Python calibration tool scores direct matches only.
+
+Development replay on 2026-12-21 recovered two additional groups in a
+confirmed single-speaker meeting (four of four). VoiceTest 01–03 and 10
+supplied enrollment. Across 04–09 and 11–13, decisions were unchanged.
+61 of 63 known cases were correct, two were unnamed and all 50 unfamiliar
+cases stayed unnamed. The 48 skipped cases are unscored. Withholding each
+host in turn on 12 also produced no changes. Cases mix labeled clips and
+speaker groups and can share audio. These are regression checks only.
+Independent validation must exercise the complete matcher before release.
 
 Chunk embeddings travel through the bounded worker pipe for matching and
 are discarded. Explicit enrollment stores only the normalized centroid.

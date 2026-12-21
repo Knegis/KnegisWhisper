@@ -2,6 +2,24 @@
 use super::*;
 use crate::{notes, speakers};
 use kw_storage::Db;
+
+#[cfg(all(windows, debug_assertions))]
+#[test]
+#[ignore = "reads a private meeting fixture from stdin"]
+fn replay_preview() {
+    let (profiles, samples): (References, Vec<Sample>) =
+        serde_json::from_reader(std::io::stdin()).unwrap();
+    let profiles: References = profiles
+        .into_iter()
+        .map(|(id, v)| (id, normalize(&v).unwrap()))
+        .collect();
+    let p = preview_policy(true, true).unwrap();
+    let results: Vec<_> = match_meeting(samples.iter(), &profiles, p)
+        .into_iter()
+        .map(|(s, id)| (&s.speaker_id, choose_consistent(s, &profiles, p), id))
+        .collect();
+    println!("RESULT={}", serde_json::to_string(&results).unwrap());
+}
 #[cfg(all(windows, debug_assertions))]
 #[test]
 fn preview_requires_both_build_opt_in_and_profile_isolation() {
@@ -33,6 +51,128 @@ fn sample(speaker: &str, index: usize) -> Sample {
         chunks: vec![vector(index)],
         seconds: 5.0,
     }
+}
+
+fn angled(name: &str, score: f32, seconds: f64) -> Sample {
+    let mut v = vector(0);
+    v[0] = score;
+    v[1] = (1.0 - score * score).sqrt();
+    Sample {
+        speaker_id: name.into(),
+        embedding: v.clone(),
+        chunks: vec![v],
+        seconds,
+    }
+}
+
+#[test]
+fn short_recovery_requires_distinct_strong_direct_groups_and_consistent_evidence() {
+    let p = Policy {
+        threshold: 0.525_430_74,
+        margin: 0.03,
+        min_seconds: 3.0,
+    };
+    let profiles = vec![(1, vector(0)), (2, vector(2))];
+    let a = angled("a", 0.73, 27.0);
+    let b = angled("b", 0.71, 9.0);
+    let near = angled("near", 0.49, 3.1);
+    let mut no_direct_vote = angled("weak", 0.536, 3.5);
+    no_direct_vote.chunks = vec![angled("chunk", 0.46, 1.0).embedding];
+    let predict = |items: &[&Sample]| {
+        match_meeting(items.iter().copied(), &profiles, p)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(predict(&[&near, &a, &no_direct_vote, &b]), vec![Some(1); 4]);
+    for other in [&a, &angled("short", 0.71, 5.9), &angled("weak", 0.60, 9.0)] {
+        assert_eq!(
+            predict(&[&a, other, &near, &no_direct_vote]),
+            vec![Some(1), Some(1), None, None]
+        );
+    }
+    let mut conflict = near.clone();
+    conflict.chunks.push(vector(2));
+    let mut empty = near.clone();
+    empty.chunks.clear();
+    let mut ambiguous = near.clone();
+    ambiguous.embedding[2] = 0.49;
+    ambiguous.embedding[1] = (1.0_f32 - 2.0 * 0.49 * 0.49).sqrt();
+    for rejected in [
+        conflict,
+        empty,
+        ambiguous,
+        angled("far", 0.44, 4.0),
+        angled("long", 0.49, 6.1),
+    ] {
+        assert_eq!(predict(&[&a, &b, &rejected]), vec![Some(1), Some(1), None]);
+    }
+    assert_eq!(
+        predict(&[&a, &b, &angled("tiny", 0.49, 2.9)]),
+        vec![Some(1); 2]
+    );
+}
+
+#[test]
+fn both_references_must_support_the_same_chunk() {
+    let p = Policy {
+        threshold: 0.525_430_74,
+        margin: 0.03,
+        min_seconds: 3.0,
+    };
+    let a = angled("a", 0.82, 10.0);
+    let mut b = angled("b", 0.82, 9.0);
+    b.embedding.swap(1, 2);
+    b.chunks = vec![b.embedding.clone()];
+    let mut short = angled("short", 0.49, 3.5);
+    short.embedding[1] = (short.embedding[1].powi(2) / 2.0).sqrt();
+    short.embedding[2] = short.embedding[1];
+    short.chunks = vec![vector(1), vector(2)];
+    let profiles = [(1, vector(0))];
+    let predict = |s: &Sample| match_meeting([&a, &b, s].into_iter(), &profiles, p)[2].1;
+    assert_eq!(predict(&short), None);
+    short.chunks.push(short.embedding.clone());
+    assert_eq!(predict(&short), Some(1));
+}
+
+#[tokio::test]
+async fn recovery_is_local_and_respects_manual_corrections() {
+    let db = enabled_db().await;
+    let enrollment = note(&db).await;
+    save(&db, enrollment, &[sample("speaker_0", 0)]).await;
+    remember(&db, enrollment, "Ada", None, 5.0).await.unwrap();
+    let groups = [
+        angled("speaker_1", 0.95, 10.0),
+        angled("speaker_2", 0.96, 7.0),
+        angled("speaker_3", 0.87, 4.0),
+    ];
+    let first = note(&db).await;
+    save(&db, first, &groups).await;
+    assert_eq!(
+        speakers::mappings(db.pool(), first).await.unwrap()["speaker_3"],
+        "Ada"
+    );
+    let next = note(&db).await;
+    save(&db, next, &groups[2..]).await;
+    assert!(speakers::mappings(db.pool(), next)
+        .await
+        .unwrap()
+        .is_empty());
+    speakers::rename(db.pool(), next, "speaker_1", "Bea")
+        .await
+        .unwrap();
+    save(&db, next, &groups).await;
+    let names = speakers::mappings(db.pool(), next).await.unwrap();
+    assert_eq!(names["speaker_1"], "Bea");
+    assert_eq!(names["speaker_2"], "Ada");
+    assert!(!names.contains_key("speaker_3"));
+    let (count, bytes): (i64, Vec<u8>) =
+        sqlx::query_as("SELECT sample_count, embedding FROM speaker_profiles")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(decode(&bytes).unwrap(), vector(0));
 }
 #[test]
 fn agreement_requires_support_and_rejects_a_conflicting_minority() {

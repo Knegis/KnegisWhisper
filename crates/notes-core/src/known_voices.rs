@@ -193,6 +193,115 @@ fn choose_consistent(sample: &Sample, profiles: &[(i64, Vec<f32>)], policy: Poli
     supported.then_some(candidate)
 }
 
+// Build two independent sets of references from direct matches only. Each
+// identity gets one vote in each set, regardless of how often it spoke.
+type References = Vec<(i64, Vec<f32>)>;
+fn meeting_references(
+    direct: &[(&Sample, Option<i64>)],
+    profiles: &[(i64, Vec<f32>)],
+    policy: Policy,
+) -> [References; 2] {
+    let strong = Policy {
+        threshold: policy.threshold.max(0.65),
+        margin: policy.margin.max(0.08),
+        ..policy
+    };
+    let mut groups = std::collections::BTreeMap::<i64, Vec<&Sample>>::new();
+    for &(sample, id) in direct {
+        let Some(id) = id else { continue };
+        if sample.seconds >= 6.0 && choose_consistent(sample, profiles, strong) == Some(id) {
+            groups.entry(id).or_default().push(sample);
+        }
+    }
+    let mut panels = [Vec::new(), Vec::new()];
+    for (id, mut group) in groups {
+        group.sort_by(|a, b| {
+            b.seconds
+                .total_cmp(&a.seconds)
+                .then(a.speaker_id.cmp(&b.speaker_id))
+        });
+        let [first, rest @ ..] = group.as_slice() else {
+            continue;
+        };
+        let Some(second) = rest.iter().find(|s| s.speaker_id != first.speaker_id) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (normalize(&first.embedding), normalize(&second.embedding)) else {
+            continue;
+        };
+        if a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>() >= 0.65 {
+            panels[0].push((id, a));
+            panels[1].push((id, b));
+        }
+    }
+    panels
+}
+
+fn recover_short(
+    sample: &Sample,
+    profiles: &[(i64, Vec<f32>)],
+    panels: &[References; 2],
+    policy: Policy,
+) -> Option<i64> {
+    if sample.seconds > 6.0 || panels[0].is_empty() {
+        return None;
+    }
+    // Keep the enrolled runner-up margin even for a near miss. A local
+    // reference must never switch the best enrolled identity.
+    let near = Policy {
+        threshold: (policy.threshold - 0.05).max(0.47),
+        ..policy
+    };
+    let id = choose_normalized(&sample.embedding, profiles, near)?;
+    let local = Policy {
+        threshold: policy.threshold.max(0.55),
+        ..policy
+    };
+    if panels
+        .iter()
+        .any(|p| choose_normalized(&sample.embedding, p, local) != Some(id))
+    {
+        return None;
+    }
+    let mut supported = false;
+    for chunk in &sample.chunks {
+        if choose_normalized(chunk, profiles, policy).is_some_and(|vote| vote != id) {
+            return None;
+        }
+        let votes = panels
+            .each_ref()
+            .map(|p| choose_normalized(chunk, p, local));
+        if votes.iter().flatten().any(|vote| *vote != id) {
+            return None;
+        }
+        supported |= votes == [Some(id); 2];
+    }
+    supported.then_some(id)
+}
+
+fn match_meeting<'a>(
+    samples: impl Iterator<Item = &'a Sample>,
+    profiles: &[(i64, Vec<f32>)],
+    policy: Policy,
+) -> Vec<(&'a Sample, Option<i64>)> {
+    let mut matches: Vec<_> = samples
+        .filter(|s| s.seconds.is_finite() && s.seconds >= policy.min_seconds)
+        .map(|s| (s, choose_consistent(s, profiles, policy)))
+        .collect();
+    if matches
+        .iter()
+        .any(|(s, id)| id.is_none() && s.seconds <= 6.0)
+    {
+        let panels = meeting_references(&matches, profiles, policy);
+        for (sample, id) in &mut matches {
+            if id.is_none() {
+                *id = recover_short(sample, profiles, &panels, policy);
+            }
+        }
+    }
+    matches
+}
+
 pub async fn enabled(pool: &SqlitePool) -> bool {
     kw_storage::settings::get_or(pool, KNOWN_VOICES_ENABLED_KEY, false)
         .await
@@ -235,11 +344,18 @@ pub async fn persist(
         .iter()
         .filter_map(|r| decode(r.get("embedding")).map(|v| (r.get::<i64, _>("id"), v)))
         .collect();
-    for sample in &analysis.samples {
-        if !sample.seconds.is_finite() || sample.seconds < policy.min_seconds {
-            continue;
-        }
-        if let Some(id) = choose_consistent(sample, &profiles, policy) {
+    if profiles.is_empty() {
+        return Ok(());
+    }
+    let excluded: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT speaker_id FROM speaker_manual_overrides WHERE note_id=? UNION SELECT speaker_id FROM speaker_mappings WHERE note_id=?"
+    ).bind(note_id).bind(note_id).fetch_all(&mut *conn).await?.into_iter().collect();
+    let samples = analysis
+        .samples
+        .iter()
+        .filter(|s| !excluded.contains(&s.speaker_id));
+    for (sample, id) in match_meeting(samples, &profiles, policy) {
+        if let Some(id) = id {
             let name: String = rows
                 .iter()
                 .find(|r| r.get::<i64, _>("id") == id)
