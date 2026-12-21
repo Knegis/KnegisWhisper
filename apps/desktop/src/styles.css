@@ -359,11 +359,10 @@ p { line-height: 1.5; }
  * lifted off the ground is a list panel, a card or a menu: white, rounded,
  * with a soft shadow.
  *
- * The card clips (`overflow: hidden`), which means it cannot scroll: a page
- * scrolls in a `.split-main`, with or without a list panel beside it -- or,
- * on Notes, in `.notes-main` inside it, which is exactly as tall as
- * `.split-main` so that a note's transcript column can keep to the window's
- * height (`.note-detail-wide`, below).
+ * Keep the card out of scrollIntoView's chain. With overflow: hidden, a
+ * transcript reveal could scroll the library, note and player together.
+ * Pages scroll inside `.split-main`. Notes has its own scroll containers
+ * inside that area so the transcript can keep to the height of the window.
  *
  * Every pill hover is written `:hover:not(:disabled)`. The generic
  * `button:hover:not(:disabled)` further down scores (0,2,1), which beats a
@@ -393,7 +392,7 @@ p { line-height: 1.5; }
 /* As tall as the controls, so the frog overflows evenly and leaves the row, and the pills, where they are. */
 .app-titlebar-mark { display: flex; align-items: center; justify-content: center; height: 36px; }
 
-.card { flex: 1; min-width: 0; display: flex; margin: 0; background: var(--bg); overflow: hidden; }
+.card { flex: 1; min-width: 0; display: flex; margin: 0; background: var(--bg); overflow: clip; }
 
 /*
  * A list panel beside a main area (`components/SplitView.tsx`).
@@ -410,8 +409,9 @@ p { line-height: 1.5; }
  * `.content` measured the same widths with it as without, from 720 to 1920px.
  */
 .split { flex: 1; min-width: 0; display: flex; }
-/* The list panel is lifted off the ground: a white rounded sheet, inset from the window's edges. */
-.list-panel { width: 280px; flex-shrink: 0; display: flex; flex-direction: column; overflow-y: auto; margin: 6px 0 14px 14px; background: var(--panel); border-radius: var(--r-card); box-shadow: var(--card-shadow); }
+/* Give the absolutely positioned screen-reader labels a containing block
+ * inside the library. Otherwise a count below the fold expands the whole split. */
+.list-panel { position: relative; width: 280px; flex-shrink: 0; display: flex; flex-direction: column; overflow-y: auto; margin: 6px 0 14px 14px; background: var(--panel); border-radius: var(--r-card); box-shadow: var(--card-shadow); }
 /*
  * Hidden, the panel slides out to the left and the main area grows into its place, and back. It
  * keeps its width and moves by its margin, so nothing in it reflows on the way; `.card` clips what
