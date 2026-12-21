@@ -232,6 +232,14 @@ mod tests {
     #[tokio::test]
     async fn upgrade_preserves_committed_wal_and_reopen_does_not_duplicate() {
         let dir = tempfile::tempdir().unwrap();
+        // Desktop startup keeps the scratch guard alive while opening the
+        // database. On Windows this also holds a handle to its parent.
+        #[cfg(windows)]
+        let _scratch = kw_security::private_directory::PrivateDirectory::create(
+            dir.path(),
+            "audio-private-v1",
+        )
+        .unwrap();
         let path = dir.path().join("user's data.db");
         let pool = SqlitePool::connect_with(
             SqliteConnectOptions::new()

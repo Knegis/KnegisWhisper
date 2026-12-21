@@ -47,6 +47,10 @@ includes committed changes in the write-ahead log. The app checks the
 snapshot's schema version and integrity, syncs it to disk, then publishes it
 without replacing an existing file. If this fails, migrations do not start.
 
+On Windows the desktop keeps the profile directory open while it uses
+temporary audio files. The directory handle permits renaming the verified
+backup inside the profile while preventing replacement of the directory itself.
+
 For the standard profile, the file is named
 `knegiswhisper.db.pre-upgrade-v<old-version>-<sha256>.sqlite`.
 An identical retry reuses the verified contents. Changed data gets its own

@@ -74,7 +74,9 @@ impl PrivateDirectory {
             if missing {
                 crate::file_acl::create_private_directory(&current)?;
             }
-            let directory = pin_windows_directory(&current, false)?;
+            // A nested WebView profile can pin the database directory a
+            // second time. Every such handle must allow child renames.
+            let directory = pin_windows_directory(&current, true)?;
             if missing || parts.peek().is_none() {
                 crate::file_acl::verify_private_directory_handle(&directory)?;
             }
@@ -126,7 +128,14 @@ impl PrivateDirectory {
                     }
                     _ => {}
                 }
-                pins.push(pin_windows_directory(&cumulative, publication)?);
+                // The scratch parent may also be the live profile. Windows
+                // needs write sharing on the destination directory to rename
+                // a verified database backup into place. Keep denying delete
+                // sharing on the directory itself and keep the scratch pin strict.
+                pins.push(pin_windows_directory(
+                    &cumulative,
+                    publication || cumulative == parent,
+                )?);
             }
             let path = parent.join(name);
             crate::file_acl::create_private_directory(&path)?;
@@ -726,6 +735,22 @@ mod tests {
         let dir = PrivateDirectory::create(parent.path(), &name).unwrap();
         std::fs::write(dir.path().join("converted.wav"), b"fixture").unwrap();
         assert!(PrivateDirectory::create(parent.path(), &name).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nested_webview_allows_backup_rename_but_keeps_profile_pinned() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("profile");
+        let profile = PrivateDirectory::development_profile(&path).unwrap();
+        let browser = PrivateDirectory::development_profile(&path.join("webview")).unwrap();
+        let partial = path.join("backup.partial");
+        let published = path.join("backup.sqlite");
+        std::fs::write(&partial, b"fixture").unwrap();
+        std::fs::rename(&partial, &published).unwrap();
+        assert_eq!(std::fs::read(&published).unwrap(), b"fixture");
+        assert!(std::fs::rename(browser.path(), path.join("moved")).is_err());
+        assert!(std::fs::rename(profile.path(), parent.path().join("moved")).is_err());
     }
 
     #[cfg(windows)]
