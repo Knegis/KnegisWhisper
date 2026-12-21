@@ -3658,8 +3658,12 @@ button.transcript-find:hover:not(:disabled) { background: var(--control-hover); 
  * sit inside `.content` and those would win otherwise.
  */
 .transcript .transcript-rename { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 8px; padding: 14px; border-radius: 18px; background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
-.transcript .transcript-rename input { box-sizing: border-box; width: 100%; min-width: 0; height: 36px; padding: 0 14px; border-radius: var(--r-control); background: var(--field); font-size: 14px; }
-.transcript .transcript-rename input:focus { background: var(--field); box-shadow: var(--field-ring); }
+.transcript .transcript-rename input[type="text"] { box-sizing: border-box; width: 100%; min-width: 0; height: 36px; padding: 0 14px; border-radius: var(--r-control); background: var(--field); font-size: 14px; }
+.transcript .transcript-rename input[type="text"]:focus { background: var(--field); box-shadow: var(--field-ring); }
+.transcript-voice { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 14px; line-height: 1.35; }
+.transcript-voice .muted { margin: 0; font-size: 13px; }
+.transcript-voice-profile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.transcript-voice-profile select { box-sizing: border-box; width: 100%; min-width: 0; text-overflow: ellipsis; }
 .transcript-rename-suggestions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 /* A block, so a long name ends in an ellipsis inside the column, with the whole of it in its title. */
 .transcript-rename-suggestions button.language-pill { display: block; height: 30px; max-width: 100%; padding: 0 12px; overflow: hidden; font-size: 12.5px; line-height: 30px; white-space: nowrap; text-overflow: ellipsis; }

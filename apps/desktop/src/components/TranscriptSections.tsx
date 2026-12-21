@@ -96,19 +96,21 @@ export function RenameForm({ target, suggestions, onRename, onClose, loadStatus 
   const heading = renameHeading(target.current);
   const typed = normaliseSpeakerName(value).toLocaleLowerCase();
   const shown = matchingSuggestions(target.current, value, suggestions);
+  const canRemember = known?.enabled && known.ready && !known.enrollmentReason;
+  const showProfiles = remember && canRemember && known.voices.length > 0;
 
   // Opened under a turn near the foot of the column, the form would be behind the player card:
   // brought into view, its scroll margins (`styles.css`) clear the card and the sticky header.
   useEffect(() => {
     formRef.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
-  }, []);
+  }, [showProfiles]);
 
   const submitName = async (name: string) => {
     if (saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onRename(target.speakerId, name, remember && !!name.trim(), replaceId);
+      await onRename(target.speakerId, name, !!canRemember && remember && !!name.trim(), showProfiles ? replaceId : null);
       onClose(target.speakerId);
     } catch (cause) {
       setError(message(cause));
@@ -135,18 +137,26 @@ export function RenameForm({ target, suggestions, onRename, onClose, loadStatus 
       {shown.map(name => <button key={name} type="button" className="language-pill" title={name} disabled={saving}
         aria-pressed={name.toLocaleLowerCase() === typed} onClick={() => { setValue(name); fieldRef.current?.focus(); }}>{name}</button>)}
     </div> : null}
-    {known?.enabled && known.ready ? <div>
-      <label><input type="checkbox" checked={remember} disabled={saving || !!known.enrollmentReason} onChange={e => setRemember(e.target.checked)} />Remember this voice on this computer</label>
-      {known.enrollmentReason ? <p>{known.enrollmentReason}</p> : null}
-      {remember ? <label>Voice profile <select disabled={saving} value={replaceId ?? "new"} onChange={e => setReplaceId(e.target.value === "new" ? null : Number(e.target.value))}>
-        <option value="new">Create a new voice</option>
-        {known.voices.map(v => <option key={v.id} value={v.id}>Replace sample for {v.displayName} (#{v.id})</option>)}
-      </select></label> : null}
+    {known?.enabled && known.ready ? <div className="transcript-voice">
+      <label className="switch-row">
+        <span>Remember this voice on this computer</span>
+        <input type="checkbox" role="switch" checked={remember} disabled={saving || !canRemember}
+          aria-describedby={known.enrollmentReason ? `${fieldId}-reason` : undefined}
+          onChange={e => { setRemember(e.target.checked); setReplaceId(null); }} />
+      </label>
+      {known.enrollmentReason ? <p className="muted" id={`${fieldId}-reason`}>{known.enrollmentReason}</p> : null}
+      {showProfiles ? <label className="transcript-voice-profile">
+        <span className="section-label">voice profile</span>
+        <select disabled={saving} value={replaceId ?? "new"} onChange={e => setReplaceId(e.target.value === "new" ? null : Number(e.target.value))}>
+          <option value="new">Create a new voice</option>
+          {known.voices.map(v => <option key={v.id} value={v.id}>Replace sample for {v.displayName} (#{v.id})</option>)}
+        </select>
+      </label> : null}
     </div> : null}
     <div className="transcript-rename-actions">
       {named ? <button type="button" disabled={saving} onClick={() => { void submitName(""); }}>Remove name</button> : null}
       <button type="button" disabled={saving} onClick={() => onClose(target.speakerId)}>Cancel</button>
-      <button type="submit" className="primary" disabled={saving || (!canSaveSpeakerName(value, target) && !(remember && value.trim()))}>Save</button>
+      <button type="submit" className="primary" disabled={saving || (!canSaveSpeakerName(value, target) && !(canRemember && remember && value.trim()))}>Save</button>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
   </form>;
