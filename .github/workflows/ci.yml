@@ -43,27 +43,8 @@ jobs:
       - run: npx vite build
         working-directory: apps/desktop
 
-      - name: Runner facts
-        shell: pwsh
-        run: |
-          "TEMP=$env:TEMP"
-          "TMP=$env:TMP"
-          "RUNNER_TEMP=$env:RUNNER_TEMP"
-          "GetTempPath=" + [System.IO.Path]::GetTempPath()
-          "workspace=$env:GITHUB_WORKSPACE"
-          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List | Out-String).Trim()
-          "elevated=" + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-          $webview = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
-          "WebView2 runtime=" + $webview.pv
-          "sound devices=" + @(Get-CimInstance Win32_SoundDevice).Count
-          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Root | Format-Table | Out-String
-
       - name: Build the test binary
         run: cargo test --no-run --profile ci --locked -p knegiswhisper --lib --features tauri-test
-
-      - name: 1. The check exactly as CI runs it (output withheld)
-        if: always()
-        run: node tools/ci/native-windows.mjs --only windows
 
       - name: 2. The same test with its output shown
         if: always()
@@ -71,20 +52,6 @@ jobs:
         run: |
           $root = Join-Path $env:GITHUB_WORKSPACE "target\ci-evidence\diagnose-2"
           New-Item -ItemType Directory -Force $root | Out-Null
-          $env:KW_AUTOMATION_PROFILE = Join-Path $root "native-progress-profile"
-          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root "webview"
-          cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test -- --ignored --exact --nocapture --test-threads=1 window_ipc_native_test::window_ipc_native_commands_private_events_and_playback
-          exit $LASTEXITCODE
-
-      - name: 3. The same test with the temp directory on the workspace drive
-        if: always()
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:GITHUB_WORKSPACE "target\ci-evidence\diagnose-3"
-          $temp = Join-Path $env:RUNNER_TEMP "kw-diagnose-temp"
-          New-Item -ItemType Directory -Force $root, $temp | Out-Null
-          $env:TEMP = $temp
-          $env:TMP = $temp
           $env:KW_AUTOMATION_PROFILE = Join-Path $root "native-progress-profile"
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root "webview"
           cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test -- --ignored --exact --nocapture --test-threads=1 window_ipc_native_test::window_ipc_native_commands_private_events_and_playback

@@ -154,6 +154,36 @@ fn window_ipc_native_commands_private_events_and_playback() {
                     #[cfg(debug_assertions)]
                     {
                         let data = std::path::PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").unwrap());
+                        // DIAGNOSTIC, throwaway branch only.
+                        {
+                            let port_path = data.join("EBWebView/DevToolsActivePort");
+                            let started = std::time::Instant::now();
+                            let mut appeared = None;
+                            while started.elapsed() < Duration::from_secs(10) {
+                                if port_path.exists() {
+                                    appeared = Some(started.elapsed());
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            eprintln!("DIAG env WEBVIEW2_USER_DATA_FOLDER = {data:?}");
+                            eprintln!("DIAG env WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = {:?}", std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"));
+                            eprintln!("DIAG port file appeared after {appeared:?}");
+                            for dir in [data.clone(), data.join("EBWebView"), profile.clone(), profile.join("EBWebView")] {
+                                let names: Vec<String> = match std::fs::read_dir(&dir) {
+                                    Ok(entries) => entries.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+                                    Err(e) => vec![format!("<{e}>")],
+                                };
+                                eprintln!("DIAG listing {dir:?}: {names:?}");
+                            }
+                            let listing = std::process::Command::new("powershell")
+                                .args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine }"])
+                                .output();
+                            match listing {
+                                Ok(out) => eprintln!("DIAG browser processes:\n{}", String::from_utf8_lossy(&out.stdout)),
+                                Err(e) => eprintln!("DIAG process listing failed: {e}"),
+                            }
+                        }
                         let port_file = std::fs::read_to_string(data.join("EBWebView/DevToolsActivePort")).map_err(|e| e.to_string())?;
                         if port_file.lines().next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0) == 0 {
                             return Err("the hidden development browser did not allocate its debugger port".into());
