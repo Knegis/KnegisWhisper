@@ -278,7 +278,7 @@ impl Cleanup for ModelCleanup {
         };
 
         let _local_lease = if matches!(route, kw_reasoning_core::ChatRoute::Local) {
-            Some(self.local.requests.lock().await)
+            Some(self.local.request_lease().await)
         } else {
             None
         };

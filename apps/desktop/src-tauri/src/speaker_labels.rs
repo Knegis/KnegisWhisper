@@ -103,66 +103,40 @@ fn label(
 /// runs. A job the last run left unfinished is marked interrupted first and
 /// is not started again here.
 pub fn start(app: AppHandle, state: AppState) {
+    use crate::job_worker::{next_job, retry_storage, Operation};
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = jobs::recover(state.db().pool()).await {
-            tracing::error!(%error, "could not recover speaker label jobs");
+        if let Err(error) =
+            retry_storage(Operation::Recover, || jobs::recover(state.db().pool())).await
+        {
+            tracing::error!(failure = %error.diagnostic(), "could not recover speaker label jobs");
             return;
         }
         settle_removals(state.db(), state.recording_directory()).await;
         loop {
-            match jobs::claim(state.db().pool()).await {
-                Ok(Some(job)) => {
-                    let _ = app.emit(EVENT, job.note_id);
-                    // Dropping `run` kills the diarizer, so Continue without
-                    // and Trash stop it rather than wait it out. Only an
-                    // answer that the job is no longer this one stops it: a
-                    // status that could not be read is not a cancellation,
-                    // and treating it as one left the job marked as running
-                    // with nothing running it.
-                    let stopped = async {
-                        loop {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                            if stop_running(jobs::active(state.db().pool(), &job).await) {
-                                break;
-                            }
-                        }
-                    };
-                    let result = tokio::select! {
-                        result = run(&state, &job) => Some(result),
-                        () = stopped => None,
-                    };
-                    if let Some(Err(error)) = result {
-                        tracing::warn!(note_id = job.note_id, %error, "speaker labels were not added");
-                        if let Err(error) =
-                            jobs::fail(state.db().pool(), job.note_id, job.generation, &error).await
-                        {
-                            tracing::error!(%error, "could not record a failed speaker label job");
-                        }
-                    }
-                    settle_removals(state.db(), state.recording_directory()).await;
-                    let _ = app.emit(EVENT, job.note_id);
-                    // Its summary may have been queued with it.
-                    let _ = app.emit(crate::summaries::SUMMARY_EVENT, job.note_id);
-                }
-                Ok(None) => tokio::time::sleep(Duration::from_millis(500)).await,
-                Err(error) => {
-                    tracing::warn!(%error, "could not read the speaker label queue");
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+            let job = next_job("speaker labels", || jobs::claim(state.db().pool())).await;
+            let _ = app.emit(EVENT, job.note_id);
+            let result = crate::job_worker::while_current(
+                Duration::from_millis(500),
+                run(&state, &job),
+                || jobs::active(state.db().pool(), &job),
+            )
+            .await;
+            if let Some(Err(error)) = result {
+                tracing::warn!(note_id = job.note_id, %error, "speaker labels were not added");
+                if let Err(error) = retry_storage(Operation::RecordFailure, || {
+                    jobs::fail(state.db().pool(), job.note_id, job.generation, &error)
+                })
+                .await
+                {
+                    tracing::error!(failure = %error.diagnostic(), "could not record a failed speaker label job");
                 }
             }
+            settle_removals(state.db(), state.recording_directory()).await;
+            let _ = app.emit(EVENT, job.note_id);
+            // Its summary may have been queued with it.
+            let _ = app.emit(crate::summaries::SUMMARY_EVENT, job.note_id);
         }
     });
-}
-
-/// Whether what was read of a running job says to stop it.
-fn stop_running<E: std::fmt::Display>(active: Result<bool, E>) -> bool {
-    match active {
-        Ok(active) => !active,
-        Err(error) => {
-            tracing::warn!(%error, "could not read a speaker label job's status; leaving it running");
-            false
-        }
-    }
 }
 
 async fn run(state: &AppState, job: &Job) -> Result<(), String> {
@@ -188,7 +162,7 @@ async fn run(state: &AppState, job: &Job) -> Result<(), String> {
     }
     let duration = recording.duration_seconds.unwrap_or_default();
 
-    let turns = match crate::diarization::turns(&path, duration).await {
+    let (turns, supports_voices) = match crate::diarization::turns(&path, duration).await {
         Ok(Some(turns)) => turns,
         Ok(None) => {
             return Err(
@@ -200,22 +174,28 @@ async fn run(state: &AppState, job: &Job) -> Result<(), String> {
         Err(error) => return Err(format!("Speaker labels could not be produced: {error}")),
     };
     let (after, mut detail) = label(&before, &turns, duration)?;
-    let samples = match crate::known_voices::extract(state.db(), &path, &turns, job.recognize).await
-    {
-        Ok(samples) => {
-            if samples.warning.is_some() {
-                detail.clone_from(&samples.warning);
+    // A concurrent model install must not rebrand legacy CAM++ turns as ResNet.
+    let samples = if !supports_voices {
+        kw_notes_core::known_voices::Analysis::default()
+    } else {
+        match crate::known_voices::extract(state.db(), &path, &turns, job.recognize).await {
+            Ok(samples) => {
+                if samples.warning.is_some() {
+                    detail.clone_from(&samples.warning);
+                }
+                samples
             }
-            samples
-        }
-        Err(error) => {
-            detail = Some(format!(
-                "Known voices could not run: {error}. Speaker labels were preserved."
-            ));
-            kw_notes_core::known_voices::Analysis::default()
+            Err(error) => {
+                detail = Some(format!(
+                    "Known voices could not run: {error}. Speaker labels were preserved."
+                ));
+                kw_notes_core::known_voices::Analysis::default()
+            }
         }
     };
-    jobs::finish(pool, job, &before, &after, detail.as_deref(), &samples).await
+    jobs::finish(pool, job, &before, &after, detail.as_deref(), &samples)
+        .await
+        .map_err(Into::into)
 }
 
 /// Delete the recordings whose meetings asked for that and whose labels are
@@ -276,8 +256,8 @@ async fn settle_removals(db: &kw_storage::Db, directory: &std::path::Path) {
 pub async fn note_speaker_labels_get(
     state: State<'_, AppState>,
     id: i64,
-) -> Result<Option<SpeakerLabelState>, String> {
-    jobs::state(state.db().pool(), id).await
+) -> Result<Option<SpeakerLabelState>, kw_notes_core::note_error::NoteReadError> {
+    jobs::state(state.db().pool(), id).await.map_err(Into::into)
 }
 
 /// Try again, or add labels to a note that continued without them.
@@ -286,10 +266,12 @@ pub async fn note_speaker_labels_retry(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
-) -> Result<Option<SpeakerLabelState>, String> {
+) -> Result<Option<SpeakerLabelState>, kw_notes_core::write_error::WriteError> {
     jobs::retry(state.db().pool(), id).await?;
     let _ = app.emit(EVENT, id);
-    jobs::state(state.db().pool(), id).await
+    jobs::state(state.db().pool(), id)
+        .await
+        .map_err(|error| error.after_write("Reload to check the speaker label change."))
 }
 
 /// Continue without speaker labels. A recording the meeting asked to delete
@@ -299,12 +281,14 @@ pub async fn note_speaker_labels_dismiss(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
-) -> Result<Option<SpeakerLabelState>, String> {
+) -> Result<Option<SpeakerLabelState>, kw_notes_core::write_error::WriteError> {
     jobs::dismiss(state.db().pool(), id).await?;
     settle_removals(state.db(), state.recording_directory()).await;
     let _ = app.emit(EVENT, id);
     let _ = app.emit(crate::summaries::SUMMARY_EVENT, id);
-    jobs::state(state.db().pool(), id).await
+    jobs::state(state.db().pool(), id)
+        .await
+        .map_err(|error| error.after_write("Reload to check the speaker label change."))
 }
 
 #[cfg(test)]
@@ -386,7 +370,7 @@ mod tests {
         let duration = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
         drop(reader);
 
-        let turns = crate::diarization::turns(&wav, duration)
+        let (turns, _) = crate::diarization::turns(&wav, duration)
             .await
             .expect("the diarizer ran")
             .expect("the runtime and models are installed");
@@ -398,14 +382,6 @@ mod tests {
         let segments: Vec<Segment> = serde_json::from_str(&labelled).unwrap();
         assert_eq!(segments[0].speaker.as_deref(), Some("speaker_0"));
         assert!(detail.is_none());
-    }
-
-    #[test]
-    fn a_job_is_stopped_only_when_it_is_known_not_to_be_the_one_running() {
-        assert!(stop_running(Ok::<_, sqlx::Error>(false)));
-        assert!(!stop_running(Ok::<_, sqlx::Error>(true)));
-        // A read that failed says nothing about the job.
-        assert!(!stop_running(Err(sqlx::Error::PoolClosed)));
     }
 
     #[tokio::test]

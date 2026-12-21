@@ -16,7 +16,7 @@ impl CalendarRuntime {
         let previous = self
             .read_previous_account(provider)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         if previous
             .as_deref()
             .is_some_and(|old| old.eq_ignore_ascii_case(email))
@@ -42,9 +42,9 @@ impl CalendarRuntime {
     ) -> Result<OAuthClientConfig, CalendarProblem> {
         let custom_id = settings::get::<String>(self.db.pool(), client_id_key(provider))
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         let secret = read_custom_secret(self.credentials.as_ref(), provider)
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(|_| credential_problem())?;
         match calendar_clients::resolve(provider.kind(), custom_id.as_deref(), secret) {
             ClientChoice::Custom(client) | ClientChoice::AppOwned(client) => Ok(client),
             ClientChoice::Missing => Err(CalendarProblem::ClientMisconfigured),
@@ -60,10 +60,8 @@ impl CalendarRuntime {
     pub(super) async fn read_previous_account(
         &self,
         provider: CalendarProvider,
-    ) -> CmdResult<Option<String>> {
-        settings::get::<String>(self.db.pool(), account_key(provider))
-            .await
-            .map_err(|e| fail("could not read the previously connected account", e))
+    ) -> Result<Option<String>, kw_storage::StorageError> {
+        settings::get::<String>(self.db.pool(), account_key(provider)).await
     }
 
     /// Consent and discovery perform no local grant writes. Installation has one
@@ -190,7 +188,7 @@ impl CalendarRuntime {
     ) -> Result<Vec<String>, CalendarProblem> {
         settings::get_or(self.db.pool(), cleanup_key(provider), Vec::<String>::new())
             .await
-            .map_err(|_| CalendarProblem::Storage)
+            .map_err(storage_problem())
     }
 
     /// Retain failed deletions durably. A live row always wins over a stale cleanup
@@ -206,7 +204,7 @@ impl CalendarRuntime {
         }
         let rows = tokens_repo::list(self.db.pool(), provider.kind())
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         let remaining: Vec<String> = refs
             .into_iter()
             .filter(|name| {
@@ -224,7 +222,7 @@ impl CalendarRuntime {
             .collect();
         settings::set(self.db.pool(), cleanup_key(provider), &remaining)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         if !remaining.is_empty() {
             tracing::warn!(
                 provider = provider.wire_str(),
@@ -248,14 +246,14 @@ impl CalendarRuntime {
         let previous = self
             .read_previous_account(provider)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         let new_row = tokens_repo::read(self.db.pool(), provider.kind(), email)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         let old_row = if let Some(previous) = &previous {
             tokens_repo::read(self.db.pool(), provider.kind(), previous)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?
+                .map_err(storage_problem())?
         } else {
             None
         };
@@ -291,12 +289,7 @@ impl CalendarRuntime {
             CalendarProblem::Storage
         })?;
         let commit = async {
-            let mut tx = self
-                .db
-                .pool()
-                .begin()
-                .await
-                .map_err(|_| CalendarProblem::Storage)?;
+            let mut tx = self.db.pool().begin().await.map_err(storage_problem())?;
             tokens_repo::upsert_on(
                 &mut *tx,
                 provider.kind(),
@@ -306,18 +299,18 @@ impl CalendarRuntime {
                 &tokens.scope,
             )
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
             // Purge before an overlapping calendar id can move to the new owner.
             if let Some(previous) = previous.as_deref().filter(|old| *old != email) {
                 events_repo::purge_account_on(&mut *tx, provider.kind(), previous)
                     .await
-                    .map_err(|_| CalendarProblem::Storage)?;
+                    .map_err(storage_problem())?;
                 calendars_repo::prune_calendars_on(&mut *tx, provider.kind(), previous, &[])
                     .await
-                    .map_err(|_| CalendarProblem::Storage)?;
+                    .map_err(storage_problem())?;
                 tokens_repo::delete_on(&mut *tx, provider.kind(), previous)
                     .await
-                    .map_err(|_| CalendarProblem::Storage)?;
+                    .map_err(storage_problem())?;
             }
             let mut keep = Vec::new();
             match calendars {
@@ -325,7 +318,7 @@ impl CalendarRuntime {
                     for entry in list {
                         calendars_repo::upsert_google_calendar_on(&mut *tx, email, entry)
                             .await
-                            .map_err(|_| CalendarProblem::Storage)?;
+                            .map_err(storage_problem())?;
                         keep.push(entry.id.clone());
                     }
                 }
@@ -333,30 +326,30 @@ impl CalendarRuntime {
                     for entry in list {
                         calendars_repo::upsert_microsoft_calendar_on(&mut *tx, email, entry)
                             .await
-                            .map_err(|_| CalendarProblem::Storage)?;
+                            .map_err(storage_problem())?;
                         keep.push(entry.id.clone());
                     }
                 }
             }
             calendars_repo::prune_calendars_on(&mut *tx, provider.kind(), email, &keep)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             events_repo::purge_account_on(&mut *tx, provider.kind(), email)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             settings::set_on(&mut *tx, account_key(provider), &email)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             calendars_repo::bind_cache_on(&mut *tx, provider.wire_str(), email)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             settings::remove_on(&mut *tx, last_sync_key(provider))
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             settings::set_on(&mut *tx, cleanup_key(provider), &cleanup)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
-            tx.commit().await.map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
+            tx.commit().await.map_err(storage_problem())?;
             Ok::<_, CalendarProblem>(keep.len())
         }
         .await;
@@ -382,7 +375,7 @@ impl CalendarRuntime {
                             }
                             settings::set(self.db.pool(), cleanup_key(provider), &refs)
                                 .await
-                                .map_err(|_| CalendarProblem::Storage)
+                                .map_err(storage_problem())
                         }
                         .await;
                         if queued.is_err() {
@@ -412,7 +405,12 @@ impl CalendarRuntime {
     pub async fn disconnect(&self, provider: CalendarProvider) -> CmdResult<()> {
         let _notify = self.notify_on_completion();
         let _guard = self.control(provider).acquire(CalendarOperation::Idle)?;
-        let Some(email) = self.read_previous_account(provider).await? else {
+        let Some(email) = self
+            .read_previous_account(provider)
+            .await
+            .map_err(storage_problem())
+            .map_err(problem_message)?
+        else {
             return Ok(());
         };
         self.process_cleanup(provider)
@@ -430,7 +428,14 @@ impl CalendarRuntime {
     ) -> CmdResult<()> {
         let _notify = self.notify_on_completion();
         let _guard = self.control(provider).acquire(CalendarOperation::Idle)?;
-        if self.read_previous_account(provider).await?.as_deref() == Some(email) {
+        if self
+            .read_previous_account(provider)
+            .await
+            .map_err(storage_problem())
+            .map_err(problem_message)?
+            .as_deref()
+            == Some(email)
+        {
             return Err("Use Disconnect to remove the connected account.".to_owned());
         }
         self.process_cleanup(provider)
@@ -449,7 +454,7 @@ impl CalendarRuntime {
     ) -> Result<(), CalendarProblem> {
         let row = tokens_repo::read(self.db.pool(), provider.kind(), email)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         if row.is_none() && !connected {
             return Ok(());
         }
@@ -463,11 +468,11 @@ impl CalendarRuntime {
             if let Some(active) = self
                 .read_previous_account(provider)
                 .await
-                .map_err(|_| CalendarProblem::Storage)?
+                .map_err(storage_problem())?
             {
                 if let Some(row) = tokens_repo::read(self.db.pool(), provider.kind(), &active)
                     .await
-                    .map_err(|_| CalendarProblem::Storage)?
+                    .map_err(storage_problem())?
                 {
                     // Old aliases can share a native slot. Removing an alias does
                     // not stop the active row referencing it, so never queue it.
@@ -475,36 +480,31 @@ impl CalendarRuntime {
                 }
             }
         }
-        let mut tx = self
-            .db
-            .pool()
-            .begin()
-            .await
-            .map_err(|_| CalendarProblem::Storage)?;
+        let mut tx = self.db.pool().begin().await.map_err(storage_problem())?;
         tokens_repo::delete_on(&mut *tx, provider.kind(), email)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         events_repo::purge_account_on(&mut *tx, provider.kind(), email)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         calendars_repo::prune_calendars_on(&mut *tx, provider.kind(), email, &[])
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         if connected {
             calendars_repo::clear_cache_binding_on(&mut *tx, provider.wire_str())
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             settings::remove_on(&mut *tx, account_key(provider))
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
             settings::remove_on(&mut *tx, last_sync_key(provider))
                 .await
-                .map_err(|_| CalendarProblem::Storage)?;
+                .map_err(storage_problem())?;
         }
         settings::set_on(&mut *tx, cleanup_key(provider), &cleanup)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
-        tx.commit().await.map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
+        tx.commit().await.map_err(storage_problem())?;
         self.process_cleanup(provider).await
     }
 }

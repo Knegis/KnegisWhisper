@@ -63,10 +63,10 @@ impl WriteError {
         Self::new(WriteCode::Missing, "This note no longer exists.")
     }
     pub fn trashed() -> Self {
-        Self::new(
-            WriteCode::Trashed,
-            "This note is in Trash. Restore it to edit it.",
-        )
+        Self::trashed_for("This note is in Trash. Restore it to edit it.")
+    }
+    pub(crate) fn trashed_for(message: &'static str) -> Self {
+        Self::new(WriteCode::Trashed, message)
     }
     pub fn rejected(message: impl Into<String>) -> Self {
         Self::new(WriteCode::Rejected, message)

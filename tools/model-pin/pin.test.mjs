@@ -580,7 +580,7 @@ test("hfRepos skips a whisper model hosted off Hugging Face rather than guessing
 });
 
 test("hfRepos reads every repository the committed registry downloads from", () => {
-  // GGUF, Whisper, and six sherpa/diarization repositories, including CAM++.
+  // GGUF, Whisper, and six sherpa/diarization repositories, including ResNet34 LM.
   // The count is asserted for
   // the reason the 39-object count is: a repository silently dropping out of
   // the registry would make --revisions read fewer and still report success.
@@ -729,20 +729,20 @@ test("the two diarization models are one segmentation and one embedding", () => 
 });
 
 test("the embedding model is a measured fixed-commit stated target", () => {
-  assert.deepEqual(statedTargets().find(t => t.id === "3dspeaker-campplus-en"), {
-    id: "3dspeaker-campplus-en",
+  assert.deepEqual(statedTargets().find(t => t.id === "wespeaker-resnet34-lm-en"), {
+    id: "wespeaker-resnet34-lm-en",
     repo: "csukuangfj/speaker-embedding-models",
-    revision: "0743f301363dec56491a490f6d6cbc9d67f9a3bf",
-    file: "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
-    sha256: "357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b",
-    sizeBytes: 29_596_978,
+    revision: "7829dca2f727a909e19d85983779c16db91a8f98",
+    file: "wespeaker_en_voxceleb_resnet34_LM.onnx",
+    sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
+    sizeBytes: 26_530_589,
     measured: true,
   });
 });
 
 test("hfRepos includes the embedding repository", () => {
   assert.deepEqual(hfRepos().find(r => r.repo === "csukuangfj/speaker-embedding-models"), {
-    repo: "csukuangfj/speaker-embedding-models", from: ["3dspeaker-campplus-en"],
+    repo: "csukuangfj/speaker-embedding-models", from: ["wespeaker-resnet34-lm-en"],
   });
 });
 

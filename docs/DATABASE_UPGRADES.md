@@ -36,6 +36,39 @@ transcript row links. Production recovery functions run after the first
 migration and again after reopening. An in-flight job must survive migration
 and be marked interrupted exactly once without running a provider.
 
+## Automatic backups
+
+Before a pending schema upgrade, the app writes a SQLite snapshot beside
+the existing database. A new database and a database already on the current
+schema need no backup. Before SQLite writes any pages the app restricts and
+checks access to the snapshot. Windows permits the current account, SYSTEM
+and local administrators. Unix permits only the owner. SQLite's VACUUM INTO
+includes committed changes in the write-ahead log. The app checks the
+snapshot's schema version and integrity, syncs it to disk, then publishes it
+without replacing an existing file. If this fails, migrations do not start.
+
+On Windows the desktop keeps the profile directory open while it uses
+temporary audio files. The directory handle permits renaming the verified
+backup inside the profile while preventing replacement of the directory itself.
+
+For the standard profile, the file is named
+`knegiswhisper.db.pre-upgrade-v<old-version>-<sha256>.sqlite`.
+An identical retry reuses the verified contents. Changed data gets its own
+copy. Leave space for a full snapshot on every attempt. The app retains the
+completed files until you remove them. They contain private notes, settings,
+transcripts and history, including data you may later delete in the app.
+Keep them private and remove obsolete copies after validating the upgrade.
+A database snapshot excludes audio files, sidecars and OS credentials.
+
+To test a rollback, quit all copies of the app and preserve the entire current
+profile. In a separate, empty profile, copy the matching backup under the
+original database name, normally `knegiswhisper.db`. Retain the backup itself.
+Never combine this copy with another database's WAL or SHM files. Restore
+matching recordings and other profile files from a full backup if needed.
+Open the copy with the build for that schema and check notes, settings,
+search and recording links before using it. Edits made after the snapshot
+will be absent. A file ending in `.partial` is incomplete.
+
 ## Interruption and recovery
 
 The test copies a closed synthetic database and injects a failing SQLite

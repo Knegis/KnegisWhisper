@@ -86,12 +86,8 @@
 //! through the same segmentation model returned four, with different
 //! boundaries.
 //!
-//! So the pipeline works and **the embedding model is language-sensitive in a
-//! way the segmentation model is not.** This project pins the English CAM++
-//! model only. English meetings are the measured case; a meeting in any other
-//! language will diarize worse and nothing in the output will say so. That is
-//! recorded here, in `docs/PLATFORM_SUPPORT.md`, and on the screen that offers
-//! the feature — not left for a user to infer from bad speaker turns.
+//! These measurements describe the original CAM++ model. New installations
+//! use English WeSpeaker ResNet34 LM. Other languages still require testing.
 //!
 //! ## What is invented rather than ported
 //!
@@ -134,7 +130,7 @@ const CONFIG_ECHO: &str = "OfflineSpeakerDiarizationConfig(";
 pub struct Models {
     /// `model.onnx` inside the extracted pyannote segmentation directory.
     pub segmentation: PathBuf,
-    /// The CAM++ speaker embedding model, a bare `.onnx` file rather than an
+    /// The speaker embedding model, a bare `.onnx` file rather than an
     /// archive.
     pub embedding: PathBuf,
 }

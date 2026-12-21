@@ -37,10 +37,36 @@ try {
   await cdp.evaluate("window.voiceReason=null");await open();
   assert.equal(await cdp.evaluate("document.querySelector('.transcript-rename input[type=checkbox]').disabled"),false);
   await cdp.evaluate("document.querySelector('.transcript-rename input[type=checkbox]').click()");
+  await until("!!document.querySelector('.transcript-rename select')");
+  assert.equal(await cdp.evaluate(`(() => {
+    const form = document.querySelector('.transcript-rename');
+    const toggle = form.querySelector('input[role=switch]');
+    const picker = form.querySelector('select');
+    return toggle.checked && toggle.offsetWidth === 52 && toggle.offsetHeight === 30
+      && picker.offsetWidth === form.querySelector('input[type=text]').offsetWidth
+      && form.scrollWidth <= form.clientWidth;
+  })()`),true);
+  await cdp.evaluate(`(() => {
+    const picker = document.querySelector('.transcript-rename select');
+    picker.value = '1';
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const toggleVoice = () => cdp.evaluate("document.querySelector('.transcript-rename input[role=switch]').click()");
+  await toggleVoice();
+  await until("!document.querySelector('.transcript-rename select')");
+  await toggleVoice();
+  await until("document.querySelector('.transcript-rename select')?.value === 'new'");
+  await cdp.evaluate(clickText(".transcript-rename button","Cancel"));
+  await cdp.evaluate("window.savedProfiles=window.voiceProfiles;window.voiceProfiles=[]");
+  await open();
+  await toggleVoice();
+  await until("document.querySelector('.transcript-rename input[role=switch]').checked");
+  assert.equal(await cdp.evaluate("!!document.querySelector('.transcript-rename select')"),false);
   await cdp.evaluate(clickText(".transcript-rename button","Save"));
   await until("!document.querySelector('.transcript-rename')");
   const enrollment=await cdp.evaluate("window.voiceCalls.find(x=>x.cmd==='known_voice_enroll')");
   assert.equal(enrollment.args.noteId,101);assert.ok(enrollment.args.speakerId);assert.equal(enrollment.args.replaceId,null);
+  await cdp.evaluate("window.voiceProfiles=window.savedProfiles");
   await cdp.evaluate(openSettingsScreen("Meetings"));await until("document.body.innerText.includes('Forget voice')");
   await cdp.evaluate(`(()=>{const g=[...document.querySelectorAll('h2')].find(x=>x.textContent==='Known voices').parentElement;g.querySelector('input[type=checkbox]').click();})()`);
   await until("window.voiceEnabled===false");

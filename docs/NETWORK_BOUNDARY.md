@@ -25,7 +25,7 @@ The list is mirrored in `config/forbidden-domains.json` under `allowedEgressPurp
 
 ## How it is enforced
 
-**By Clippy, not by review.** `crates/network-policy` builds the application's outbound
+`crates/network-policy` builds the application's outbound
 `reqwest::Client`, and constructing a request through it requires a `RequestPurpose`. A call
 site that cannot name its purpose does not compile.
 
@@ -43,9 +43,14 @@ The exceptions carry `#[allow(clippy::disallowed_methods)]` and a comment:
 * Test clients pointed at loopback stubs, in `network-policy`, `calendar-core`'s OAuth flow test,
   `provider-probe` and the desktop's calendar tests.
 
-**Not caught:** `reqwest::Client::default()` and `ClientBuilder::default()`. Clippy cannot name a
-method of a trait impl in `disallowed-methods` (measured with Clippy 1.99 on 2026-12-10). No
-code uses either today.
+Clippy cannot name the implementation of the `Default` trait here. The
+[network contract](../tools/command-audit/network.mjs) checks explicit
+`Client::default` and `ClientBuilder::default` uses outside `crates/network-policy`,
+including file-local aliases and qualified calls. Run it with
+`node tools/command-audit/network.mjs` or `node tools/release/contracts.mjs`.
+This source scan cannot resolve every inferred type, macro expansion or cross-file
+alias. It treats an unrelated type named `Client` conservatively. Use a distinct
+name in that case.
 
 **The frontend gets no network capability at all.** No `http:` permission in any Tauri
 capability file, and a strict CSP. React components cannot make outbound requests; they ask Rust,

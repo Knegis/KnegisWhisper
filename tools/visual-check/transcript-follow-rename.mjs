@@ -20,6 +20,56 @@ const key = async name => {
 };
 const follow = () => cdp.evaluate("document.querySelector('.follow-chip')?.getAttribute('aria-pressed') === 'true'");
 const click = async selector => press(cdp, await cdp.evaluate(centerOfText(selector, null)));
+
+// A long library and a short window used to let Follow scroll the entire Notes
+// workspace. Press actual text without scrollIntoView moving it for the test.
+async function checkBottomLines(scheme) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 749, deviceScaleFactor: 1.5, mobile: false });
+  await waitFor(cdp, "document.querySelector('.note-side-player audio')?.readyState >= 1");
+  const positions = () => cdp.evaluate(`(() => {
+    const read = selector => {
+      const node = document.querySelector(selector);
+      return [node.getBoundingClientRect().top, node.scrollTop];
+    };
+    return {
+      library: read(".list-panel"), note: read(".note-body"),
+      transcript: read(".note-side-body"), player: read(".note-side-player"),
+    };
+  })()`);
+  // The final line and another fully visible line above it, with more text
+  // below the fold. Neither click should move the reader's place.
+  for (const [index, seconds, fromEnd] of [[-1, 680, 0], [-3, 658, 95]]) {
+    await cdp.evaluate(`(() => {
+      const body = document.querySelector(".note-side-body");
+      body.scrollTop = body.scrollHeight - body.clientHeight - ${fromEnd};
+    })()`);
+    await waitFor(cdp, "document.querySelector('.follow-chip').getAttribute('aria-pressed') === 'false'");
+    const point = await cdp.evaluate(`(() => {
+      const line = [...document.querySelectorAll(".note-side .transcript-line")].at(${index});
+      const rect = line.querySelector(".transcript-text").getBoundingClientRect();
+      return { x: rect.left + 10, y: rect.top + 10 };
+    })()`);
+    const before = await positions();
+    await press(cdp, point);
+    await waitFor(cdp, `[...document.querySelectorAll(".note-side .transcript-line")].at(${index}).matches('[aria-current=true][aria-selected=true]')
+      && document.querySelector(".note-side-player audio").currentTime >= ${seconds}`, "the clicked line to play");
+    await delay(700); // Let the smooth reveal and its correction finish.
+    assert.equal(await follow(), true);
+    assert.deepEqual(await positions(), before, "playing visible text must keep Notes and the transcript in place");
+    if (fromEnd === 0) {
+      await cdp.screenshot(`${out}/${scheme}-last-line.png`);
+      // Explicit centring still goes through the browser's reveal path.
+      await click(".follow-chip");
+      assert.equal(await follow(), false);
+      await click(".follow-chip");
+      await delay(700);
+      assert.equal(await follow(), true);
+      assert.deepEqual(await positions(), before, "centring the last line must stay inside the transcript");
+    }
+    await cdp.evaluate("document.querySelector('.note-side-player audio').pause()");
+  }
+}
+
 try {
   browser = await launchEdge({ ...options, out, extraArgs: ["--inprivate"] });
   cdp = await connectCdp(browser.target.webSocketDebuggerUrl);
@@ -71,7 +121,12 @@ try {
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: 160 });
     await waitFor(cdp, "document.querySelector('.follow-chip')?.getAttribute('aria-pressed') === 'false'", "wheel interrupts reveal");
     await cdp.screenshot(`${out}/${scheme}-${width}.png`);
-    results.push({ scheme, width, checks: ["bounded rename Tab stops", "unowned scroll", "owned reveal", "F2 rename", "rename blocks Follow", "focus restoration", "word F2", "wheel interruption"] });
+    const checks = ["bounded rename Tab stops", "unowned scroll", "owned reveal", "F2 rename", "rename blocks Follow", "focus restoration", "word F2", "wheel interruption"];
+    if (width === 1440) {
+      await checkBottomLines(scheme);
+      checks.push("bottom-line playback and recentering at 1280x749");
+    }
+    results.push({ scheme, width, checks });
   }
   await writeFile(`${out}/report.json`, JSON.stringify({ scope: "headless Edge, invented fixtures", results }, null, 2));
   console.log(JSON.stringify({ passed: results.length, results }));

@@ -177,7 +177,7 @@ export function speakerLabelsChip(status: Pick<DiarizationStatus, "ready" | "ena
     };
   }
   // After the note is saved, not before it: the note no longer waits for them.
-  const cost = "They take roughly five minutes per hour of recording, and are added once the note is saved";
+  const cost = "Processing the full recording takes extra time after the note is saved";
   return {
     kind: "toggle",
     pressed: status.enabled,
@@ -194,7 +194,7 @@ export function speakerLabelsChip(status: Pick<DiarizationStatus, "ready" | "ena
  */
 export function speakerLabelsNote(status: Pick<DiarizationStatus, "ready" | "enabled"> | null): string | null {
   return status?.ready && status.enabled
-    ? "Speaker labels take roughly five minutes per hour of recording and are added once the note is saved. They're worse in languages other than English."
+    ? "Speaker labels take extra processing time after the note is saved. Accuracy may vary outside English."
     : null;
 }
 
@@ -478,11 +478,12 @@ export function recentPicture(id: number): "dusk" | "streak" | "orb" {
 
 
 /** Keep provider diagnostics and meeting content off the shareable indicator. */
-export function captionInterruption(reason: string | null | undefined): string {
-  if (reason?.includes("fell behind")) return "Captions stopped. The transcriber fell behind.";
-  if (reason?.includes("could not be written")) return "Captions stopped. Some audio couldn’t be saved.";
-  if (reason?.includes("stopped accepting audio") || reason?.includes("resume in time")) {
-    return "Captions stopped. The transcriber didn’t respond.";
+export function captionInterruption(kind: import("../generated/ipc-types.js").CaptionInterruption | null | undefined): string {
+  switch (kind) {
+    case "overflow": return "Captions stopped. The transcriber fell behind.";
+    case "write": return "Captions stopped. Some audio couldn’t be saved.";
+    case "send-timeout":
+    case "resume-timeout": return "Captions stopped. The transcriber didn’t respond.";
+    default: return "Captions stopped. Check Meetings for details.";
   }
-  return "Captions stopped. Check Meetings for details.";
 }

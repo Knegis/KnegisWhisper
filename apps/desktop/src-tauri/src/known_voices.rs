@@ -12,25 +12,44 @@ pub const KNOWN_VOICES_ENABLED_KEY: &str = "meetings.knownVoices";
 pub struct KnownVoicesStatus {
     pub enabled: bool,
     pub ready: bool,
+    pub can_install: bool,
     pub reason: Option<String>,
     pub voices: Vec<voices::KnownVoice>,
     pub enrollment_reason: Option<String>,
 }
-fn blocker() -> Option<String> {
-    if !cfg!(windows) {
-        return Some("Known voices currently requires Windows.".into());
+enum Blocker {
+    NeedsRuntime,
+    Unavailable(String),
+}
+
+impl Blocker {
+    fn message(self) -> String {
+        match self {
+            Self::NeedsRuntime => {
+                "Install the Known voices runtime to recognise returning participants.".into()
+            }
+            Self::Unavailable(reason) => reason,
+        }
     }
-    if voices::RELEASE_POLICY.is_none() {
-        return Some(
+}
+
+fn blocker() -> Option<Blocker> {
+    if !cfg!(windows) {
+        return Some(Blocker::Unavailable(
+            "Known voices currently requires Windows.".into(),
+        ));
+    }
+    if voices::active_policy().is_none() {
+        return Some(Blocker::Unavailable(
             "Known voices is awaiting validation on labelled recordings from separate days.".into(),
-        );
+        ));
     }
     if !crate::diarization::voice_runtime_ready() {
-        return Some(
-            "Install the Known voices runtime to recognise returning participants.".into(),
-        );
+        return Some(Blocker::NeedsRuntime);
     }
-    crate::diarization::voice_model().err()
+    crate::diarization::voice_model()
+        .err()
+        .map(Blocker::Unavailable)
 }
 #[tauri::command]
 pub async fn known_voices_status(
@@ -38,7 +57,9 @@ pub async fn known_voices_status(
     note_id: Option<i64>,
     speaker_id: Option<String>,
 ) -> Result<KnownVoicesStatus, String> {
-    let reason = blocker();
+    let blocked = blocker();
+    let can_install = matches!(blocked, Some(Blocker::NeedsRuntime));
+    let reason = blocked.map(Blocker::message);
     let reason = if reason.is_none() && !crate::diarization::is_enabled(state.db()).await {
         Some("Enable Speaker labels first.".into())
     } else {
@@ -48,6 +69,7 @@ pub async fn known_voices_status(
         enrollment_reason: enrollment_reason(&state, note_id, speaker_id.as_deref()).await,
         enabled: voices::enabled(state.db().pool()).await,
         ready: reason.is_none(),
+        can_install,
         reason,
         voices: voices::list(state.db().pool())
             .await
@@ -95,7 +117,7 @@ pub async fn known_voices_set_enabled(
 ) -> Result<(), String> {
     if enabled {
         if let Some(reason) = blocker() {
-            return Err(reason);
+            return Err(reason.message());
         }
         if !crate::diarization::is_enabled(state.db()).await {
             return Err("Enable Speaker labels first".into());
@@ -114,9 +136,9 @@ pub async fn known_voice_enroll(
     replace_id: Option<i64>,
 ) -> Result<i64, String> {
     if let Some(reason) = blocker() {
-        return Err(reason);
+        return Err(reason.message());
     }
-    let policy = voices::RELEASE_POLICY.ok_or("Known voices has not passed validation")?;
+    let policy = voices::active_policy().ok_or("Known voices has not passed validation")?;
     let expected_generation = voices::generation(state.db().pool())
         .await
         .map_err(|e| e.to_string())?;
@@ -146,7 +168,10 @@ pub async fn known_voice_enroll(
         .ok_or("No usable speech for this speaker")?;
     // The worker verified the file before and after extraction. Recheck again at
     // the enrollment boundary; DB source, attachment, and generation are checked in its transaction.
-    if crate::voice_worker::hash_file(&wav)? != source.sha256 {
+    let current_hash = tokio::task::spawn_blocking(move || crate::voice_worker::hash_file(&wav))
+        .await
+        .map_err(|e| e.to_string())??;
+    if current_hash != source.sha256 {
         return Err("Recording changed during enrollment".into());
     }
     voices::enroll(
@@ -209,7 +234,7 @@ pub async fn extract(
     turns: &[kw_meeting_core::diarization::Turn],
     recognize: bool,
 ) -> Result<voices::Analysis, String> {
-    extract_with_policy(db, wav, turns, recognize, voices::RELEASE_POLICY).await
+    extract_with_policy(db, wav, turns, recognize, voices::active_policy()).await
 }
 async fn extract_with_policy(
     db: &kw_storage::Db,
@@ -241,14 +266,7 @@ async fn extract_with_policy(
             .ok_or("Invalid recording path")?,
         sha256: hash,
         pipeline: voices::MODEL_ID.into(),
-        turns: turns
-            .iter()
-            .map(|t| voices::VoiceTurn {
-                start_seconds: t.start_seconds,
-                end_seconds: t.end_seconds,
-                speaker: t.speaker,
-            })
-            .collect(),
+        turns: crate::voice_worker::recording_turns(turns, duration),
         duration,
     };
     let mut analysis = voices::Analysis {
@@ -314,6 +332,7 @@ mod tests {
             threshold: 0.9,
             margin: 0.1,
             min_seconds: 3.0,
+            recover_fragments: false,
         });
         let recovered = super::extract_with_policy(&db, &wav, &turns, false, policy)
             .await

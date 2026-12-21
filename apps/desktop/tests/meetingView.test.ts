@@ -25,6 +25,7 @@ import {
   summaryModelName,
   summaryPrivacyLine,
 } from "../src/lib/meetingView.js";
+import { diarizationBlocker } from "../src/lib/labels.js";
 import { timeOfDay } from "../src/lib/dayGroups.js";
 import type { Detected, Folder, MicrophoneCheck, SummarySettings } from "../src/generated/ipc-types.js";
 
@@ -434,7 +435,7 @@ test("speaker labels are a toggle where they can run, and say what they cost", (
     const chip = speakerLabelsChip({ ready: true, enabled });
     if (chip?.kind !== "toggle") return assert.fail("expected a toggle");
     assert.equal(chip.pressed, enabled);
-    assert.match(chip.title, /five minutes/);
+    assert.match(chip.title, /extra time after the note is saved/);
   }
 });
 
@@ -455,7 +456,7 @@ test("speaker labels not read yet draw no chip, so a load can't flash needs setu
 });
 
 test("what speaker labels cost is said only while they will run", () => {
-  assert.match(speakerLabelsNote({ ready: true, enabled: true }) ?? "", /five minutes.*English/);
+  assert.match(speakerLabelsNote({ ready: true, enabled: true }) ?? "", /extra processing time.*English/);
   assert.equal(speakerLabelsNote({ ready: true, enabled: false }), null);
   assert.equal(speakerLabelsNote({ ready: false, enabled: true }), null);
   assert.equal(speakerLabelsNote(null), null);
@@ -463,9 +464,17 @@ test("what speaker labels cost is said only while they will run", () => {
 
 
 test("caption failures give a safe reason on the recording indicator", () => {
-  assert.match(captionInterruption("Live transcription fell behind."), /fell behind/);
-  assert.match(captionInterruption("Some audio could not be written."), /saved/);
-  assert.match(captionInterruption("The transcriber stopped accepting audio."), /respond/);
-  assert.equal(captionInterruption("private remote details"), "Captions stopped. Check Meetings for details.");
-  assert.equal(captionInterruption(null), captionInterruption("private remote details"));
+  assert.match(captionInterruption("overflow"), /fell behind/);
+  assert.match(captionInterruption("write"), /saved/);
+  assert.match(captionInterruption("send-timeout"), /respond/);
+  assert.equal(captionInterruption(undefined), "Captions stopped. Check Meetings for details.");
+  assert.equal(captionInterruption(null), captionInterruption(undefined));
+  assert.equal(captionInterruption("send-timeout"), captionInterruption("resume-timeout"));
+});
+
+test("an installed legacy speaker model can label while the upgrade is optional", () => {
+  const status = { cliInstalled: true, ready: true, models: [{ installed: true }, { installed: false }] };
+  assert.match(diarizationBlocker(status) ?? "", /CAM\+\+.*ResNet34 LM/);
+  assert.match(diarizationBlocker({ ...status, ready: false }) ?? "", /missing/);
+  assert.equal(diarizationBlocker({ ...status, models: [{ installed: true }, { installed: true }] }), null);
 });

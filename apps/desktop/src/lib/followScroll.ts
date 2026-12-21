@@ -131,13 +131,13 @@ export const CARD_CLEARANCE = 24;
 export type Band = { top: number; bottom: number };
 
 /**
- * The part of the transcript's scroller the playing line is kept in: the scroller's box inside its
- * border, less the sticky head at the top and the player card -- its height plus
- * `CARD_CLEARANCE` -- at the bottom. Both layouts: the column's card floats over its scroller's
- * foot, and the mini player is held to the foot of `.notes-main`.
+ * Follow keeps the playing line below the sticky heading. The inline mini player
+ * overlaps the scroller and needs clearance. Pass null for the sidebar, where
+ * the scroller already ends above the player.
  */
-export function followBand(scroller: Band, headHeight: number, cardHeight: number): Band {
-  return { top: scroller.top + headHeight, bottom: scroller.bottom - cardHeight - CARD_CLEARANCE };
+export function followBand(scroller: Band, headHeight: number, overlayHeight: number | null): Band {
+  const reserve = overlayHeight === null ? 0 : overlayHeight + CARD_CLEARANCE;
+  return { top: scroller.top + headHeight, bottom: scroller.bottom - reserve };
 }
 
 /** A pixel either side that still counts as inside: a line scrolled to an edge can measure a fraction past it. */

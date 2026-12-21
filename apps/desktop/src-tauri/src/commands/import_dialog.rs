@@ -225,7 +225,7 @@ mod dialog_grant_tests {
 }
 
 /// Import an existing OpenWhispr database.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ts_rs::TS)]
 pub struct ImportRequest {
     /// Absolute path to the source `transcriptions.db`, as
     /// [`pick_import_file`] returned it.

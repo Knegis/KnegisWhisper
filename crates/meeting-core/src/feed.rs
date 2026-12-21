@@ -16,9 +16,20 @@ const MAX_BYTES: usize = 1_024_000;
 const BLOCKS: usize = 64;
 const STUCK: Duration = Duration::from_secs(15);
 const DRAIN: Duration = Duration::from_secs(5);
-const OVERFLOW: &str =
-    "Live transcription fell behind. Captions stopped to keep recording times accurate.";
-const WRITE_ERROR: &str = "Some audio could not be written. Captions stopped because their timing may no longer match the recording.";
+/// A short, non-sensitive classification for the recording indicator.
+/// Provider diagnostics are never used as instructions to the renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS, thiserror::Error)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptionInterruption {
+    #[error("Live transcription fell behind. Captions stopped to keep recording times accurate.")]
+    Overflow,
+    #[error("Some audio could not be written. Captions stopped because their timing may no longer match the recording.")]
+    Write,
+    #[error("The transcriber did not resume in time.")]
+    ResumeTimeout,
+    #[error("The transcriber stopped accepting audio.")]
+    SendTimeout,
+}
 
 #[derive(Debug, Default)]
 struct Counters {
@@ -81,7 +92,7 @@ struct Block {
 pub struct Sender {
     // Drop this before the queue. A dropped signal starts the normal drain
     // budget. An explicit signal interrupts even a pending send immediately.
-    cut: Option<oneshot::Sender<&'static str>>,
+    cut: Option<oneshot::Sender<CaptionInterruption>>,
     queue: mpsc::Sender<Block>,
     stats: Stats,
     clock: LiveClock,
@@ -92,7 +103,7 @@ pub struct Sender {
 
 #[derive(Debug)]
 pub struct Receiver {
-    cut: oneshot::Receiver<&'static str>,
+    cut: oneshot::Receiver<CaptionInterruption>,
     queue: mpsc::Receiver<Block>,
     stats: Stats,
 }
@@ -120,7 +131,7 @@ pub fn channel(resumable: bool) -> (Sender, Receiver) {
 }
 
 impl Sender {
-    fn reject(&mut self, start: [u64; 2], reason: &'static str) {
+    fn reject(&mut self, start: [u64; 2], reason: CaptionInterruption) {
         let _ = self.stats.counters.first_rejected.set(start);
         if !self.in_gap {
             self.stats.counters.gaps.fetch_add(1, Ordering::Relaxed);
@@ -138,7 +149,7 @@ impl Sender {
     pub fn write_failed(&mut self) {
         if self.cut.is_some() {
             self.resumable = false;
-            self.reject(self.end, WRITE_ERROR);
+            self.reject(self.end, CaptionInterruption::Write);
         }
     }
 
@@ -162,7 +173,7 @@ impl Sender {
                 .try_acquire_many_owned(bytes)
                 .ok()
         }) else {
-            self.reject(start, OVERFLOW);
+            self.reject(start, CaptionInterruption::Overflow);
             return;
         };
         self.stats
@@ -176,7 +187,9 @@ impl Sender {
             _allocation: allocation,
         }) {
             Ok(()) => self.in_gap = false,
-            Err(mpsc::error::TrySendError::Full(_)) => self.reject(start, OVERFLOW),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.reject(start, CaptionInterruption::Overflow)
+            }
             Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
     }
@@ -218,7 +231,7 @@ async fn send_blocks(
                 let at = start as f64 / f64::from(wav::TARGET_SAMPLE_RATE);
                 timeout(STUCK, provider.source_resumes(source, at))
                     .await
-                    .map_err(|_| failed("The transcriber did not resume in time."))??;
+                    .map_err(|_| CaptionInterruption::ResumeTimeout)??;
             }
             // Only one second of scratch at a time, at most 48k * (4 + 2).
             for slice in samples.chunks(wav::TARGET_SAMPLE_RATE as usize) {
@@ -240,7 +253,7 @@ async fn send_blocks(
                 };
                 timeout(STUCK, provider.send_audio(AudioChunk { pcm, source }))
                     .await
-                    .map_err(|_| failed("The transcriber stopped accepting audio."))??;
+                    .map_err(|_| CaptionInterruption::SendTimeout)??;
             }
             *end = start.saturating_add(samples.len() as u64);
         }
@@ -285,7 +298,7 @@ impl Receiver {
             tokio::select! {
                 biased;
                 cut = self.cut => match cut {
-                    Ok(reason) => return Err(failed(reason)),
+                    Ok(reason) => return Err(reason.into()),
                     Err(_) => timeout(DRAIN, sends).await
                         .map_err(|_| failed("Live audio did not drain before the deadline."))??,
                 },

@@ -8,7 +8,6 @@ export const NAV = [
   { id: "dictation", label: "Dictation" },
   { id: "meetings", label: "Meetings" },
   { id: "notes", label: "Notes" },
-  { id: "activity", label: "Activity" },
   {
     id: "settings",
     label: "Settings",
@@ -39,16 +38,11 @@ export const NAV = [
 ] as const;
 
 /**
- * A screen reached from inside another screen rather than from the pills or
- * the Settings sheet.
- *
- * `notes-upload` is still a `ViewId` -- `App.tsx`'s switch still has a case
- * for it, and `PAGES` still carries its title -- but it is not one of `NAV`'s
- * destinations, so neither the pills nor the Settings sheet lists it. `parent`
- * is the pill that should read as current while an inner view is open;
- * `railOf` below is what reads it.
+ * Screens opened from other pages. Each keeps its own history entry and
+ * page title while its parent stays selected in the title bar.
  */
 export const INNER_VIEWS = [
+  { id: "activity", label: "Activity", parent: "home" },
   { id: "notes-upload", label: "Import audio or video", parent: "notes" },
 ] as const;
 
@@ -175,14 +169,14 @@ export function eyebrowOf(view: ViewId): string | null {
 }
 
 /**
- * Home, the three jobs, Activity and Settings.
+ * Home, the three jobs and Settings.
  *
  * Written out rather than derived from `NAV`, because it is not `NAV`'s
  * top level -- `developer` is a top-level group there and is not a pill
  * here. The labels are still `NAV`'s: `NavPills.tsx` reads them from the tree.
  * The name is the rail's, which these pills replaced.
  */
-export const RAIL = ["home", "dictation", "meetings", "notes", "activity", "settings"] as const;
+export const RAIL = ["home", "dictation", "meetings", "notes", "settings"] as const;
 
 export type RailId = (typeof RAIL)[number];
 

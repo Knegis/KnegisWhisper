@@ -596,7 +596,9 @@ mod windows_impl {
         }
     }
 
-    fn sid_string(sid: PSID) -> Result<String, String> {
+    /// # Safety
+    /// The caller must keep a valid, aligned SID alive for this entire call.
+    unsafe fn sid_string(sid: PSID) -> Result<String, String> {
         let mut raw = PWSTR::null();
         // SAFETY: `sid` points at a valid SID for the duration of the call, and
         // `raw` receives a `LocalAlloc`ed string freed below.
@@ -656,7 +658,9 @@ mod windows_impl {
     }
 
     pub(crate) fn current_user_sid() -> Result<String, String> {
-        sid_string(token_user()?.psid())
+        let user = token_user()?;
+        // SAFETY: token_user copied a validated token SID into the live, aligned buffer.
+        unsafe { sid_string(user.psid()) }
     }
 
     /// Supply a protected DACL at creation, before any external writer can
@@ -747,7 +751,9 @@ mod windows_impl {
             )
         };
         check(status, "GetSecurityInfo")?;
-        let facts = collect(owner, dacl, descriptor);
+        // SAFETY: GetSecurityInfo succeeded. The owner and DACL refer
+        // to the returned descriptor, which remains allocated until below.
+        let facts = unsafe { collect(owner, dacl, descriptor) };
         // SAFETY: the descriptor was allocated by GetSecurityInfo.
         unsafe {
             let _ = LocalFree(HLOCAL(descriptor.0));
@@ -757,7 +763,7 @@ mod windows_impl {
 
     #[cfg(test)]
     pub(super) fn token_user_sid_for_test() -> Result<String, String> {
-        sid_string(token_user()?.psid())
+        current_user_sid()
     }
 
     fn read_token_user(token: HANDLE, needed: u32) -> Result<SidBuffer, String> {
@@ -812,7 +818,9 @@ mod windows_impl {
     fn requested(grants: &Grants, kind: PathKind) -> Result<Requested, String> {
         let mut allowed = Vec::with_capacity(grants.sids.len());
         for sid in &grants.sids {
-            allowed.push(sid_string(sid.psid())?);
+            // SAFETY: grants owns the aligned token and well-known SIDs, all
+            // initialized by successful Win32 calls and borrowed through the copy.
+            allowed.push(unsafe { sid_string(sid.psid()) }?);
         }
         Ok(Requested {
             allowed,
@@ -962,7 +970,9 @@ mod windows_impl {
         };
         check(status, "GetNamedSecurityInfoW")?;
 
-        let facts = collect(owner, dacl, descriptor);
+        // SAFETY: GetNamedSecurityInfoW succeeded. The owner and DACL refer
+        // to the returned descriptor, which remains allocated until below.
+        let facts = unsafe { collect(owner, dacl, descriptor) };
         // SAFETY: `descriptor` came from `LocalAlloc` inside
         // `GetNamedSecurityInfoW`; `facts` owns copies of everything read out
         // of it, and nothing here touches it again.
@@ -972,7 +982,10 @@ mod windows_impl {
         facts
     }
 
-    fn collect(
+    /// # Safety
+    /// The descriptor must come from a successful security-info query and
+    /// remain live. Non-null owner and DACL pointers must belong to it.
+    unsafe fn collect(
         owner: PSID,
         dacl: *mut ACL,
         descriptor: PSECURITY_DESCRIPTOR,
@@ -980,7 +993,8 @@ mod windows_impl {
         let owner = if owner.is_invalid() {
             String::new()
         } else {
-            sid_string(owner)?
+            // SAFETY: the owner is present and the caller keeps its descriptor live.
+            unsafe { sid_string(owner) }?
         };
 
         let mut control = 0_u16;
@@ -996,7 +1010,8 @@ mod windows_impl {
             // A NULL access list. Not "nothing is granted" — no check at all.
             None
         } else {
-            Some(collect_aces(dacl)?)
+            // SAFETY: this is the non-null DACL of the borrowed descriptor.
+            Some(unsafe { collect_aces(dacl) }?)
         };
 
         Ok(DaclFacts {
@@ -1006,7 +1021,10 @@ mod windows_impl {
         })
     }
 
-    fn collect_aces(dacl: *mut ACL) -> Result<Vec<AceFacts>, String> {
+    /// # Safety
+    /// The caller must provide a non-null, valid ACL from a live Windows
+    /// security descriptor. Its ACEs must remain readable for this call.
+    unsafe fn collect_aces(dacl: *mut ACL) -> Result<Vec<AceFacts>, String> {
         // SAFETY: `dacl` is non-null and points into the descriptor the read
         // returned.
         let count = unsafe { (*dacl).AceCount };
@@ -1033,8 +1051,11 @@ mod windows_impl {
                 // SAFETY: same. `addr_of_mut!` rather than a reference because
                 // the SID overruns the declared `u32`.
                 let sid = PSID(unsafe { std::ptr::addr_of_mut!((*known).SidStart) }.cast());
+                // SAFETY: the allow/deny ACE embeds a SID at SidStart, and
+                // the caller retains the security descriptor that owns this ACE.
+                let sid = unsafe { sid_string(sid) }?;
                 aces.push(AceFacts {
-                    sid: sid_string(sid)?,
+                    sid,
                     kind: if ace_type == ACCESS_ALLOWED_ACE_TYPE {
                         AceKind::Allow
                     } else {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { eyebrowOf, NAV, INNER_VIEWS, DEFAULT_VIEW, RAIL, SETTINGS_PANEL, childrenOf, groupOf, isGroup, railOf, srSuffixOf } from "../src/lib/navigation.js";
 
-const topLevel = ["home", "dictation", "meetings", "notes", "activity"];
+const topLevel = ["home", "dictation", "meetings", "notes"];
 const groups = {
   settings: ["microphone", "languages", "intelligence", "privacy", "shortcuts", "meeting-settings", "vocabulary", "calendar"],
   developer: ["transcription", "local-llm", "providers", "api", "cli", "mcp", "diagnostics"],
@@ -49,12 +49,13 @@ test("an inner view's id does not collide with any nav id", () => {
   }
 });
 
-test("the rail keeps direct navigation from Home to all four workflows and Settings", () => {
-  assert.deepEqual(RAIL, ["home", "dictation", "meetings", "notes", "activity", "settings"]);
+test("the title bar keeps the four main destinations and Settings", () => {
+  assert.deepEqual(RAIL, [...topLevel, "settings"]);
 });
 
 test("railOf maps every view to the rail entry that reads as current", () => {
   assert.equal(railOf("notes-upload"), "notes");
+  assert.equal(railOf("activity"), "home");
   assert.equal(railOf("dictation"), "dictation");
   // A top-level leaf is its own rail entry.
   for (const entry of NAV) if (!isGroup(entry)) assert.equal(railOf(entry.id), entry.id);
@@ -95,5 +96,6 @@ test("a page's eyebrow says which part of the application it belongs to", () => 
   assert.equal(eyebrowOf("transcription"), "advanced");
   assert.equal(eyebrowOf("api"), "advanced");
   assert.equal(eyebrowOf("notes-upload"), "notes");
+  assert.equal(eyebrowOf("activity"), "home");
   assert.equal(eyebrowOf("dictation"), null);
 });

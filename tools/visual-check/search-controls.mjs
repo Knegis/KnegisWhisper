@@ -68,7 +68,7 @@ try {
     }
     assert.equal(resting.duration,"0.5s");
     assert.equal(resting.ease,"cubic-bezier(0.7, 0.01, 0.11, 0.96)");
-    assert.equal(resting.basis,"270px");
+    assert.equal(resting.basis,"320px");
     await pointer(".titlebar-search input");
     await delay(560);
     const open = await read();
@@ -77,7 +77,7 @@ try {
     assert.equal(open.title.outline,"none");
     await key("Escape",27);
     await delay(560);
-    assert.equal((await read()).basis,"270px");
+    assert.equal((await read()).basis,resting.basis);
     await pointer(".panel-search input");
     await delay(360);
     assert.equal((await read()).notes.outline,"none");

@@ -40,6 +40,7 @@ pub fn mcp_binary_name() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct CliStatus {
     pub blocked_reason: Option<String>,
+    pub access_revoked: bool,
     /// The binary's name on this platform, e.g. `knegiswhisper.exe`.
     pub binary_name: String,
     /// Where this actually found it, if anywhere.
@@ -64,12 +65,14 @@ pub fn cli_status(api: State<'_, Arc<LocalApiRuntime>>) -> CliStatus {
     // every call, so this screen describes the file as it is rather than as it
     // was when the API started -- see KNEG-110.
     let permissions = api.permissions_now();
+    let (blocked_reason, access_revoked) = api.blocked_status();
     CliStatus {
         binary_name: cli_binary_name(),
         binary_location: locate_default(&cli_binary_name()),
         discovery_path: api.discovery_path().display().to_string(),
         local_api_running: api.is_running(),
-        blocked_reason: api.blocked_reason(),
+        blocked_reason,
+        access_revoked,
         discovery_permissions: permissions.as_ref().map(DiscoveryPermissions::from),
     }
 }
@@ -79,6 +82,7 @@ pub fn cli_status(api: State<'_, Arc<LocalApiRuntime>>) -> CliStatus {
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub blocked_reason: Option<String>,
+    pub access_revoked: bool,
     /// The binary's name on this platform, e.g. `knegiswhisper-mcp.exe`.
     pub binary_name: String,
     /// Where this actually found it, if anywhere.
@@ -114,13 +118,15 @@ pub fn mcp_status(api: State<'_, Arc<LocalApiRuntime>>) -> McpStatus {
     // while the application is running, and both screens must report the same
     // current fact rather than separate startup memories.
     let permissions = api.permissions_now();
+    let (blocked_reason, access_revoked) = api.blocked_status();
     McpStatus {
         binary_name,
         binary_location: location,
         command,
         discovery_path: api.discovery_path().display().to_string(),
         local_api_running: api.is_running(),
-        blocked_reason: api.blocked_reason(),
+        blocked_reason,
+        access_revoked,
         discovery_permissions: permissions.as_ref().map(DiscoveryPermissions::from),
     }
 }

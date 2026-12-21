@@ -366,6 +366,14 @@ async fn a_folder_deleted_between_the_lookup_and_the_save_still_saves_the_note()
         .await
         .unwrap();
     assert!(missing);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pragma_foreign_key_check")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        0,
+        "no dangling folder id may survive the retry"
+    );
     let note = kw_notes_core::notes::get(db.pool(), id)
         .await
         .unwrap()

@@ -1080,8 +1080,7 @@ chosen by pressing the Folder chip and its row. The page's `invoke` is wrapped
 the plan on `meeting_status` while the meeting runs, as Rust keeps it with the
 session. Their `meeting_stop` saves a new meeting note as Rust's `keep` does
 and announces the outcome as Rust's `stop` does, which is what makes the page
-read Recent again. Each check starts from a fresh load at 1000x720. Five
-checks:
+read Recent again. The first five checks start from a fresh load at 1000x720.
 
 1. With "Board review" typed and Internal (fixture folder 3) chosen, the
    Folder chip reads "Save to Internal". One `meeting_start` carries that
@@ -1098,6 +1097,10 @@ checks:
 5. No name and no folder: `meeting_start` gets `null` for both, the live title
    is "Meeting", and the note is named "Meeting — " and when it started, in no
    folder.
+6. The idle recording tiles in Meetings and Dictation match in size and
+   align at 1280x750. At 1000x720 with a detected call and at the minimum
+   window size of 720x520 without a call, the tiles still match in size
+   and Start recording stays in view.
 
 Measured in headless Edge against dev fixtures, not in the Tauri window; a
 false check makes it exit 1. Rust's own side -- the plan beside the

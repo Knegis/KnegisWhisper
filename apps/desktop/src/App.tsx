@@ -23,14 +23,13 @@ import { LanguagePopup } from "./components/LanguagePopup";
  * this module never repeats it for routing or root-element setup.
  * In-memory history tracks pages and individual notes within the main window.
  *
- * The list of screens is no longer here. `lib/navigation.ts` holds the tree —
- * three top-level destinations plus the `Settings` and `Developer` groups —
- * and the four pills drawn from it. `components/NavPills.tsx` renders the
- * pills and `components/SettingsSheet.tsx` shows both groups' screens as
- * tiles. Two things follow from that split:
+ * `lib/navigation.ts` defines Home, Dictation, Meetings and Notes, their
+ * inner screens and the Settings and Developer groups. `components/NavPills.tsx`
+ * renders the main destinations and Settings. `components/SettingsSheet.tsx`
+ * shows both groups' screens as tiles.
  *
- *   - **`ViewId` is derived from the tree**, so the switch below is exhaustive
- *     over exactly the screens the pills and the Settings sheet can reach.
+ *   - **`ViewId` is derived from the tree**, so the switch below covers
+ *     every page, including Activity and file import.
  *     Adding a nav entry without a branch here is a compile error rather than
  *     an item that opens a blank window, which is what the old chain of
  *     ternaries did.
@@ -51,8 +50,8 @@ import { LanguagePopup } from "./components/LanguagePopup";
  * history, the recent and interrupted recordings, the notes library -- and
  * each goes into the card bare, with no `.content` and no `PageHeader`: a
  * task hero says what Dictation and Meetings are for, and a note's own title
- * is the heading on Notes. Notes > Upload is the one page with no panel; it
- * keeps its `PageHeader`.
+ * is the heading on Notes. Home, Activity and Notes > Upload keep their
+ * `PageHeader` and have no list panel.
  * Providers keeps a `PageHeader` too, but draws it itself: its search field
  * and Test connections sit in the header, and what they hold is the page's
  * own state, so this file leaves its copy out for that one view.
@@ -427,9 +426,8 @@ function Shell() {
     </>
   );
 
-  // Every other screen -- the settings and developer screens, and
-  // `notes-upload` -- scrolls in `.split-main` with no panel beside it: the
-  // card clips its overflow, so the page cannot scroll the card itself.
+  // Screens without a list panel scroll in `.split-main`. The card clips
+  // its overflow, so the page cannot scroll the card itself.
   return frame(<div className="split-main">{content}</div>);
 }
 

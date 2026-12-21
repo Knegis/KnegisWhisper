@@ -13,6 +13,9 @@ workspace = true
 
 [dependencies]
 futures.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
+tokio.workspace = true
 libsqlite3-sys = "0.30.1"
 sqlx.workspace = true
 serde.workspace = true
@@ -27,7 +30,3 @@ kw-security.workspace = true
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = ["Win32_UI_Shell", "Win32_System_Com"]
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs"] }
-tempfile = "3"

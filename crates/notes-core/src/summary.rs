@@ -1,4 +1,5 @@
 //! Durable summary state. Generated prose never replaces the original note.
+use crate::note_error::NoteError;
 use crate::write_error::WriteError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,7 +34,7 @@ impl Default for SummarySettings {
     }
 }
 impl SummarySettings {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), NoteError> {
         if self.model.trim().is_empty()
             || (self.provider.trim().is_empty() && self.self_hosted_url.is_none())
         {
@@ -129,14 +130,14 @@ fn speakers_sql(note: &str) -> String {
 
 /// The speaker names `job` is made with, keyed by speaker label: the ones
 /// the note had when it started, not the note's now (KNEG-605).
-pub fn job_speakers(job: &Job) -> Result<std::collections::BTreeMap<String, String>, String> {
+pub fn job_speakers(job: &Job) -> Result<std::collections::BTreeMap<String, String>, NoteError> {
     job.source_speakers
         .as_deref()
         .map_or_else(
             || Ok(std::collections::BTreeMap::new()),
             serde_json::from_str,
         )
-        .map_err(|_| "Could not read the note's speaker names.".to_owned())
+        .map_err(NoteError::SpeakerNames)
 }
 
 pub fn source_hash(transcript: &str, participants: Option<&str>) -> String {
@@ -180,22 +181,24 @@ pub(crate) async fn enqueue_completed(
 /// A note's summary as one consistent pair of text and revision: every read
 /// runs in one read transaction, so a write committed between them cannot mix
 /// two versions (plan 1 T2).
-pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+pub async fn state(pool: &SqlitePool, id: i64) -> Result<SummaryState, NoteError> {
+    let mut tx = pool.begin().await?;
     let state = state_in(&mut tx, id).await?;
-    tx.commit().await.map_err(|e| e.to_string())?;
+    tx.commit().await?;
     Ok(state)
 }
 
 /// The same reads on the caller's connection, inside its transaction.
-pub async fn state_in(connection: &mut SqliteConnection, id: i64) -> Result<SummaryState, String> {
+pub async fn state_in(
+    connection: &mut SqliteConnection,
+    id: i64,
+) -> Result<SummaryState, NoteError> {
     let sql = format!("SELECT {} FROM notes WHERE id = ?", crate::notes::COLUMNS);
     let note = sqlx::query_as::<_, crate::notes::Note>(&sql)
         .bind(id)
         .fetch_optional(&mut *connection)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("This note no longer exists.")?;
+        .await?
+        .ok_or(NoteError::Missing)?;
     type Meta = (
         i64,
         bool,
@@ -207,7 +210,7 @@ pub async fn state_in(connection: &mut SqliteConnection, id: i64) -> Result<Summ
         String,
         Option<String>,
     );
-    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json,source_speakers FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(&mut *connection).await.map_err(|e|e.to_string())?;
+    let meta: Option<Meta> = sqlx::query_as("SELECT revision,edited,source_hash,references_json,language,generated_at,model,topics_json,source_speakers FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(&mut *connection).await?;
     let legacy = note.enhanced_content.is_some() && meta.as_ref().is_none_or(|m| m.2.is_none());
     let (revision, edited, hash, refs, language, generated_at, model, topics, speakers) = meta
         .unwrap_or((
@@ -224,15 +227,13 @@ pub async fn state_in(connection: &mut SqliteConnection, id: i64) -> Result<Summ
     let current_speakers: String = sqlx::query_scalar(&format!("SELECT {}", speakers_sql("?")))
         .bind(id)
         .fetch_one(&mut *connection)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let job: Option<(String, i64, i64, Option<String>)> = sqlx::query_as(
         "SELECT status,completed,total,error FROM note_summary_jobs WHERE note_id=?",
     )
     .bind(id)
     .fetch_optional(&mut *connection)
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
     let (status, completed, total, error) =
         job.map_or((None, 0, 0, None), |(s, c, t, e)| (Some(s), c, t, e));
     // The names are compared beside the hash rather than in it, so a summary
@@ -282,19 +283,23 @@ pub async fn enqueue(
     expected_revision: i64,
     replace_edited: bool,
     retry: bool,
-) -> Result<(), String> {
+) -> Result<(), NoteError> {
     settings.validate()?;
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await?;
     // Acquire the writer lock before reading revisions.
-    sqlx::query("INSERT OR IGNORE INTO note_summary_meta(note_id,edited) SELECT id,enhanced_content IS NOT NULL FROM notes WHERE id=?").bind(id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    let (source,participants,speakers,revision,edited,trashed): (Option<String>,Option<String>,String,i64,bool,bool)=sqlx::query_as(&format!("SELECT n.transcript,n.participants,{},m.revision,m.edited,n.trashed_at IS NOT NULL FROM notes n JOIN note_summary_meta m ON n.id=m.note_id WHERE n.id=?", speakers_sql("n.id"))).bind(id).fetch_one(&mut *tx).await.map_err(|_|"This note no longer exists.")?;
+    sqlx::query("INSERT OR IGNORE INTO note_summary_meta(note_id,edited) SELECT id,enhanced_content IS NOT NULL FROM notes WHERE id=?").bind(id).execute(&mut *tx).await?;
+    let (source,participants,speakers,revision,edited,trashed): (Option<String>,Option<String>,String,i64,bool,bool)=sqlx::query_as(&format!("SELECT n.transcript,n.participants,{},m.revision,m.edited,n.trashed_at IS NOT NULL FROM notes n JOIN note_summary_meta m ON n.id=m.note_id WHERE n.id=?", speakers_sql("n.id"))).bind(id).fetch_optional(&mut *tx).await?.ok_or(NoteError::Missing)?;
     // Nothing works on a note in Trash (KNEG-401). Dropping the transaction
     // takes back the meta row inserted above.
     if trashed {
-        return Err("This note is in Trash. Restore it to summarise it.".into());
+        return Err(NoteError::Trashed(
+            "This note is in Trash. Restore it to summarise it.",
+        ));
     }
     if revision != expected_revision {
-        return Err("Summary changed. Reload before regenerating.".into());
+        return Err(NoteError::Conflict(
+            "Summary changed. Reload before regenerating.",
+        ));
     }
     if edited && !replace_edited {
         return Err("Confirm replacing the edited summary first.".into());
@@ -302,13 +307,15 @@ pub async fn enqueue(
     let source = source
         .filter(|s| !s.trim().is_empty() && s.trim() != "[]")
         .ok_or("This note has no transcript to summarise.")?;
-    let config = serde_json::to_string(settings).map_err(|e| e.to_string())?;
-    let previous: Option<PreviousJob> = sqlx::query_as("SELECT status,source_transcript,source_participants,source_speakers,settings_json,chunks_json FROM note_summary_jobs WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let config = serde_json::to_string(settings)?;
+    let previous: Option<PreviousJob> = sqlx::query_as("SELECT status,source_transcript,source_participants,source_speakers,settings_json,chunks_json FROM note_summary_jobs WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await?;
     if previous
         .as_ref()
         .is_some_and(|p| matches!(p.status.as_str(), "queued" | "processing"))
     {
-        return Err("A summary is already queued or processing.".into());
+        return Err(NoteError::Conflict(
+            "A summary is already queued or processing.",
+        ));
     }
     let chunks = previous
         .filter(|p| {
@@ -320,16 +327,24 @@ pub async fn enqueue(
         })
         .map_or_else(|| "{}".into(), |p| p.chunks_json);
     sqlx::query("INSERT INTO note_summary_jobs(note_id,status,settings_json,source_transcript,source_participants,source_speakers,expected_revision,chunks_json) VALUES (?,'queued',?,?,?,?,?,?) ON CONFLICT(note_id) DO UPDATE SET generation=generation+1,status='queued',automatic=0,settings_json=excluded.settings_json,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,source_speakers=excluded.source_speakers,expected_revision=excluded.expected_revision,chunks_json=excluded.chunks_json,error=NULL,completed=0,total=0,created_at=CURRENT_TIMESTAMP")
-      .bind(id).bind(config).bind(source).bind(participants).bind(speakers).bind(revision).bind(chunks).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+      .bind(id).bind(config).bind(source).bind(participants).bind(speakers).bind(revision).bind(chunks).execute(&mut *tx).await?;
+    tx.commit().await.map_err(NoteError::Commit)
 }
 
-pub async fn edit(pool: &SqlitePool, id: i64, revision: i64, content: &str) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    apply_edit(&mut tx, id, revision, content)
-        .await
-        .map_err(|error| error.message)?;
-    tx.commit().await.map_err(|e| e.to_string())
+pub async fn edit(
+    pool: &SqlitePool,
+    id: i64,
+    revision: i64,
+    content: &str,
+) -> Result<(), NoteError> {
+    let mut tx = pool.begin().await?;
+    apply_edit(&mut tx, id, revision, content).await?;
+    tx.commit().await.map_err(NoteError::Commit)
+}
+
+fn summary_write_error(error: sqlx::Error) -> WriteError {
+    NoteError::Database(error)
+        .before_write("Could not write the summary. Your draft is still open.")
 }
 
 /// An edit, replying with exactly the text and revision it committed: the
@@ -342,17 +357,14 @@ pub async fn edit_and_state(
     revision: i64,
     content: &str,
 ) -> Result<SummaryState, WriteError> {
-    let mut tx = pool.begin().await.map_err(|_| {
-        WriteError::rejected("Could not write the summary. Your draft is still open.")
-    })?;
+    let mut tx = pool.begin().await.map_err(summary_write_error)?;
     apply_edit(&mut tx, id, revision, content).await?;
-    let state = state_in(&mut tx, id).await.map_err(|_| {
-        WriteError::rejected("The summary could not be checked. Your edit remains in this window.")
+    let state = state_in(&mut tx, id).await.map_err(|error| {
+        error.before_write("The summary could not be checked. Your edit remains in this window.")
     })?;
-    tx.commit().await.map_err(|_| {
-        WriteError::unknown(
-            "Could not confirm the summary save. Retry to check the stored version.",
-        )
+    tx.commit().await.map_err(|error| {
+        NoteError::Commit(error)
+            .after_write("Could not confirm the summary save. Retry to check the stored version.")
     })?;
     Ok(state)
 }
@@ -367,9 +379,7 @@ async fn apply_edit(
         .bind(id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| {
-            WriteError::rejected("Could not write the summary. Your draft is still open.")
-        })?;
+        .map_err(summary_write_error)?;
     // Nothing edits a note in Trash (KNEG-401): a save already on its way when
     // it went is refused. Read under the writer lock the insert above took, and
     // dropping the transaction takes that insert back.
@@ -378,9 +388,7 @@ async fn apply_edit(
             .bind(id)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(|_| {
-                WriteError::rejected("Could not write the summary. Your draft is still open.")
-            })?;
+            .map_err(summary_write_error)?;
     match trashed {
         None => return Err(WriteError::missing()),
         Some(true) => return Err(WriteError::trashed()),
@@ -393,7 +401,7 @@ async fn apply_edit(
     .bind(revision)
     .execute(&mut *tx)
     .await
-    .map_err(|_| WriteError::rejected("Could not write the summary. Your draft is still open."))?
+    .map_err(summary_write_error)?
     .rows_affected();
     if changed != 1 {
         return Err(WriteError::conflict(
@@ -405,17 +413,15 @@ async fn apply_edit(
         .bind(id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| {
-            WriteError::rejected("Could not write the summary. Your draft is still open.")
-        })?;
+        .map_err(summary_write_error)?;
     Ok(())
 }
 
-pub async fn cancel(pool: &SqlitePool, id: i64) -> Result<(), String> {
-    let mut connection = pool.acquire().await.map_err(|e| e.to_string())?;
+pub async fn cancel(pool: &SqlitePool, id: i64) -> Result<(), NoteError> {
+    let mut connection = pool.acquire().await?;
     cancel_on(&mut connection, id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(NoteError::from)
 }
 /// [`cancel`] on a connection, so moving a note to Trash cancels its summary
 /// in the same transaction (KNEG-401).
@@ -549,33 +555,32 @@ pub async fn finish(
     refs: &[SummaryReference],
     topics: &[SummaryTopic],
     language: &str,
-) -> Result<(), String> {
-    let settings: SummarySettings =
-        serde_json::from_str(&job.settings_json).map_err(|e| e.to_string())?;
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+) -> Result<(), NoteError> {
+    let settings: SummarySettings = serde_json::from_str(&job.settings_json)?;
+    let mut tx = pool.begin().await?;
     let accept = format!("UPDATE note_summary_jobs SET status='succeeded',chunks_json='{{}}',completed=total WHERE note_id=? AND generation=? AND status='processing' AND EXISTS(SELECT 1 FROM notes n LEFT JOIN note_summary_meta m ON m.note_id=n.id WHERE n.id=note_summary_jobs.note_id AND n.transcript=note_summary_jobs.source_transcript AND n.participants IS note_summary_jobs.source_participants AND {} IS note_summary_jobs.source_speakers AND COALESCE(m.revision,0)=note_summary_jobs.expected_revision)", speakers_sql("n.id"));
     let changed = sqlx::query(&accept)
         .bind(job.note_id)
         .bind(job.generation)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?
+        .await?
         .rows_affected();
     if changed != 1 {
-        return Err("The source or summary changed; this result was not saved.".into());
+        return Err(NoteError::Conflict(
+            "The source or summary changed; this result was not saved.",
+        ));
     }
-    let refs = serde_json::to_string(refs).map_err(|e| e.to_string())?;
-    let topics = serde_json::to_string(topics).map_err(|e| e.to_string())?;
+    let refs = serde_json::to_string(refs)?;
+    let topics = serde_json::to_string(topics)?;
     // prompt_version 3: the prompt asks for topics (KNEG-449).
     sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,source_participants,source_speakers,references_json,topics_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,3,CURRENT_TIMESTAMP) ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,edited=0,source_hash=excluded.source_hash,source_transcript=excluded.source_transcript,source_participants=excluded.source_participants,source_speakers=excluded.source_speakers,references_json=excluded.references_json,topics_json=excluded.topics_json,provider=excluded.provider,model=excluded.model,language=excluded.language,prompt_version=excluded.prompt_version,generated_at=CURRENT_TIMESTAMP")
-      .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(&job.source_speakers).bind(refs).bind(topics).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+      .bind(job.note_id).bind(job.expected_revision+1).bind(source_hash(&job.source_transcript,job.source_participants.as_deref())).bind(&job.source_transcript).bind(&job.source_participants).bind(&job.source_speakers).bind(refs).bind(topics).bind(&settings.provider).bind(&settings.model).bind(language).execute(&mut *tx).await?;
     sqlx::query("UPDATE notes SET enhanced_content=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(content)
         .bind(job.note_id)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+        .await?;
+    tx.commit().await.map_err(NoteError::Commit)
 }
 
 impl std::fmt::Debug for SummarySettings {
@@ -1247,6 +1252,43 @@ mod tests {
         let count:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM note_summary_jobs)+(SELECT count(*) FROM note_summary_meta)").fetch_one(db.pool()).await.unwrap();
         assert_eq!(count, 0);
     }
+    #[tokio::test]
+    async fn an_invalidated_generation_can_be_retried_without_restarting() {
+        let (db, settings, id) = fixture(true).await;
+        let pool = db.pool();
+        let stale = claim(pool).await.unwrap().unwrap();
+        sqlx::query("UPDATE notes SET transcript=? WHERE id=?")
+            .bind(r#"[{"text":"Revised"}]"#)
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(!active(pool, &stale).await.unwrap());
+        assert!(enqueue(pool, id, &settings, 0, false, false).await.is_err());
+        fail(pool, &stale, "source changed").await.unwrap();
+        enqueue(pool, id, &settings, 0, false, false).await.unwrap();
+        let next = claim(pool).await.unwrap().unwrap();
+        fail(pool, &stale, "late reply").await.unwrap();
+        assert!(active(pool, &next).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn enqueue_distinguishes_missing_note_and_storage_failure() {
+        let (db, settings, id) = fixture(false).await;
+        assert!(matches!(
+            enqueue(db.pool(), -1, &settings, 0, false, false).await,
+            Err(NoteError::Missing)
+        ));
+        sqlx::query("DROP TABLE speaker_mappings")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            enqueue(db.pool(), id, &settings, 0, false, false).await,
+            Err(NoteError::Database(_))
+        ));
+    }
+
     /// KNEG-401. A note moved to Trash takes its summary work with it: a
     /// queued job is cancelled before it starts, one being made can't be
     /// finished, and none is queued while the note is there. Restored, it can
@@ -1263,18 +1305,19 @@ mod tests {
         let refused = enqueue(db.pool(), id, &settings, 0, false, false)
             .await
             .unwrap_err();
+        assert!(matches!(refused, NoteError::Trashed(_)));
+        let refused = WriteError::from(refused);
+        assert_eq!(refused.recovery, crate::write_error::WriteRecovery::Restore);
         assert_eq!(
-            refused,
+            refused.message,
             "This note is in Trash. Restore it to summarise it."
         );
         assert!(claim(db.pool()).await.unwrap().is_none());
-        // Nor is its summary edited: a save on its way when it went is refused.
-        assert_eq!(
-            edit(db.pool(), id, 0, "Written in Trash")
-                .await
-                .unwrap_err(),
-            "This note is in Trash. Restore it to edit it."
-        );
+        let error: WriteError = edit(db.pool(), id, 0, "Written in Trash")
+            .await
+            .unwrap_err()
+            .into();
+        assert_eq!(error.code, crate::write_error::WriteCode::Trashed);
         assert_eq!(
             notes::get(db.pool(), id)
                 .await

@@ -17,6 +17,7 @@
 pub mod activity;
 pub mod correction;
 pub mod document;
+pub mod note_error;
 pub mod notes;
 pub mod people;
 #[cfg(unix)]

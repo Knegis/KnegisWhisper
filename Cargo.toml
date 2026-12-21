@@ -186,6 +186,7 @@ unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
 # Fail the build on anything that panics in library code. This app runs
 # unattended in the background; an unwrap on a missing window handle or a
 # poisoned mutex is a crash the user cannot diagnose. Pluely's

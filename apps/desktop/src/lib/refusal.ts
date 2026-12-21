@@ -1,23 +1,16 @@
-/**
- * A refusal, told apart from a failure (KNEG-414).
- *
- * KNEG-343 folded every error on the settings screens under one visible line,
- * "That didn't work.", with the error's own text under Details, because that
- * text is usually Rust's: ids, ports, paths. A refusal is different. It is a
- * sentence written for the person, and what to do is the whole of it -- "Not
- * now: a meeting is being transcribed on this computer. Try again when it's
- * finished." -- so folding it hid the one line that mattered.
- *
- * Rust starts every such sentence with "Not now: " (`local_model.rs`
- * `ServerUsers`, `local_llm.rs`), and its tests pin that; `FailureLine` shows
- * a sentence that starts so as the line itself. Keep the two in step.
- *
- * Pure -- no React -- so it is tested (`tests/refusal.test.ts`).
- */
+import type { ActionError } from "../generated/ipc-types.js";
 
-const NOT_NOW = "Not now: ";
+/** Only a structured refusal belongs in view. Legacy messages are details. */
+export function refusalText(cause: unknown): string | null {
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "busy"
+    && "message" in cause && typeof cause.message === "string" ? cause.message : null;
+}
 
-/** The sentence to show in view when `detail` is a refusal, or `null`. */
-export function refusalText(detail: string | null | undefined): string | null {
-  return detail?.startsWith(NOT_NOW) ? detail : null;
+/** Preserve a stable classification when callers display or rethrow an Error. */
+export function actionFailure(cause: unknown): never {
+  if (typeof cause !== "object" || cause === null || !("code" in cause)
+      || (cause.code !== "busy" && cause.code !== "failed")
+      || !("message" in cause) || typeof cause.message !== "string") throw cause;
+  const code: ActionError["code"] = cause.code;
+  throw Object.assign(new Error(cause.message), { code });
 }

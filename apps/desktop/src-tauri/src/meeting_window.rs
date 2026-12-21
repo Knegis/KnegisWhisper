@@ -119,7 +119,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             .on_page_load(|window, page| {
                 if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
                     if let Some(panel) = window.try_state::<crate::meeting::indicator::Panel>() {
-                        panel.replace();
+                        if panel.replace() {
+                            // The new webview must present its own visible
+                            // indicator before it is allowed to minimize.
+                            let _ = window.unminimize();
+                            reset_taskbar(&window);
+                        }
                     }
                 }
             })
@@ -300,7 +305,9 @@ async fn save_placement<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<Option<SavedPlacement>, String> {
     let state = app.state::<PlacementState>();
-    if !window.is_visible().map_err(|error| error.to_string())? {
+    if window.is_minimized().map_err(|error| error.to_string())?
+        || !window.is_visible().map_err(|error| error.to_string())?
+    {
         return Ok(None);
     }
     let position = window.outer_position().map_err(|error| error.to_string())?;
@@ -392,6 +399,13 @@ pub fn capture_exclusion(window: &WebviewWindow) -> kw_overlay::CaptureExclusion
     crate::overlay::capture_exclusion(window)
 }
 
+pub(crate) fn reset_taskbar<R: Runtime>(window: &WebviewWindow<R>) {
+    #[cfg(windows)]
+    let _ = window.set_overlay_icon(None);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_title("KnegisWhisper meeting");
+}
+
 /// Show the window in its chosen mode.
 ///
 /// Failing to *show* it is logged as an error, because it is one: the window is
@@ -405,6 +419,10 @@ pub fn show(app: &AppHandle, mode: Mode) {
     match app.state::<PlacementState>().mode.lock() {
         Ok(mut held) => *held = mode,
         Err(error) => tracing::warn!(%error, "could not set meeting notification mode"),
+    }
+    if mode == Mode::Compact {
+        let _ = window.unminimize();
+        reset_taskbar(&window);
     }
     restore(&window, mode);
     if let Err(error) = window.show() {
@@ -426,6 +444,7 @@ pub fn focus_notes(app: &AppHandle) -> Result<(), String> {
     if !window.is_visible().unwrap_or(false) {
         show(app, Mode::Panel);
     }
+    window.unminimize().map_err(|error| error.to_string())?;
     set_activatable(app, true);
     window
         .set_focus()
@@ -439,6 +458,8 @@ pub fn hide(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL) {
         if let Err(error) = window.hide() {
             tracing::warn!(%error, "could not hide the meeting notification");
+        } else {
+            reset_taskbar(&window);
         }
     }
 }

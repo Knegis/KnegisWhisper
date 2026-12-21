@@ -1,9 +1,64 @@
 # Known voices implementation and validation
 
-KNEG-319, 2026-11-09. Returning speakers are matched after local diarization.
+KNEG-319, updated 2026-12-21. Returning speakers are matched after local diarization.
 The release policy in `crates/notes-core/src/known_voices.rs` remains `None`.
-Settings cannot enable recognition or enrollment until labeled validation passes.
-There is no settings or environment override.
+Release builds have no setting or environment override.
+
+## Isolated Windows development preview
+
+The pilot is available only in a Windows debug build compiled with
+`KW_KNOWN_VOICES_PREVIEW=1`. The app must also validate and pin a separate
+development profile before the policy becomes available. A profile path in
+the environment alone cannot enable it. Bundled preview builds refuse to
+open the normal database. Automatic naming remains opt-in in each new profile.
+The provisional policy uses the v3 scoring rule for direct matches, a cosine floor of 0.52543074,
+a 0.03 margin and at least three seconds of retained speech per speaker.
+The duration is a development choice pending calibration.
+
+From the repository root in a fresh PowerShell session, build the desktop
+frontend and a debug executable with embedded assets. Use a dedicated output
+folder so ordinary Cargo builds cannot replace the preview.
+
+```powershell
+npm.cmd --prefix apps/desktop run build
+if ($LASTEXITCODE) { throw "Frontend build failed" }
+$env:KW_KNOWN_VOICES_PREVIEW = '1'
+try {
+    cargo build --locked --profile ci -p knegiswhisper --features tauri/custom-protocol --bin knegiswhisper-desktop
+    if ($LASTEXITCODE) { throw "Desktop build failed" }
+} finally {
+    Remove-Item Env:KW_KNOWN_VOICES_PREVIEW
+}
+$root = Join-Path $PWD '.validation/voice-stage1'
+New-Item -ItemType Directory -Force -Path "$root/resources" | Out-Null
+Copy-Item target/ci/knegiswhisper-desktop.exe "$root/KnegisWhisper-VoicePreview.exe"
+Copy-Item target/ci/resources/ggml-silero-v5.1.2.bin "$root/resources/"
+```
+
+Launch from the same directory with the following commands. Let the app
+create the private profile directory. Reuse it across restarts. It contains
+the preview recordings and database, so preserve it during workspace cleanup.
+
+```powershell
+$root = Join-Path $PWD '.validation/voice-stage1'
+$env:KW_AUTOMATION_PROFILE = Join-Path $root 'preview'
+Start-Process -FilePath "$root/KnegisWhisper-VoicePreview.exe" -WindowStyle Hidden
+```
+
+On first setup, choose local transcription and install Whisper Base. In
+Settings > Meetings install both speaker models, enable Speaker labels,
+install the Known voices runtime and enable Recognise returning participants.
+Keep recordings. After labels finish, name a speaker and select Remember this
+voice. Restart the preview, record the same participant again and check the
+automatic name. Correct the name on the second note, forget the profile and
+verify the next meeting no longer receives the name. A manual correction
+should survive forgetting. Close the preview using Quit in its tray menu.
+
+The initial Windows smoke test used two ten-second excerpts from different
+podcast episodes attached to test notes with placeholder transcripts. The
+desktop processed queued speaker jobs, enrolled through the transcript UI,
+recognized the speaker after restart, accepted a correction and stopped
+matching after deletion. This does not cover live capture or ASR quality.
 
 ## Retention and enrollment
 
@@ -62,11 +117,124 @@ Crash recovery never automatically runs native voice extraction. It may save
 original turn metadata for a later explicit Remember action. Worker inference
 errors still allow the normal recording disposition and note-save path.
 
-Extraction uses mono PCM16/16 kHz audio on diarization turns, excludes overlap,
-splits long turns into at most 30-second chunks, and skips chunks under one
-second. It normalizes 512-dimensional embeddings and forms a duration-weighted
-normalized centroid. The pipeline identity includes the pinned model SHA-256
-and extraction version. Native provider speaker labels bypass this pipeline.
+## ResNet34 LM and overlap handling
+
+New installations use WeSpeaker ResNet34 LM (English) for anonymous speaker
+labels. Settings > Meetings offers the new file to existing users. CAM++
+continues to provide anonymous labels until the upgrade. The installer
+keeps the previous file and checks the new one against the registry pin.
+Only turns produced with the current model qualify for Known voices.
+
+The worker processes mono PCM16 at 16 kHz. A sweep of sample boundaries
+keeps intervals covered by exactly one turn, even when another speaker
+interrupts briefly. Duplicate turns also exclude their shared samples.
+The final frame is clipped to the recording. The v3 worker trims 250 ms
+from both ends of each exclusive interval, including the first and last.
+It discards spans with less than 1.5 seconds left and divides long spans
+evenly into chunks of at most 10 seconds. Each normalized 256-dimensional
+embedding contributes in proportion to its duration, with half weight below
+three seconds. The minimum speech check uses actual retained seconds.
+
+For direct naming, the normalized centroid must pass the score and margin
+checks. At least one chunk must independently choose the same profile.
+A chunk that confidently chooses a different profile vetoes the entire
+group. An undecided chunk has no vote. This changes naming only. It leaves
+audio, transcript text and anonymous speaker turns intact. No laughter
+classifier runs in the app.
+
+### Within-meeting recovery in the preview
+
+After direct matching, the two longest distinct groups for a profile can
+serve as temporary references. Each must have at least six retained seconds,
+pass direct matching again at 0.65 cosine and 0.08 margin, and score at
+least 0.65 against the other. Already mapped and manually cleared groups
+are excluded before matching. The references expire at the end of the save.
+
+For unresolved groups with three to six retained seconds, require the best
+enrolled voice to be within 0.05 of the direct floor or above it, still
+winning by 0.03. Compare against the longest references for all qualifying
+voices, then against their second references. The centroid and at least one
+common chunk must choose that same voice in both comparisons at 0.55 cosine
+and 0.03 margin. Any confident conflicting chunk against the enrolled or
+temporary voices vetoes recovery. Recovered groups never become references.
+
+Single-chunk groups must also reach 0.65 against at least one of the
+two references because the centroid repeats that chunk. Each other
+eligible group left unnamed by direct matching competes with the proposed
+identity. The weaker reference score must beat every such competitor by
+at least 0.03 for the centroid and for supporting chunks. For an undecided
+chunk, an unidentified group scoring above 0.52 vetoes recovery. The list
+of competitors stays fixed through the pass. They can block a name but
+cannot supply one. Only the Windows debug preview policy opts in to recovery.
+
+The Windows debug test `replay_preview` compares direct and final predictions
+in the native matcher. Run the test executable with
+`--ignored replay_preview --nocapture` and pipe a JSON pair of
+`[[profile_id, embedding], ...]` and an array of worker samples to stdin.
+The output contains eligible speaker IDs and both decisions. Keep inputs
+private. The Python calibration tool scores direct matches only.
+
+Development replay on 2026-12-21 recovered two additional groups in a
+confirmed single-speaker meeting (four of four). VoiceTest 01–03 and 10
+supplied enrollment. Across 04–09 and 11–13, decisions were unchanged.
+61 of 63 known cases were correct, two were unnamed and all 50 unfamiliar
+cases stayed unnamed. The 48 skipped cases are unscored. Withholding each
+host in turn on 12 also produced no changes. Cases mix labeled clips and
+speaker groups and can share audio. These are regression checks only.
+Independent validation must exercise the complete matcher before release.
+
+The guest regression test reproduces a near-identical guest fragment and
+longer guest group that previously received different labels. Both now
+stay unnamed in either input order. A separate stress test paired the two
+single-speaker references with 141 podcast guest chunks, assigning each a
+four-second test duration and including its parent group. None received a
+name (14 from 06, 49 from 08, 39 from 09 and 39 from 13).
+This combines different recording environments and reuses parent audio.
+
+In a same-episode check on 08, both host groups qualified as references.
+Splitting a guest-labeled group into 4.5-second spans yielded 91 eligible
+fragments after trimming. All stayed unnamed both with and without another
+guest group present. The highest score against the enrolled host was 0.172,
+so none tested the near-miss boundary. The fragments inherit the group
+label and were not individually verified by listening.
+
+Chunk embeddings travel through the bounded worker pipe for matching and
+are discarded. Explicit enrollment stores only the normalized centroid.
+The offline voice_samples exporter includes the chunks in its private JSON.
+The evaluator requires them for v3 and can still read older centroid-only
+files. Never mix model versions in one evaluation.
+
+The pipeline identity includes the model digest and extraction version.
+Older profiles, including v2 profiles with the same vector width, remain
+visible and deletable. They cannot match or be converted. Remember a speaker
+again from a new recording once the feature is enabled. Provider-native
+labels bypass this pipeline.
+
+### V3 development replay
+
+With the original diarization turns and pilot settings (cosine floor
+0.52543075, margin 0.03), the compiled worker and offline scorer retained
+28 correct returning clips out of 29 on VoiceTests 07, 08 and 11. One
+returning clip and all five guest clips stayed anonymous. The three
+previous wrong assignments disappeared. Of 33 skipped clips, 25 still
+received names. They have no confirmed identity and remain unscored.
+
+These recordings informed the design. The pilot pooled multiple labeled
+reference groups per person and did not impose a production minimum total
+duration. Re-run the release protocol on fresh material before enabling
+recognition. No result here establishes laughter detection accuracy.
+
+### Historical v2 development check
+
+The Windows CI-profile worker ran against the six existing English podcast
+recordings with the pinned ResNet34 LM model and saved Sherpa turn output.
+Offline scoring of the worker output reproduced the exploratory result
+with 22 correct returning windows and 33 unassigned unfamiliar windows.
+Nine of 11 ambiguous windows received names. Those windows are unverified
+and excluded from accuracy. The exercise reused development data and a
+pilot threshold. Automatic naming stays disabled pending independent
+English, Swedish and live microphone validation. The app does not import
+the pilot policy.
 
 ## Separate Windows runtime
 
@@ -173,7 +341,7 @@ new recordings and reserve a new final set rather than tuning on the old test.
 These quality, live hardware, and packaged-app gates remain pending; no recognition
 accuracy or production-readiness claim is made by the automated smoke tests.
 
-## Automated validation of the remediation
+## Historical checks of the original CAM++ worker (2026-11-09)
 
 - 176 notes-core tests and two workflow tests passed, including no per-meeting
   caches, forget/disable races, repeated manual corrections, attachment changes,
@@ -213,4 +381,3 @@ server on port 5197 for the UI checks.
 
 Local evidence is in `.validation/`. Recognition-quality, live microphone,
 hour-long timing, and real clean-install/upgrade acceptance remain pending.
-The changes are not merged or pushed.

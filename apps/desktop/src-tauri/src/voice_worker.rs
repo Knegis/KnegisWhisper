@@ -42,6 +42,22 @@ pub fn hash_file(path: &Path) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+/// Sherpa can report a final frame that extends slightly past the WAV.
+pub fn recording_turns(
+    turns: &[kw_meeting_core::diarization::Turn],
+    duration: f64,
+) -> Vec<VoiceTurn> {
+    turns
+        .iter()
+        .filter(|t| t.start_seconds < duration)
+        .map(|t| VoiceTurn {
+            start_seconds: t.start_seconds,
+            end_seconds: t.end_seconds.min(duration),
+            speaker: t.speaker,
+        })
+        .collect()
+}
+
 pub fn validate_request(r: &Request) -> Result<(), String> {
     if r.version != 1
         || !r.duration.is_finite()
@@ -77,7 +93,11 @@ fn validate_response(r: Response, request: &Request) -> Result<Vec<Sample>, Stri
             || s.embedding.len() != DIM
             || s.embedding.iter().any(|v| !v.is_finite())
             || !s.seconds.is_finite()
-            || s.seconds <= 0.0
+            || s.chunks.is_empty()
+            || s.chunks.len() as f64 * 1.5 > s.seconds + 1e-6
+            || s.chunks
+                .iter()
+                .any(|v| kw_notes_core::known_voices::normalize(v).is_none())
             || s.seconds > request.duration
             || kw_notes_core::known_voices::normalize(&s.embedding).is_none()
         {
@@ -100,11 +120,22 @@ fn worker() -> Result<(), String> {
     if hash_file(&request.wav)? != request.sha256 {
         return Err("Recording changed before extraction".into());
     }
-    let digest = kw_sidecar::Sha256Digest::parse(
-        "357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b",
-    )
-    .map_err(|e| e.to_string())?;
-    kw_sidecar::integrity::verify(&request.model, 29596978, &digest).map_err(|e| e.to_string())?;
+    let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
+    let pin = registry
+        .local_asr
+        .diarization
+        .iter()
+        .find(|m| m.id == "wespeaker-resnet34-lm-en")
+        .ok_or("Missing speaker model")?;
+    let hash = pin.sha256.as_deref().ok_or("Missing speaker model hash")?;
+    if !MODEL_ID.ends_with(&format!("-{hash}/guarded-turn-centroid-v3")) {
+        return Err("Speaker model and voice profile versions disagree".into());
+    }
+    let digest = kw_sidecar::Sha256Digest::parse(hash).map_err(|e| e.to_string())?;
+    let size = pin
+        .expected_size_bytes
+        .ok_or("Missing speaker model size")?;
+    kw_sidecar::integrity::verify(&request.model, size, &digest).map_err(|e| e.to_string())?;
     let turns = request
         .turns
         .iter()
@@ -238,6 +269,7 @@ mod job {
     pub struct Job(HANDLE);
     impl Job {
         pub fn assign(child: &tokio::process::Child) -> Result<Self, String> {
+            // SAFETY: The guard owns the new job. The size matches the initialized limits structure and child owns the process handle throughout assignment.
             unsafe {
                 let handle = CreateJobObjectW(None, None).map_err(|e| e.to_string())?;
                 let job = Self(handle);
@@ -257,12 +289,46 @@ mod job {
         }
     }
     // A kernel handle has no thread affinity; the guard owns it exclusively.
+    // SAFETY: The job handle can cross threads and this guard is its sole owner.
     unsafe impl Send for Job {}
     impl Drop for Job {
         fn drop(&mut self) {
+            // SAFETY: Only the owner closes the handle, once, after successful creation.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod resnet_tests {
+    use super::*;
+    #[test]
+    fn bounds_final_frame_before_protocol_validation() {
+        use kw_meeting_core::diarization::Turn;
+        let clipped = recording_turns(
+            &[
+                Turn {
+                    start_seconds: 0.,
+                    end_seconds: 1.02,
+                    speaker: 1,
+                },
+                Turn {
+                    start_seconds: 1.,
+                    end_seconds: 1.04,
+                    speaker: 2,
+                },
+            ],
+            1.,
+        );
+        assert_eq!(
+            clipped,
+            [VoiceTurn {
+                start_seconds: 0.,
+                end_seconds: 1.,
+                speaker: 1
+            }]
+        );
     }
 }

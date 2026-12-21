@@ -340,7 +340,11 @@ impl WavWriter {
     ///
     /// Returns the sample count, so a caller does not have to ask the filesystem
     /// how long the recording it just made was.
-    pub fn finish(mut self) -> io::Result<u64> {
+    pub fn finish(self) -> io::Result<u64> {
+        self.finish_with(fs::File::sync_all)
+    }
+
+    fn finish_with(mut self, sync: impl FnOnce(&fs::File) -> io::Result<()>) -> io::Result<u64> {
         if self.uncounted {
             // Best effort: the header below says how long the data is, so a
             // decoder stops there whatever follows it.
@@ -353,7 +357,8 @@ impl WavWriter {
             .write_all(&(36_u32.saturating_add(data_len)).to_le_bytes())?;
         self.file.seek(SeekFrom::Start(DATA_SIZE_OFFSET))?;
         self.file.write_all(&data_len.to_le_bytes())?;
-        self.file.flush()?;
+        // Surface delayed disk errors before the caller acknowledges the WAV.
+        sync(&self.file)?;
 
         Ok(self.samples)
     }
@@ -398,8 +403,9 @@ pub fn recover_interrupted(path: &Path) -> io::Result<f64> {
     if riff != 36 + data_len || data != data_len {
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&expected)?;
-        file.sync_all()?;
     }
+    // A previous finish may have patched the header but failed to sync.
+    file.sync_all()?;
     Ok(f64::from(data_len) / (f64::from(TARGET_SAMPLE_RATE) * 2.0))
 }
 
@@ -666,6 +672,25 @@ mod tests {
     }
 
     /* ------------------------------------------------------ writing to disk */
+
+    #[test]
+    fn failed_sync_does_not_acknowledge_the_save_or_discard_the_recoverable_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meeting.wav");
+        let mut writer = WavWriter::create(&path, TARGET_SAMPLE_RATE).unwrap();
+        writer.append(&[0.5; 8_000]).unwrap();
+        let failure = writer
+            .finish_with(|_| {
+                let bytes = std::fs::read(&path)?;
+                assert_eq!(bytes[..HEADER_LEN], header(16_000, TARGET_SAMPLE_RATE, 1));
+                Err(io::Error::other("delayed write failure"))
+            })
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "delayed write failure");
+        let complete = std::fs::read(&path).unwrap();
+        assert_eq!(recover_interrupted(&path).unwrap(), 0.5);
+        assert_eq!(std::fs::read(&path).unwrap(), complete);
+    }
 
     #[test]
     fn a_streamed_file_is_byte_identical_to_one_encoded_whole() {

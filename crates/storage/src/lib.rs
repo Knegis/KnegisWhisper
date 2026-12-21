@@ -49,6 +49,13 @@ pub enum StorageError {
     #[error("migration failed: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
 
+    #[error("could not save the pre-upgrade backup for {path}: {source}")]
+    Backup {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("could not create the data directory {path}: {source}")]
     DataDir {
         path: String,
@@ -69,7 +76,59 @@ pub enum StorageError {
     Import(String),
 }
 
+/// Log only the failure category and numeric SQLite result. Driver prose
+/// can contain paths, account names, SQL fragments or values from a row.
+pub fn database_diagnostic(error: &sqlx::Error) -> String {
+    match error {
+        sqlx::Error::Database(db) => match db.code().and_then(|code| code.parse::<i32>().ok()) {
+            Some(code) => format!("sqlite-{code}"),
+            None => "database".to_owned(),
+        },
+        sqlx::Error::Io(error) => format!("io-{:?}", error.kind()),
+        sqlx::Error::PoolClosed => "pool-closed".to_owned(),
+        sqlx::Error::PoolTimedOut => "pool-timeout".to_owned(),
+        sqlx::Error::RowNotFound => "row-missing".to_owned(),
+        sqlx::Error::ColumnNotFound(_) => "column-missing".to_owned(),
+        sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_) => "decode".to_owned(),
+        _ => "sqlx".to_owned(),
+    }
+}
+
 impl StorageError {
+    #[must_use]
+    pub fn diagnostic(&self) -> String {
+        match self {
+            Self::Sqlx(error) => database_diagnostic(error),
+            Self::InvalidSetting { .. } => "setting-format".into(),
+            Self::Migrate(_) => "migration".into(),
+            Self::DataDir { source, .. } | Self::Backup { source, .. } => {
+                format!("io-{:?}", source.kind())
+            }
+            Self::CredentialColumn { .. } => "schema".into(),
+            Self::Import(_) => "import".into(),
+        }
+    }
+
+    /// Lock contention can clear without user intervention. This says
+    /// nothing about whether an arbitrary operation is safe to repeat.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        match self {
+            Self::Sqlx(sqlx::Error::PoolTimedOut) => true,
+            Self::Sqlx(sqlx::Error::Database(cause)) => cause
+                .code()
+                .and_then(|code| code.parse::<i32>().ok())
+                // Extended SQLite result codes preserve the primary low byte.
+                .is_some_and(|code| {
+                    matches!(
+                        code & 0xff,
+                        libsqlite3_sys::SQLITE_BUSY | libsqlite3_sys::SQLITE_LOCKED
+                    )
+                }),
+            _ => false,
+        }
+    }
+
     /// Whether SQLite refused the statement on a foreign key: a row naming a
     /// parent that does not exist. Foreign keys are enforced here, so a caller
     /// holding an id read earlier -- a meeting's folder, chosen at Start and
@@ -107,6 +166,8 @@ const CREDENTIAL_COLUMN_ALLOWLIST: [(&str, &str); 3] = [
     ),
     ("sync_token_expires_at", "expiry of the above cursor"),
 ];
+
+mod backup;
 
 /// An open database.
 #[derive(Debug, Clone)]
@@ -148,6 +209,7 @@ impl Db {
             .connect_with(options)
             .await?;
 
+        backup::before_upgrade(path, &pool).await?;
         Self::from_pool(pool).await
     }
 

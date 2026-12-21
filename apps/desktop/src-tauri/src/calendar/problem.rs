@@ -20,6 +20,27 @@ pub enum CalendarProblem {
     InvalidResponse,
 }
 
+/// Capture the original operation's location before handing the closure
+/// to Result::map_err. Never log provider text, email, keys or SQL values.
+#[track_caller]
+pub(super) fn storage_problem<E: Into<kw_storage::StorageError>>(
+) -> impl FnOnce(E) -> CalendarProblem {
+    let at = std::panic::Location::caller();
+    move |error| {
+        let failure = error.into().diagnostic();
+        tracing::warn!(operation = %at, %failure, "calendar storage operation failed");
+        CalendarProblem::Storage
+    }
+}
+
+/// These errors can contain credential-store details. Record only the
+/// operation, never the source text or account slot.
+#[track_caller]
+pub(super) fn credential_problem() -> CalendarProblem {
+    tracing::warn!(operation = %std::panic::Location::caller(), "calendar credential read failed");
+    CalendarProblem::Storage
+}
+
 /// Classification has no I/O and examines only known codes, never arbitrary prose.
 pub(super) fn classify(
     error: &CalendarError,

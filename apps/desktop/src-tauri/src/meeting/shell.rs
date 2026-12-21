@@ -104,9 +104,7 @@ impl MeetingShell for TauriShell {
     }
 
     fn state(&self, state: MeetingState) {
-        if let Some(panel) = self.app.try_state::<super::indicator::Panel>() {
-            panel.protect(state.is_running());
-        }
+        super::indicator::set_state(&self.app, state);
         crate::tray::meeting(&self.app, state.is_running());
 
         deliver_meeting_event(&self.app, STATE_EVENT, &state);

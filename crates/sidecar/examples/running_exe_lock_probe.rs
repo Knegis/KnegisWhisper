@@ -1,12 +1,9 @@
 //! What Windows lets you do to a directory that holds a *running* executable.
 //!
-//! `install::install` finishes by removing the old install directory and
-//! renaming the freshly extracted one into its place. On Windows that removal
-//! is the step that fails while the sidecar it is replacing is running, and the
-//! whole shape of "refresh a sidecar" depends on exactly which operations the
-//! kernel refuses. Guessing produced one wrong design already, so this measures
-//! it, and it is kept so the next person does not have to take the sentence on
-//! trust.
+//! Windows can allow a directory rename while denying removal of the running
+//! executable inside it. The installer checks for an active server before it
+//! renames the old directory, then keeps that directory until the new one is
+//! in place. This probe records the OS behavior behind that ordering.
 //!
 //! ```text
 //! cargo run -p kw-sidecar --example running_exe_lock_probe

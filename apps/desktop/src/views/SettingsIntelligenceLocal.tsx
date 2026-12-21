@@ -82,7 +82,7 @@ const FAMILY = new Map<string, string>(PROVIDER_REGISTRY.localLlm.map((family) =
 
 export function SettingsIntelligenceLocal() {
   const load = useCallback(() => getLocalLlmStatus(), []);
-  const { data, error, reload, guard } = useRefresh(load);
+  const { data, error, refusal, reload, guard } = useRefresh(load);
   const [progress, setProgress] = useState<string | null>(null);
   /**
    * What the last re-hash found, and the caveat that came with it.
@@ -270,7 +270,7 @@ export function SettingsIntelligenceLocal() {
 
   return (
     <div className="view">
-      {error ? <FailureLine text="That didn't work." detail={error} /> : null}
+      {error ? <FailureLine text="That didn't work." detail={error} refusal={refusal} /> : null}
 
       <section data-surface="settings.intelligence.local">
         <h2>on this computer</h2>

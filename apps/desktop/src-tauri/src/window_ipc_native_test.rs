@@ -22,6 +22,66 @@ impl Assets<Wry> for Page {
     }
 }
 
+/// Command lines of every running WebView2 process, one per line.
+#[cfg(debug_assertions)]
+fn browser_command_lines() -> Result<Vec<String>, String> {
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | Where-Object Name -eq 'msedgewebview2.exe' | ForEach-Object CommandLine",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("could not list the WebView2 processes".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether the browser process that owns `browser` was started with a debugger
+/// port. Refuses to answer when that process cannot be found.
+#[cfg(debug_assertions)]
+fn debugger_requested(command_lines: &[String], browser: &std::path::Path) -> Result<bool, String> {
+    let folder = browser.to_string_lossy().to_ascii_lowercase();
+    let mut owners = command_lines
+        .iter()
+        .map(|line| line.to_ascii_lowercase())
+        .filter(|line| !line.contains("--type=") && line.contains(&folder))
+        .peekable();
+    if owners.peek().is_none() {
+        return Err("the isolated WebView2 browser process was not found".into());
+    }
+    Ok(owners.any(|line| line.contains("--remote-debugging-port")))
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_missing_port_file_is_excused_only_when_the_browser_was_given_no_debugger() {
+    let browser = std::path::Path::new(r"\\?\C:\Temp\.tmpAbC\webview\EBWebView");
+    let renderer = r#"msedgewebview2.exe --type=renderer --user-data-dir="\\?\C:\Temp\.tmpabc\webview\EBWebView" --remote-debugging-port=0"#.to_owned();
+    let plain = r#"msedgewebview2.exe --embedded-browser-webview=1 --user-data-dir="\\?\C:\Temp\.tmpabc\webview\EBWebView" --lang=en-US"#.to_owned();
+    let debugged =
+        format!("{plain} --remote-debugging-address=127.0.0.1 --remote-debugging-port=0");
+    let other =
+        r#"msedgewebview2.exe --user-data-dir="C:\Other\EBWebView" --remote-debugging-port=9222"#
+            .to_owned();
+
+    assert_eq!(
+        debugger_requested(&[renderer.clone(), plain, other.clone()], browser),
+        Ok(false)
+    );
+    assert_eq!(
+        debugger_requested(&[renderer.clone(), debugged, other.clone()], browser),
+        Ok(true)
+    );
+    assert!(debugger_requested(&[renderer, other], browser).is_err());
+}
+
 #[test]
 #[ignore = "Runs five hidden native Windows WebView2 windows"]
 fn window_ipc_native_commands_private_events_and_playback() {
@@ -154,9 +214,25 @@ fn window_ipc_native_commands_private_events_and_playback() {
                     #[cfg(debug_assertions)]
                     {
                         let data = std::path::PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").unwrap());
-                        let port_file = std::fs::read_to_string(data.join("EBWebView/DevToolsActivePort")).map_err(|e| e.to_string())?;
-                        if port_file.lines().next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0) == 0 {
-                            return Err("the hidden development browser did not allocate its debugger port".into());
+                        let browser = data.join("EBWebView");
+                        match std::fs::read_to_string(browser.join("DevToolsActivePort")) {
+                            Ok(port_file) => {
+                                if port_file.lines().next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0) == 0 {
+                                    return Err("the hidden development browser did not allocate its debugger port".into());
+                                }
+                            }
+                            // A runtime can honour the data folder and still drop
+                            // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: GitHub's elevated Windows
+                            // Server 2025 runner did, with runtime 158.0.4370.61, measured
+                            // 2026-12-21. No debugger starts there, so there is no port to
+                            // check. A browser that was given the arguments must still
+                            // have written the file.
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                if debugger_requested(&browser_command_lines()?, &browser)? {
+                                    return Err(error.to_string());
+                                }
+                            }
+                            Err(error) => return Err(error.to_string()),
                         }
                     }
                     for label in WINDOWS {

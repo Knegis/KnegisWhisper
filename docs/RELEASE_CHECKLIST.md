@@ -5,6 +5,24 @@ for KNEG-661 and KNEG-650. A rehearsal checks how reliably the process works.
 Only the exact release artifact with its own evidence can be recommended
 for publication. Leave unobserved results empty.
 
+## Check the dependency lockfiles
+
+Install `cargo-audit` with `cargo install cargo-audit --locked` and use the pinned
+Rust toolchain. With network access, run `node tools/release/advisories.mjs`
+from the repository root before a release. The equivalent desktop script is
+`npm --prefix apps/desktop run audit:dependencies`. The two checks run
+independently. Cargo reports RustSec findings for the workspace lockfile.
+The npm check covers production dependencies and fails at high severity.
+A missing tool, interrupted check or unavailable advisory service leaves the
+check incomplete. Keep the output with the candidate's evidence.
+
+Investigate the affected dependency chain using `cargo tree -i <crate>` or
+`npm explain <package>` in the desktop directory. Prefer a compatible
+targeted update or an upstream dependency fix. Review lockfile and license
+changes, rerun `python tools/licenses/generate.py --check`, the affected tests
+and both advisory checks. Record any unresolved findings and the decision for
+the candidate. Do not apply a forced dependency downgrade automatically.
+
 ## Prepare the two builds
 
 The operator selects a baseline and a candidate, records both source commits

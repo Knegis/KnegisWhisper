@@ -619,27 +619,19 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
             <code>Speaker 3</code> in the next.
           </p>
         </LearnMore>
-        {/* What switching it on costs and what it gets wrong, in one sentence
-            that stays in view; the measurements behind it are folded
-            (KNEG-574). They were two warning boxes of about fifty words each. */}
         <p className="caveat">
-          Labels take roughly five minutes per hour of recording and are added
-          after the note is saved. They are less accurate in languages other
-          than English.
+          Speaker labels are added after the note is saved. Processing time
+          depends on the recording and your computer. Accuracy may vary
+          outside English.
         </p>
-        <LearnMore summary="What was measured">
+        <LearnMore summary="How speaker labels work">
           <p>
-            Measured on the computer this was developed on: the pass costs
-            about 8% of the meeting’s length, so an hour-long recording takes
-            roughly five minutes, even with a streaming model. The note is saved
-            first and the labels are added to it afterwards. That is why it is
-            off unless you turn it on.
+            Your computer processes the entire recording, even when you use
+            live transcription. You can keep working while it adds labels.
           </p>
           <p>
-            The speaker model shipped here is English. Measured: the same recording
-            put through an English and a language-matched model gave three speakers
-            and four. Meetings in another language still get labels, and they will
-            be worse — nothing in the note will say which.
+            The speaker model was tested on English recordings. Check who
+            said what, especially when people speak over each other.
           </p>
         </LearnMore>
         <Row
@@ -721,7 +713,7 @@ export function SettingsMeetings({ onGoToVocabulary }: { onGoToVocabulary: () =>
         </LearnMore>
       </section>
 
-      <KnownVoices refreshKey={`${diarization.enabled}:${diarization.ready}`} />
+      <KnownVoices refreshKey={`${diarization.enabled}:${diarization.ready}:${diarization.models.every(m => m.installed)}`} />
 
       {/* A catalogue, not a setting, so it is folded (KNEG-574). A service
           this application declines to build a client for is not in it

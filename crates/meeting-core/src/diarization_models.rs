@@ -1,7 +1,7 @@
 //! Installing the two models a diarization run needs.
 //!
 //! Pyannote segmentation is discovered as `model.onnx` inside `extract_dir`;
-//! CAM++ speaker embedding is a single ONNX file at `file_name`. The registry
+//! ResNet34 LM speaker embedding is a single ONNX file at `file_name`. The registry
 //! generator rejects entries declaring both or neither, so discovery and install
 //! agree on what must exist. A directory alone never counts as installed.
 //!
@@ -11,8 +11,8 @@
 //! competing installs with an OS lock, and recovers interrupted staging/backup
 //! directories on retry. The old archive layout is preserved for existing users.
 //!
-//! The English CAM++ embedding uses a fixed-commit Hugging Face mirror, downloaded
-//! and hashed on 2026-11-24 to confirm it matches the original pinned bytes. Its
+//! The English ResNet34 LM embedding uses a fixed-commit Hugging Face mirror, downloaded
+//! and hashed on 2026-12-21 to confirm it matches the tested model. Its
 //! single-file download writes to a private staging directory, checks the exact
 //! pinned size and digest, and renames only verified bytes into place. Archive
 //! fallback entries also use `kw_sidecar::extract_with_limit` to enforce a
@@ -23,9 +23,8 @@
 //! a half-written ONNX file at its final location could otherwise appear ready.
 //! Downloads go through `NetworkPolicy` as user-triggered model requests.
 //!
-//! Measured 2026-09-01: segmentation is language-independent, but only the
-//! English CAM++ embedding is pinned. Anything offering this install must show
-//! that language limit; see [`crate::diarization`] for the measurement.
+//! Only the English ResNet34 LM embedding is offered for new installations.
+//! The original CAM++ model remains usable for anonymous labels.
 
 use std::path::{Path, PathBuf};
 
@@ -103,6 +102,19 @@ pub fn installed(root: &Path, models: &[DiarizationModel]) -> Option<crate::diar
     let seg = of_role(models, DiarizationRole::Segmentation)?;
     let emb = of_role(models, DiarizationRole::Embedding)?;
     crate::diarization::Models::locate(&model_path(root, seg)?, &model_path(root, emb)?).ok()
+}
+
+/// Keep existing installations usable for anonymous labels until the user
+/// downloads the new embedding. Known voices must use only the current pin.
+pub fn installed_for_labels(
+    root: &Path,
+    models: &[DiarizationModel],
+) -> Option<crate::diarization::Models> {
+    installed(root, models).or_else(|| {
+        let seg = of_role(models, DiarizationRole::Segmentation)?;
+        let legacy = root.join("3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx");
+        crate::diarization::Models::locate(&model_path(root, seg)?, &legacy).ok()
+    })
 }
 
 /// Whether one model on its own is installed.
@@ -309,6 +321,48 @@ mod tests {
 
     fn model(role: DiarizationRole) -> &'static DiarizationModel {
         of_role(shipped(), role).expect("both roles are in the shipped registry")
+    }
+
+    #[tokio::test]
+    #[ignore = "Downloads the pinned 26 MB ResNet34 LM embedding"]
+    async fn pinned_resnet_installs_from_immutable_file() {
+        let dir = model_fixture();
+        let model = model(DiarizationRole::Embedding);
+        let policy = NetworkPolicy::new().unwrap();
+        let path = install(&policy, model, dir.path(), &mut |p| {
+            assert!(!matches!(p, Progress::Extracting));
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            path,
+            dir.path().join("wespeaker_en_voxceleb_resnet34_LM.onnx")
+        );
+        assert!(is_installed(dir.path(), model));
+    }
+
+    #[test]
+    fn legacy_labels_survive_upgrade_but_voice_matching_requires_resnet() {
+        let fixture = model_fixture();
+        let root = fixture.path();
+        let seg = model_path(root, model(DiarizationRole::Segmentation)).unwrap();
+        std::fs::create_dir_all(&seg).unwrap();
+        std::fs::write(seg.join("model.onnx"), b"fixture").unwrap();
+        let legacy = root.join("3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx");
+        std::fs::write(&legacy, b"legacy").unwrap();
+        assert_eq!(
+            installed_for_labels(root, shipped()).unwrap().embedding,
+            legacy
+        );
+        assert!(installed(root, shipped()).is_none());
+        let current = root.join("wespeaker_en_voxceleb_resnet34_LM.onnx");
+        std::fs::write(&current, b"current").unwrap();
+        assert_eq!(
+            installed_for_labels(root, shipped()).unwrap().embedding,
+            current
+        );
+        assert_eq!(installed(root, shipped()).unwrap().embedding, current);
+        assert!(legacy.exists());
     }
 
     #[test]

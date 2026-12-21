@@ -162,7 +162,11 @@ pub fn init() {
             .with_writer(Mutex::new(file))
     });
     let written = file.is_some();
+    // Third-party transport traces can include entire authenticated handshakes
+    // and message bodies. This independent filter also applies to explicit directives.
+    let safe = tracing_subscriber::filter::filter_fn(|meta| safe_target(meta.target()));
     let _ = tracing_subscriber::registry()
+        .with(safe)
         .with(filter)
         .with(fmt::layer().with_target(false))
         .with(file)
@@ -171,6 +175,49 @@ pub fn init() {
         record_panics(path);
         tracing::info!(version = env!("CARGO_PKG_VERSION"), "KnegisWhisper started");
     }
+}
+
+fn safe_target(target: &str) -> bool {
+    !matches!(
+        target.split("::").next(),
+        Some("tungstenite" | "tokio_tungstenite" | "tokio-tungstenite")
+    )
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn transport_handshakes_are_excluded_even_at_trace() {
+    use tracing_log::log::{Level, Record};
+    use tracing_subscriber::prelude::*;
+
+    let buffer = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_subscriber::filter::filter_fn(|meta| {
+            safe_target(meta.target())
+        }))
+        .with(tracing_subscriber::EnvFilter::new(
+            "trace,tungstenite=trace",
+        ))
+        .with(tracing_subscriber::fmt::layer().with_writer(Mutex::new(buffer.reopen().unwrap())));
+    tracing::subscriber::with_default(subscriber, || {
+        for target in [
+            "tungstenite::handshake::client",
+            "tokio_tungstenite::compat",
+        ] {
+            let _ = tracing_log::format_trace(
+                &Record::builder()
+                    .level(Level::Trace)
+                    .target(target)
+                    .args(format_args!("Authorization: Bearer synthetic-secret"))
+                    .build(),
+            );
+        }
+        tracing::trace!(target: "kw_meeting_core::openai_socket", "synthetic-control");
+    });
+    let bytes = std::fs::read(buffer.path()).unwrap();
+    let logged = String::from_utf8_lossy(&bytes);
+    assert!(logged.contains("synthetic-control"));
+    assert!(!logged.contains("synthetic-secret"));
 }
 
 /// Write a panic to the log before the default hook runs and, in a release

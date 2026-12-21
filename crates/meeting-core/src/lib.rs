@@ -168,6 +168,9 @@ pub struct MeetingTranscript {
 /// Why a meeting session failed.
 #[derive(Debug, thiserror::Error)]
 pub enum MeetingError {
+    #[error("the connection to Live transcription was lost and could not be resumed: {0}")]
+    LiveAudio(#[from] feed::CaptionInterruption),
+
     #[error("{id:?} is not a meeting provider this application has a client for")]
     UnknownProvider { id: String },
 

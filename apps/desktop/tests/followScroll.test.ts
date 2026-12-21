@@ -116,10 +116,17 @@ test("a key the page handled itself, or one pressed elsewhere, never lets go", (
   assert.equal(keyReleasesFollow(" ", "elsewhere", false), false);
 });
 
-test("followBand is the scroller less the head at the top and the card plus CARD_CLEARANCE at the bottom", () => {
+test("followBand reserves the entire visible sidebar above the player", () => {
+  const band = followBand({ top: 62, bottom: 565 }, 36, null);
+  assert.deepEqual(band, { top: 98, bottom: 565 });
+  assert.equal(inBand({ top: 519, bottom: 545 }, band), true);
+  assert.equal(inBand({ top: 550, bottom: 575 }, band), false);
+});
+
+test("followBand leaves room for the sticky inline player and its clearance", () => {
   assert.equal(CARD_CLEARANCE, 24);
   assert.deepEqual(followBand({ top: 39, bottom: 900 }, 52, 104), { top: 91, bottom: 772 });
-  // No card (Replay holds the player, or the note has no recording): only the clearance.
+  // Without a recording the inline layout keeps just the clearance.
   assert.deepEqual(followBand({ top: 0, bottom: 500 }, 52, 0), { top: 52, bottom: 476 });
 });
 

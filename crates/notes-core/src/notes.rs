@@ -233,7 +233,7 @@ pub async fn create_with_voices(
         note,
         recording,
         samples,
-        crate::known_voices::RELEASE_POLICY,
+        crate::known_voices::active_policy(),
         speakers,
     )
     .await
@@ -2166,6 +2166,7 @@ mod tests {
             let sample = |speaker: &str, axis: usize| voices::Sample {
                 speaker_id: speaker.into(),
                 embedding: unit(axis),
+                chunks: vec![unit(axis)],
                 seconds: 5.0,
             };
             let analysis = voices::Analysis {
@@ -2185,6 +2186,7 @@ mod tests {
                 threshold: 0.9,
                 margin: 0.1,
                 min_seconds: 3.0,
+                recover_fragments: false,
             };
             create_with_voices_policy(p, &note, None, &analysis, Some(policy), None)
                 .await
@@ -2348,6 +2350,7 @@ mod voice_save_tests {
         }
         let sample = Sample {
             speaker_id: "speaker_0".into(),
+            chunks: vec![vector.clone()],
             embedding: vector,
             seconds: 5.0,
         };
@@ -2376,6 +2379,7 @@ mod voice_save_tests {
                 threshold: 0.9,
                 margin: 0.1,
                 min_seconds: 3.0,
+                recover_fragments: false,
             }),
             None,
         )

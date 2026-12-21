@@ -38,7 +38,7 @@ export const SHERPA_MODEL_IDS = ["nemotron-3.5-asr-streaming-0.6b", "nemotron-sp
 export type SherpaModelId = (typeof SHERPA_MODEL_IDS)[number];
 
 /** The two models a speaker-diarization run needs, one of each role. */
-export const DIARIZATION_MODEL_IDS = ["3dspeaker-campplus-en", "sherpa-onnx-pyannote-segmentation-3-0"] as const;
+export const DIARIZATION_MODEL_IDS = ["wespeaker-resnet34-lm-en", "sherpa-onnx-pyannote-segmentation-3-0"] as const;
 export type DiarizationModelId = (typeof DIARIZATION_MODEL_IDS)[number];
 
 /** OS credential-store slots, in registry order. Twenty-one: twelve providers, five per-feature custom endpoints, your own server's key (custom) and three enterprise connectors. */
@@ -2056,15 +2056,15 @@ export const PROVIDER_REGISTRY = {
     "diarization": [
       {
         "files": [],
-        "id": "3dspeaker-campplus-en",
-        "name": "CAM++ Speaker Embedding (English)",
-        "downloadUrl": "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+        "id": "wespeaker-resnet34-lm-en",
+        "name": "WeSpeaker ResNet34 LM (English)",
+        "downloadUrl": "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx",
         "extractDir": null,
-        "fileName": "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
-        "sizeMb": 28.2,
+        "fileName": "wespeaker_en_voxceleb_resnet34_LM.onnx",
+        "sizeMb": 25.3,
         "role": "embedding",
-        "sha256": "357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b",
-        "expectedSizeBytes": 29596978,
+        "sha256": "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
+        "expectedSizeBytes": 26530589,
         "maxExtractedSizeBytes": null
       },
       {

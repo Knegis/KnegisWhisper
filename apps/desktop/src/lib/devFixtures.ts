@@ -58,10 +58,8 @@ import type {
   DiarizationStatus,
   ExportedTranscript,
   Folder,
-  Format,
   HotkeyAction,
   HotkeyChange,
-  HotkeyMode,
   HotkeyReport,
   ImportReport,
   InputDevice,
@@ -80,10 +78,8 @@ import type {
   MeetingState,
   MeetingStatus,
   MicrophoneCheck,
-  NewNoteRequest,
   Note,
   NoteRecording,
-  NoteUpdateRequest,
   Offer,
   Outcome,
   ParticipantRequest,
@@ -655,6 +651,7 @@ let meetingStatus: MeetingStatus = {
   finalisation: { revision: 0, progress: null },
   state: "idle",
   transcriptFailure: null,
+  captionInterruption: null,
   provider: null,
   plan: null,
   sessionId: null,
@@ -956,11 +953,24 @@ function semanticStatus() {
 }
 
 const summaries = new Map<number, SummaryState>();
-function summaryOf(id: number): SummaryState {
+function refuseWrite(code: Exclude<WriteError["code"], "unknown-commit">, message: string): never {
+  const recover = { conflict: "review", rejected: "retry", missing: "copy", trashed: "restore" } as const;
+  const response: WriteError = {
+    code, message, recovery: recover[code], unchanged: true, reference: "fixture",
+  };
+  throw Object.assign(new Error(message), response);
+}
+
+function summaryOf(id: number, writing = false): SummaryState {
+  const note = notes.find((n) => n.id === id);
+  if (!note) {
+    const message = "This note no longer exists.";
+    if (writing) refuseWrite("missing", message);
+    throw { code: "missing", message } satisfies NoteReadError;
+  }
+  if (writing && note.trashedAt !== null) refuseWrite("trashed", "This note is in Trash. Restore it to edit it.");
   const known = summaries.get(id);
   if (known) return known;
-  const note = notes.find((n) => n.id === id);
-  if (!note) throw new Error("This note no longer exists.");
   const legacy = note.enhancedContent !== null;
   return {
     noteId: id, content: note.enhancedContent, revision: 0, edited: legacy, outdated: false, legacy,
@@ -1005,7 +1015,7 @@ let diarization: DiarizationStatus = {
   cliInstalled: false,
   models: [
     { id: "sherpa-onnx-pyannote-segmentation-3-0", name: "Pyannote Segmentation 3.0", role: "segmentation", sizeMb: 6.6, installed: false },
-    { id: "3dspeaker-campplus-en", name: "CAM++ Speaker Embedding (English)", role: "embedding", sizeMb: 28.2, installed: false },
+    { id: "wespeaker-resnet34-lm-en", name: "WeSpeaker ResNet34 LM (English)", role: "embedding", sizeMb: 25.3, installed: false },
   ],
   enabled: false,
   ready: false,
@@ -1390,6 +1400,7 @@ const LOCAL_LLM: LocalLlmStatus = {
 
 const LOCAL_API: LocalApiStatus = {
   blockedReason: null,
+  accessRevoked: false,
   enabled: true,
   running: true,
   port: 8749,
@@ -1405,6 +1416,7 @@ const LOCAL_API: LocalApiStatus = {
 
 const CLI: CliStatus = {
   blockedReason: null,
+  accessRevoked: false,
   binaryName: "knegiswhisper.exe",
   binaryLocation: {
     state: "sibling",
@@ -1421,6 +1433,7 @@ const CLI: CliStatus = {
 
 const MCP: McpStatus = {
   blockedReason: null,
+  accessRevoked: false,
   binaryName: "knegiswhisper-mcp.exe",
   /* Not found on purpose: the screen has a sentence for a binary it cannot
    * locate, and a fixture that always finds one never shows it. */
@@ -1710,7 +1723,7 @@ function liveNotes(): Note[] {
  */
 function editable(id: number | undefined): boolean {
   const note = notes.find((n) => n.id === id);
-  if (note?.trashedAt != null) throw new Error("This note is in Trash. Restore it to edit it.");
+  if (note?.trashedAt != null) refuseWrite("trashed", "This note is in Trash. Restore it to edit it.");
   return note !== undefined;
 }
 
@@ -2101,10 +2114,36 @@ function fixtureProcessing(): ProcessingStatus {
   };
 }
 
-const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
+import type { ActionError, WriteError, NoteReadError } from "../generated/ipc-types.js";
+import type { Commands } from "../generated/commands.js";
+type FixtureCommands = Omit<Commands, `folder_share_${string}`> & {
+  "plugin:window|is_maximized": { args: {}; result: boolean };
+  "plugin:event|emit_to": { args: Record<string, unknown>; result: void };
+};
+type Reply<T> = T extends void ? null | void : T;
+type FixtureHandlers = {
+  [K in keyof FixtureCommands]: (args: FixtureCommands[K]["args"]) =>
+    Reply<FixtureCommands[K]["result"]> | Promise<Reply<FixtureCommands[K]["result"]>>;
+};
+
+function hotkeyAction(value: string): HotkeyAction {
+  switch (value) {
+    case "dictation": case "chat-agent": case "voice-agent": case "translation": case "meeting":
+      return value;
+    default: throw Error("Unknown shortcut action");
+  }
+}
+
+const HANDLERS: FixtureHandlers = {
+  diarization_install_model: () => { throw Error("Model downloads are unavailable in preview."); },
+  hotkey_set_portal: () => { throw Error("Shortcut portals require the desktop app."); },
+  known_voice_enroll: () => { throw Error("Voice enrollment requires the desktop app."); },
+  known_voice_rename: () => { throw Error("No saved voices in preview."); },
+  known_voices_repair: () => { throw Error("Voice repair requires the desktop app."); },
+  note_recording_attach_from_dialog: () => null,
   processing_status: () => fixtureProcessing(),
   processing_set_local_only: (a) => {
-    localOnly = arg<boolean>(a, "localOnly") ?? false;
+    localOnly = a.localOnly ?? false;
     if (localOnly) {
       dictationRoute.useLocal = true;
       meetingProvider = MEETING_PROVIDERS.find(p => !p.audioLeavesDevice)?.id ?? "local";
@@ -2125,11 +2164,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   hotkey_capture_start: () => 1,
   hotkey_capture_end: () => undefined,
   hotkey_set: (a) => {
-    const action = arg<HotkeyAction>(a, "action") ?? "dictation";
+    const action = hotkeyAction(a.action);
     // One comma-separated string, as `setHotkey` sends it and Rust's
     // `hotkey::parse_list` splits it -- without that function's rescue of a
     // comma key, which no fixture binding uses (KNEG-348).
-    const accelerators = (arg<string>(a, "accelerators") ?? "")
+    const accelerators = (a.accelerators ?? "")
       .split(",")
       .map((accelerator) => accelerator.trim())
       .filter((accelerator) => accelerator !== "");
@@ -2162,8 +2201,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // screen can be looked at without a backend, and a fixture that kept state
   // would start being a second implementation to keep in step.
   hotkey_set_mode: (a) => {
-    const action = arg<HotkeyAction>(a, "action") ?? "dictation";
-    const mode = arg<HotkeyMode>(a, "mode") ?? "toggle";
+    const action = hotkeyAction(a.action);
+    const mode = a.mode;
+    if (mode !== "toggle" && mode !== "hold") throw Error("Unknown shortcut mode");
     const change: HotkeyChange = {
       binding: {
         action,
@@ -2188,8 +2228,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // Clear flips it back. An empty value deletes, as it does in Rust; the value
   // itself is dropped here, since nothing can read one back anyway.
   provider_credential_set: (a) => {
-    const id = arg<string>(a, "slot");
-    const stored = (arg<string>(a, "value") ?? "").trim() !== "";
+    const id = a.slot;
+    const stored = (a.value ?? "").trim() !== "";
     const slot = CREDENTIAL_SLOTS.find((s) => s.slot === id);
     if (!slot) throw new Error(`${JSON.stringify(id)} is not a credential slot this application uses`);
     slot.stored = stored;
@@ -2197,7 +2237,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
   provider_credential_present: (a) =>
-    CREDENTIAL_SLOTS.find((s) => s.slot === arg<string>(a, "slot"))?.stored ??
+    CREDENTIAL_SLOTS.find((s) => s.slot === a.slot)?.stored ??
     false,
   probe_providers: () => PROBE_REPORT,
 
@@ -2214,7 +2254,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // anything is stored, so a refusal leaves the status as it was. A provider
   // with no key resolves, with the caveat Rust words.
   reasoning_set_cleanup: (a) => {
-    const settings = arg<CleanupSettings>(a, "settings");
+    const settings = a.settings;
     if (!settings) throw new Error("no cleanup settings were sent");
     let route: CleanupRoute;
     if (!settings.enabled) {
@@ -2261,7 +2301,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // unless the page is opened with `?setup`.
   autostart_get: () => startAtSignIn,
   autostart_set: (a) => {
-    startAtSignIn = arg<boolean>(a, "enabled") ?? startAtSignIn;
+    startAtSignIn = a.enabled ?? startAtSignIn;
     return startAtSignIn;
   },
   setup_guide_pending: () => setupGuidePending,
@@ -2270,7 +2310,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
   history: (a) => {
-    const limit = arg<number | null>(a, "limit");
+    const limit = a.limit;
     return typeof limit === "number" ? HISTORY.slice(0, limit) : HISTORY;
   },
   history_delete: () => true,
@@ -2281,23 +2321,23 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // touches a row.
   history_enabled: () => historyEnabled,
   history_set_enabled: (a) => {
-    historyEnabled = arg<boolean>(a, "enabled") ?? historyEnabled;
+    historyEnabled = a.enabled ?? historyEnabled;
     return null;
   },
   // On, so the invented history above can show a `rawText` row. The real
   // default is off -- see `KEEP_RAW_TEXT_KEY`.
   history_keep_raw_text: () => keepRawText,
   history_set_keep_raw_text: (a) => {
-    keepRawText = arg<boolean>(a, "enabled") ?? keepRawText;
+    keepRawText = a.enabled ?? keepRawText;
     return null;
   },
 
   /* notes */
   notes_list: (a) => {
-    const noteType = arg<string | null>(a, "noteType");
-    const folderId = arg<number | null>(a, "folderId");
-    const person = arg<string | null>(a, "person");
-    const limit = arg<number | null>(a, "limit");
+    const noteType = a.noteType;
+    const folderId = a.folderId;
+    const person = a.person;
+    const limit = a.limit;
     let out = liveNotes();
     // As Rust's `list_notes`: a filter of its own, refused beside the others (KNEG-362).
     if (typeof person === "string") {
@@ -2317,9 +2357,9 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return typeof limit === "number" ? out.slice(0, limit) : out;
   },
   notes_list_summaries: (a) => {
-    const limit = arg<number | null>(a, "limit") ?? 100;
-    const unfiled = arg<boolean | null>(a, "unfiled") === true;
-    return (HANDLERS.notes_list!({ ...a, limit: null, unfiled: null }) as Note[])
+    const limit = a.limit ?? 100;
+    const unfiled = a.unfiled === true;
+    return (HANDLERS.notes_list({ noteType: a.noteType ?? null, folderId: a.folderId ?? null, person: a.person ?? null, limit: null }) as Note[])
       .filter(note => !unfiled || note.folderId === null)
       .map(noteListItem)
       .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "") || right.id - left.id)
@@ -2337,21 +2377,21 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
   },
   notes_get_summary: (a) => {
-    const note = notes.find(note => note.id === arg<number>(a, "id"));
+    const note = notes.find(note => note.id === a.id);
     return note ? noteListItem(note) : null;
   },
   // Never search Trash (KNEG-401). The pure matcher puts named speakers first (KNEG-538).
   notes_search: (a) => fixtureSearch(
     liveNotes(),
     (id) => noteTranscriptRows.get(id) ?? [],
-    arg<string>(a, "query") ?? "",
+    a.query ?? "",
   ),
   notes_get: (a) => {
-    const note = notes.find(n => n.id === arg<number>(a, "id"));
+    const note = notes.find(n => n.id === a.id);
     return note ? { ...note, transcript: null, hasTranscript: hasStoredTranscript(note.transcript) } : null;
   },
   notes_create: (a) => {
-    const r = arg<NewNoteRequest>(a, "request");
+    const r = a.request;
     const id = nextNoteId++;
     // As Rust's `notes_create`: where a transcript was made is not the caller's to say (KNEG-368).
     notes = [
@@ -2372,13 +2412,13 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return id;
   },
   notes_update: (a) => {
-    const id = arg<number>(a, "id");
-    const r = arg<NoteUpdateRequest>(a, "request");
+    const id = a.id;
+    const r = a.request;
     if (!editable(id)) return false;
     // As Rust's guarded save (KNEG-598): refused when the note no longer holds what the editor read.
     const current = notes.find((n) => n.id === id);
     if (current && ((r?.expectedTitle != null && r.expectedTitle !== current.title) || (r?.expectedContent != null && r.expectedContent !== current.content))) {
-      throw new Error("This note was changed outside this window since you opened it.");
+      refuseWrite("conflict", "This note was changed outside this window since you opened it.");
     }
     notes = notes.map((n) =>
       n.id === id
@@ -2395,19 +2435,19 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   // KNEG-401, as Rust's `trash` module and `recordings::delete_forever` / `empty_trash` answer.
   notes_trash: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     if (!notes.some((n) => n.id === id && n.trashedAt === null)) return false;
     notes = notes.map((n) => (n.id === id ? { ...n, trashedAt: sqliteNow() } : n));
     return true;
   },
   notes_restore: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     if (!notes.some((n) => n.id === id && n.trashedAt !== null)) return false;
     notes = notes.map((n) => (n.id === id ? { ...n, trashedAt: null } : n));
     return true;
   },
   notes_delete_forever: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     if (typeof id !== "number" || !notes.some((n) => n.id === id && n.trashedAt !== null)) return false;
     deleteFixtureNote(id);
     return true;
@@ -2415,7 +2455,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   notes_trash_list: () => fixtureTrash(),
   notes_empty_trash: (a) => {
     // Only the notes the question counted, and only while still in Trash.
-    const asked = arg<number[]>(a, "ids") ?? [];
+    const asked = a.ids ?? [];
     const trashed = notes.filter((n) => n.trashedAt !== null && asked.includes(n.id)).map((n) => n.id);
     for (const id of trashed) deleteFixtureNote(id);
     return trashed.length;
@@ -2424,29 +2464,29 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // answered with the fixtures' two-minute WAV (`servePlayableRecordings`).
   // A note that is not has no player, as in the app.
   speech_installations: () => ({ revision: 0, jobs: [] }),
-  note_recording_state: a => recordingStates.get(arg<number>(a, "id") ?? 0) ?? null,
+  note_recording_state: a => recordingStates.get(a.id ?? 0) ?? null,
   // `?speakerLabels=failed` (or queued, processing, interrupted, dismissed)
   // puts every note in that state, to look at its status line.
-  note_speaker_labels_get: a => speakerLabelState(arg<number>(a, "id") ?? 0),
+  note_speaker_labels_get: a => speakerLabelState(a.id ?? 0),
   note_speaker_labels_retry: a => {
-    const id = arg<number>(a, "id") ?? 0;
+    const id = a.id ?? 0;
     speakerLabelStates.set(id, { status: "processing", error: null, canRetry: false });
     return speakerLabelState(id);
   },
   note_speaker_labels_dismiss: a => {
-    const id = arg<number>(a, "id") ?? 0;
+    const id = a.id ?? 0;
     speakerLabelStates.set(id, { status: "dismissed", error: null, canRetry: true });
     return speakerLabelState(id);
   },
-  note_recording_retry_deletion: () => { throw new Error("This note has no recording deletion request."); },
+  note_recording_retry_deletion: () => { refuseWrite("rejected", "This note has no recording deletion request."); },
   note_recording_get: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     return typeof id === "number" ? noteRecordings.get(id) ?? null : null;
   },
   note_transcript_rows: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     if (typeof id !== "number") throw new Error("There is no note with that id.");
-    const token = arg<string>(a, "continuation");
+    const token = a.continuation;
     const snapshot = token ? pendingTranscriptPages.get(token) : { id, rows: noteTranscriptRows.get(id) ?? [], offset: 0 };
     if (!snapshot || snapshot.id !== id) throw new Error("The transcript page has expired.");
     if (token) pendingTranscriptPages.delete(token);
@@ -2467,13 +2507,13 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
     return { rows, speakers, continuation };
   },
-  known_voices_status: () => ({ enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labelled recordings from separate days.", voices: [] }),
+  known_voices_status: () => ({ canInstall: false, enrollmentReason: null, enabled: false, ready: false, reason: "Known voices is awaiting validation on labelled recordings from separate days.", voices: [] }),
   known_voices_set_enabled: () => { throw new Error("Known voices has not passed validation"); },
   known_voice_delete: () => null,
   note_speaker_rename: (a) => {
-    const id = arg<number>(a, "id");
-    const speakerId = arg<string>(a, "speakerId");
-    const rawName = arg<string>(a, "name");
+    const id = a.id;
+    const speakerId = a.speakerId;
+    const rawName = a.name;
     if (typeof id !== "number" || !editable(id)) throw new Error("there is no note with that id");
     if (typeof speakerId !== "string" || !speakerId.trim()) throw new Error("a speaker id cannot be blank");
     const name = (rawName ?? "").trim().replace(/\s+/g, " ");
@@ -2488,7 +2528,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     ));
   },
   note_speaker_suggestions: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     if (typeof id !== "number") return [];
     const used = new Set((noteTranscriptRows.get(id) ?? []).map(row => row.speaker?.toLocaleLowerCase()).filter(name => name !== undefined));
     // Other notes' names, never a note's in Trash (KNEG-401).
@@ -2508,13 +2548,13 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   folders_list: () => folders,
   // KNEG-362. As Rust: checked and tidied, refused in plain words, and `updatedAt` left alone.
   people_list: () => fixturePeople(),
-  people_page: (a) => fixturePeople().slice(Math.max(0, arg<number>(a, "offset") ?? 0), Math.max(0, arg<number>(a, "offset") ?? 0) + Math.min(501, Math.max(1, arg<number>(a, "limit") ?? 51))),
+  people_page: (a) => fixturePeople().slice(Math.max(0, a.offset ?? 0), Math.max(0, a.offset ?? 0) + Math.min(501, Math.max(1, a.limit ?? 51))),
   notes_set_participants: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     if (!editable(id)) return false;
     const note = notes.find((n) => n.id === id);
     if (!note) return false;
-    const participants = fixtureTidyParticipants(note.participants, arg<ParticipantRequest[]>(a, "participants") ?? []);
+    const participants = fixtureTidyParticipants(note.participants, a.participants ?? []);
     notes = notes.map((n) => (n.id === id ? { ...n, participants } : n));
     // As Rust's freshness check does: the people are part of what a summary was made from.
     const made = summaries.get(note.id);
@@ -2522,8 +2562,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return true;
   },
   notes_set_folder: (a) => {
-    const id = arg<number>(a, "id");
-    const folderId = arg<number | null>(a, "folderId") ?? null;
+    const id = a.id;
+    const folderId = a.folderId ?? null;
     if (!editable(id)) return false;
     notes = notes.map((n) => (n.id === id ? { ...n, folderId } : n));
     return true;
@@ -2534,7 +2574,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       ...folders,
       {
         id,
-        name: arg<string>(a, "name") ?? "New folder",
+        name: a.name ?? "New folder",
         isDefault: false,
         sortOrder: folders.length,
       },
@@ -2542,7 +2582,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return id;
   },
   folder_delete: (a) => {
-    const id = arg<number>(a, "id");
+    const id = a.id;
     const before = folders.length;
     folders = folders.filter((f) => f.id !== id);
     notes = notes.map((n) => (n.folderId === id ? { ...n, folderId: null } : n));
@@ -2551,8 +2591,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   /* transcript export */
   note_export: (a) => {
-    const id = arg<number>(a, "id");
-    const format = arg<Format>(a, "format") ?? "txt";
+    const id = a.id;
+    const format = a.format ?? "txt";
     const note = notes.find((n) => n.id === id);
     const segments: Array<{ speaker: string; text: string }> = note?.transcript
       ? (JSON.parse(note.transcript) as Array<{
@@ -2581,10 +2621,10 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   /* settings */
   // `search.semantic` is the fixture's own meaning-search switch, as Rust stores it (KNEG-634).
   home_titles_hidden: () => SETTINGS.get("privacy.hideHomeTitles") === true,
-  home_set_titles_hidden: (a) => { SETTINGS.set("privacy.hideHomeTitles", arg<boolean>(a, "hidden")); return null; },
-  settings_get: (a) => { const key = arg<string>(a, "key") ?? ""; return key === "search.semantic" ? semantic.enabled : SETTINGS.get(key) ?? null; },
+  home_set_titles_hidden: (a) => { SETTINGS.set("privacy.hideHomeTitles", a.hidden); return null; },
+  settings_get: (a) => { const key = a.key ?? ""; return key === "search.semantic" ? semantic.enabled : SETTINGS.get(key) ?? null; },
   settings_set: (a) => {
-    const key = arg<string>(a, "key");
+    const key = a.key;
     if (key !== undefined) SETTINGS.set(key, a["value"]);
     return null;
   },
@@ -2652,7 +2692,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   dictation_cancel: () => ({ outcome: "cancelled" }) satisfies Outcome,
   input_devices: () => INPUT_DEVICES,
   dictation_set_device: (a) => {
-    dictationDevice = arg<string | null>(a, "device") ?? null;
+    dictationDevice = a.device ?? null;
     return null;
   },
   dictation_device: () => dictationDevice,
@@ -2664,12 +2704,12 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // a choice that isn't connected.
   microphone_check: async () => {
     if (meetingStatus.state !== "idle" && meetingStatus.state !== "finishing") {
-      throw new Error("Not now: a meeting is under way. Test the microphone once it has ended.");
+      throw { code: "busy", message: "Not now: a meeting is under way. Test the microphone once it has ended." } satisfies ActionError;
     }
     if (fixtureDictating) {
-      throw new Error("Not now: a dictation is recording. Test the microphone once it has finished.");
+      throw { code: "busy", message: "Not now: a dictation is recording. Test the microphone once it has finished." } satisfies ActionError;
     }
-    if (microphoneChecking) throw new Error("Not now: the microphone is already being tested.");
+    if (microphoneChecking) throw { code: "busy", message: "Not now: the microphone is already being tested." } satisfies ActionError;
     microphoneChecking = true;
     try {
       startFakeLevels("microphone-check", ["microphone"]);
@@ -2689,8 +2729,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   insertion_supported: () => true,
   dictation_route: () => resolvedRoute(),
   dictation_use_local: (a) => {
-    if (localOnly && !arg<boolean>(a, "useLocal")) throw new Error("Local only is on.");
-    dictationRoute.useLocal = arg<boolean>(a, "useLocal") ?? false;
+    if (localOnly && !a.useLocal) throw new Error("Local only is on.");
+    dictationRoute.useLocal = a.useLocal ?? false;
     return null;
   },
   // Refused where Rust refuses -- a pair the registry does not list, and Corti
@@ -2698,8 +2738,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // seen; otherwise stored, and the route is off local, as in Rust.
   dictation_set_cloud_provider: (a) => {
     if (localOnly) throw new Error("Local only is on.");
-    const provider = arg<string>(a, "provider") ?? "";
-    const model = arg<string>(a, "model") ?? "";
+    const provider = a.provider ?? "";
+    const model = a.model ?? "";
     if (!PROVIDERS.some((p) => p.id === provider && p.models.includes(model))) {
       throw new Error(`"${provider}" / "${model}" is not a transcription model the registry lists`);
     }
@@ -2716,7 +2756,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // Checked as `validated_local_languages` checks, and announced as Rust
   // announces it, so the Dictation chip and the floating microphone follow.
   dictation_set_local_language: (a) => {
-    const languages = arg<string[]>(a, "languages") ?? [];
+    const languages = a.languages ?? [];
     if (languages.length > 2) throw new Error("Choose at most two languages");
     if (new Set(languages).size !== languages.length || !languages.every((code) => DICTATION_LANGUAGE_CODES.includes(code))) {
       throw new Error("Choose distinct supported dictation languages");
@@ -2731,7 +2771,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   overlay_preferences_set: (a) => {
     overlayPreferences = {
       ...overlayPreferences,
-      enabled: arg<boolean>(a, "enabled") ?? overlayPreferences.enabled,
+      enabled: a.enabled ?? overlayPreferences.enabled,
     };
     void emit("overlay-preferences", overlayPreferences);
     return overlayPreferences;
@@ -2750,16 +2790,16 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   sherpa_use_model: (a) => {
     // Rust checks only that the id resolves (`resolve_id`), not what the model
     // is for; so does this. An id it does not know is refused.
-    const model = SHERPA.models.find((m) => m.id === arg<string>(a, "modelId"));
-    if (!model) throw new Error(`Unknown model: ${arg<string>(a, "modelId") ?? ""}`);
+    const model = SHERPA.models.find((m) => m.id === a.modelId);
+    if (!model) throw new Error(`Unknown model: ${a.modelId ?? ""}`);
     SHERPA.selected = model.id;
     return null;
   },
   // Refused where Rust refuses: an offline model, or one not installed. Moves
   // only the meetings choice, as Rust writes only `meetings.streamModel`.
   sherpa_use_stream_model: (a) => {
-    const model = SHERPA.models.find((m) => m.id === arg<string>(a, "modelId"));
-    if (!model) throw new Error(`Unknown model: ${arg<string>(a, "modelId") ?? ""}`);
+    const model = SHERPA.models.find((m) => m.id === a.modelId);
+    if (!model) throw new Error(`Unknown model: ${a.modelId ?? ""}`);
     if (model.usedFor !== "meetings") {
       throw new Error(`${model.name} is an offline model, so it is for dictation rather than meetings.`);
     }
@@ -2767,14 +2807,15 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     SHERPA.selectedStream = model.id;
     return null;
   },
+  local_server_health: () => ({ ...LOCAL_MODELS }),
   local_model_status: () => ({ ...LOCAL_MODELS }),
   speech_setup_options: () => ({ cpuThreads: 6, runtimeBytes: 8_361_840, remembered: LOCAL_MODELS.runningModel }),
   local_model_install: async a => {
     if (setupProfile !== "interrupted") return "whisper-large-v3-turbo-q5";
-    const model = LOCAL_MODELS.models.find(m => m.id === arg<string>(a, "modelId"));
+    const model = LOCAL_MODELS.models.find(m => m.id === a.modelId);
     if (!model) throw new Error("Missing speech model.");
     setupAttempts++;
-    setupDownloads.push(arg<number>(a, "approvedBytes") ?? -1);
+    setupDownloads.push(a.approvedBytes ?? -1);
     LOCAL_MODELS.serverInstalled = true;
     const progress: InstallProgress = { stage: "model", id: model.id, written: 22_000_000, total: 55_295_450 };
     await emit("speech-installations", { revision: setupAttempts * 2, jobs: [{ id: model.id, progress }] });
@@ -2789,7 +2830,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // can be seen. The old server goes first, as `start_model` stops one
   // running another model, and a Parakeet selection is released.
   local_server_start: async (a) => {
-    const model = LOCAL_MODELS.models.find((m) => m.id === arg<string>(a, "modelId"));
+    const model = LOCAL_MODELS.models.find((m) => m.id === a.modelId);
     if (!model?.installed) throw new Error("That model is not installed.");
     LOCAL_MODELS.port = null;
     LOCAL_MODELS.runningModel = null;
@@ -2801,7 +2842,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     LOCAL_MODELS.runtimeMessage = `Local model ${model.id} is ready on port 8178.`;
     LOCAL_MODELS.runtime = { state: "ready", model: model.id, port: 8178 };
     SHERPA.selected = null;
-    const languages = arg<string[]>(a, "setupLanguages");
+    const languages = a.setupLanguages;
     if (languages) {
       localLanguages = languages;
       dictationRoute.useLocal = true;
@@ -2838,6 +2879,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   /* meetings */
   meeting_providers: () => MEETING_PROVIDERS,
+  meeting_panel_minimize: () => undefined,
   meeting_panel_register: () => "fixture-panel",
   meeting_indicator_ack: () => undefined,
   meeting_notes_flush_ack: () => undefined,
@@ -2857,7 +2899,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_status: () => meetingStatus,
   meeting_change_language: (a) => {
     const { liveLanguage: active, sessionId } = meetingStatus;
-    const language = arg<string>(a, "language");
+    const language = a.language;
     if (language === undefined || !sessionId || !active || active.unavailable || active.requested !== null ||
         arg(a, "sessionId") !== sessionId || active.revision !== arg(a, "revision") || meetingStatus.state !== "recording") {
       throw new Error("Check the current meeting and language.");
@@ -2890,11 +2932,11 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
   },
   meeting_notes_stage: (a) => {
-    meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
+    meetingNotes = a.markdown ?? meetingNotes;
     return null;
   },
   meeting_notes_update: (a) => {
-    meetingNotes = arg<string>(a, "markdown") ?? meetingNotes;
+    meetingNotes = a.markdown ?? meetingNotes;
     return null;
   },
   meeting_notification_placement_save: () => null,
@@ -2902,8 +2944,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_recoverable_recordings: () => recoverable,
   // KNEG-575. Refused, as Rust refuses it, for a recording that is not listed.
   meeting_delete_recording: (a) => {
-    const single = arg<string>(a, "storageKey");
-    const keys = arg<string[]>(a, "storageKeys") ?? (single ? [single] : []);
+    const single = a.storageKey;
+    const keys = a.storageKeys ?? (single ? [single] : []);
     const selected = recoverable.filter((item) => keys.includes(item.storageKey));
     if (keys.length === 0 || selected.length !== keys.length || (keys.length > 1 && selected.length !== recoverable.length)) {
       throw new Error("This recording is no longer here to delete");
@@ -2915,7 +2957,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
   meeting_recover_recording: (a) => {
-    const key = arg<string>(a, "storageKey");
+    const key = a.storageKey;
     if (!recoverable.some((r) => r.storageKey === key)) {
       throw new Error("No interrupted recordings in the fixture profile");
     }
@@ -2945,7 +2987,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   meeting_start: (a) => {
     if (localOnly && MEETING_PROVIDERS.find(p => p.id === a.provider)?.audioLeavesDevice !== false) throw new Error("Local only is on.");
-    const wantsSystemAudio = arg<boolean>(a, "systemAudio") ?? false;
+    const wantsSystemAudio = a.systemAudio ?? false;
     const sources: Sources = {
       microphone: true,
       // The microphone the meeting opened, kept for its whole run: a choice
@@ -2963,13 +3005,13 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
       sessionId: "20261111-120000-00000000-0000-0000-0000-000000000001",
       calendarNotice: null,
       calendarChoices: [],
-      provider: arg<string>(a, "provider") ?? "meeting:deepgram",
-      liveLanguage: fixtureLanguage(arg<string>(a, "provider") ?? "meeting:deepgram"),
+      provider: a.provider ?? "meeting:deepgram",
+      liveLanguage: fixtureLanguage(a.provider ?? "meeting:deepgram"),
       plan: {
-        title: fixtureMeetingTitle(arg<string | null>(a, "title")),
-        folderId: arg<number | null>(a, "folderId") ?? null,
+        title: fixtureMeetingTitle(a.title),
+        folderId: a.folderId ?? null,
         deleteRecording: meetingDeleteRecordings,
-        liveProviderId: arg<string>(a, "provider") ?? "meeting:deepgram",
+        liveProviderId: a.provider ?? "meeting:deepgram",
         calendar: null,
       },
       elapsedSeconds: 0,
@@ -2985,7 +3027,7 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // that is what makes the page read Recent again. Not the `idle` state, for
   // the reason `meeting_cancel` gives.
   meeting_stop: (a) => {
-    const lastEdit = arg<[number, string]>(a, "lastEdit");
+    const lastEdit = a.lastEdit;
     if (lastEdit) meetingNotes = lastEdit[1];
     stopFakeLevels("meeting");
     const outcome = fixtureStop();
@@ -3024,13 +3066,13 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   meeting_set_prompt: (a) => {
     meetingStatus = {
       ...meetingStatus,
-      promptOnDetect: arg<boolean>(a, "enabled") ?? false,
+      promptOnDetect: a.enabled ?? false,
     };
     return null;
   },
   meeting_delete_recordings: () => meetingDeleteRecordings,
   meeting_set_delete_recordings: (a) => {
-    meetingDeleteRecordings = arg<boolean>(a, "enabled") ?? false;
+    meetingDeleteRecordings = a.enabled ?? false;
     return null;
   },
   summary_settings_get: () => summarySettings,
@@ -3041,12 +3083,12 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   // a "meaning" hit is a row sharing a word of four letters or more with the question, which is
   // enough to draw the screen and the title bar's group, and says nothing about the real ranking.
   semantic_status: () => semanticStatus(),
-  semantic_set_enabled: (a) => { semantic.enabled = arg<boolean>(a, "enabled") ?? false; return null; },
+  semantic_set_enabled: (a) => { semantic.enabled = a.enabled ?? false; return null; },
   semantic_install: () => { semantic.installed = true; return null; },
   semantic_remove: () => { semantic.installed = false; semantic.enabled = false; return null; },
   semantic_search: (a) => {
     if (!semantic.installed || !semantic.enabled) return [];
-    const words = new Set((arg<string>(a, "query") ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
+    const words = new Set((a.query ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
     const hits: { noteId: number; title: string; rowIndex: number; startSeconds: number | null; text: string; score: number }[] = [];
     for (const note of notes) {
       if (note.trashedAt !== null) continue;
@@ -3057,16 +3099,19 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => unknown> = {
         if (shared > 0) hits.push({ noteId: note.id, title: note.title, rowIndex, startSeconds: row.start ?? null, text: row.text ?? "", score: 0.5 + shared / 10 });
       });
     }
-    return hits.sort((x, y) => y.score - x.score).slice(0, arg<number>(a, "limit") ?? 5);
+    return hits.sort((x, y) => y.score - x.score).slice(0, a.limit ?? 5);
   },
-  note_summary_get: (a) => summaryOf(arg<number>(a, "id") ?? 0),
+  note_summary_get: (a) => summaryOf(a.id ?? 0),
   note_summary_generate: (a) => {
-    const id = arg<number>(a, "id") ?? 0;
-    const current = summaryOf(id);
+    const id = a.id ?? 0;
+    const current = summaryOf(id, true);
+    if (a.revision !== current.revision) refuseWrite("conflict", "Summary changed. Reload before regenerating.");
+    if (current.edited && !a.replaceEdited) refuseWrite("rejected", "Confirm replacing the edited summary first.");
+    if (current.status === "queued" || current.status === "processing") refuseWrite("conflict", "A summary is already queued or processing.");
     // The two refusals `generate` and `route()` make before queueing, in their words.
-    if (!summaryConfigured(summarySettings)) throw new Error("Choose a summary provider and model.");
+    if (!summaryConfigured(summarySettings)) refuseWrite("rejected", "Choose a summary provider and model.");
     const note = notes.find((n) => n.id === id);
-    if (!note?.transcript?.trim() || note.transcript.trim() === "[]") throw new Error("This note has no transcript to summarise.");
+    if (!note?.transcript?.trim() || note.transcript.trim() === "[]") refuseWrite("rejected", "This note has no transcript to summarise.");
     const next: SummaryState = {
       ...current,
       content: `## Summary
@@ -3087,26 +3132,26 @@ A fixture summary of "${note.title}", written without a model.
   },
   note_summary_cancel: () => null,
   note_summary_update: (a) => {
-    const id = arg<number>(a, "id") ?? 0;
-    const current = summaryOf(id);
-    if (arg<number>(a, "revision") !== current.revision) throw new Error("Summary changed. Reload before saving.");
-    const next: SummaryState = { ...current, content: arg<string>(a, "content") ?? "", revision: current.revision + 1, edited: true };
+    const id = a.id ?? 0;
+    const current = summaryOf(id, true);
+    if (a.revision !== current.revision) refuseWrite("conflict", "Summary changed. Reload before saving.");
+    const next: SummaryState = { ...current, content: a.content ?? "", revision: current.revision + 1, edited: true };
     summaries.set(id, next);
     return next;
   },
   note_summary_export: () => null,
   summary_settings_set: (a) => {
-    summarySettings = arg<SummarySettings>(a, "settings") ?? summarySettings;
+    summarySettings = a.settings ?? summarySettings;
     return null;
   },
   meeting_language: () => meetingLanguage,
   meeting_set_language: (a) => {
-    meetingLanguage = arg<string>(a, "language") ?? meetingLanguage;
+    meetingLanguage = a.language ?? meetingLanguage;
     return null;
   },
   meeting_local_model: () => meetingLocalModel,
   meeting_set_local_model: (a) => {
-    const model = arg<string | null>(a, "model") ?? null;
+    const model = a.model ?? null;
     if (model !== null && !LOCAL_MODELS.models.some((known) => known.id === model)) {
       throw new Error(`"${model}" is not a model this build knows about`);
     }
@@ -3116,15 +3161,15 @@ A fixture summary of "${note.title}", written without a model.
   meeting_provider: () => meetingProvider,
   meeting_set_provider: (a) => {
     if (localOnly && MEETING_PROVIDERS.find(p => p.id === a.provider)?.audioLeavesDevice !== false) throw new Error("Local only is on.");
-    meetingProvider = arg<string>(a, "provider") ?? meetingProvider;
+    meetingProvider = a.provider ?? meetingProvider;
     return null;
   },
-  vocabulary_delete: (a) => { const id = arg<number>(a, "id") ?? 0; removedVocabulary = meetingKeyterms[id - 1] ?? null; meetingKeyterms.splice(id - 1, 1); return null; },
+  vocabulary_delete: (a) => { const id = a.id ?? 0; removedVocabulary = meetingKeyterms[id - 1] ?? null; meetingKeyterms.splice(id - 1, 1); return null; },
   vocabulary_restore: () => { if (removedVocabulary !== null) meetingKeyterms.push(removedVocabulary); removedVocabulary = null; return null; },
   vocabulary_list: () => meetingKeyterms.map((word, index) => ({ id: index + 1, word, source: "manual", createdAt: null })),
   vocabulary_update: (a) => {
-    const add = (arg<string[]>(a, "add") ?? []).map(word => word.trim().replace(/\s+/g, " "));
-    const remove = arg<string[]>(a, "remove") ?? [];
+    const add = (a.add ?? []).map(word => word.trim().replace(/\s+/g, " "));
+    const remove = a.remove ?? [];
     if (add.some(word => !word || [...word].length > 100)) throw new Error("Vocabulary terms must contain 1-100 characters");
     const added = add.filter(word => !meetingKeyterms.includes(word));
     const removed = meetingKeyterms.filter(word => remove.includes(word)).length;
@@ -3132,23 +3177,23 @@ A fixture summary of "${note.title}", written without a model.
     return { added: added.length, removed, alreadyPresent: add.length - added.length, notPresent: remove.length - removed };
   },
   vocabulary_edit: (a) => {
-    const id = arg<number>(a, "id") ?? 0;
-    const word = (arg<string>(a, "word") ?? "").trim().replace(/\s+/g, " ");
+    const id = a.id ?? 0;
+    const word = (a.word ?? "").trim().replace(/\s+/g, " ");
     if (!word || word.length > 100 || meetingKeyterms.some((value, index) => value === word && index !== id - 1)) throw new Error("Invalid or duplicate vocabulary entry");
     if (id < 1 || id > meetingKeyterms.length) throw new Error("Entry no longer exists");
     meetingKeyterms[id - 1] = word;
     return null;
   },
   vocabulary_review: (a) => {
-    const provider = arg<string>(a, "provider");
+    const provider = a.provider;
     const supported = ["whisper", "assemblyai-realtime", "deepgram-realtime"].includes(provider ?? "");
     const included = supported ? meetingKeyterms.slice(0, 2) : [];
-    return { supported, model: provider === "deepgram-realtime" ? "nova-3" : arg<string>(a, "model") ?? null, included,
+    return { supported, model: provider === "deepgram-realtime" ? "nova-3" : a.model ?? null, included,
       omitted: meetingKeyterms.slice(included.length).map(word => ({ word, reason: supported ? "Illustrative fixture limit" : "Not supported by this integration" })), limit: "Development fixture: at most 2 terms" };
   },
   meeting_keyterms: () => meetingKeyterms,
   meeting_set_keyterms: (a) => {
-    meetingKeyterms = arg<string[]>(a, "keyterms") ?? meetingKeyterms;
+    meetingKeyterms = a.keyterms ?? meetingKeyterms;
     return null;
   },
   /*
@@ -3247,7 +3292,7 @@ A fixture summary of "${note.title}", written without a model.
 
   diarization_status: () => diarization,
   diarization_set_enabled: (a) => {
-    const enabled = arg<boolean>(a, "enabled") ?? false;
+    const enabled = a.enabled ?? false;
     // Rust refuses to switch them on with a model or the runtime missing.
     if (enabled && !diarization.ready) throw new Error("Speaker labels need both models: the segmentation model and the speaker embedding model. Install whichever is missing.");
     diarization = { ...diarization, enabled };
@@ -3255,7 +3300,7 @@ A fixture summary of "${note.title}", written without a model.
   },
   meeting_detect_lists: () => detectLists,
   meeting_set_detect_lists: (a) => {
-    detectLists = arg<Lists>(a, "lists") ?? detectLists;
+    detectLists = a.lists ?? detectLists;
     return null;
   },
 
@@ -3280,7 +3325,7 @@ A fixture summary of "${note.title}", written without a model.
   "plugin:event|emit_to": (a) => {
     const target = arg<{ kind: string; label?: string }>(a, "target");
     const payload = arg<{ requestId?: string }>(a, "payload");
-    if (target?.label === "meeting" && arg<string>(a, "event") === "meeting-notes-flush" && !meetingWindowSilent) {
+    if (target?.label === "meeting" && a.event === "meeting-notes-flush" && !meetingWindowSilent) {
       void emit("meeting-notes-flushed", { requestId: payload?.requestId ?? "", error: null });
     }
     return null;
@@ -3634,7 +3679,9 @@ export function installDevFixtures(): void {
   servePlayableRecordings();
   mockIPC(
     (cmd, payload) => {
-      const handler = HANDLERS[cmd];
+      // Tauri mocks erase payload types. Keep that boundary here, after the
+      // complete table has been checked against the generated Rust signatures.
+      const handler = Object.hasOwn(HANDLERS, cmd) ? HANDLERS[cmd as keyof FixtureHandlers] : undefined;
       if (handler === undefined) {
         // Loud, rather than a plausible-looking empty value. A stub that
         // invents a shape is how a screen comes to be judged against data the
@@ -3643,7 +3690,7 @@ export function installDevFixtures(): void {
         console.error(problem, payload);
         throw new Error(problem);
       }
-      return handler((payload ?? {}) as Record<string, unknown>);
+      return Reflect.apply(handler, undefined, [payload ?? {}]);
     },
     { shouldMockEvents: true },
   );

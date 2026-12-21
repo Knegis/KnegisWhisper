@@ -36,9 +36,9 @@ pub struct SavedPosition {
     x: f64,
     y: f64,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
-pub struct Snapshot {
+pub struct OverlayPreferences {
     pub supported: bool,
     pub enabled: bool,
     pub vertical: bool,
@@ -67,10 +67,10 @@ pub struct Controller {
 fn controller(app: &AppHandle) -> tauri::State<'_, Controller> {
     app.state::<Controller>()
 }
-fn snapshot(app: &AppHandle) -> Result<Snapshot, String> {
+fn snapshot(app: &AppHandle) -> Result<OverlayPreferences, String> {
     let state = controller(app);
     let prefs = state.prefs.lock().map_err(|e| e.to_string())?;
-    Ok(Snapshot {
+    Ok(OverlayPreferences {
         supported: cfg!(windows),
         enabled: cfg!(windows) && prefs.enabled,
         vertical: state.vertical.load(Ordering::SeqCst),
@@ -286,25 +286,28 @@ pub fn reconcile(app: &AppHandle, restore_position: bool) -> Result<(), String> 
         Ok(())
     }
 }
-async fn save(app: &AppHandle, prefs: Preferences) -> Result<Snapshot, String> {
+async fn save(app: &AppHandle, prefs: Preferences) -> Result<OverlayPreferences, String> {
     let db = app.state::<AppState>();
     kw_storage::settings::set(db.db().pool(), KEY, &prefs)
         .await
         .map_err(|e| e.to_string())?;
     publish(app, prefs)
 }
-fn publish(app: &AppHandle, prefs: Preferences) -> Result<Snapshot, String> {
+fn publish(app: &AppHandle, prefs: Preferences) -> Result<OverlayPreferences, String> {
     *controller(app).prefs.lock().map_err(|e| e.to_string())? = prefs;
     let value = snapshot(app)?;
     app.emit(EVENT, &value).map_err(|e| e.to_string())?;
     Ok(value)
 }
 #[tauri::command]
-pub fn overlay_preferences(app: AppHandle) -> Result<Snapshot, String> {
+pub fn overlay_preferences(app: AppHandle) -> Result<OverlayPreferences, String> {
     snapshot(&app)
 }
 #[tauri::command]
-pub async fn overlay_preferences_set(app: AppHandle, enabled: bool) -> Result<Snapshot, String> {
+pub async fn overlay_preferences_set(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<OverlayPreferences, String> {
     if !cfg!(windows) && enabled {
         return Err("Floating microphone is available on Windows".into());
     }

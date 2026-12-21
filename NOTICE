@@ -40,8 +40,8 @@ Pluely was audited as a behavioural specification for Tauri window management,
 non-activating overlay behaviour, and per-platform system-audio capture. Those
 findings are documented in docs/UPSTREAM_AUDIT.md. The techniques described
 there are implemented independently, and the third-party crates involved
-(cpal, wasapi, cidre, libpulse-binding, hound, ringbuf, tauri-nspanel) are
-obtained directly from their own authors under their own licenses.
+(cpal and hound) are obtained directly from their own authors under their
+own licenses.
 
 Verbatim Pluely code in this repository would be a defect. Please report it.
 

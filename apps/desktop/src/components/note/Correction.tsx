@@ -151,7 +151,7 @@ function Review({ noteId, disabled, close, flush, onReplaced }: Props & { close:
     {status?.unavailable && <p className="caveat">{status.unavailable}</p>}
     {error && <div role="alert" className="error">{error} <button type="button" disabled={pending}
       onClick={() => void act(() => refresh(true))}>Refresh</button></div>}
-    {processing && <p>You can close this window. Review the result later in Activity. Your current transcript stays in place.</p>}
+    {processing && <p>You can close this window. Open Activity from Home to review the result later. Your current transcript stays in place.</p>}
     {status && !status.unavailable && !processing && !ready && !error && <>
       {local && <div className="correction-fields">
         <label>Spoken language

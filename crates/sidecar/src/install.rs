@@ -31,6 +31,9 @@ use crate::record;
 /// Why an install did not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
+    #[error("Another installation of {sidecar} is in progress. Wait for it to finish and retry.")]
+    Installing { sidecar: String },
+
     #[error(transparent)]
     Network(#[from] kw_network_policy::PolicyError),
 
@@ -154,8 +157,9 @@ pub struct Installed {
 /// sidecar's identity knowable, since [`crate::locate`] proves existence and
 /// nothing more.
 ///
-/// Leaves nothing behind on failure except a staging directory that a later
-/// attempt clears or steps past. Two rules govern that directory, and both are
+/// Staging directories are cleared or skipped on a later attempt. A failed
+/// rollback leaves the previous install beside the destination for startup
+/// recovery. The lock file can persist without a lock. Two staging rules are
 /// there because the single-name, hard-erroring version made one stuck install
 /// permanent:
 ///
@@ -190,7 +194,12 @@ pub async fn install(
     // See `NetworkPolicy::download_to_file`: held across awaits, so `Send`.
     progress: &mut (dyn FnMut(Progress) + Send),
 ) -> Result<Installed, InstallError> {
-    let staging = take_staging(root, &spec.name)?;
+    let (lock, staging) = {
+        let directory = root.to_owned();
+        let name = spec.name.clone();
+        blocking(root, move || prepare_install(&directory, &name)).await?
+    };
+    let lock = std::sync::Arc::new(lock);
 
     let archive = staging.join("asset");
 
@@ -211,7 +220,10 @@ pub async fn install(
     progress(Progress::Verifying);
     {
         let (archive, size, sha256) = (archive.clone(), asset.size_bytes, asset.sha256.clone());
+        // The verifier can outlive a cancelled async task.
+        let verify_lock = std::sync::Arc::clone(&lock);
         blocking(&archive.clone(), move || {
+            let _lock = verify_lock;
             integrity::verify(&archive, size, &sha256).map_err(InstallError::from)
         })
         .await?;
@@ -228,6 +240,7 @@ pub async fn install(
             final_dir.clone(),
         );
         blocking(&staging.clone(), move || {
+            let _lock = lock;
             let unpacked = staging.join("files");
             create_dir(&unpacked)?;
             let files = extract_with_limit(
@@ -392,27 +405,182 @@ fn promote(
         }
     })?;
 
-    replace_dir(final_dir, &spec.name)?;
-
-    fs::rename(unpacked, final_dir).map_err(|source| InstallError::Io {
-        action: "move into place",
-        path: final_dir.to_path_buf(),
-        source,
+    swap_install(unpacked, final_dir, &spec.name, |from, to| {
+        fs::rename(from, to)
     })
 }
 
-/// Clear the install directory so the new one can be renamed onto it.
-///
-/// A hard error, unlike the staging directories, and it has to be: `rename`
-/// onto an existing directory fails on Windows, so there is nowhere else for
-/// the install to go. What changed is the *shape* of the error — see
-/// [`replace_failure`].
-fn replace_dir(dir: &Path, sidecar: &str) -> Result<(), InstallError> {
-    match fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(replace_failure(dir, sidecar, source)),
+fn install_lock(root: &Path, sidecar: &str) -> Result<fs::File, InstallError> {
+    if !is_plain_file_name(sidecar) {
+        return Err(InstallError::UnsafeEntry {
+            name: sidecar.to_owned(),
+        });
     }
+    fs::create_dir_all(root).map_err(|source| InstallError::Io {
+        action: "create the sidecar directory",
+        path: root.to_owned(),
+        source,
+    })?;
+    let path = root.join(format!("{sidecar}.install.lock"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|source| InstallError::Io {
+            action: "open the installation lock",
+            path: path.clone(),
+            source,
+        })?;
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => InstallError::Installing {
+            sidecar: sidecar.to_owned(),
+        },
+        fs::TryLockError::Error(source) => InstallError::Io {
+            action: "lock the installation at",
+            path,
+            source,
+        },
+    })?;
+    Ok(file)
+}
+
+fn ordinary_directory(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir() && !meta.is_symlink()
+}
+
+fn install_directory_exists(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if ordinary_directory(&meta) => Ok(true),
+        Ok(_) => Err(io::Error::other("expected an ordinary sidecar directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Reserve the rollback name before downloading. If an earlier swap finished
+/// but the previous install could not be retired, move it as a unit into
+/// staging, where a failed cleanup is harmless. Never stage the only copy.
+fn prepare_install(root: &Path, sidecar: &str) -> Result<(fs::File, PathBuf), InstallError> {
+    let lock = install_lock(root, sidecar)?;
+    let dir = root.join(sidecar);
+    let previous = root.join(format!("{sidecar}.previous"));
+    let failure = |err| replace_failure(&dir, sidecar, err);
+    let installed = install_directory_exists(&dir).map_err(failure)?;
+    let backup = install_directory_exists(&previous).map_err(failure)?;
+    if backup && !installed {
+        fs::rename(&previous, &dir).map_err(failure)?;
+    }
+    let staging = take_staging(root, sidecar)?;
+    if backup && installed {
+        fs::rename(&previous, staging.join("retired")).map_err(failure)?;
+    }
+    Ok((lock, staging))
+}
+
+/// Recover a crash between the two renames before the first status lookup.
+/// A present installation always wins. Never clean up or replace it here.
+pub fn recover_interrupted_install(root: &Path, spec: &SidecarSpec) -> Result<(), InstallError> {
+    if !is_plain_file_name(&spec.name) {
+        return Err(InstallError::UnsafeEntry {
+            name: spec.name.clone(),
+        });
+    }
+    let dir = spec.install_dir(root);
+    let backup = root.join(format!("{}.previous", spec.name));
+    let failure = |source| InstallError::Io {
+        action: "restore the previous installation from",
+        path: backup.clone(),
+        source,
+    };
+    if !backup.try_exists().map_err(failure)? || dir.try_exists().map_err(failure)? {
+        return Ok(());
+    }
+    let _lock = install_lock(root, &spec.name)?;
+    match dir.symlink_metadata() {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failure(error)),
+    }
+    let metadata = backup.symlink_metadata().map_err(failure)?;
+    if !ordinary_directory(&metadata) {
+        return Err(failure(io::Error::other(
+            "expected an ordinary backup directory",
+        )));
+    }
+    fs::rename(&backup, dir).map_err(failure)
+}
+
+/// Keep the old directory intact until the verified replacement is live. A
+/// crash between renames leaves a sibling outside the staging cleanup sweep.
+fn swap_install(
+    unpacked: &Path,
+    dir: &Path,
+    sidecar: &str,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), InstallError> {
+    let previous = dir.with_file_name(format!("{sidecar}.previous"));
+    let failure = |err| replace_failure(dir, sidecar, err);
+    let mut installed = install_directory_exists(dir).map_err(failure)?;
+    if install_directory_exists(&previous).map_err(failure)? {
+        if installed {
+            // A new entry appeared after preflight. Do not remove it.
+            return Err(failure(io::ErrorKind::AlreadyExists.into()));
+        }
+        rename(&previous, dir).map_err(failure)?;
+        installed = true;
+    }
+    if installed {
+        // Windows sometimes permits renaming the parent of a mapped image.
+        // Leave the active server and its support files together.
+        let root = dir.canonicalize().map_err(failure)?;
+        let mut processes = sysinfo::System::new();
+        processes.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::new().with_exe(sysinfo::UpdateKind::Always),
+        );
+        if processes
+            .processes()
+            .values()
+            .filter_map(|p| p.exe())
+            .any(|exe| exe.canonicalize().is_ok_and(|path| path.starts_with(&root)))
+        {
+            return Err(failure(io::ErrorKind::PermissionDenied.into()));
+        }
+        rename(dir, &previous).map_err(failure)?;
+    }
+    if let Err(source) = rename(unpacked, dir) {
+        if installed {
+            rename(&previous, dir).map_err(|source| InstallError::Io {
+                action: "restore previous installation from",
+                path: previous.clone(),
+                source,
+            })?;
+        }
+        return Err(InstallError::Io {
+            action: "move into place",
+            path: dir.into(),
+            source,
+        });
+    }
+    if installed {
+        // The staging payload just moved out. Retire the entire backup into
+        // its vacated slot before sweep_staging can delete any individual
+        // file. Anything still called .previous must be safe to restore.
+        if let Err(error) = rename(&previous, unpacked) {
+            tracing::warn!(%error, "old sidecar retirement deferred until next install");
+        }
+    }
+    Ok(())
 }
 
 /// Which error a failure to clear the install directory deserves.
@@ -436,7 +604,7 @@ fn replace_failure(dir: &Path, sidecar: &str, source: io::Error) -> InstallError
         };
     }
     InstallError::Io {
-        action: "remove",
+        action: "replace",
         path: dir.to_path_buf(),
         source,
     }
@@ -2214,7 +2382,7 @@ mod tests {
         // reads as a measurement.
         //
         // Observed by making the promote fail at the replace step: a plain file
-        // where the install directory should be, which `remove_dir_all` will
+        // where the install directory should be, which the swap must
         // not clear. The record has to be in staging by the time that happens.
         let dir = tempfile::tempdir().unwrap();
         let unpacked = staged(dir.path());
@@ -2347,11 +2515,8 @@ mod tests {
 
     #[test]
     fn a_directory_held_open_is_reported_as_in_use_and_names_the_sidecar() {
-        // The mapping only, not the operating system: arranging a real denial
-        // needs a running executable, which
-        // `examples/running_exe_lock_probe.rs` does and a unit test should not.
-        // What is asserted here is that a denial becomes the error a caller can
-        // match on and a user can act on, rather than a bare os error 5.
+        // Check the user-facing advice on every platform. Windows also exercises
+        // the process check against a real executable in the test below.
         let err = replace_failure(
             Path::new("/data/sidecars/whisper"),
             "whisper",
@@ -2367,6 +2532,53 @@ mod tests {
         assert!(err.to_string().contains("stop it and try again"), "{err}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_running_server_keeps_its_directory_and_support_files_until_it_exits() {
+        use std::{
+            os::windows::process::CommandExt as _,
+            process::{Command, Stdio},
+        };
+
+        // Use our own test binary as a local, offline server stand-in. Only
+        // the child sees this flag. EOF also stops it if the parent exits.
+        const CHILD: &str = "KW_TEST_SIDECAR_WAIT_ON_STDIN";
+        if std::env::var_os(CHILD).is_some() {
+            let mut byte = [0];
+            io::Read::read_exact(&mut io::stdin().lock(), &mut byte).unwrap();
+            assert_eq!(byte, [1]);
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("whisper");
+        let new = temp.path().join("new");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::write(dir.join("library"), b"working").unwrap();
+        fs::write(new.join("library"), b"updated").unwrap();
+        let exe = dir.join("whisper-server.exe");
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = Command::new(&exe)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = swap_install(&new, &dir, "whisper", |a, b| fs::rename(a, b));
+        let active = child.try_wait().unwrap().is_none();
+        let signal = child.stdin.take().unwrap().write_all(&[1]);
+        assert!(child.wait().unwrap().success());
+        assert!(active && signal.is_ok());
+        assert!(matches!(result, Err(InstallError::InUse { .. })));
+        assert!(exe.is_file());
+        assert_eq!(fs::read(dir.join("library")).unwrap(), b"working");
+        assert!(!temp.path().join("whisper.previous").exists());
+        swap_install(&new, &dir, "whisper", |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(fs::read(dir.join("library")).unwrap(), b"updated");
+    }
+
     #[test]
     fn a_full_disk_is_not_reported_as_a_running_sidecar() {
         // The advice differs, so the error has to. Every non-permission failure
@@ -2380,10 +2592,114 @@ mod tests {
     }
 
     #[test]
-    fn clearing_an_install_directory_that_is_not_there_is_not_a_failure() {
-        // The first install on a new machine.
-        let dir = tempfile::tempdir().unwrap();
-        replace_dir(&dir.path().join("whisper"), "whisper").unwrap();
+    fn startup_recovers_interrupted_publication_but_never_races_a_live_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let spec = test_spec();
+        let dir = spec.install_dir(temp.path());
+        let backup = temp.path().join("whisper.previous");
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join("server"), b"working").unwrap();
+        let lock = install_lock(temp.path(), &spec.name).unwrap();
+        assert!(matches!(
+            recover_interrupted_install(temp.path(), &spec),
+            Err(InstallError::Installing { .. })
+        ));
+        assert!(!dir.exists());
+        drop(lock);
+        recover_interrupted_install(temp.path(), &spec).unwrap();
+        assert_eq!(fs::read(dir.join("server")).unwrap(), b"working");
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join("server"), b"older").unwrap();
+        recover_interrupted_install(temp.path(), &spec).unwrap();
+        assert_eq!(fs::read(dir.join("server")).unwrap(), b"working");
+        assert!(backup.exists());
+    }
+
+    #[test]
+    fn preflight_preserves_the_only_copy_and_isolates_incomplete_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let previous = root.join("whisper.previous");
+        let live = root.join("whisper/server");
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("server"), b"working").unwrap();
+        let (lock, staging) = prepare_install(root, "whisper").unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"working");
+        assert!(!staging.join("retired").exists());
+        drop(lock);
+
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("library"), b"left over").unwrap();
+        let (_lock, staging) = prepare_install(root, "whisper").unwrap();
+        assert_eq!(
+            fs::read(staging.join("retired/library")).unwrap(),
+            b"left over"
+        );
+        assert!(!previous.exists());
+        assert_eq!(fs::read(&live).unwrap(), b"working");
+        assert!(matches!(
+            prepare_install(root, "whisper"),
+            Err(InstallError::Installing { .. })
+        ));
+    }
+
+    #[test]
+    fn preflight_refuses_unexpected_entries_without_modifying_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let previous = root.join("whisper.previous");
+        fs::write(&previous, b"unrelated").unwrap();
+        assert!(prepare_install(root, "whisper").is_err());
+        assert_eq!(fs::read(previous).unwrap(), b"unrelated");
+        assert!(prepare_install(root, "../other").is_err());
+    }
+
+    #[test]
+    fn a_partial_cleanup_cannot_be_restored_as_a_crash_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let installed = root.join("whisper");
+        fs::create_dir(&installed).unwrap();
+        fs::write(installed.join("server"), b"working").unwrap();
+        fs::write(installed.join("library"), b"support").unwrap();
+        let unpacked = staged(root);
+        swap_install(&unpacked, &installed, "whisper", |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(fs::read(unpacked.join("server")).unwrap(), b"working");
+
+        // A scanner prevents the sweep finishing. Later the live directory
+        // disappears. Neither startup nor preflight may revive the fragment.
+        fs::remove_file(unpacked.join("library")).unwrap();
+        fs::rename(&installed, root.join("elsewhere")).unwrap();
+        recover_interrupted_install(root, &test_spec()).unwrap();
+        assert!(!installed.exists());
+        let (_lock, _) = prepare_install(root, "whisper").unwrap();
+        assert!(!installed.exists());
+    }
+
+    #[test]
+    fn failed_publication_restores_the_entire_previous_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("whisper");
+        let new = temp.path().join("new");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("server"), b"old").unwrap();
+        fs::write(dir.join("library"), b"support").unwrap();
+        assert!(swap_install(&new, &dir, "whisper", |a, b| fs::rename(a, b)).is_err());
+        assert_eq!(fs::read(dir.join("server")).unwrap(), b"old");
+        assert_eq!(fs::read(dir.join("library")).unwrap(), b"support");
+        fs::create_dir(&new).unwrap();
+        assert!(swap_install(&new, &dir, "whisper", |a, b| {
+            if a == dir {
+                fs::rename(a, b)
+            } else {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        })
+        .is_err());
+        let backup = temp.path().join("whisper.previous");
+        assert!(backup.join("server").exists());
+        swap_install(&new, &dir, "whisper", |a, b| fs::rename(a, b)).unwrap();
+        assert!(dir.is_dir() && !backup.exists());
     }
 }
 

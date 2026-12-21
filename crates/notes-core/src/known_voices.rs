@@ -4,23 +4,55 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 pub const KNOWN_VOICES_ENABLED_KEY: &str = "meetings.knownVoices";
-pub const FORMAT: &str = "f32-le-normalized-512-v1";
-pub const DIM: usize = 512;
-pub const MODEL_ID: &str = "sherpa-1.13.4/campplus-357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b/turn-centroid-v1";
+pub const FORMAT: &str = "f32-le-normalized-256-v1";
+pub const DIM: usize = 256;
+pub const MODEL_ID: &str = "sherpa-1.13.4/wespeaker-resnet34-lm-ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b/guarded-turn-centroid-v3";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Policy {
     pub threshold: f32,
     pub margin: f32,
     pub min_seconds: f64,
+    /// Only the isolated development policy opts in. Never enabled by JSON.
+    #[serde(skip)]
+    pub recover_fragments: bool,
 }
 // Replace only with a frozen policy backed by the held-out evaluation report.
 pub const RELEASE_POLICY: Option<Policy> = None;
+
+/// Opt in at compile time only. Release builds have no preview policy.
+#[cfg(all(windows, debug_assertions))]
+pub fn preview_build() -> bool {
+    option_env!("KW_KNOWN_VOICES_PREVIEW") == Some("1")
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn preview_policy(preview: bool, pinned: bool) -> Option<Policy> {
+    (preview && pinned).then_some(Policy {
+        threshold: 0.525_430_74,
+        margin: 0.03,
+        min_seconds: 3.0,
+        recover_fragments: true,
+    })
+}
+
+pub fn active_policy() -> Option<Policy> {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(policy) = preview_policy(
+        preview_build(),
+        kw_storage::paths::development_profile_pinned(),
+    ) {
+        return Some(policy);
+    }
+    RELEASE_POLICY
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sample {
     pub speaker_id: String,
     pub embedding: Vec<f32>,
+    /// Transient normalized chunks. Only the centroid can be enrolled.
+    pub chunks: Vec<Vec<f32>>,
     pub seconds: f64,
 }
 
@@ -110,6 +142,32 @@ fn decode(bytes: &[u8]) -> Option<Vec<f32>> {
     )
 }
 pub fn choose(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
+    let normalized: Vec<_> = profiles
+        .iter()
+        .filter_map(|(id, v)| Some((*id, normalize(v)?)))
+        .collect();
+    choose_normalized(sample, &normalized, policy)
+}
+
+// decode() normalizes each enrolled profile once per save. Keep the two
+// best scores in one pass so chunk checks never sort or copy the profiles.
+fn choose_normalized(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
+    scored_choice(sample, profiles, policy).map(|(id, _)| id)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x * y)
+        .sum::<f32>()
+        .clamp(-1.0, 1.0)
+}
+
+fn scored_choice(
+    sample: &[f32],
+    profiles: &[(i64, Vec<f32>)],
+    policy: Policy,
+) -> Option<(i64, f32)> {
     if !policy.threshold.is_finite()
         || !(0.0..=1.0).contains(&policy.threshold)
         || !policy.margin.is_finite()
@@ -119,25 +177,179 @@ pub fn choose(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> O
         return None;
     }
     let sample = normalize(sample)?;
-    let mut scores: Vec<_> = profiles
-        .iter()
-        .filter_map(|(id, v)| {
-            let v = normalize(v)?;
-            Some((
-                *id,
-                sample
-                    .iter()
-                    .zip(v)
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>()
-                    .clamp(-1.0, 1.0),
-            ))
+    let (mut best, mut second) = (-1.0, -1.0);
+    let mut winner = None;
+    for (id, v) in profiles {
+        let score = cosine(&sample, v);
+        if score > best {
+            second = best;
+            best = score;
+            winner = Some(*id);
+        } else if score > second {
+            second = score;
+        }
+    }
+    winner
+        .filter(|_| best >= policy.threshold && best - second >= policy.margin)
+        .map(|id| (id, best))
+}
+
+/// A confident conflicting chunk vetoes the whole speaker group. Averages
+/// alone cannot identify a voice if none of its chunks support that name.
+fn choose_consistent(sample: &Sample, profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
+    let candidate = choose_normalized(&sample.embedding, profiles, policy)?;
+    let mut supported = false;
+    for chunk in &sample.chunks {
+        if let Some(id) = choose_normalized(chunk, profiles, policy) {
+            if id != candidate {
+                return None;
+            }
+            supported = true;
+        }
+    }
+    supported.then_some(candidate)
+}
+
+// Build two independent sets of references from direct matches only. Each
+// identity gets one vote in each set, regardless of how often it spoke.
+type References = Vec<(i64, Vec<f32>)>;
+fn meeting_references(
+    direct: &[(&Sample, Option<i64>)],
+    profiles: &[(i64, Vec<f32>)],
+    policy: Policy,
+) -> [References; 2] {
+    let strong = Policy {
+        threshold: policy.threshold.max(0.65),
+        margin: policy.margin.max(0.08),
+        ..policy
+    };
+    let mut groups = std::collections::BTreeMap::<i64, Vec<&Sample>>::new();
+    for &(sample, id) in direct {
+        let Some(id) = id else { continue };
+        if sample.seconds >= 6.0 && choose_consistent(sample, profiles, strong) == Some(id) {
+            groups.entry(id).or_default().push(sample);
+        }
+    }
+    let mut panels = [Vec::new(), Vec::new()];
+    for (id, mut group) in groups {
+        group.sort_by(|a, b| {
+            b.seconds
+                .total_cmp(&a.seconds)
+                .then(a.speaker_id.cmp(&b.speaker_id))
+        });
+        let [first, rest @ ..] = group.as_slice() else {
+            continue;
+        };
+        let Some(second) = rest.iter().find(|s| s.speaker_id != first.speaker_id) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (normalize(&first.embedding), normalize(&second.embedding)) else {
+            continue;
+        };
+        if cosine(&a, &b) >= 0.65 {
+            panels[0].push((id, a));
+            panels[1].push((id, b));
+        }
+    }
+    panels
+}
+
+fn recover_short(
+    sample: &Sample,
+    profiles: &[(i64, Vec<f32>)],
+    panels: &[References; 2],
+    unknown: &[(&str, Vec<f32>)],
+    policy: Policy,
+) -> Option<i64> {
+    if sample.seconds > 6.0 || panels[0].is_empty() {
+        return None;
+    }
+    // Keep the enrolled runner-up margin even for a near miss. A local
+    // reference must never switch the best enrolled identity.
+    let near = Policy {
+        threshold: (policy.threshold - 0.05).max(0.47),
+        ..policy
+    };
+    let id = choose_normalized(&sample.embedding, profiles, near)?;
+    let local = Policy {
+        threshold: policy.threshold.max(0.55),
+        ..policy
+    };
+    let [Some((first, a)), Some((second, b))] = panels
+        .each_ref()
+        .map(|p| scored_choice(&sample.embedding, p, local))
+    else {
+        return None;
+    };
+    if first != id || second != id {
+        return None;
+    }
+    // An unidentified speaker can veto a name, never supply one. Freeze
+    // these competitors before recovery so iteration order cannot matter.
+    let competes = |v: &[f32], score: f32| {
+        unknown.iter().any(|(speaker, other)| {
+            *speaker != sample.speaker_id && score - cosine(v, other) < policy.margin
         })
+    };
+    if competes(&normalize(&sample.embedding)?, a.min(b)) {
+        return None;
+    }
+    // With only one chunk the centroid repeats that same evidence.
+    if sample.chunks.len() == 1 && a.max(b) < 0.65 {
+        return None;
+    }
+    let mut supported = false;
+    for chunk in &sample.chunks {
+        if choose_normalized(chunk, profiles, policy).is_some_and(|vote| vote != id) {
+            return None;
+        }
+        let votes = panels.each_ref().map(|p| scored_choice(chunk, p, local));
+        if votes.iter().flatten().any(|(vote, _)| *vote != id) {
+            return None;
+        }
+        let weaker = votes
+            .into_iter()
+            .map(|vote| vote.map_or(local.threshold, |(_, score)| score))
+            .fold(1.0_f32, f32::min);
+        if competes(&normalize(chunk)?, weaker) {
+            return None;
+        }
+        supported |= votes.iter().all(Option::is_some);
+    }
+    supported.then_some(id)
+}
+
+fn match_meeting<'a>(
+    samples: impl Iterator<Item = &'a Sample>,
+    profiles: &[(i64, Vec<f32>)],
+    policy: Policy,
+) -> Vec<(&'a Sample, Option<i64>)> {
+    let mut matches: Vec<_> = samples
+        .filter(|s| s.seconds.is_finite() && s.seconds >= policy.min_seconds)
+        .map(|s| (s, choose_consistent(s, profiles, policy)))
         .collect();
-    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let best = scores.first()?;
-    let second = scores.get(1).map(|s| s.1).unwrap_or(-1.0);
-    (best.1 >= policy.threshold && best.1 - second >= policy.margin).then_some(best.0)
+    if policy.recover_fragments
+        && cfg!(any(test, all(windows, debug_assertions)))
+        && matches
+            .iter()
+            .any(|(s, id)| id.is_none() && s.seconds <= 6.0)
+    {
+        let panels = meeting_references(&matches, profiles, policy);
+        if panels[0].is_empty() {
+            return matches;
+        }
+        let unknown: Vec<_> = matches
+            .iter()
+            .filter(|(_, id)| id.is_none())
+            .filter_map(|(s, _)| Some((s.speaker_id.as_str(), normalize(&s.embedding)?)))
+            .collect();
+        for (sample, id) in &mut matches {
+            if id.is_none() {
+                *id = recover_short(sample, profiles, &panels, &unknown, policy);
+            }
+        }
+    }
+    matches
 }
 
 pub async fn enabled(pool: &SqlitePool) -> bool {
@@ -182,11 +394,18 @@ pub async fn persist(
         .iter()
         .filter_map(|r| decode(r.get("embedding")).map(|v| (r.get::<i64, _>("id"), v)))
         .collect();
-    for sample in &analysis.samples {
-        if !sample.seconds.is_finite() || sample.seconds < policy.min_seconds {
-            continue;
-        }
-        if let Some(id) = choose(&sample.embedding, &profiles, policy) {
+    if profiles.is_empty() {
+        return Ok(());
+    }
+    let excluded: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT speaker_id FROM speaker_manual_overrides WHERE note_id=? UNION SELECT speaker_id FROM speaker_mappings WHERE note_id=?"
+    ).bind(note_id).bind(note_id).fetch_all(&mut *conn).await?.into_iter().collect();
+    let samples = analysis
+        .samples
+        .iter()
+        .filter(|s| !excluded.contains(&s.speaker_id));
+    for (sample, id) in match_meeting(samples, &profiles, policy) {
+        if let Some(id) = id {
             let name: String = rows
                 .iter()
                 .find(|r| r.get::<i64, _>("id") == id)

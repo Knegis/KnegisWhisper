@@ -633,7 +633,6 @@ fn record<D: Devices>(
                     keep_first_error(&error, &mut write_error);
                     audio.write_failed();
                 }
-                drop(audio);
                 let clipped = mixer.clipped();
                 let unwritten = Unwritten::from_writer(&writer, write_error.take());
                 let result = writer
@@ -653,6 +652,9 @@ fn record<D: Devices>(
                     });
                 devices.before_reply();
                 let _ = reply.send(result);
+                // Closing this feed lets the provider finalize the transcript.
+                // Keep it open until the WAV close outcome has been delivered.
+                drop(audio);
                 return;
             }
             Ok(RecorderCommand::Cancel { reply }) => {

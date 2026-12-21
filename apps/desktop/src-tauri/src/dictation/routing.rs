@@ -80,26 +80,6 @@ pub(super) fn route_report(
     }
 }
 
-/// Save a validated destination from the main settings window.
-#[tauri::command]
-pub async fn dictation_set_route(
-    state: tauri::State<'_, crate::state::AppState>,
-    runtime: tauri::State<'_, Arc<DictationRuntime>>,
-    settings: kw_transcription_core::RouteSettings,
-) -> Result<(), String> {
-    let _change = crate::processing::edit(&runtime.processing, &runtime)?;
-    let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-    let route = kw_transcription_core::route::resolve(registry, &settings, &Default::default())
-        .map_err(|e| e.to_string())?;
-    runtime
-        .processing
-        .ensure(route.on_device())
-        .map_err(|e| e.to_string())?;
-    kw_storage::settings::set(state.db().pool(), ROUTE_SETTINGS_KEY, &settings)
-        .await
-        .map_err(|e| e.to_string())
-}
-
 /// Describe the resolved transcription route.
 #[tauri::command]
 pub async fn dictation_route(

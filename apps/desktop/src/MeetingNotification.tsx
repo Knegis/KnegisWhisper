@@ -259,7 +259,7 @@ export function MeetingNotification() {
 
   if (recording) {
     return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled}
-      detail={stalled ? "recording stopped — press Stop to keep what was captured" : transcriptEnded ? captionInterruption(calendarStatus?.transcriptFailure) : whoIsRecorded(sources)}
+      detail={stalled ? "recording stopped — press Stop to keep what was captured" : transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources)}
       alert={transcriptEnded || stalled} transcriptAllowed={notificationCaptureExcluded}
       rows={rows} initialNotes={notes} onProblem={setProblem} calendarStatus={calendarStatus} />;
   }

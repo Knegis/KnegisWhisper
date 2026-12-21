@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getLocalStatus, type LocalStatus } from "../lib/ipc";
+import { getServerHealth, type ServerHealth } from "../lib/ipc";
 import { localModelLine } from "../lib/localModelLine";
 import { LearnMore } from "./LearnMore";
 
@@ -12,14 +12,14 @@ import { LearnMore } from "./LearnMore";
  * mechanism behind Learn more (KNEG-357, `lib/localModelLine.ts`).
  */
 export function LocalServerHealth({ plain = false }: { plain?: boolean }) {
-  const [status, setStatus] = useState<LocalStatus | null>(null);
+  const [status, setStatus] = useState<ServerHealth | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
       try {
-        const next = await getLocalStatus();
+        const next = await getServerHealth();
         if (active) {
           setStatus(next);
           setFailure(null);

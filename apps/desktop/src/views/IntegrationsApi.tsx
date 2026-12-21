@@ -46,7 +46,7 @@ export function IntegrationsApi() {
     <div className="view">
       {error ? <FailureLine text="That didn't work." detail={error} /> : null}
 
-      {api.blockedReason ? <FailureLine text={blockedLine(api.blockedReason)} detail={api.blockedReason} /> : null}
+      {api.blockedReason ? <FailureLine text={blockedLine(api.accessRevoked)} detail={api.blockedReason} /> : null}
 
       <section data-surface="integrations.api" className="dev-page dev-page-api">
         <div className="api-hero" data-on={api.running}>

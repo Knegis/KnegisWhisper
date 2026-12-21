@@ -359,11 +359,10 @@ p { line-height: 1.5; }
  * lifted off the ground is a list panel, a card or a menu: white, rounded,
  * with a soft shadow.
  *
- * The card clips (`overflow: hidden`), which means it cannot scroll: a page
- * scrolls in a `.split-main`, with or without a list panel beside it -- or,
- * on Notes, in `.notes-main` inside it, which is exactly as tall as
- * `.split-main` so that a note's transcript column can keep to the window's
- * height (`.note-detail-wide`, below).
+ * Keep the card out of scrollIntoView's chain. With overflow: hidden, a
+ * transcript reveal could scroll the library, note and player together.
+ * Pages scroll inside `.split-main`. Notes has its own scroll containers
+ * inside that area so the transcript can keep to the height of the window.
  *
  * Every pill hover is written `:hover:not(:disabled)`. The generic
  * `button:hover:not(:disabled)` further down scores (0,2,1), which beats a
@@ -393,7 +392,7 @@ p { line-height: 1.5; }
 /* As tall as the controls, so the frog overflows evenly and leaves the row, and the pills, where they are. */
 .app-titlebar-mark { display: flex; align-items: center; justify-content: center; height: 36px; }
 
-.card { flex: 1; min-width: 0; display: flex; margin: 0; background: var(--bg); overflow: hidden; }
+.card { flex: 1; min-width: 0; display: flex; margin: 0; background: var(--bg); overflow: clip; }
 
 /*
  * A list panel beside a main area (`components/SplitView.tsx`).
@@ -410,8 +409,9 @@ p { line-height: 1.5; }
  * `.content` measured the same widths with it as without, from 720 to 1920px.
  */
 .split { flex: 1; min-width: 0; display: flex; }
-/* The list panel is lifted off the ground: a white rounded sheet, inset from the window's edges. */
-.list-panel { width: 280px; flex-shrink: 0; display: flex; flex-direction: column; overflow-y: auto; margin: 6px 0 14px 14px; background: var(--panel); border-radius: var(--r-card); box-shadow: var(--card-shadow); }
+/* Give the absolutely positioned screen-reader labels a containing block
+ * inside the library. Otherwise a count below the fold expands the whole split. */
+.list-panel { position: relative; width: 280px; flex-shrink: 0; display: flex; flex-direction: column; overflow-y: auto; margin: 6px 0 14px 14px; background: var(--panel); border-radius: var(--r-card); box-shadow: var(--card-shadow); }
 /*
  * Hidden, the panel slides out to the left and the main area grows into its place, and back. It
  * keeps its width and moves by its margin, so nothing in it reflows on the way; `.card` clips what
@@ -1973,6 +1973,8 @@ label:has(> input[type="checkbox"]) {
 /* The larger recording window gives notes and transcript their own body while
  * compact offers and finishing retain the single-row strip. */
 .notify-panel { flex-direction: column; align-items: stretch; padding: 0.9rem; }
+.notify button.notify-minimize { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; min-height: 32px; padding: 0; margin: 0; line-height: 1; border: 0; border-radius: var(--r-control); background: var(--control); color: var(--text); font-size: 20px; cursor: pointer; }
+.notify button.notify-minimize:hover:not(:disabled) { background: var(--control-hover); }
 .notify-panel .notify-header { display: flex; align-items: center; gap: 0.7rem; flex: none; }
 /* The body owns scrolling so the recording indicator and view tabs stay put;
  * typed notes and transcript text must override the strip's no-selection rule. */
@@ -2498,7 +2500,7 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
  * in the field. The field shrinks before window controls move off screen.
  * On smaller windows, results align to the right and keep enough room for a title.
  */
-.titlebar-search { position: relative; flex: 0 1 270px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
+.titlebar-search { container: titlebar-search / inline-size; position: relative; flex: 0 1 320px; min-width: 0; height: 36px; transition: flex-basis .5s var(--ease); }
 .titlebar-search:focus-within { flex-basis: 360px; }
 .titlebar-search > .icon { position: absolute; left: 14px; top: 10px; pointer-events: none; }
 .app-titlebar .titlebar-search input { width: 100%; text-overflow: ellipsis; min-width: 0; height: 36px; min-height: 0; margin: 0; padding: 0 60px 0 38px; border: 0; border-radius: var(--r-control); background: var(--control); box-shadow: none; color: var(--text); font: inherit; font-size: 13px; transition: background-color .3s ease, box-shadow .3s ease; }
@@ -2531,27 +2533,28 @@ button.microphone-language-toggle:hover:not(:disabled) { background: transparent
 .titlebar-search-popup button span { font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 /*
- * Narrow, the mark gives up its place to the search field, which keeps its icon
- * and gives up its key: at the 720px minimum there is room for the jobs, the
- * Settings pill and the window buttons, and what is left of the field.
+ * Give Search the space used by the mark and keyboard hint on wider screens.
+ * At the minimum width the recording indicator also needs room beside Meetings.
  */
 @media (max-width: 1040px) {
   .app-titlebar-start, .app-titlebar-end, .nav-pills { gap: 6px; }
   .app-titlebar .nav-pill { padding-inline: 10px; }
 }
 @media (max-width: 900px) {
-  .app-titlebar { padding-inline: 10px; gap: 8px; }
+  .app-titlebar { grid-template-columns: max-content minmax(0, 1fr); padding-inline: 10px; gap: 8px; }
   .app-titlebar .nav-pill { padding-inline: 8px; letter-spacing: 0; }
   .app-titlebar .nav-pills, .app-titlebar .titlebar-history, .app-titlebar-buttons { margin-left: 0; gap: 2px; }
-}
-@media (max-width: 900px) {
-  .app-titlebar { grid-template-columns: max-content minmax(0, 1fr); }
   .app-titlebar-mark { display: none; }
 }
-@media (max-width: 1100px) {
+@container titlebar-search (max-width: 280px) {
   .titlebar-search-key { display: none; }
   .app-titlebar .titlebar-search input { padding-right: 10px; }
   .titlebar-search-popup { min-width: 280px; left: auto; }
+}
+@container titlebar-search (max-width: 215px) {
+  .titlebar-search > .icon { display: none; }
+  .app-titlebar .titlebar-search input { padding-inline: 10px; }
+  .app-titlebar .titlebar-search input::placeholder { font-size: 12px; }
 }
 
 /*
@@ -3217,7 +3220,7 @@ button.tile-cta { display: inline-flex; align-items: center; height: 52px; margi
 button.tile-cta[data-busy="true"] { opacity: 1; animation: kw-drift 3s linear infinite; }
 
 /* A picture tile: the design's squircle, with a label at its head and its button at its foot. */
-.picture-tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 16px; min-height: 380px; padding: 30px 28px 34px; border-radius: var(--r-tile); overflow: hidden; color: #fff; }
+.picture-tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 16px; padding: 30px 28px 34px; border-radius: var(--r-tile); overflow: hidden; color: #fff; }
 .tile-lavender { background: #c8b6f4; }
 .tile-orb { position: absolute; left: 14%; top: 13%; width: 72%; height: 74%; border-radius: 120px; background: radial-gradient(circle at 50% 50%, #4fbf7f 0%, #86d2a8 28%, #9cc9f0 50%, #c9b8f2 76%, #c8b6f4 100%); filter: blur(8px); will-change: transform, opacity; animation: kw-breathe 8s steps(15) infinite; }
 [data-tone="recording"] > .tile-orb { animation-duration: 2.2s; }
@@ -3237,10 +3240,17 @@ button.tile-cta[data-busy="true"] { opacity: 1; animation: kw-drift 3s linear in
 .task-page .task { display: block; min-height: 0; }
 /* The design's 1100 and 1180 are widths of content; these boxes include their padding. */
 .task-page .task-hero { flex: none; gap: 22px; max-width: 1148px; margin: 0 auto; padding: 10px 24px 56px; }
-.task-meetings .task-hero { padding: 10px 24px 40px; }
+.task-hero:has(.call-card) { padding-bottom: 40px; }
+@media (max-height: 600px) {
+  .task-page .task-hero { gap: 12px; padding-block: 0 16px; }
+}
 .task-page .hero-note { margin: 0; font-size: 14px; line-height: 1.4; color: var(--muted); }
 .task-page .task-hero > .learn-more { width: min(560px, 100%); margin: 0; }
 .task-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 20px; max-width: 1228px; margin: 0 auto; padding: 0 24px; }
+/* Dictation and Meetings share a height independent of the options beside
+ * them. Leave room for a detected call above Start on shorter windows
+ * (KNEG-575). An open calendar picker can still grow the tile. */
+.task-grid > .picture-tile { align-self: start; min-height: clamp(300px, 100vh - 360px, 390px); }
 
 /* The white card (`ControlBar`) in that grid. */
 .task-grid .control-bar { display: flex; flex-direction: column; gap: 22px; width: auto; padding: 28px 32px 30px; border-radius: var(--r-sheet); box-shadow: none; overflow: visible; animation: none; }
@@ -3648,8 +3658,12 @@ button.transcript-find:hover:not(:disabled) { background: var(--control-hover); 
  * sit inside `.content` and those would win otherwise.
  */
 .transcript .transcript-rename { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 8px; padding: 14px; border-radius: 18px; background: var(--panel); box-shadow: 0 1px 8px rgb(0 0 0 / 6%); }
-.transcript .transcript-rename input { box-sizing: border-box; width: 100%; min-width: 0; height: 36px; padding: 0 14px; border-radius: var(--r-control); background: var(--field); font-size: 14px; }
-.transcript .transcript-rename input:focus { background: var(--field); box-shadow: var(--field-ring); }
+.transcript .transcript-rename input[type="text"] { box-sizing: border-box; width: 100%; min-width: 0; height: 36px; padding: 0 14px; border-radius: var(--r-control); background: var(--field); font-size: 14px; }
+.transcript .transcript-rename input[type="text"]:focus { background: var(--field); box-shadow: var(--field-ring); }
+.transcript-voice { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 14px; line-height: 1.35; }
+.transcript-voice .muted { margin: 0; font-size: 13px; }
+.transcript-voice-profile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.transcript-voice-profile select { box-sizing: border-box; width: 100%; min-width: 0; text-overflow: ellipsis; }
 .transcript-rename-suggestions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 /* A block, so a long name ends in an ellipsis inside the column, with the whole of it in its title. */
 .transcript-rename-suggestions button.language-pill { display: block; height: 30px; max-width: 100%; padding: 0 12px; overflow: hidden; font-size: 12.5px; line-height: 30px; white-space: nowrap; text-overflow: ellipsis; }
@@ -4466,16 +4480,7 @@ button.calendar-settings-link { height: auto; min-height: 0; padding: 0; border-
   .service-row { grid-template-columns: minmax(0, 1fr); }
 }
 
-/*
- * Meetings (KNEG-575). The tile keeps its own height: it stretched to the
- * options card beside it, which grows with every note and caveat, and Start
- * is pinned to the tile's foot, so it went under the fold at 1280x800.
- * And the recordings with no note, as one line and a list, where each was a
- * card ahead of every saved meeting.
- */
-.task-meetings .task-grid { align-items: start; }
-/* Without the idle clock the tile holds a label and the form, so it needs less room than the 380px every picture tile starts from. */
-.task-meetings .task-grid > .tile-dusk { min-height: 320px; }
+/* Meetings (KNEG-575). Recordings with no note share a summary and a list. */
 .unfinished { display: flex; flex-direction: column; gap: 12px; margin-bottom: 18px; padding: 16px 20px; border-radius: var(--r-sheet); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
 .unfinished-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .unfinished-count { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; color: var(--warm-ink); }

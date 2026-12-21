@@ -24,6 +24,7 @@ impl Process {
         }
         Ok(Self {
             pid,
+            // SAFETY: the successful call returned a fresh descriptor. Transfer ownership exactly once.
             watch: unsafe { OwnedFd::from_raw_fd(fd) },
         })
     }

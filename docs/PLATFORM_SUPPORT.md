@@ -18,11 +18,11 @@ active without evidence.
 | Linux KDE Wayland | CI compile only | ⚠️ unverified |
 | Linux Hyprland | CI compile only | ⚠️ unverified |
 
-Development happens on a Windows-only machine with a single Rust target
-(`x86_64-pc-windows-msvc`). macOS-native code — the `tauri-nspanel` non-activating panel,
-EventKit calendar access, and CoreAudio process taps — is written behind traits and
-compile-checked in CI, but **nothing has run it**. It stays marked unverified here until someone
-runs it on hardware. Treat any claim to the contrary in this table as a bug in the table.
+Development runs primarily on Windows. The [Apple Calendar adapter](../crates/calendar-core/src/apple.rs)
+describes the EventKit interface and returns an unsupported result. The application
+has no `tauri-nspanel` dependency and no CoreAudio process tap implementation.
+The macOS overlay and audio sections below distinguish planned work from the
+available controls. A compile check cannot establish runtime behavior.
 
 ## Providers verified against a live service
 
@@ -125,7 +125,7 @@ measured by reading its source; it has not yet been verified by instrument.
 | Capability | Windows | macOS | Linux X11 | Linux Wayland |
 | --- | --- | --- | --- | --- |
 | Transparent, undecorated | yes | private API, compile-verified only — see below | yes | compositor-dependent |
-| Non-activating (no focus steal) | `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` — **new work** | `NSWindowStyleMaskNonActivatingPanel` via `tauri-nspanel` — unverified | window-type hint | compositor-dependent |
+| Non-activating (no focus steal) | `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` — **new work** | `NSWindowStyleMaskNonActivatingPanel` via `tauri-nspanel` — planned, unsupported | window-type hint | compositor-dependent |
 | Always-on-top | `"pop-up-menu"` level | `"floating"` level 1 | `"screen-saver"` level | GNOME: `"floating"` |
 | Visible on all workspaces | not applicable | `CanJoinAllSpaces` | yes | compositor-dependent |
 | Visible over full-screen apps | partial | `FullScreenAuxiliary` | partial | compositor-dependent |
@@ -171,20 +171,12 @@ And one that is this project's own, recorded 2026-09-08 (KNEG-221):
 | Capability | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Microphone | `cpal` | `cpal` | `cpal` |
-| System audio | WASAPI process loopback | CoreAudio process taps | PipeWire via xdg-desktop-portal |
-| System audio floor | — | **macOS 14.4+** for `cidre` process taps; 14.2+ for the helper-based tap | PipeWire, or PulseAudio via `pipewire-pulse` |
+| System audio | Default output through WASAPI loopback using `cpal` | Unsupported | PulseAudio or PipeWire monitor input, unverified |
 | Acoustic echo cancellation | None | None | None |
 
 There is no echo cancellation. The WebRTC APM helper is deferred (`platform:aec` in
 `config/integration-manifest.json`). On speakers, the other participants' voices can be transcribed
 twice; with headphones there is nothing to cancel.
-
-The macOS version floor matters. Pluely declares `minimumSystemVersion: "10.13"` while using an
-API that needs 14.4 — a hard runtime failure rather than graceful degradation. We gate on the
-OS version and report `unsupported` below the floor.
-
-Linux system audio works through the desktop portal. Without a portal implementation, or on a
-PulseAudio-only system without `pipewire-pulse`, it reports `unsupported`.
 
 ## System audio
 
@@ -1044,15 +1036,14 @@ credential and identify the Git author as Fangjun Kuang. This establishes an
 upstream-operated distribution account; no personal-account identity claim is
 needed. Checked 2026-11-10.
 
-The English CAM++ embedding model uses the single-file mirror at
-`csukuangfj/speaker-embedding-models`, commit
-`0743f301363dec56491a490f6d6cbc9d67f9a3bf` (KNEG-546). Measured 2026-11-24 by
-downloading from that commit and hashing: 29,596,978 bytes, SHA-256
-`357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b`,
-byte-identical to the copy the application installed on the development machine
-on 2026-09-03, from the GitHub asset before it was replaced. The tree API's
-`lfs.oid` and size agreed. The rolling release asset was replaced on 2026-11-19; its new bytes
-disagree with this pin. Installed paths, size and digest stay unchanged.
+The English WeSpeaker ResNet34 LM embedding uses
+`csukuangfj/speaker-embedding-models` at revision
+`7829dca2f727a909e19d85983779c16db91a8f98` (KNEG-319).
+The 2026-12-21 download matched the benchmark file at 26,530,589 bytes
+with SHA-256 `ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b`.
+The Rust installer verified the file in a temporary directory. Existing
+CAM++ installations still work for anonymous speaker labels until the
+user installs the new model.
 
 **What this proves and what it does not.** A matching digest proves equality to
 our pinned bytes, not who trained a model or its recognition quality. The six
@@ -1066,13 +1057,12 @@ The weekly `node tools/model-pin/pin.mjs --verify` downloads and hashes model
 bytes. `--verify-stated` compares committed sizes/digests with host metadata;
 it is a cheaper independent check, not a re-download of the large weights.
 For Git-tracked token files without LFS metadata, stated verification downloads
-and hashes the small file; ONNX files, including CAM++, are compared with LFS
+and hashes the small file; ONNX files, including ResNet34 LM, are compared with LFS
 digests at their pinned commits. No model targets remain on GitHub, so stated
 verification makes no GitHub API requests. Fixed commits do not guarantee
 permanent hosting or establish model quality.
 
-Measured 2026-11-24: `node tools/model-pin/pin.mjs --verify --only 3dspeaker-campplus-en`
-re-downloaded the file from the fixed commit and it matched the committed pin.
+To repeat the ResNet34 LM check, run `node tools/model-pin/pin.mjs --verify --only wespeaker-resnet34-lm-en`.
 Measured 2026-11-24: `node tools/model-pin/pin.mjs --verify-stated` passed over
 57 objects in 42 tree requests and made no request to `api.github.com`.
 
@@ -1192,5 +1182,4 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
   Re-runnable: `cargo run -p kw-storage --example native_path_probe`. **Still unmeasured:** a real
   Windows account whose *own name* is non-ASCII, as opposed to a directory underneath an ASCII one.
   The relocation is what that would exercise, and nobody has an account like it.
-- **`tauri-nspanel` is an unpinned git branch dependency** upstream. We pin it to a revision;
-  a branch move would otherwise break macOS builds with no version change.
+- Upstream uses `tauri-nspanel`. KnegisWhisper does not currently include that dependency.

@@ -46,7 +46,7 @@ import { TaskLoading } from "../components/TaskLoading";
  * is the page's `h1`, and this page scrolls in its own `.split-main`.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Chip } from "../components/Chip";
 import { ChipMenu } from "../components/ChipMenu";
@@ -151,78 +151,111 @@ type LastOutcome = {
   at: Date;
 };
 
+async function readDictation() {
+  const unavailable: string[] = [];
+  // Isolate independent IPC failures. Never invent device, privacy or route
+  // settings to make a failed read look successful.
+  async function read<T>(label: string, value: Promise<T>) {
+    try { return await value; }
+    catch { unavailable.push(label); return undefined; }
+  }
+  const [
+    hotkeys,
+    session,
+    devices,
+    device,
+    canInsert,
+    route,
+    history,
+    historyOn,
+    keepRaw,
+    reasoning,
+    providers,
+    local,
+    sherpa,
+    setupPending,
+    processing,
+    setupOptions,
+  ] = await Promise.all([
+    read("shortcuts", getHotkeys()),
+    read("recording state", getDictationState()),
+    read("microphones", getInputDevices()),
+    read("selected microphone", getInputDevice()),
+    read("paste support", isInsertionSupported()),
+    read("speech route", getDictationRoute()),
+    read("history", getHistory(20)),
+    read("history preferences", getHistoryEnabled()),
+    read("raw text preferences", getKeepRawText()),
+    read("cleanup", getReasoningStatus()),
+    // What the route menu lists, read as Settings > Transcription reads it.
+    read("providers", getProviders()),
+    read("Whisper models", getLocalStatus()),
+    read("Parakeet models", getSherpaStatus()),
+    // Whether the first-run guide is still to be shown (KNEG-329). A failed
+    // read shows no guide: the page works without it.
+    isSetupGuidePending().catch(() => false),
+    getProcessingStatus().catch(() => null),
+    getSpeechSetupOptions().catch(() => null),
+  ]);
+  // Every route but a Parakeet model's has languages to choose -- that model
+  // uses its own -- so the languages are asked for unless it is in use.
+  const languages = !route || !sherpa ? undefined
+    : languagesApply(localEngine(route, sherpa))
+      ? await read("languages", getLocalDictationLanguages()) : [];
+  return {
+    unavailable,
+    settingsMissing: !route || !sherpa || !local || !reasoning || !providers,
+    hotkeys,
+    session,
+    devices,
+    device,
+    canInsert,
+    route,
+    history,
+    historyOn,
+    keepRaw,
+    // The whole status, not only where cleanup goes: the Tidy up toggle
+    // writes from what is stored (`effectiveCleanup`).
+    reasoning,
+    languages,
+    providers,
+    local,
+    sherpa,
+    setupPending,
+    processing,
+    setupOptions,
+  };
+}
+
+type Readings = Awaited<ReturnType<typeof readDictation>>;
+
+// A failed refresh must not unmount the settings the person is using.
+// Only keep a labelled, read-only view of the previous settings. Never
+// substitute cached session state, history, device or privacy preferences.
+function retainSettings(previous: Readings, next: Readings): Readings {
+  if (!next.settingsMissing || !previous.route || !previous.reasoning || !previous.local
+      || !previous.sherpa || !previous.providers) return next;
+  // Display one consistent snapshot, including the language selection that
+  // belonged to that route. Mixing different reads could imply a route change.
+  return {
+    ...next,
+    route: previous.route,
+    reasoning: previous.reasoning,
+    local: previous.local,
+    sherpa: previous.sherpa,
+    providers: previous.providers,
+    languages: previous.languages,
+  };
+}
+
 export function DictationView({
   onGoTo,
 }: {
   /** Where the fix button, the chips and the panel's actions take you. */
   onGoTo: (id: ViewId) => void;
 }) {
-  const load = useCallback(async () => {
-    const [
-      hotkeys,
-      session,
-      devices,
-      device,
-      canInsert,
-      route,
-      history,
-      historyOn,
-      keepRaw,
-      reasoning,
-      providers,
-      local,
-      sherpa,
-      setupPending,
-      processing,
-      setupOptions,
-    ] = await Promise.all([
-      getHotkeys(),
-      getDictationState(),
-      getInputDevices(),
-      getInputDevice(),
-      isInsertionSupported(),
-      getDictationRoute(),
-      getHistory(20),
-      getHistoryEnabled(),
-      getKeepRawText(),
-      getReasoningStatus(),
-      // What the route menu lists, read as Settings > Transcription reads it.
-      getProviders(),
-      getLocalStatus(),
-      getSherpaStatus(),
-      // Whether the first-run guide is still to be shown (KNEG-329). A failed
-      // read shows no guide: the page works without it.
-      isSetupGuidePending().catch(() => false),
-      getProcessingStatus().catch(() => null),
-      getSpeechSetupOptions().catch(() => null),
-    ]);
-    // Every route but a Parakeet model's has languages to choose -- that model
-    // uses its own -- so the languages are asked for unless it is in use.
-    const languages = languagesApply(localEngine(route, sherpa)) ? await getLocalDictationLanguages() : [];
-    return {
-      hotkeys,
-      session,
-      devices,
-      device,
-      canInsert,
-      route,
-      history,
-      historyOn,
-      keepRaw,
-      // The whole status, not only where cleanup goes: the Tidy up toggle
-      // writes from what is stored (`effectiveCleanup`).
-      reasoning,
-      languages,
-      providers,
-      local,
-      sherpa,
-      setupPending,
-      processing,
-      setupOptions,
-    };
-  }, []);
 
-  const { data, error, reload, guard } = useRefresh(load);
+  const { data, error, reload, guard } = useRefresh(readDictation, undefined, retainSettings);
 
   /** Live session state, which arrives by event between reads. */
   const [session, setSession] = useState<SessionState | null>(null);
@@ -327,34 +360,65 @@ export function DictationView({
     local,
     sherpa,
   } = data;
+  const staleSettings = data.settingsMissing && Boolean(route && sherpa && local && reasoning && providers);
+  const retry = data.unavailable.length > 0 ? (
+    <p className="error" role="alert">Couldn’t load {data.unavailable.join(", ")}.{" "}
+      {staleSettings && "Showing previous speech settings. "}
+      <button type="button" className="provider-link" onClick={() => void reload()}>Retry</button>
+    </p>
+  ) : null;
+  const historyVisible = historyOn !== undefined && keepRaw !== undefined && history !== undefined;
+  const dictationBinding = hotkeys?.bindings.find((b) => b.action === "dictation");
+  const shortcut = dictationBinding ? acceleratorText(dictationBinding) : "";
+  const historyPanel = historyVisible ? (
+    <DictationHistory history={history} historyOn={historyOn} keepRaw={keepRaw}
+      shortcut={shortcut}
+      onGoTo={onGoTo} guard={guard} reload={reload} />
+  ) : null;
+  if (!route || !sherpa || !local || !reasoning || !providers || !liveState) {
+    return <div className="split-main"><div className="task-page">
+      <h1 className="page-title">Dictation</h1>
+      {retry}
+      {error && <p role="alert">{error}</p>}
+      {liveState === "recording" && <>
+        <p>Recording {clock(recordingSince === null ? 0 : (now - recordingSince) / 1000)}</p>
+        <LevelMeter session="dictation" source="microphone" segments={9} className="level-wave" />
+        <button type="button" className="primary" onClick={() => void guard(toggleDictation)}>Stop and transcribe</button>
+        <button type="button" onClick={() => void guard(cancelDictation)}>Discard</button>
+      </>}
+      {liveState && liveState !== "recording" && liveState !== "idle" && <p>{sessionStateLabel(liveState)}</p>}
+      <button type="button" className="provider-link" onClick={() => onGoTo("transcription")}>Open Transcription</button>
+      {historyPanel}
+    </div></div>;
+  }
   const cleanup = reasoning.route;
-  const state = liveState ?? data.session;
+  const state = liveState;
   // The floating microphone's own reading of the session, reused rather than
   // re-derived, so the two buttons cannot disagree -- and so Start is off
   // while a dictation is still transcribing or being typed, which this button
   // alone used to allow (KNEG-342).
   const mic = microphoneState(state, false);
   const recording = mic.recording;
-  const dictationBinding = hotkeys.bindings.find((b) => b.action === "dictation");
-  const shortcut = dictationBinding ? acceleratorText(dictationBinding) : "";
   // Keycaps name only what can be pressed. An accelerator Rust could not
   // parse, or could not register, is Settings > Shortcuts' to report, not the
   // hero's to invite (`pressableAccelerators`).
-  const pressable = dictationBinding
+  const pressable = hotkeys && dictationBinding
     ? pressableAccelerators(dictationBinding, hotkeys.registrations).map((a) => acceleratorLabel(a).text)
     : [];
   // The microphone chip and its menu, including one chosen earlier and
   // unplugged since (`microphoneMenu` says why it is listed as itself).
-  const microphone = microphoneMenu(devices, device);
+  const microphone = devices && device !== undefined ? microphoneMenu(devices, device) : null;
   const localReady = localChoiceReady(local, sherpa, data.setupOptions?.remembered ?? null);
-  const readiness = dictationReadiness({ route, hotkeys, canInsert, providers, localReady });
-  const startBlocked = !recording && (route.problem !== null || (route.isLocal && !localReady));
+  const readiness = hotkeys && canInsert !== undefined && !staleSettings
+    ? dictationReadiness({ route, hotkeys, canInsert, providers, localReady })
+    : { state: "unknown" as const, problem: "Dictation settings unavailable.", detail: null };
+  const startBlocked = !recording && (staleSettings || route.problem !== null || (route.isLocal && !localReady));
   // Start, never Stop, waits for a route switch (see `switching`).
   const startWaits = !recording && (switching !== null || tidying || settingUp);
   // The route and the language are held from Start until the dictation is
   // over (`routeHeld` says why); the chips keep saying what is in effect. The
   // microphone is not: it never was, as a select, before it became a menu.
-  const held = settingUp ? "Setting up speech…" : routeHeld(state);
+  const held = staleSettings ? "Retry loading speech settings first." : settingUp ? "Setting up speech…" : routeHeld(state);
   // The route chip's menu (`lib/dictationRoute.ts`): the installed models
   // and the providers, which one the route resolves to, and what choosing
   // each writes. A choice is written and everything is read back (`guard`),
@@ -441,7 +505,7 @@ export function DictationView({
   // the text, or the newest history row with text -- whichever is newest
   // (`lib/lastDictation.ts` says how, and why the insert is its own state).
   const last = lastDictation(
-    history,
+    history ?? [],
     lastInserted,
     lastOutcome?.failed ? { historyId: lastOutcome.historyId, at: lastOutcome.at } : null,
   );
@@ -470,8 +534,8 @@ export function DictationView({
     recording,
     busyLabel: mic.busy ? sessionStateLabel(state) : null,
     ready: readiness.state === "ready",
-    microphone: microphone.label,
-    microphoneMissing: microphone.missing !== null,
+    microphone: microphone?.label ?? "Microphone unavailable",
+    microphoneMissing: microphone !== null && microphone.missing !== null,
     elapsed,
   });
 
@@ -509,12 +573,13 @@ export function DictationView({
     <div className="split-main">
       <div className="task-page task-arrival">
         <div className="task-notice">
-          <StatusNotice tone={status.tone} {...status.notice} />
+          {retry}
+          {(recording || mic.busy || readiness.state !== "unknown") && <StatusNotice tone={status.tone} {...status.notice} />}
         </div>
         <section data-surface="dictation.task" className="task" aria-labelledby="dictation-title">
           <div className="task-hero" data-tone={status.tone}>{hero}</div>
 
-          {showGuide ? (
+          {showGuide && !staleSettings && canInsert !== undefined && languages !== undefined ? (
             <SetupGuide
               route={route}
               providers={providers}
@@ -548,7 +613,7 @@ export function DictationView({
                     `getInputDevice` is what brings the choice back. The
                     select here before, while it was uncontrolled, read
                     "System default" whatever had been chosen (KNEG-340). */}
-                <ChipMenu
+                {microphone && <ChipMenu
                   icon="microphone"
                   name="Microphone"
                   label={microphone.label}
@@ -556,7 +621,7 @@ export function DictationView({
                   onChoose={(id) => {
                     void guard(() => setInputDevice(id || null));
                   }}
-                />
+                />}
                 {/* Named for what they are the value of: on its own,
                     "OpenAI" or "Swedish" is a word with nothing to say which
                     setting it is. Settings > Transcription keeps its own
@@ -579,17 +644,17 @@ export function DictationView({
                     so the note says what is now sent. It starts from what
                     this page read, so the panel opens on its first control
                     rather than on a picker still loading. */}
-                {languagesApply(engine) ? (
+                {languages && languagesApply(engine) ? (
                   <ChipMenu icon="language" name="Language" label={languageLabel(languages)} held={held}>
                     <LocalLanguagePicker initial={languages} note={languageNote(engine, route, languages)} />
                   </ChipMenu>
                 ) : null}
               </>
             }
-            privacy={dictationProcessing(data.processing, cleanup)}
+            privacy={dictationProcessing(staleSettings ? null : data.processing, cleanup)}
           >
             {error ? <p className="error">{error}</p> : null}
-            {microphone.missing !== null ? (
+            {microphone && microphone.missing !== null ? (
               <p className="control-note">
                 Not connected, so dictation uses the system default until it is
                 plugged back in.
@@ -639,7 +704,7 @@ export function DictationView({
                   {last.raw ? <p className="control-note"><em>Before cleanup:</em> {last.raw}</p> : null}
                 </>
               ) : (
-                <p className="control-result-empty">Nothing dictated yet.</p>
+                <p className="control-result-empty">{history === undefined ? "History unavailable." : "Nothing dictated yet."}</p>
               )}
               {/* The last event's own sentence -- "Inserted 42 characters",
                   or why it failed -- under the text, because a failure is
@@ -694,7 +759,7 @@ export function DictationView({
 
           <div className="picture-tile tile-lavender" data-tone={status.tone}>
             <div className="tile-orb" aria-hidden="true" />
-            <span className="tile-label"><span className="tile-label-dot" aria-hidden="true" />{status.tile}</span>
+            <span className="tile-label"><span className="tile-label-dot" aria-hidden="true" />{readiness.state === "unknown" && !recording && !mic.busy ? "settings unavailable" : status.tile}</span>
             <div className="tile-actions">
               {/* The fix takes the filled button only when Start cannot be
                   pressed; otherwise Start keeps it and this stays plain. */}
@@ -758,15 +823,7 @@ export function DictationView({
           )}
         </section>
 
-        <DictationHistory
-          history={history}
-          historyOn={historyOn}
-          keepRaw={keepRaw}
-          shortcut={shortcut}
-          onGoTo={onGoTo}
-          guard={guard}
-          reload={reload}
-        />
+        {historyPanel}
       </div>
     </div>
   );

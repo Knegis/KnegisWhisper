@@ -17,7 +17,7 @@ export function scrollParent(element: Element): HTMLElement | null {
 
 /**
  * The band of `aside`'s scroller Follow keeps the playing line in (`followBand`): the scroller
- * inside its border, less the sticky head and the card with its clearance. Null when nothing
+ * inside its border, less the sticky head and any overlaid player. Null when nothing
  * scrolls the panel.
  */
 export function visibleBand(aside: HTMLElement): Band | null {
@@ -25,8 +25,10 @@ export function visibleBand(aside: HTMLElement): Band | null {
   if (scroller === null) return null;
   const top = scroller.getBoundingClientRect().top + scroller.clientTop;
   const head = aside.querySelector<HTMLElement>(":scope > .transcript-head")?.offsetHeight ?? 0;
-  const card = parseFloat(getComputedStyle(aside).getPropertyValue("--player-h")) || 0;
-  return followBand({ top, bottom: top + scroller.clientHeight }, head, card);
+  const overlayHeight = scroller.classList.contains("note-side-body")
+    ? null
+    : parseFloat(getComputedStyle(aside).getPropertyValue("--player-h")) || 0;
+  return followBand({ top, bottom: top + scroller.clientHeight }, head, overlayHeight);
 }
 
 /**
@@ -71,7 +73,7 @@ export function useReveal(
   const latest = useLatest({ rowsAt, collapsed, showRow });
 
   // Whether line `index` is drawn wholly inside the band Follow keeps the playing line in
-  // (`followBand`): the scroller, less the sticky head and the card with its clearance.
+  // (`followBand`): the scroller, less the sticky head and any overlaid player.
   const lineInBand = useCallback((index: number): boolean => {
     const aside = asideRef.current;
     const line = rowRefs.current.get(index);

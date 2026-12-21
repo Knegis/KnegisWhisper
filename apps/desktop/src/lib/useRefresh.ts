@@ -13,6 +13,7 @@
  * that silently does nothing is the defect this shape exists to prevent.
  */
 
+import { refusalText } from "./refusal.js";
 import { useCallback, useEffect, useState, useRef } from "react";
 
 /** Turn anything thrown into something showable. */
@@ -24,6 +25,7 @@ export type Refreshed<T> = {
   /** `null` until the first read completes. Distinct from an empty result. */
   data: T | null;
   error: string | null;
+  refusal: string | null;
   /** Re-read. Safe to call from an event handler. */
   reload: () => Promise<void>;
   /** Run a mutation, then re-read. Failures land in `error`. */
@@ -40,9 +42,16 @@ export type Refreshed<T> = {
  * `load` must be memoised by the caller — `useCallback` with the dependencies
  * that actually change what it fetches. An inline lambda re-reads forever.
  */
-export function useRefresh<T>(load: () => Promise<T>, refreshKey?: string): Refreshed<T> {
+export function useRefresh<T>(
+  load: () => Promise<T>,
+  refreshKey?: string,
+  // Optional for independent reads. Merge only accepted generations so a
+  // stale request cannot supply fallback values to a later refresh.
+  merge?: (previous: T, next: T) => T,
+): Refreshed<T> {
   const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ detail: string; refusal: string | null } | null>(null);
 
   const readGeneration = useRef(0);
   const mutationGeneration = useRef(0);
@@ -51,11 +60,14 @@ export function useRefresh<T>(load: () => Promise<T>, refreshKey?: string): Refr
     const mutation = mutationGeneration.current;
     try {
       const next = await load();
-      if (generation === readGeneration.current && mutation === mutationGeneration.current) setData(next);
+      if (generation === readGeneration.current && mutation === mutationGeneration.current) {
+        setData(previous => previous !== null && merge ? merge(previous, next) : next);
+        setReadError(null);
+      }
     } catch (e) {
-      if (generation === readGeneration.current && mutation === mutationGeneration.current) setError(message(e));
+      if (generation === readGeneration.current && mutation === mutationGeneration.current) setReadError(message(e));
     }
-  }, [load]);
+  }, [load, merge]);
 
   useEffect(() => {
     void reload();
@@ -66,19 +78,19 @@ export function useRefresh<T>(load: () => Promise<T>, refreshKey?: string): Refr
     async (work: () => Promise<unknown>) => {
       const generation = ++mutationGeneration.current;
       readGeneration.current++;
-      setError(null);
+      setFailure(null);
       try {
         await work();
         if (generation === mutationGeneration.current) await reload();
       } catch (e) {
-        if (generation === mutationGeneration.current) setError(message(e));
+        if (generation === mutationGeneration.current) setFailure({ detail: message(e), refusal: refusalText(e) });
       }
     },
     [reload],
   );
 
-  const fail = useCallback((e: unknown) => setError(message(e)), []);
-  const clearError = useCallback(() => setError(null), []);
+  const fail = useCallback((e: unknown) => setFailure({ detail: message(e), refusal: refusalText(e) }), []);
+  const clearError = useCallback(() => { setFailure(null); setReadError(null); }, []);
 
-  return { data, error, reload, guard, fail, clearError };
+  return { data, error: failure?.detail ?? readError, refusal: failure?.refusal ?? null, reload, guard, fail, clearError };
 }

@@ -18,14 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         wav: wav.into(),
         sha256: hash_file(Path::new(wav))?,
         duration,
-        turns: turns
-            .into_iter()
-            .map(|t| kw_notes_core::known_voices::VoiceTurn {
-                start_seconds: t.start_seconds,
-                end_seconds: t.end_seconds,
-                speaker: t.speaker,
-            })
-            .collect(),
+        turns: knegiswhisper_lib::voice_worker::recording_turns(&turns, duration),
     };
     let started = std::time::Instant::now();
     let samples = run_program(

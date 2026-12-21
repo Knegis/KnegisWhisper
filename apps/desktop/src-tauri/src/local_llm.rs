@@ -25,15 +25,17 @@
 //! is tracked separately in [`crate::gguf_check`]. A path that exists is not a
 //! file that is still what was downloaded.
 
+use crate::commands::ActionError;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use kw_network_policy::NetworkPolicy;
 use kw_reasoning_core::LocalServer;
-use kw_security::{LocalApiToken, Secret};
-use kw_sidecar::process::{self, Health as _, HttpHealth, Launch, Running, StartTimings};
-use kw_sidecar::{catalog::Catalog, pid::PidStore, port};
+#[cfg(test)]
+use kw_security::Secret;
+use kw_sidecar::process::{self, Health as _, HttpHealth, Launch, Running};
+use kw_sidecar::{catalog::Catalog, pid::PidStore};
 use kw_storage::paths;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter as _, State};
@@ -45,13 +47,6 @@ use crate::local_model::Restart;
 
 /// The sidecar this module runs.
 const SIDECAR: &str = "llama";
-
-/// Where `llama-server` reads its API key from.
-///
-/// Its `--help` lists this as the environment form of `--api-key`. The argument
-/// form would put the key in the process list, which is the place this key exists
-/// to keep other processes out of.
-pub(crate) const API_KEY_ENV: &str = "LLAMA_API_KEY";
 
 /// Which model was last started, so a restart can bring it back.
 pub const LOCAL_LLM_MODEL_KEY: &str = "reasoning.localModel";
@@ -81,10 +76,37 @@ pub struct LocalEndpoint {
     server: Arc<RwLock<Option<LocalServer>>>,
     /// Unix seconds of the last read. `0` means never.
     last_used: Arc<AtomicI64>,
-    pub(crate) requests: Arc<Mutex<()>>,
+    requests: Arc<Mutex<()>>,
+    // The front waiter owns this until it gets the server. An active
+    // summary can then yield at a chunk boundary, without polling a timer.
+    waiting: Arc<Mutex<()>>,
 }
 
 impl LocalEndpoint {
+    pub(crate) async fn request_lease(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let _turn = self.waiting.lock().await;
+        Arc::clone(&self.requests).lock_owned().await
+    }
+
+    /// The caller wraps the guard with its model restoration state. Drop
+    /// transfers that guard to the restoration task, even on cancellation.
+    pub(crate) async fn lease_for_chunk<T>(
+        &self,
+        held: &mut Option<T>,
+        begin: impl FnOnce(tokio::sync::OwnedMutexGuard<()>) -> T,
+    ) {
+        if self.yield_requested() {
+            drop(held.take());
+        }
+        if held.is_none() {
+            *held = Some(begin(self.request_lease().await));
+        }
+    }
+
+    fn yield_requested(&self) -> bool {
+        self.waiting.try_lock().is_err()
+    }
+
     /// The running server's port, key and verified identity. Reading records a use.
     #[must_use]
     pub fn server(&self) -> Option<LocalServer> {
@@ -175,6 +197,19 @@ impl LocalLlm {
         self.model.read().ok().and_then(|m| m.clone())
     }
 
+    /// A cached endpoint does not by itself prove the child survived
+    /// between summary chunks.
+    pub(crate) async fn model_running(&self, expected: &str) -> bool {
+        if self.running_model().as_deref() != Some(expected) || self.running_port().is_none() {
+            return false;
+        }
+        let mut running = self.running.lock().await;
+        match running.as_mut() {
+            Some(child) => child.is_running().await,
+            None => false,
+        }
+    }
+
     /// Clear bookkeeping left before startup. Only the launcher owns process lifetime.
     pub async fn reap_stale(&self) {
         kw_sidecar::reap::discard_stale_record(&self.pids, SIDECAR);
@@ -187,11 +222,7 @@ impl LocalLlm {
     }
 
     async fn stop_running(&self, held: &mut Option<Running>) {
-        if let Some(running) = held.take() {
-            running.stop(&self.pids).await.unwrap_or_else(|err| {
-                tracing::warn!(error = %err, "could not stop the text-generation server cleanly");
-            });
-        }
+        process::stop_managed(held, &self.pids).await;
         self.endpoint.set(None);
         if let Ok(mut model) = self.model.write() {
             *model = None;
@@ -287,12 +318,7 @@ impl LocalLlm {
             tracing::warn!(model = %model_id, "{reason}");
         }
 
-        let chosen = port::allocate(
-            spec.port_range()
-                .ok_or_else(|| format!("{} is a stdio child and serves no port", spec.name))?,
-            &port::BindProbe,
-        )
-        .map_err(|e| e.to_string())?;
+        let chosen = process::server_port(spec)?;
 
         // Speculative decoding. Skipped rather than refused when the drafter is
         // absent: the model works without it, more slowly.
@@ -309,27 +335,14 @@ impl LocalLlm {
         };
 
         // New with every start, so a key read from a previous run opens nothing.
-        let key = LocalApiToken::generate().map_err(|e| e.to_string())?;
-
-        // `/health` answers without the key, measured on b9763 on 2026-11-02, so
-        // the readiness poll needs no change.
-        let running = process::start_with_env(
-            spec,
-            &launch,
-            &[(API_KEY_ENV, key.expose())],
-            &self.pids,
-            &health,
-            StartTimings::default(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let (running, secret) = process::start_llama(spec, &launch, &self.pids, &health).await?;
 
         // Published only once it has answered, so a request never reaches a
         // server still loading six gigabytes of weights.
         self.endpoint.set(Some(LocalServer {
             peer: running.peer(),
             port: chosen,
-            key: Secret::new(key.expose().to_owned()),
+            key: secret,
         }));
         if let Ok(mut held) = self.model.write() {
             *held = Some(model_id.to_owned());
@@ -342,7 +355,7 @@ impl LocalLlm {
 
 /// What `llama-server` is started with. Pure, so what it says can be asserted.
 ///
-/// The key is deliberately not here: see [`API_KEY_ENV`].
+/// The key is deliberately not here: see [process::start_llama].
 fn server_args(
     model: &std::path::Path,
     port: u16,
@@ -1462,9 +1475,7 @@ pub async fn local_llm_recheck_model(model_id: String) -> Result<RecheckOutcome,
     })
 }
 
-/// Why a start or an update is refused while a request runs. Every refusal
-/// starts "Not now: ", so Settings shows it in view rather than under Details
-/// (`src/lib/refusal.ts`, KNEG-414).
+/// Why a start or update is refused while a request runs.
 const BUSY: &str = "Not now: a local text model is answering a request. Try again when it's done.";
 /// Why a stop is refused while a request runs.
 const BUSY_STOP: &str = "Not now: a local text model is answering a request. Cancel it first.";
@@ -1475,8 +1486,12 @@ pub async fn local_llm_start(
     state: State<'_, crate::state::AppState>,
     llm: State<'_, Arc<LocalLlm>>,
     model_id: String,
-) -> Result<u16, String> {
-    let _lease = llm.endpoint.requests.try_lock().map_err(|_| BUSY)?;
+) -> Result<u16, ActionError> {
+    let _lease = llm
+        .endpoint
+        .requests
+        .try_lock()
+        .map_err(|_| ActionError::Busy(BUSY.to_owned()))?;
     if llm.running_model().is_some_and(|model| model != model_id) {
         llm.stop().await;
     }
@@ -1498,10 +1513,9 @@ pub async fn local_llm_start(
 
 /// Replace the installed llama.cpp server with the build this version pins.
 ///
-/// **Stop, replace, restart** -- the same sequence, and the same reasoning, as
-/// `local_model::local_server_refresh`, whose doc records why rename-aside was
-/// measured and rejected. That argument is not repeated here; what differs is
-/// this runtime's two extra facts.
+/// **Stop, replace, restart.** See `local_model::local_server_refresh` for
+/// the shared installer's running-process check, rollback and cleanup.
+/// The llama.cpp runtime also needs to account for its idle watcher.
 ///
 /// **The running model is read through [`LocalLlm::running_model`], never
 /// through [`LocalEndpoint::server`].** Reading the endpoint records a use and resets
@@ -1518,8 +1532,12 @@ pub async fn local_llm_start(
 pub async fn local_llm_refresh_server(
     app: AppHandle,
     llm: State<'_, Arc<LocalLlm>>,
-) -> Result<crate::local_model::RefreshOutcome, String> {
-    let _lease = llm.endpoint.requests.try_lock().map_err(|_| BUSY)?;
+) -> Result<crate::local_model::RefreshOutcome, ActionError> {
+    let _lease = llm
+        .endpoint
+        .requests
+        .try_lock()
+        .map_err(|_| ActionError::Busy(BUSY.to_owned()))?;
     let (spec, asset) = llm.catalog.resolve(SIDECAR).map_err(|e| e.to_string())?;
     let sidecars = paths::sidecar_dir();
 
@@ -1578,12 +1596,16 @@ pub async fn local_llm_refresh_server(
         )),
     }
     }.await;
-    download.finish(result).await
+    download.finish(result).await.map_err(Into::into)
 }
 
 #[tauri::command]
-pub async fn local_llm_stop(llm: State<'_, Arc<LocalLlm>>) -> Result<(), String> {
-    let _lease = llm.endpoint.requests.try_lock().map_err(|_| BUSY_STOP)?;
+pub async fn local_llm_stop(llm: State<'_, Arc<LocalLlm>>) -> Result<(), ActionError> {
+    let _lease = llm
+        .endpoint
+        .requests
+        .try_lock()
+        .map_err(|_| ActionError::Busy(BUSY_STOP.to_owned()))?;
     llm.stop().await;
     Ok(())
 }
@@ -1598,17 +1620,74 @@ pub async fn local_llm_stop(llm: State<'_, Arc<LocalLlm>>) -> Result<(), String>
 mod tests {
     use super::*;
 
-    /// Settings shows a refusal in view only if it starts as every refusal
-    /// does (`src/lib/refusal.ts`). These were folded under "That didn't
-    /// work." and Details, which hid the one thing they say: what to do.
-    #[test]
-    fn its_busy_refusals_start_with_not_now() {
-        for refusal in [BUSY, BUSY_STOP] {
-            assert!(
-                refusal.starts_with(crate::local_model::NOT_NOW),
-                "{refusal}"
-            );
+    #[tokio::test]
+    async fn eight_uncontended_steps_acquire_one_model_lease() {
+        let endpoint = LocalEndpoint::default();
+        for (retain, expected) in [(false, 8), (true, 1)] {
+            let mut active = None;
+            let mut leases = 0;
+            for _ in 0..8 {
+                endpoint
+                    .lease_for_chunk(&mut active, |guard| {
+                        leases += 1;
+                        guard
+                    })
+                    .await;
+                assert!(endpoint.requests.try_lock().is_err());
+                if !retain {
+                    drop(active.take());
+                }
+            }
+            drop(active);
+            assert_eq!(leases, expected);
+            assert!(endpoint.requests.try_lock().is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_summary_can_yield_to_dictation_between_chunks() {
+        let endpoint = LocalEndpoint::default();
+        let mut held = Some(endpoint.request_lease().await);
+        assert!(!endpoint.yield_requested());
+        let next = endpoint.clone();
+        let dictation = tokio::spawn(async move {
+            let _cleanup = next.request_lease().await;
+            assert!(next.requests.try_lock().is_err());
+        });
+        tokio::task::yield_now().await;
+        assert!(endpoint.yield_requested());
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            endpoint.lease_for_chunk(&mut held, |guard| guard),
+        )
+        .await
+        .unwrap();
+        dictation.await.unwrap();
+        assert!(!endpoint.yield_requested());
+        assert!(endpoint.requests.try_lock().is_err());
+        drop(held);
+        assert!(endpoint.requests.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_waiter_does_not_force_subsequent_reloads() {
+        let endpoint = LocalEndpoint::default();
+        let _lease = endpoint.request_lease().await;
+        let next = endpoint.clone();
+        let dictation = tokio::spawn(async move { next.request_lease().await });
+        tokio::task::yield_now().await;
+        assert!(endpoint.yield_requested());
+        dictation.abort();
+        assert!(dictation.await.is_err());
+        assert!(!endpoint.yield_requested());
+    }
+
+    #[test]
+    fn only_a_busy_code_makes_a_model_error_a_refusal() {
+        let translated = serde_json::json!(ActionError::Busy("Försök igen senare.".into()));
+        let technical = serde_json::json!(ActionError::from(BUSY_STOP.to_owned()));
+        assert_eq!(translated.get("code"), Some(&serde_json::json!("busy")));
+        assert_eq!(technical.get("code"), Some(&serde_json::json!("failed")));
     }
 
     /// A live generation check against a server this test starts itself, since

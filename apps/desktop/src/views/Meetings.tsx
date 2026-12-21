@@ -654,7 +654,7 @@ export function Meetings({
                 </div>
               ) : null}
               {check?.state === "failed" ? (
-                <FailureLine text="The microphone couldn't be tested." detail={check.error} />
+                <FailureLine text="The microphone couldn't be tested." detail={check.error} refusal={check.refusal} />
               ) : null}
               {/* Why the chip is off, said beside it in every state -- a
                   switched-off control with no reason on screen is the button
