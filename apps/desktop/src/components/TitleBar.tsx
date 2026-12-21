@@ -33,7 +33,9 @@ export function TitleBar({ view, onSelect, sheetOpen, onOpenSheet, onOpenNote, c
     // Only the newest read counts, and none does after the cleanup.
     const refresh = () => {
       const current = ++revision;
-      void appWindow.isMaximized().then(value => { if (current === revision) setMaximized(value); }).catch(failed);
+      void appWindow.isMaximized()
+        .then(value => { if (current === revision) setMaximized(value); })
+        .catch(e => { if (current === revision) failed(e); });
     };
     const stop = listenAllUntilDisposed([
       listener<unknown>(handler => appWindow.onResized(handler), refresh),

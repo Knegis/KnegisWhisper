@@ -149,17 +149,24 @@ export function DiagnosticsView({ diagnostics: initial }: { diagnostics: Diagnos
     // These are local reads. Rust owns the automatic schedule and reports
     // its results through the same event as the manual check.
     // An event that arrives before the last result is read is newer than it.
+    // `disposed` is for the reads: the listener has its own guard.
     let heard = false;
-    const problem = (err: unknown) => setUpdateProblem(String(err));
-    const reloadPreferences = () => getUpdatePreferences().then(setPreferences).catch(problem);
-    void getLastUpdateCheck().then((last) => { if (!heard) setUpdateResult(last); }).catch(problem);
+    let disposed = false;
+    const problem = (err: unknown) => { if (!disposed) setUpdateProblem(String(err)); };
+    const reloadPreferences = () => getUpdatePreferences().then((next) => {
+      if (!disposed) setPreferences(next);
+    }).catch(problem);
+    void getLastUpdateCheck()
+      .then((last) => { if (!disposed && !heard) setUpdateResult(last); })
+      .catch((err: unknown) => { if (!heard) problem(err); });
     void reloadPreferences();
-    return listenUntilDisposed(onUpdateCheckResult, (next) => {
+    const stop = listenUntilDisposed(onUpdateCheckResult, (next) => {
       heard = true;
       setUpdateResult(next);
       setOpenProblem(null);
       void reloadPreferences();
     }, problem);
+    return () => { disposed = true; stop(); };
   }, []);
 
   return (
