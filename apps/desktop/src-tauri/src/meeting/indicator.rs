@@ -146,22 +146,26 @@ impl Panel {
     }
 }
 
-// Windows often shows icons without text. Keep a red recording dot on
-// the taskbar alongside the native window title and existing tray status.
-#[cfg(windows)]
-fn recording_badge() -> tauri::image::Image<'static> {
-    let mut rgba = Vec::with_capacity(16 * 16 * 4);
-    for y in -8..8 {
-        for x in -8..8 {
-            let squared = (2 * x + 1) * (2 * x + 1) + (2 * y + 1) * (2 * y + 1);
-            rgba.extend_from_slice(match squared {
-                0..=144 => &[219, 35, 49, 255],
-                145..=225 => &[255, 255, 255, 255],
-                _ => &[0, 0, 0, 0],
-            });
+// Windows often shows icons without text. Draw a 10px dot in the 16px
+// taskbar overlay at display scale so the shell needn't enlarge a bitmap.
+#[cfg(any(windows, test))]
+fn recording_badge(scale: f64) -> tauri::image::Image<'static> {
+    let size = ((16.0 * scale).round() as u32).clamp(16, 80);
+    let center = f64::from(size) / 2.0;
+    let radius = f64::from(size) * (5.0 / 16.0);
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        let dy = f64::from(y) + 0.5 - center;
+        for x in 0..size {
+            let dx = f64::from(x) + 0.5 - center;
+            // Fade only alpha across one physical pixel. Keep the button's
+            // --signal red even under transparency to avoid a resampling halo.
+            let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+            let alpha = (255.0 * coverage).round() as u8;
+            rgba.extend_from_slice(&[0xff, 0x3f, 0x61, alpha]);
         }
     }
-    tauri::image::Image::new_owned(rgba, 16, 16)
+    tauri::image::Image::new_owned(rgba, size, size)
 }
 
 const RECORDING_TITLE: &str = "Recording • KnegisWhisper meeting";
@@ -213,9 +217,12 @@ pub fn meeting_panel_minimize<R: Runtime>(
             .and_then(|()| window.set_skip_taskbar(false))
             .map_err(|e| e.to_string())?;
         #[cfg(windows)]
-        window
-            .set_overlay_icon(Some(recording_badge()))
-            .map_err(|e| e.to_string())?;
+        {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            window
+                .set_overlay_icon(Some(recording_badge(scale)))
+                .map_err(|e| e.to_string())?;
+        }
         {
             let mut doc = panel.current.lock().unwrap_or_else(|e| e.into_inner());
             if doc.id != document_id
@@ -419,6 +426,29 @@ pub(super) async fn verify(app: &AppHandle, session: &str, restore: bool) -> Res
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_badge_is_a_smooth_borderless_dot_at_native_scale() {
+        for (scale, size) in [(1.0, 16), (1.25, 20), (1.5, 24), (2.0, 32)] {
+            let badge = recording_badge(scale);
+            assert_eq!((badge.width(), badge.height()), (size, size));
+            let pixels = badge.rgba();
+            let stride = size as usize * 4;
+            let middle = pixels.chunks_exact(stride).nth(size as usize / 2).unwrap();
+            assert_eq!(middle[3], 0);
+            assert_eq!(middle[stride / 2 + 3], 255);
+            let diameter: f64 = middle
+                .chunks_exact(4)
+                .map(|p| f64::from(p[3]) / 255.0)
+                .sum();
+            assert!((diameter - 10.0 * scale).abs() < 0.1);
+            assert!(pixels.chunks_exact(4).any(|p| (1..255).contains(&p[3])));
+            for pixel in pixels.chunks_exact(4) {
+                assert_eq!(pixel[..3], [0xff, 0x3f, 0x61]);
+            }
+        }
+    }
+
     #[test]
     fn minimization_requires_a_painted_session_and_expires_on_stop_or_document_change() {
         let panel = Panel::default();
