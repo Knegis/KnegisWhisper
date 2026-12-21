@@ -73,17 +73,47 @@ Only turns produced with the current model qualify for Known voices.
 The worker processes mono PCM16 at 16 kHz. A sweep of sample boundaries
 keeps intervals covered by exactly one turn, even when another speaker
 interrupts briefly. Duplicate turns also exclude their shared samples.
-The final frame is clipped to the recording. Each remaining interval is
-split into chunks up to 30 seconds. Fragments shorter than one second
-are discarded. The worker combines normalized 256-dimensional embeddings
-into a duration-weighted normalized centroid per speaker.
+The final frame is clipped to the recording. The v3 worker trims 250 ms
+from both ends of each exclusive interval, including the first and last.
+It discards spans with less than 1.5 seconds left and divides long spans
+evenly into chunks of at most 10 seconds. Each normalized 256-dimensional
+embedding contributes in proportion to its duration, with half weight below
+three seconds. The minimum speech check uses actual retained seconds.
+
+For automatic naming, the normalized centroid must pass the score and margin
+checks. At least one chunk must independently choose the same profile.
+A chunk that confidently chooses a different profile vetoes the entire
+group. An undecided chunk has no vote. This changes naming only. It leaves
+audio, transcript text and anonymous speaker turns intact. No laughter
+classifier runs in the app.
+
+Chunk embeddings travel through the bounded worker pipe for matching and
+are discarded. Explicit enrollment stores only the normalized centroid.
+The offline voice_samples exporter includes the chunks in its private JSON.
+The evaluator requires them for v3 and can still read older centroid-only
+files. Never mix model versions in one evaluation.
 
 The pipeline identity includes the model digest and extraction version.
-Old 512-dimensional profiles remain visible and deletable. They cannot
-match or be converted. Remember a speaker again from a new recording once
-the feature is enabled. Provider-native labels bypass this pipeline.
+Older profiles, including v2 profiles with the same vector width, remain
+visible and deletable. They cannot match or be converted. Remember a speaker
+again from a new recording once the feature is enabled. Provider-native
+labels bypass this pipeline.
 
-### Development check
+### V3 development replay
+
+With the original diarization turns and pilot settings (cosine floor
+0.52543075, margin 0.03), the compiled worker and offline scorer retained
+28 correct returning clips out of 29 on VoiceTests 07, 08 and 11. One
+returning clip and all five guest clips stayed anonymous. The three
+previous wrong assignments disappeared. Of 33 skipped clips, 25 still
+received names. They have no confirmed identity and remain unscored.
+
+These recordings informed the design. The pilot pooled multiple labeled
+reference groups per person and did not impose a production minimum total
+duration. Re-run the release protocol on fresh material before enabling
+recognition. No result here establishes laughter detection accuracy.
+
+### Historical v2 development check
 
 The Windows CI-profile worker ran against the six existing English podcast
 recordings with the pinned ResNet34 LM model and saved Sherpa turn output.

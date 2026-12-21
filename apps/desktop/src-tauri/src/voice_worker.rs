@@ -93,7 +93,11 @@ fn validate_response(r: Response, request: &Request) -> Result<Vec<Sample>, Stri
             || s.embedding.len() != DIM
             || s.embedding.iter().any(|v| !v.is_finite())
             || !s.seconds.is_finite()
-            || s.seconds <= 0.0
+            || s.chunks.is_empty()
+            || s.chunks.len() as f64 * 1.5 > s.seconds + 1e-6
+            || s.chunks
+                .iter()
+                .any(|v| kw_notes_core::known_voices::normalize(v).is_none())
             || s.seconds > request.duration
             || kw_notes_core::known_voices::normalize(&s.embedding).is_none()
         {
@@ -124,7 +128,7 @@ fn worker() -> Result<(), String> {
         .find(|m| m.id == "wespeaker-resnet34-lm-en")
         .ok_or("Missing speaker model")?;
     let hash = pin.sha256.as_deref().ok_or("Missing speaker model hash")?;
-    if !MODEL_ID.ends_with(&format!("-{hash}/exclusive-turn-centroid-v2")) {
+    if !MODEL_ID.ends_with(&format!("-{hash}/guarded-turn-centroid-v3")) {
         return Err("Speaker model and voice profile versions disagree".into());
     }
     let digest = kw_sidecar::Sha256Digest::parse(hash).map_err(|e| e.to_string())?;

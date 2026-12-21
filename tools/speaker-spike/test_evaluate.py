@@ -2,10 +2,18 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from evaluate import load, score, digest
+from evaluate import load, score, digest, consistent_match
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_agreement_rejects_mixed_groups_and_unsupported_centroids(self):
+        a, b, other = [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]
+        profiles = {"a": a, "b": b}
+        policy = dict(threshold=.9, margin=.1)
+        self.assertIsNone(consistent_match(a, [a, b, a], profiles, policy))
+        self.assertIsNone(consistent_match(a, [other], profiles, policy))
+        self.assertEqual(consistent_match(a, [a, other], profiles, policy), "a")
+
     def test_unknown_and_ambiguous_speakers_are_rejected(self):
         a=[1.,0.]+[0.]*510
         b=[0.,1.]+[0.]*510

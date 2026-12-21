@@ -34,11 +34,14 @@ fn fixture() {
     }
     let mut vector = vec![0.0; DIM];
     vector[0] = 1.0;
-    let mut response = serde_json::json!({"version":1,"model_id":MODEL_ID,"samples":[{"speaker_id":"speaker_0","embedding":vector,"seconds":5.0}]});
+    let mut response = serde_json::json!({"version":1,"model_id":MODEL_ID,"samples":[{"speaker_id":"speaker_0","embedding":vector,"chunks":[vector],"seconds":5.0}]});
     match mode {
         "version" => response["version"] = 2.into(),
         "model" => response["model_id"] = "wrong".into(),
         "speaker" => response["samples"][0]["speaker_id"] = "speaker_99".into(),
+        "empty_chunks" => response["samples"][0]["chunks"] = serde_json::json!([]),
+        "bad_chunk" => response["samples"][0]["chunks"] = serde_json::json!([[1.0]]),
+        "too_many_chunks" => response["samples"][0]["chunks"] = serde_json::json!(vec![vector; 4]),
         "dimension" => response["samples"][0]["embedding"] = serde_json::json!([1.0]),
         "zero" => response["samples"][0]["embedding"] = serde_json::json!(vec![0.0; DIM]),
         "duration" => response["samples"][0]["seconds"] = 100.0.into(),
@@ -105,6 +108,9 @@ async fn main() {
         "version",
         "model",
         "speaker",
+        "empty_chunks",
+        "bad_chunk",
+        "too_many_chunks",
         "dimension",
         "zero",
         "duration",
@@ -156,5 +162,5 @@ async fn main() {
     assert!(run_program(&exe, &r, Duration::from_secs(10))
         .await
         .is_err());
-    println!("voice worker: valid response, 11 fault modes, timeout/reap, cancellation/job termination, invalid request passed");
+    println!("voice worker: valid response, 14 fault modes, timeout/reap, cancellation/job termination, invalid request passed");
 }

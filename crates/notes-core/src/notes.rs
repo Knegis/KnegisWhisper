@@ -2166,6 +2166,7 @@ mod tests {
             let sample = |speaker: &str, axis: usize| voices::Sample {
                 speaker_id: speaker.into(),
                 embedding: unit(axis),
+                chunks: vec![unit(axis)],
                 seconds: 5.0,
             };
             let analysis = voices::Analysis {
@@ -2348,6 +2349,7 @@ mod voice_save_tests {
         }
         let sample = Sample {
             speaker_id: "speaker_0".into(),
+            chunks: vec![vector.clone()],
             embedding: vector,
             seconds: 5.0,
         };

@@ -6,7 +6,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 pub const KNOWN_VOICES_ENABLED_KEY: &str = "meetings.knownVoices";
 pub const FORMAT: &str = "f32-le-normalized-256-v1";
 pub const DIM: usize = 256;
-pub const MODEL_ID: &str = "sherpa-1.13.4/wespeaker-resnet34-lm-ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b/exclusive-turn-centroid-v2";
+pub const MODEL_ID: &str = "sherpa-1.13.4/wespeaker-resnet34-lm-ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b/guarded-turn-centroid-v3";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Policy {
@@ -21,6 +21,8 @@ pub const RELEASE_POLICY: Option<Policy> = None;
 pub struct Sample {
     pub speaker_id: String,
     pub embedding: Vec<f32>,
+    /// Transient normalized chunks. Only the centroid can be enrolled.
+    pub chunks: Vec<Vec<f32>>,
     pub seconds: f64,
 }
 
@@ -110,6 +112,16 @@ fn decode(bytes: &[u8]) -> Option<Vec<f32>> {
     )
 }
 pub fn choose(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
+    let normalized: Vec<_> = profiles
+        .iter()
+        .filter_map(|(id, v)| Some((*id, normalize(v)?)))
+        .collect();
+    choose_normalized(sample, &normalized, policy)
+}
+
+// decode() normalizes each enrolled profile once per save. Keep the two
+// best scores in one pass so chunk checks never sort or copy the profiles.
+fn choose_normalized(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
     if !policy.threshold.is_finite()
         || !(0.0..=1.0).contains(&policy.threshold)
         || !policy.margin.is_finite()
@@ -119,25 +131,40 @@ pub fn choose(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> O
         return None;
     }
     let sample = normalize(sample)?;
-    let mut scores: Vec<_> = profiles
-        .iter()
-        .filter_map(|(id, v)| {
-            let v = normalize(v)?;
-            Some((
-                *id,
-                sample
-                    .iter()
-                    .zip(v)
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>()
-                    .clamp(-1.0, 1.0),
-            ))
-        })
-        .collect();
-    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let best = scores.first()?;
-    let second = scores.get(1).map(|s| s.1).unwrap_or(-1.0);
-    (best.1 >= policy.threshold && best.1 - second >= policy.margin).then_some(best.0)
+    let (mut best, mut second) = (-1.0, -1.0);
+    let mut winner = None;
+    for (id, v) in profiles {
+        let score = sample
+            .iter()
+            .zip(v)
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            .clamp(-1.0, 1.0);
+        if score > best {
+            second = best;
+            best = score;
+            winner = Some(*id);
+        } else if score > second {
+            second = score;
+        }
+    }
+    winner.filter(|_| best >= policy.threshold && best - second >= policy.margin)
+}
+
+/// A confident conflicting chunk vetoes the whole speaker group. Averages
+/// alone cannot identify a voice if none of its chunks support that name.
+fn choose_consistent(sample: &Sample, profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
+    let candidate = choose_normalized(&sample.embedding, profiles, policy)?;
+    let mut supported = false;
+    for chunk in &sample.chunks {
+        if let Some(id) = choose_normalized(chunk, profiles, policy) {
+            if id != candidate {
+                return None;
+            }
+            supported = true;
+        }
+    }
+    supported.then_some(candidate)
 }
 
 pub async fn enabled(pool: &SqlitePool) -> bool {
@@ -186,7 +213,7 @@ pub async fn persist(
         if !sample.seconds.is_finite() || sample.seconds < policy.min_seconds {
             continue;
         }
-        if let Some(id) = choose(&sample.embedding, &profiles, policy) {
+        if let Some(id) = choose_consistent(sample, &profiles, policy) {
             let name: String = rows
                 .iter()
                 .find(|r| r.get::<i64, _>("id") == id)

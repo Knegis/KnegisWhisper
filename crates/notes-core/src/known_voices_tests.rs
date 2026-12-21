@@ -18,9 +18,24 @@ fn sample(speaker: &str, index: usize) -> Sample {
     Sample {
         speaker_id: speaker.into(),
         embedding: vector(index),
+        chunks: vec![vector(index)],
         seconds: 5.0,
     }
 }
+#[test]
+fn agreement_requires_support_and_rejects_a_conflicting_minority() {
+    let profiles = [(1, vector(0)), (2, vector(1))];
+    let mut s = sample("speaker_0", 0);
+    s.chunks = vec![vector(2)];
+    assert_eq!(choose_consistent(&s, &profiles, policy()), None);
+    s.chunks.extend([vector(0), vector(0)]);
+    assert_eq!(choose_consistent(&s, &profiles, policy()), Some(1));
+    s.chunks.push(vector(1));
+    assert_eq!(choose_consistent(&s, &profiles, policy()), None);
+    s.chunks.clear();
+    assert_eq!(choose_consistent(&s, &profiles, policy()), None);
+}
+
 async fn note(db: &Db) -> i64 {
     notes::create(db.pool(), &notes::NewNote::default())
         .await

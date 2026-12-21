@@ -38,6 +38,32 @@ fn exclusive_ranges(turns: &[Turn], frames: u32) -> Vec<(u32, u32, u32)> {
     ranges
 }
 
+/// Keep the middle of each exclusive span. Split evenly so a long span
+/// never leaves a short, low-quality tail. Units are 16 kHz PCM frames.
+#[cfg(any(windows, test))]
+fn guarded_chunks(start: u32, stop: u32) -> impl Iterator<Item = (u32, u32)> {
+    let length = (stop - start).saturating_sub(8_000);
+    let count = if length >= 24_000 {
+        length.div_ceil(160_000)
+    } else {
+        0
+    };
+    (0..count).map(move |i| {
+        let boundary =
+            |k: u32| start + 4_000 + (u64::from(length) * u64::from(k) / u64::from(count)) as u32;
+        (boundary(i), boundary(i + 1))
+    })
+}
+
+#[cfg(any(windows, test))]
+fn chunk_weight(seconds: f64) -> f32 {
+    (if seconds < 3.0 {
+        seconds * 0.5
+    } else {
+        seconds
+    }) as f32
+}
+
 pub fn extract(
     library: &Path,
     model: &Path,
@@ -180,10 +206,9 @@ pub fn extract(
         {
             return Err("Known voices needs a mono 16 kHz PCM16 meeting recording".into());
         }
-        let mut clusters: BTreeMap<u32, (Vec<f32>, f64)> = BTreeMap::new();
-        for (mut start, stop, speaker) in exclusive_ranges(turns, reader.duration()) {
-            while stop - start >= 16_000 {
-                let end = start.saturating_add(30 * 16_000).min(stop);
+        let mut clusters = BTreeMap::new();
+        for (start, stop, speaker) in exclusive_ranges(turns, reader.duration()) {
+            for (start, end) in guarded_chunks(start, stop) {
                 let count = (end - start) as usize;
                 let seconds = f64::from(end - start) / 16_000.0;
                 reader.seek(start).map_err(|e| e.to_string())?;
@@ -214,26 +239,26 @@ pub fn extract(
                     let vector = normalize(std::slice::from_raw_parts(result, DIM));
                     free(result);
                     if let Some(vector) = vector {
-                        let entry = clusters
-                            .entry(speaker)
-                            .or_insert_with(|| (vec![0.0; DIM], 0.0));
-                        for (sum, value) in entry.0.iter_mut().zip(vector) {
-                            *sum += value * seconds as f32;
+                        let sample = clusters.entry(speaker).or_insert_with(|| Sample {
+                            speaker_id: format!("speaker_{speaker}"),
+                            embedding: vec![0.0; DIM],
+                            seconds: 0.0,
+                            chunks: Vec::new(),
+                        });
+                        for (sum, value) in sample.embedding.iter_mut().zip(&vector) {
+                            *sum += value * chunk_weight(seconds);
                         }
-                        entry.1 += seconds;
+                        sample.seconds += seconds;
+                        sample.chunks.push(vector);
                     }
                 }
-                start = end;
             }
         }
         Ok(clusters
-            .into_iter()
-            .filter_map(|(speaker, (vector, seconds))| {
-                Some(Sample {
-                    speaker_id: format!("speaker_{speaker}"),
-                    embedding: normalize(&vector)?,
-                    seconds,
-                })
+            .into_values()
+            .filter_map(|mut sample| {
+                sample.embedding = normalize(&sample.embedding)?;
+                Some(sample)
             })
             .collect())
     }
@@ -242,6 +267,30 @@ pub fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn margins_minimum_and_weights_use_retained_duration() {
+        assert_eq!(guarded_chunks(0, 31_999).count(), 0);
+        assert_eq!(
+            guarded_chunks(0, 32_000).collect::<Vec<_>>(),
+            [(4_000, 28_000)]
+        );
+        assert_eq!(chunk_weight(1.5), 0.75);
+        assert_eq!(chunk_weight(3.0), 3.0);
+    }
+
+    #[test]
+    fn balanced_chunks_avoid_short_tails_and_guard_both_sides_of_overlap() {
+        let spans = exclusive_ranges(&[turn(0, 0., 15.), turn(1, 3., 4.)], 240_000);
+        let chunks: Vec<_> = spans
+            .into_iter()
+            .flat_map(|(a, b, _)| guarded_chunks(a, b))
+            .collect();
+        assert_eq!(
+            chunks,
+            [(4_000, 44_000), (68_000, 152_000), (152_000, 236_000)]
+        );
+    }
 
     fn turn(speaker: u32, start_seconds: f64, end_seconds: f64) -> Turn {
         Turn {
