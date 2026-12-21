@@ -197,47 +197,34 @@ impl MeetingRuntime {
         // This used to be hardcoded to 16 kHz, which meant OpenAI Realtime -- 24
         // kHz only -- could never have connected at all: `connect` would have
         // refused every time, correctly, and the client would have looked broken.
-        let session_rate = match caps.sample_rates.first() {
-            Some(rate) => *rate,
-            None => {
-                self.release_stream(stream_lease).await;
-                return Err(format!(
-                    "{} declares no sample rate, so nothing can be sent to it",
-                    caps.name
-                ));
-            }
-        };
+        let session_rate = *caps.sample_rates.first().ok_or_else(|| {
+            format!(
+                "{} declares no sample rate, so nothing can be sent to it",
+                caps.name
+            )
+        })?;
 
         let language: String =
             kw_storage::settings::get_or(self.db.pool(), LANGUAGE_KEY, String::new())
                 .await
                 .unwrap_or_default();
-        let keyterms = match kw_storage::dictionary::words(self.db.pool()).await {
-            Ok(words) => words,
-            Err(err) => {
-                self.release_stream(stream_lease).await;
-                return Err(format!("Could not read vocabulary: {err}"));
-            }
-        };
+        let keyterms = kw_storage::dictionary::words(self.db.pool())
+            .await
+            .map_err(|err| format!("Could not read vocabulary: {err}"))?;
 
         // Refuses here, before anything is opened, when the provider cannot
         // detect a language and none is set -- see `resolve_provider_config`'s
         // doc comment. A guessed language would be a worse transcript that
         // looks like a working one, so this never picks one on its own.
-        let config = match resolve_provider_config(
+        let config = resolve_provider_config(
             provider_id,
             caps,
             key_ref,
             session_rate,
             &language,
             &keyterms,
-        ) {
-            Ok(config) => config,
-            Err(err) => {
-                self.release_stream(stream_lease).await;
-                return Err(provider_error(err));
-            }
-        };
+        )
+        .map_err(provider_error)?;
         let initial_language = config.language.clone();
         let language_model = if client == Client::LocalWindow {
             self.local.model.read().ok().and_then(|model| model.clone())
@@ -254,7 +241,6 @@ impl MeetingRuntime {
             .await
         {
             cancel_provider(provider.as_mut()).await;
-            self.release_stream(stream_lease).await;
             return Err(provider_error(err));
         }
         let (path, started_at) = recording_start(
@@ -332,7 +318,6 @@ impl MeetingRuntime {
                 attempt.control.stop();
                 self.notes.take();
                 cancel_provider(provider.as_mut()).await;
-                self.release_stream(stream_lease).await;
                 return Err(error);
             }
         };
@@ -349,7 +334,6 @@ impl MeetingRuntime {
             drop(commands);
             self.notes.take();
             cancel_provider(provider.as_mut()).await;
-            self.release_stream(stream_lease).await;
             return Err(CANCELLED.to_owned());
         }
         let mut held = self.live.lock().await;

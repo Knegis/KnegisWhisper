@@ -141,7 +141,7 @@ impl MeetingRuntime {
                 )
             }
         };
-        self.release_stream(stream_lease).await;
+        drop(stream_lease);
         let (active_model, languages, pending) = languages.finish().await;
         let save = SaveAs {
             title: note_title(plan.title.as_deref(), started_at),
@@ -308,7 +308,7 @@ impl MeetingRuntime {
         self.notes.flush().await;
         let _ = live.pump.await;
         let _ = live.languages.finish().await;
-        self.release_stream(live.stream_lease).await;
+        drop(live.stream_lease);
         if released.await.is_err() {
             while live.recorder_end.get().is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -404,7 +404,7 @@ impl MeetingRuntime {
             tracing::warn!(error = %err, "the transcription task failed while exiting");
         }
         let _ = live.languages.finish().await;
-        self.release_stream(live.stream_lease).await;
+        drop(live.stream_lease);
         match closed {
             Ok(_) => tracing::info!(
                 recording = %live.recording_path.display(),

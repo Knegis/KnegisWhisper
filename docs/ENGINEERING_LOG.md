@@ -13,6 +13,22 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-21 — A meeting's hold on the streaming server ends when it is dropped (KNEG-610)
+
+`StreamLease` was a plain number that nine places had to hand back by hand. It now gives itself back
+when dropped, as `ModelLoan` does, and the by-hand calls are gone. Two ways out of Start had none and
+would have kept the 630 MB model loaded until the application closed: the refusal of a recording path
+with no usable name, and a Start cancelled just after the server came up. Both were read from the
+code. Neither has been seen to happen.
+
+The release now runs in its own task, because the lock it needs is async. A meeting that starts
+before that task runs has a newer generation, so the late release is ignored.
+
+The harness gives every fake provider a lease. One test checks that it comes back after a failed
+Start, Stop, Discard and exit, and another that an old lease never releases a later meeting's. Both
+fail with the release removed. The real server was not started for this. Moving the runtime into a
+crate of its own, the issue's second proposal, is not done.
+
 ## 2026-12-21 — 23 of 25 dependency advisories resolved, two recorded, and a weekly check (KNEG-627)
 
 `cargo audit` reported 25 advisories in 11 locked crates. Seventeen went with compatible lockfile

@@ -692,7 +692,7 @@ struct Live {
     /// note and a recovered one agree ([`recording_start`]). `started` above
     /// is for measuring, and cannot be shown as a time.
     started_at: chrono::DateTime<chrono::Local>,
-    /// Present only for the local streaming provider. Released after the pump
+    /// Present only for the local streaming provider. Dropped after the pump
     /// is finished (or immediately on cancellation) so its loaded model can be
     /// kept warm for five minutes, but never indefinitely.
     stream_lease: Option<crate::sherpa_stream::StreamLease>,
@@ -731,6 +731,8 @@ struct Live {
 
 struct ProviderBuild {
     provider: Box<dyn MeetingTranscriptionProvider>,
+    /// Present only for the local streaming provider. Dropped with this on any
+    /// failure before the meeting is under way, so the server still stops.
     stream_lease: Option<crate::sherpa_stream::StreamLease>,
     /// Present only for the `local` provider: its use of the whisper server,
     /// whose port its live windows were given at Start (KNEG-414). Moved into
@@ -903,12 +905,6 @@ impl MeetingRuntime {
 
     fn emit_state(&self, state: MeetingState) {
         self.shell.state(state);
-    }
-
-    async fn release_stream(&self, lease: Option<crate::sherpa_stream::StreamLease>) {
-        if let Some(lease) = lease {
-            self.stream.release(lease).await;
-        }
     }
 
     /// Whether a meeting is starting or recording, so its microphone is open
