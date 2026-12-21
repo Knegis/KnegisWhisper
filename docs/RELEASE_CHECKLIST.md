@@ -25,6 +25,8 @@ changes, rerun `python tools/licenses/generate.py --check`, the affected tests
 and both advisory checks. Record any unresolved Rust finding in `.cargo/audit.toml`
 with the reason it stays and what would remove it, and the decision for the
 candidate. Do not apply a forced dependency downgrade automatically.
+For npm, use `npm update <package>` rather than `npm audit fix`, which also moves
+Milkdown past the version its patch is pinned to.
 
 ## Prepare the two builds
 
