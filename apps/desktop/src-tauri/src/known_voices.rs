@@ -39,7 +39,7 @@ fn blocker() -> Option<Blocker> {
             "Known voices currently requires Windows.".into(),
         ));
     }
-    if voices::RELEASE_POLICY.is_none() {
+    if voices::active_policy().is_none() {
         return Some(Blocker::Unavailable(
             "Known voices is awaiting validation on labelled recordings from separate days.".into(),
         ));
@@ -138,7 +138,7 @@ pub async fn known_voice_enroll(
     if let Some(reason) = blocker() {
         return Err(reason.message());
     }
-    let policy = voices::RELEASE_POLICY.ok_or("Known voices has not passed validation")?;
+    let policy = voices::active_policy().ok_or("Known voices has not passed validation")?;
     let expected_generation = voices::generation(state.db().pool())
         .await
         .map_err(|e| e.to_string())?;
@@ -234,7 +234,7 @@ pub async fn extract(
     turns: &[kw_meeting_core::diarization::Turn],
     recognize: bool,
 ) -> Result<voices::Analysis, String> {
-    extract_with_policy(db, wav, turns, recognize, voices::RELEASE_POLICY).await
+    extract_with_policy(db, wav, turns, recognize, voices::active_policy()).await
 }
 async fn extract_with_policy(
     db: &kw_storage::Db,

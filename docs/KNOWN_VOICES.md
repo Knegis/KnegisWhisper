@@ -2,8 +2,63 @@
 
 KNEG-319, updated 2026-12-21. Returning speakers are matched after local diarization.
 The release policy in `crates/notes-core/src/known_voices.rs` remains `None`.
-Settings cannot enable recognition or enrollment until labeled validation passes.
-There is no settings or environment override.
+Release builds have no setting or environment override.
+
+## Isolated Windows development preview
+
+The pilot is available only in a Windows debug build compiled with
+`KW_KNOWN_VOICES_PREVIEW=1`. The app must also validate and pin a separate
+development profile before the policy becomes available. A profile path in
+the environment alone cannot enable it. Bundled preview builds refuse to
+open the normal database. Automatic naming remains opt-in in each new profile.
+The provisional policy uses the v3 scoring rule, a cosine floor of 0.52543074,
+a 0.03 margin and at least three seconds of retained speech per speaker.
+The duration is a development choice pending calibration.
+
+From the repository root in a fresh PowerShell session, build the desktop
+frontend and a debug executable with embedded assets. Use a dedicated output
+folder so ordinary Cargo builds cannot replace the preview.
+
+```powershell
+npm.cmd --prefix apps/desktop run build
+if ($LASTEXITCODE) { throw "Frontend build failed" }
+$env:KW_KNOWN_VOICES_PREVIEW = '1'
+try {
+    cargo build --locked --profile ci -p knegiswhisper --features tauri/custom-protocol --bin knegiswhisper-desktop
+    if ($LASTEXITCODE) { throw "Desktop build failed" }
+} finally {
+    Remove-Item Env:KW_KNOWN_VOICES_PREVIEW
+}
+$root = Join-Path $PWD '.validation/voice-stage1'
+New-Item -ItemType Directory -Force -Path "$root/resources" | Out-Null
+Copy-Item target/ci/knegiswhisper-desktop.exe "$root/KnegisWhisper-VoicePreview.exe"
+Copy-Item target/ci/resources/ggml-silero-v5.1.2.bin "$root/resources/"
+```
+
+Launch from the same directory with the following commands. Let the app
+create the private profile directory. Reuse it across restarts. It contains
+the preview recordings and database, so preserve it during workspace cleanup.
+
+```powershell
+$root = Join-Path $PWD '.validation/voice-stage1'
+$env:KW_AUTOMATION_PROFILE = Join-Path $root 'preview'
+Start-Process -FilePath "$root/KnegisWhisper-VoicePreview.exe" -WindowStyle Hidden
+```
+
+On first setup, choose local transcription and install Whisper Base. In
+Settings > Meetings install both speaker models, enable Speaker labels,
+install the Known voices runtime and enable Recognise returning participants.
+Keep recordings. After labels finish, name a speaker and select Remember this
+voice. Restart the preview, record the same participant again and check the
+automatic name. Correct the name on the second note, forget the profile and
+verify the next meeting no longer receives the name. A manual correction
+should survive forgetting. Close the preview using Quit in its tray menu.
+
+The initial Windows smoke test used two ten-second excerpts from different
+podcast episodes attached to test notes with placeholder transcripts. The
+desktop processed queued speaker jobs, enrolled through the transcript UI,
+recognized the speaker after restart, accepted a correction and stopped
+matching after deletion. This does not cover live capture or ASR quality.
 
 ## Retention and enrollment
 

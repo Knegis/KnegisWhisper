@@ -17,6 +17,32 @@ pub struct Policy {
 // Replace only with a frozen policy backed by the held-out evaluation report.
 pub const RELEASE_POLICY: Option<Policy> = None;
 
+/// Opt in at compile time only. Release builds have no preview policy.
+#[cfg(all(windows, debug_assertions))]
+pub fn preview_build() -> bool {
+    option_env!("KW_KNOWN_VOICES_PREVIEW") == Some("1")
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn preview_policy(preview: bool, pinned: bool) -> Option<Policy> {
+    (preview && pinned).then_some(Policy {
+        threshold: 0.525_430_74,
+        margin: 0.03,
+        min_seconds: 3.0,
+    })
+}
+
+pub fn active_policy() -> Option<Policy> {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(policy) = preview_policy(
+        preview_build(),
+        kw_storage::paths::development_profile_pinned(),
+    ) {
+        return Some(policy);
+    }
+    RELEASE_POLICY
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sample {
     pub speaker_id: String,

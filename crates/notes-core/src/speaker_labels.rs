@@ -209,7 +209,7 @@ pub async fn finish(
         .await
         ?;
     }
-    if let Some(policy) = crate::known_voices::RELEASE_POLICY {
+    if let Some(policy) = crate::known_voices::active_policy() {
         crate::notes::persist_voices(&mut tx, job.note_id, samples, policy).await?;
     }
     // A summary queued by an earlier failure has not started: it reads the

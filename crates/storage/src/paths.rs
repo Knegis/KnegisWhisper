@@ -82,6 +82,14 @@ pub fn set_development_profile(profile: PathBuf) -> std::io::Result<()> {
         .map_err(|_| std::io::Error::other("development profile already selected"))
 }
 
+/// Only true after desktop startup validates and pins an isolated profile.
+/// A path from the environment alone is insufficient.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn development_profile_pinned() -> bool {
+    DEVELOPMENT_PROFILE.get().is_some()
+}
+
 /// Isolated developer smoke profile. Release builds always use the OS profile.
 #[must_use]
 pub fn debug_profile() -> Option<PathBuf> {

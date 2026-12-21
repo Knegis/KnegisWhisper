@@ -233,7 +233,7 @@ pub async fn create_with_voices(
         note,
         recording,
         samples,
-        crate::known_voices::RELEASE_POLICY,
+        crate::known_voices::active_policy(),
         speakers,
     )
     .await

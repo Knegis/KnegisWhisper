@@ -511,6 +511,12 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
     } else {
         builder.on_document_title_changed(benchmark::title_changed)
     };
+    #[cfg(all(windows, debug_assertions))]
+    let builder = if kw_notes_core::known_voices::preview_build() {
+        builder.title("KnegisWhisper - Known voices preview")
+    } else {
+        builder
+    };
     builder
         .build()
         .context("could not create the main window")?;
@@ -526,6 +532,10 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
 pub fn run() -> anyhow::Result<()> {
     let context = tauri::generate_context!();
     let _isolated_profile = development_profile::prepare(&context.config().identifier)?;
+    #[cfg(all(windows, debug_assertions))]
+    if kw_notes_core::known_voices::preview_build() && _isolated_profile.is_none() {
+        anyhow::bail!("Known voices preview requires an isolated KW_AUTOMATION_PROFILE.");
+    }
     #[cfg(unix)]
     kw_security::private_directory::prepare_profile(
         &kw_storage::paths::data_dir(),

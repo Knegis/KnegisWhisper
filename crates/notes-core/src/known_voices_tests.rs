@@ -2,6 +2,18 @@
 use super::*;
 use crate::{notes, speakers};
 use kw_storage::Db;
+#[cfg(all(windows, debug_assertions))]
+#[test]
+fn preview_requires_both_build_opt_in_and_profile_isolation() {
+    assert!(preview_policy(false, false).is_none());
+    assert!(preview_policy(true, false).is_none());
+    assert!(preview_policy(false, true).is_none());
+    let preview = preview_policy(true, true).unwrap();
+    assert_eq!(preview.min_seconds, 3.0);
+    assert_eq!(preview.margin, 0.03);
+    assert!(active_policy().is_none());
+}
+
 fn vector(index: usize) -> Vec<f32> {
     let mut v = vec![0.0; DIM];
     v[index] = 1.0;
