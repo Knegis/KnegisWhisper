@@ -230,15 +230,19 @@ pub async fn checkpoint_before_delete(pool: &SqlitePool) -> Result<(), PurgeErro
 }
 
 async fn checkpoint(connection: &mut SqliteConnection) -> Result<(), PurgeError> {
-    let (busy, log, checkpointed): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
-        .fetch_one(connection)
-        .await
-        .map_err(StorageError::from)?;
-    if checkpointed_everything(busy, log, checkpointed) {
+    if flush(connection).await.map_err(StorageError::from)? {
         Ok(())
     } else {
         Err(PurgeError::NotOnDisk)
     }
+}
+
+/// Whether everything committed so far is now in the database file itself.
+async fn flush(connection: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    let (busy, log, checkpointed) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
+        .fetch_one(connection)
+        .await?;
+    Ok(checkpointed_everything(busy, log, checkpointed))
 }
 
 async fn purge_one(
@@ -373,9 +377,14 @@ async fn delete_attached_inner(
 ) -> Result<bool, NoteError> {
     let failed = NoteError::during("Could not delete the recording's attachment.");
     let mut connection = deletion_connection(pool).await.map_err(failed)?;
-    checkpoint(connection.as_mut()).await.map_err(|_| {
-        "The note couldn't yet be confirmed as written to disk, so its recording was kept with it."
-    })?;
+    const KEPT: &str =
+        "The note couldn't yet be confirmed as written to disk, so its recording was kept with it.";
+    if !flush(connection.as_mut())
+        .await
+        .map_err(NoteError::during(KEPT))?
+    {
+        return Err(KEPT.into());
+    }
     let mut tx = connection
         .as_mut()
         .begin_with("BEGIN IMMEDIATE")
@@ -985,6 +994,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_checkpoint_the_database_refuses_keeps_its_cause() {
+        let db = db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let id = recorded_note(db.pool(), None).await;
+        // SQLite refuses to checkpoint on a connection with an open write.
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let error = delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, NoteError::During { .. }), "{error:?}");
+        assert!(error.to_string().contains("written to disk"), "{error}");
+    }
+
+    #[tokio::test]
     async fn a_recording_is_kept_while_its_note_cannot_be_checkpointed() {
         use sqlx::Connection as _;
         let dir = tempfile::tempdir().unwrap();
@@ -1010,6 +1037,7 @@ mod tests {
         let error = delete_attached(&pool, id, dir.path(), SAYS)
             .await
             .unwrap_err();
+        assert!(matches!(error, NoteError::Rejected(_)), "{error:?}");
         assert!(error.to_string().contains("written to disk"), "{error}");
         assert!(dir.path().join("owned.wav").exists());
         assert!(get(db.pool(), id).await.unwrap().is_some());

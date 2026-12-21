@@ -13,6 +13,21 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-22 — A Codex review of the eight-issue round found two gaps, both fixed (KNEG-607, KNEG-615)
+
+The review covered `8bcee76` to `e24011a` and returned two findings. Both were right.
+
+- **A read could outlive its screen's effect.** In the update window and Diagnostics, the shared
+  listener guard covered the event but not the first read. React replays effects in development, so
+  the first run's read could then replace a newer result. Diagnostics had that guard until `5328fe0`
+  removed it. The title bar had the same gap for a failed read only, found while checking the other
+  converted screens. A test replays the effect for the first two and failed without the fix.
+- **A failed checkpoint lost its cause.** Deleting a recording first flushes the note to disk. A
+  database error there came back as an ordinary refusal and was not logged. The sentence is the same
+  as before; the error is now `NoteError::During`, and the log keeps its kind.
+
+The reviewer could not run the Rust or frontend suites.
+
 ## 2026-12-21 — notes-core no longer returns string errors (KNEG-615)
 
 The last public functions that returned `Result<_, String>` were in `correction`,
