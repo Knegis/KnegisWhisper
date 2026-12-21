@@ -52,6 +52,7 @@ fn fixture() {
 }
 #[cfg(windows)]
 fn exited(pid: u32) -> bool {
+    // SAFETY: The test borrows no child memory. The process handle from OpenProcess stays valid for the wait and is closed once.
     unsafe {
         use windows::Win32::{
             Foundation::{CloseHandle, WAIT_OBJECT_0},

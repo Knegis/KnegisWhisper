@@ -19,6 +19,7 @@
 //! time the query's own embedding takes; an approximate index would be a large
 //! dependency for nothing a person would notice.
 
+use crate::note_error::NoteError;
 use std::collections::{HashMap, VecDeque};
 
 use serde::Serialize;
@@ -162,13 +163,13 @@ fn note_rows(
 }
 
 /// Every row with text in every note not in Trash: `(note, row, text, start)`.
-async fn rows(pool: &SqlitePool) -> Result<Vec<(i64, usize, String, Option<f64>)>, String> {
+async fn rows(pool: &SqlitePool) -> Result<Vec<(i64, usize, String, Option<f64>)>, NoteError> {
     let notes: Vec<(i64, String, Option<String>)> = sqlx::query_as(
         "SELECT id, transcript, created_at FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL",
     )
     .fetch_all(pool)
     .await
-    .map_err(|e| e.to_string())?;
+    ?;
     let mut out = Vec::new();
     for (note_id, transcript, created_at) in notes {
         out.extend(note_rows(note_id, &transcript, created_at));
@@ -177,14 +178,16 @@ async fn rows(pool: &SqlitePool) -> Result<Vec<(i64, usize, String, Option<f64>)
 }
 
 /// The stored hashes for `model`, by note and row.
-async fn hashes(pool: &SqlitePool, model: &str) -> Result<HashMap<(i64, usize), String>, String> {
+async fn hashes(
+    pool: &SqlitePool,
+    model: &str,
+) -> Result<HashMap<(i64, usize), String>, NoteError> {
     let stored: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT note_id, row_index, text_hash FROM note_row_vectors WHERE model = ?",
     )
     .bind(model)
     .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
     Ok(stored
         .into_iter()
         .filter_map(|(note, row, hash)| Some(((note, usize::try_from(row).ok()?), hash)))
@@ -228,7 +231,7 @@ impl PendingPass {
         &mut self,
         pool: &SqlitePool,
         limit: usize,
-    ) -> Result<Vec<PendingRow>, String> {
+    ) -> Result<Vec<PendingRow>, NoteError> {
         let mut out = Vec::new();
         while out.len() < limit {
             if self.queued.is_empty() {
@@ -243,7 +246,7 @@ impl PendingPass {
         Ok(out)
     }
 
-    async fn refill(&mut self, pool: &SqlitePool) -> Result<(), String> {
+    async fn refill(&mut self, pool: &SqlitePool) -> Result<(), NoteError> {
         let query = match self.last_note_id {
             Some(_) => "SELECT id, transcript, created_at FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
             None => "SELECT id, transcript, created_at FROM notes WHERE trashed_at IS NULL AND transcript IS NOT NULL ORDER BY id LIMIT ?",
@@ -252,11 +255,7 @@ impl PendingPass {
         if let Some(last) = self.last_note_id {
             query = query.bind(last);
         }
-        let notes = query
-            .bind(NOTE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        let notes = query.bind(NOTE_PAGE_SIZE).fetch_all(pool).await?;
         let (Some(first), Some(last)) = (notes.first(), notes.last()) else {
             self.exhausted = true;
             return Ok(());
@@ -270,7 +269,7 @@ impl PendingPass {
         .bind(last_id)
         .fetch_all(pool)
         .await
-        .map_err(|e| e.to_string())?;
+        ?;
         let stored: HashMap<_, _> = stored
             .into_iter()
             .filter_map(|(note, row, hash)| Some(((note, usize::try_from(row).ok()?), hash)))
@@ -296,7 +295,7 @@ impl PendingPass {
 }
 
 /// How many rows have a current vector for `model`, of how many could.
-pub async fn counts(pool: &SqlitePool, model: &str) -> Result<IndexCounts, String> {
+pub async fn counts(pool: &SqlitePool, model: &str) -> Result<IndexCounts, NoteError> {
     let stored = hashes(pool, model).await?;
     let all = rows(pool).await?;
     let indexed = all
@@ -310,20 +309,20 @@ pub async fn counts(pool: &SqlitePool, model: &str) -> Result<IndexCounts, Strin
 }
 
 /// The index's generation. Work is started under one and stored under it.
-pub async fn generation(pool: &SqlitePool) -> Result<i64, String> {
+pub async fn generation(pool: &SqlitePool) -> Result<i64, NoteError> {
     sqlx::query_scalar("SELECT generation FROM semantic_index WHERE id = 1")
         .fetch_one(pool)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(NoteError::from)
 }
 
 /// Move the generation on, so nothing started before now is stored.
-pub async fn invalidate(pool: &SqlitePool) -> Result<(), String> {
+pub async fn invalidate(pool: &SqlitePool) -> Result<(), NoteError> {
     sqlx::query("UPDATE semantic_index SET generation = generation + 1 WHERE id = 1")
         .execute(pool)
         .await
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(NoteError::from)
 }
 
 /// Store vectors for `model`, replacing whatever each row had, but only while
@@ -336,11 +335,11 @@ pub async fn store(
     model: &str,
     generation: i64,
     made: &[(PendingRow, Vec<f32>)],
-) -> Result<u64, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+) -> Result<u64, NoteError> {
+    let mut tx = pool.begin().await?;
     let mut stored = 0;
     for (row, vector) in made {
-        let index = i64::try_from(row.row_index).map_err(|e| e.to_string())?;
+        let index = i64::try_from(row.row_index)?;
         // A note deleted while its rows were being embedded is skipped, not an error.
         stored += sqlx::query(
             "INSERT INTO note_row_vectors(note_id, row_index, model, text_hash, vector)
@@ -357,18 +356,17 @@ pub async fn store(
         .bind(row.note_id)
         .bind(generation)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?
+        .await?
         .rows_affected();
     }
-    tx.commit().await.map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(NoteError::Commit)?;
     Ok(stored)
 }
 
 /// Remove vectors that can no longer be found: another model's, a note's in
 /// Trash, and rows past the end of a transcript that got shorter. Returns how
 /// many went.
-pub async fn prune(pool: &SqlitePool, model: &str) -> Result<u64, String> {
+pub async fn prune(pool: &SqlitePool, model: &str) -> Result<u64, NoteError> {
     sqlx::query(
         "DELETE FROM note_row_vectors WHERE model <> ?
            OR note_id IN (SELECT id FROM notes WHERE trashed_at IS NOT NULL OR transcript IS NULL)
@@ -380,23 +378,21 @@ pub async fn prune(pool: &SqlitePool, model: &str) -> Result<u64, String> {
     .execute(pool)
     .await
     .map(|done| done.rows_affected())
-    .map_err(|e| e.to_string())
+    .map_err(NoteError::from)
 }
 
 /// Remove the whole index, moving the generation on in the same transaction
 /// so a batch still in flight cannot fill it again.
-pub async fn clear(pool: &SqlitePool) -> Result<u64, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+pub async fn clear(pool: &SqlitePool) -> Result<u64, NoteError> {
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE semantic_index SET generation = generation + 1 WHERE id = 1")
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let removed = sqlx::query("DELETE FROM note_row_vectors")
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?
+        .await?
         .rows_affected();
-    tx.commit().await.map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(NoteError::Commit)?;
     Ok(removed)
 }
 
@@ -409,15 +405,14 @@ pub async fn search(
     query: &[f32],
     limit: usize,
     min_score: f32,
-) -> Result<Vec<MeaningHit>, String> {
+) -> Result<Vec<MeaningHit>, NoteError> {
     let stored: Vec<(i64, i64, String, Vec<u8>)> = sqlx::query_as(
         "SELECT v.note_id, v.row_index, v.text_hash, v.vector FROM note_row_vectors v
          JOIN notes n ON n.id = v.note_id WHERE v.model = ? AND n.trashed_at IS NULL",
     )
     .bind(model)
     .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
     let mut scored: Vec<(f32, i64, usize, String)> = stored
         .into_iter()
         .filter_map(|(note, row, hash, bytes)| {
@@ -435,8 +430,7 @@ pub async fn search(
     let titles: HashMap<i64, String> =
         sqlx::query_as::<_, (i64, String)>("SELECT id, title FROM notes WHERE trashed_at IS NULL")
             .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?
+            .await?
             .into_iter()
             .collect();
 

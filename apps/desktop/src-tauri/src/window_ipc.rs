@@ -60,6 +60,7 @@ fn allowed(label: &str, command: &str) -> bool {
             command,
             "meeting_status"
                 | "meeting_change_language"
+                | "meeting_panel_minimize"
                 | "meeting_panel_register"
                 | "meeting_indicator_ack"
                 | "meeting_notes_flush_ack"

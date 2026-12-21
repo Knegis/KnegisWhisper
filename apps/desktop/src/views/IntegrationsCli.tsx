@@ -84,7 +84,7 @@ export function IntegrationsCli({ onGoToApi }: { onGoToApi: () => void }) {
     <div className="view">
       {error ? <FailureLine text="That didn't work." detail={error} /> : null}
 
-      {status.blockedReason ? <FailureLine text={blockedLine(status.blockedReason)} detail={status.blockedReason} /> : null}
+      {status.blockedReason ? <FailureLine text={blockedLine(status.accessRevoked)} detail={status.blockedReason} /> : null}
 
       <section data-surface="integrations.cli" className="dev-page">
         <Terminal running={status.localApiRunning} />

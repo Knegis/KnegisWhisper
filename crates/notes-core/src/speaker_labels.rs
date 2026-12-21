@@ -19,6 +19,7 @@
 //! or is dismissed ([`removals_due`]). While the job is failed or interrupted
 //! the recording stays, because it is the only way to try again.
 
+use crate::note_error::NoteError;
 use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use ts_rs::TS;
@@ -174,8 +175,8 @@ pub async fn finish(
     after: &str,
     detail: Option<&str>,
     samples: &crate::known_voices::Analysis,
-) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+) -> Result<(), NoteError> {
+    let mut tx = pool.begin().await?;
     let changed = sqlx::query(
         "UPDATE note_speaker_jobs SET status='succeeded',error=NULL
          WHERE note_id=? AND generation=? AND status='processing'
@@ -186,20 +187,18 @@ pub async fn finish(
     .bind(before)
     .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?
+    ?
     .rows_affected();
     if changed != 1 {
-        return Err(
-            "The transcript changed while its speakers were analysed, so no labels were applied."
-                .into(),
-        );
+        return Err(NoteError::Conflict(
+            "The transcript changed while its speakers were analysed, so no labels were applied.",
+        ));
     }
     sqlx::query("UPDATE notes SET transcript=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(after)
         .bind(job.note_id)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     if let Some(detail) = detail {
         sqlx::query(
             "UPDATE notes SET recording_details=CASE WHEN trim(COALESCE(recording_details,''))='' THEN ?1 ELSE recording_details || char(10) || char(10) || ?1 END WHERE id=?2",
@@ -208,12 +207,10 @@ pub async fn finish(
         .bind(job.note_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        ?;
     }
     if let Some(policy) = crate::known_voices::RELEASE_POLICY {
-        crate::notes::persist_voices(&mut tx, job.note_id, samples, policy)
-            .await
-            .map_err(|e| e.to_string())?;
+        crate::notes::persist_voices(&mut tx, job.note_id, samples, policy).await?;
     }
     // A summary queued by an earlier failure has not started: it reads the
     // labelled transcript. Progress it saved on an earlier attempt was made
@@ -226,11 +223,9 @@ pub async fn finish(
     .bind(job.note_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?;
-    crate::summary::enqueue_automatic(&mut tx, job.note_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+    ?;
+    crate::summary::enqueue_automatic(&mut tx, job.note_id).await?;
+    tx.commit().await.map_err(NoteError::Commit)
 }
 
 /// Queue the job again, or for the first time on a note saved without one.
@@ -238,24 +233,25 @@ pub async fn finish(
 /// # Errors
 ///
 /// A sentence, when the note cannot be labelled as it is.
-pub async fn retry(pool: &SqlitePool, id: i64) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+pub async fn retry(pool: &SqlitePool, id: i64) -> Result<(), NoteError> {
+    let mut tx = pool.begin().await?;
     // Take the writer lock before reading what the decision rests on.
     sqlx::query("UPDATE note_speaker_jobs SET error=error WHERE note_id=?")
         .bind(id)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let (note_type, transcript, trashed, attached): (Option<String>, Option<String>, bool, bool) = sqlx::query_as(
         "SELECT note_type,transcript,trashed_at IS NOT NULL,EXISTS(SELECT 1 FROM note_recordings r WHERE r.note_id=notes.id) FROM notes WHERE id=?",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?
-    .ok_or("This note no longer exists.")?;
+    ?
+    .ok_or(NoteError::Missing)?;
     if trashed {
-        return Err("This note is in Trash. Restore it to add speaker labels.".into());
+        return Err(NoteError::Trashed(
+            "This note is in Trash. Restore it to add speaker labels.",
+        ));
     }
     if note_type.as_deref() != Some("meeting") {
         return Err("Speaker labels are added to meeting notes only.".into());
@@ -272,13 +268,14 @@ pub async fn retry(pool: &SqlitePool, id: i64) -> Result<(), String> {
         sqlx::query_scalar("SELECT status FROM note_speaker_jobs WHERE note_id=?")
             .bind(id)
             .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
     if status
         .as_deref()
         .is_some_and(|s| matches!(s, "queued" | "processing"))
     {
-        return Err("Speaker labels are already being added.".into());
+        return Err(NoteError::Conflict(
+            "Speaker labels are already being added.",
+        ));
     }
     sqlx::query(
         "INSERT INTO note_speaker_jobs(note_id,status) VALUES (?,'queued')
@@ -287,8 +284,8 @@ pub async fn retry(pool: &SqlitePool, id: i64) -> Result<(), String> {
     .bind(id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+    ?;
+    tx.commit().await.map_err(NoteError::Commit)
 }
 
 /// Continue without speaker labels: stop a job that is waiting or running,
@@ -297,16 +294,14 @@ pub async fn retry(pool: &SqlitePool, id: i64) -> Result<(), String> {
 /// # Errors
 ///
 /// A sentence, when there is nothing to dismiss.
-pub async fn dismiss(pool: &SqlitePool, id: i64) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let changed = dismiss_on(&mut tx, id).await.map_err(|e| e.to_string())?;
+pub async fn dismiss(pool: &SqlitePool, id: i64) -> Result<(), NoteError> {
+    let mut tx = pool.begin().await?;
+    let changed = dismiss_on(&mut tx, id).await?;
     if !changed {
         return Err("This note has no speaker labels waiting.".into());
     }
-    crate::summary::enqueue_automatic(&mut tx, id)
-        .await
-        .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+    crate::summary::enqueue_automatic(&mut tx, id).await?;
+    tx.commit().await.map_err(NoteError::Commit)
 }
 
 async fn dismiss_on(connection: &mut SqliteConnection, id: i64) -> Result<bool, sqlx::Error> {
@@ -358,7 +353,7 @@ pub(crate) async fn restored(
     Ok(())
 }
 
-pub async fn state(pool: &SqlitePool, id: i64) -> Result<Option<SpeakerLabelState>, String> {
+pub async fn state(pool: &SqlitePool, id: i64) -> Result<Option<SpeakerLabelState>, NoteError> {
     let row: Option<(String, Option<String>, bool)> = sqlx::query_as(
         "SELECT j.status,j.error,
                 n.trashed_at IS NULL AND EXISTS(SELECT 1 FROM note_recordings r WHERE r.note_id=j.note_id)
@@ -367,7 +362,7 @@ pub async fn state(pool: &SqlitePool, id: i64) -> Result<Option<SpeakerLabelStat
     .bind(id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| e.to_string())?;
+    ?;
     Ok(row.map(|(status, error, labellable)| SpeakerLabelState {
         can_retry: labellable && matches!(status.as_str(), "failed" | "interrupted" | "dismissed"),
         status,
@@ -570,7 +565,7 @@ mod tests {
         let error = finish(db.pool(), &job, PLAIN, LABELLED, None, &Default::default())
             .await
             .unwrap_err();
-        assert!(error.contains("changed"));
+        assert!(matches!(error, NoteError::Conflict(_)));
         assert_eq!(transcript(&db, id).await, "[]");
         assert_eq!(status(&db, id).await, "processing");
     }

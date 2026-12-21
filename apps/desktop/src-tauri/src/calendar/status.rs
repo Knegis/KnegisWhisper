@@ -135,7 +135,8 @@ pub(super) async fn token_status(
     };
     let custom = settings::get::<String>(db.pool(), client_id_key(provider))
         .await
-        .map_err(|_| problem_message(CalendarProblem::Storage))?;
+        .map_err(storage_problem())
+        .map_err(problem_message)?;
     let choice = calendar_clients::resolve(kind, custom.as_deref(), None);
     let expected = match &choice {
         ClientChoice::AppOwned(client) | ClientChoice::Custom(client) => Some(client.client_id()),
@@ -147,7 +148,7 @@ pub(super) async fn token_status(
             return Ok(TokenStatus::Missing)
         }
         Err(CalendarError::Bundle(_)) => return Ok(TokenStatus::ReconnectRequired),
-        Err(_) => return Err(problem_message(CalendarProblem::Storage)),
+        Err(_) => return Err(problem_message(credential_problem())),
     };
     if binding.is_none() || binding.as_deref() != expected {
         return Ok(TokenStatus::ReconnectRequired);
@@ -268,7 +269,8 @@ pub(super) async fn provider_status(
 
     let leftover = tokens_repo::list(db.pool(), provider.kind())
         .await
-        .map_err(|_| problem_message(CalendarProblem::Storage))?
+        .map_err(storage_problem())
+        .map_err(problem_message)?
         .into_iter()
         .filter(|(email, _)| account_email.as_ref() != Some(email))
         .map(|(email, row)| {
@@ -290,7 +292,8 @@ pub(super) async fn provider_status(
         .collect();
     let cleanup: Vec<String> = settings::get_or(db.pool(), cleanup_key(provider), Vec::new())
         .await
-        .map_err(|_| problem_message(CalendarProblem::Storage))?;
+        .map_err(storage_problem())
+        .map_err(problem_message)?;
     let account = match account_email {
         None => None,
         Some(email) => {

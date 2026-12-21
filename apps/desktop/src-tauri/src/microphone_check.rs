@@ -16,8 +16,8 @@
 //! system's microphone indicator with nothing being recorded.
 //!
 //! Refused while a meeting is under way or a dictation is recording, and
-//! while another check runs. The refusals start "Not now: ", so the page
-//! shows the sentence itself rather than behind Details (`lib/refusal.ts`).
+//! while another check runs. The busy code distinguishes these refusals
+//! from a device failure regardless of the displayed wording.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -272,11 +272,13 @@ pub async fn microphone_check(
     checks: State<'_, MicrophoneChecks>,
     dictation: State<'_, Arc<crate::dictation::DictationRuntime>>,
     meetings: State<'_, Arc<crate::meeting::MeetingRuntime>>,
-) -> Result<MicrophoneCheck, String> {
-    let checking = checks.begin(InUse {
-        meeting: meetings.is_under_way().await,
-        dictation: dictation.state() == kw_app_core::dictation::SessionState::Recording,
-    })?;
+) -> Result<MicrophoneCheck, crate::commands::ActionError> {
+    let checking = checks
+        .begin(InUse {
+            meeting: meetings.is_under_way().await,
+            dictation: dictation.state() == kw_app_core::dictation::SessionState::Recording,
+        })
+        .map_err(crate::commands::ActionError::Busy)?;
     // The saved choice, as a meeting reads it at Start, so the check opens
     // what a meeting would.
     let chosen = crate::dictation::load_device(state.db()).await;
@@ -286,7 +288,7 @@ pub async fn microphone_check(
         CHECK_LENGTH,
         crate::audio_level::TICK,
         crate::audio_level::sender(&app, LevelSession::MicrophoneCheck, LevelSource::Microphone),
-    )).await.map_err(|_| "The microphone test timed out. It is closing; if the device remains in use, restart the app.".to_owned())?
+    )).await.map_err(|_| "The microphone test timed out. It is closing; if the device remains in use, restart the app.".to_owned())?.map_err(Into::into)
 }
 
 #[cfg(test)]

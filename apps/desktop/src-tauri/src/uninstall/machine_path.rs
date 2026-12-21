@@ -16,8 +16,11 @@ use windows::{
 };
 
 /// Windows system, built-in administrators, and the TrustedInstaller service.
-fn trusted(sid: PSID) -> Result<bool> {
+/// # Safety
+/// The supplied SID must be valid for the duration of the call.
+unsafe fn trusted(sid: PSID) -> Result<bool> {
     let mut s = PWSTR::null();
+    // SAFETY: The caller borrows a SID from the live security descriptor. Copy the returned string before LocalFree.
     unsafe {
         ConvertSidToStringSidW(sid, &mut s)?;
         let text = s.to_string();
@@ -33,6 +36,7 @@ fn trusted(sid: PSID) -> Result<bool> {
 
 fn check_acl(path: &Path, protect_contents: bool) -> Result<()> {
     let file = open_pinned(path, false)?;
+    // SAFETY: file stays open and the descriptor owns both the owner SID and ACL until LocalFree. Read only entries returned by GetAce and check their type before casting.
     unsafe {
         let mut owner = PSID::default();
         let mut acl = std::ptr::null_mut();
@@ -110,6 +114,7 @@ pub(super) fn verify(dir: &Path, allow_new: bool) -> Result<()> {
     let chain: Vec<_> = dir.ancestors().collect();
     let root = super::windows::wide(chain.last().ok_or("Missing volume root")?);
     // DRIVE_FIXED. Drive-letter syntax alone also accepts network mappings.
+    // SAFETY: root is a live NUL-terminated drive root, borrowed only for this call.
     if unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) } != 3 {
         return fail("Per-machine application files require a fixed local volume.");
     }
@@ -140,6 +145,7 @@ pub(super) fn verify(dir: &Path, allow_new: bool) -> Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

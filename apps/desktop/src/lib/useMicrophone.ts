@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { checkMicrophone, getInputDevice, getInputDevices, setInputDevice, type MicrophoneCheck } from "./ipc";
 import { meetingMicrophone } from "./meetingView";
+import { refusalText } from "./refusal";
 import { message, useRefresh } from "./useRefresh";
 
 export function useMicrophone(cycle: number, save: (id: string | null) => Promise<void> = setInputDevice) {
@@ -20,7 +21,7 @@ export function useMicrophone(cycle: number, save: (id: string | null) => Promis
   const [check, setCheck] = useState<
     | { state: "listening" }
     | { state: "done"; result: MicrophoneCheck }
-    | { state: "failed"; error: string }
+    | { state: "failed"; error: string; refusal: string | null }
     | null
   >(null);
   const checking = check?.state === "listening";
@@ -34,14 +35,14 @@ export function useMicrophone(cycle: number, save: (id: string | null) => Promis
   // "Test microphone": Rust opens the saved microphone for five seconds and
   // sends its level as `microphone-check` meanwhile (KNEG-364). Its refusals
   // -- a meeting under way, a dictation recording, a check already running --
-  // start "Not now: ", and `FailureLine` shows them as the line itself.
+  // carry a busy code, and `FailureLine` shows them as the line itself.
   const testMicrophone = () => {
     if (checking) return;
     const generation = ++checkGeneration.current;
     setCheck({ state: "listening" });
     checkMicrophone()
       .then((result) => { if (generation === checkGeneration.current) setCheck({ state: "done", result }); })
-      .catch((cause: unknown) => { if (generation === checkGeneration.current) setCheck({ state: "failed", error: message(cause) }); });
+      .catch((cause: unknown) => { if (generation === checkGeneration.current) setCheck({ state: "failed", error: message(cause), refusal: refusalText(cause) }); });
   };
   return { microphone, microphoneRefresh, checking, check, chooseMicrophone, testMicrophone };
 }

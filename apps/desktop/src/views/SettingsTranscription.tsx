@@ -146,7 +146,7 @@ export function SettingsTranscription({
     return { providers, local, sherpa, route, languages };
   }, []);
 
-  const { data, error, reload, guard } = useRefresh(load);
+  const { data, error, refusal, reload, guard } = useRefresh(load);
   const jobs = useSpeechInstallations();
   const [installing, setInstalling] = useState<string | null>(null);
   /**
@@ -304,7 +304,7 @@ export function SettingsTranscription({
   return (
     <div className="view">
       {jobs.length > 0 && <section aria-label="Speech model installation progress" role="status">{jobs.map(job => <p key={job.id}>{data.local.models.find(model => model.id === job.id)?.name ?? data.sherpa.models.find(model => model.id === job.id)?.name ?? (job.id === "speech-server" ? "Speech processing tools" : job.id)}: {job.progress ? progressLabel(job.progress, id => data.local.models.find(model => model.id === id)?.name ?? data.sherpa.models.find(model => model.id === id)?.name ?? id) : "Starting…"}</p>)}</section>}
-      {error ? <FailureLine text="That didn't work." detail={error} /> : null}
+      {error ? <FailureLine text="That didn't work." detail={error} refusal={refusal} /> : null}
 
       <MicrophoneSettings onGoToVocabulary={onGoToVocabulary} />
       <section data-surface="settings.transcription">

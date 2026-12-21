@@ -59,13 +59,14 @@ test("X-R21: once B is saved, undoing to the editor's first text is a change bac
   assert.equal(toStored("- item", normalised), "* item");
 });
 
-test("a delivered revision conflict, a refusal and anything else are told apart", () => {
-  assert.equal(classify(new Error("Summary changed. Reload before saving.")), "conflict");
-  assert.equal(classify("Summary changed. Reload before saving."), "conflict");
-  assert.equal(classify("This note is in Trash. Restore it to edit it."), "refused");
-  assert.equal(classify(new Error("This note no longer exists.")), "refused");
-  assert.equal(classify(new Error("IPC channel closed")), "unknown");
-  assert.equal(classify("database is locked"), "unknown");
+test("unstructured failures require read-back regardless of their English wording", () => {
+  for (const text of ["Summary changed. Reload before saving.", "This note is in Trash. Restore it to edit it.",
+    "This note no longer exists.", "IPC channel closed", "database is locked"]) {
+    assert.equal(classify(text), "unknown");
+    assert.equal(classify(new Error(text)), "unknown");
+  }
+  assert.equal(classify({ code: "trashed", message: "Flyttad" }), "refused");
+  assert.equal(classify({ code: "conflict", message: "Ny version" }), "conflict");
 });
 
 test("read-back after an unknown outcome: settle, write, or conflict", () => {
@@ -97,7 +98,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 const LOST = new Error("IPC reply lost");
-const CONFLICT = "Summary changed. Reload before saving.";
+const CONFLICT = Object.assign(new Error("New revision"), { code: "conflict" });
 
 /** A summary store with the backend's revision guard, and a log of what the pane asked. */
 class Store {
@@ -325,7 +326,7 @@ test("Discard forgets the failure and its draft's outcome", async () => {
 test("a refused write is a known outcome: the stored text is still the base", async () => {
   const store = new Store("A");
   const { s, type } = saver(store);
-  const io = { ...store.io, update: async () => { throw "This note is in Trash. Restore it to edit it."; } };
+  const io = { ...store.io, update: async () => { throw Object.assign(new Error("This note is in Trash. Restore it to edit it."), { code: "trashed" }); } };
   const refused = new SummarySaver(io, () => "B");
   refused.rebase({ ...store.stored });
   await assert.rejects(refused.save(), /in Trash/);

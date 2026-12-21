@@ -12,8 +12,10 @@
  * - **A delivered revision conflict** is a known outcome: nothing was written.
  *   The draft stays, with the conflict shown, until Retry or Discard. It never
  *   goes through the read-back below (review finding X-R18).
- * - **Any other failure** leaves the outcome unknown: the reply may have been
- *   lost after the write committed. The next save first reads storage back
+ * - **A refused write** (missing, trashed or rejected) leaves the stored
+ *   revision unchanged. Preserve the draft for recovery.
+ * - **An uncertain or legacy reply** may follow a committed write.
+ *   The next save first reads storage back
  *   and settles, writes, or reports a conflict (`reconcile`). Owner decision
  *   D4 (2026-12-13): the attempted text at the pre-write revision + 1 counts
  *   as this pane's own write, even if another editor saved identical text at

@@ -464,11 +464,12 @@ test("what speaker labels cost is said only while they will run", () => {
 
 
 test("caption failures give a safe reason on the recording indicator", () => {
-  assert.match(captionInterruption("Live transcription fell behind."), /fell behind/);
-  assert.match(captionInterruption("Some audio could not be written."), /saved/);
-  assert.match(captionInterruption("The transcriber stopped accepting audio."), /respond/);
-  assert.equal(captionInterruption("private remote details"), "Captions stopped. Check Meetings for details.");
-  assert.equal(captionInterruption(null), captionInterruption("private remote details"));
+  assert.match(captionInterruption("overflow"), /fell behind/);
+  assert.match(captionInterruption("write"), /saved/);
+  assert.match(captionInterruption("send-timeout"), /respond/);
+  assert.equal(captionInterruption(undefined), "Captions stopped. Check Meetings for details.");
+  assert.equal(captionInterruption(null), captionInterruption(undefined));
+  assert.equal(captionInterruption("send-timeout"), captionInterruption("resume-timeout"));
 });
 
 test("an installed legacy speaker model can label while the upgrade is optional", () => {

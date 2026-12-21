@@ -289,7 +289,7 @@ impl LocalApiRuntime {
                 .is_some_and(|guard| guard.is_active())
     }
 
-    pub(crate) fn blocked_reason(&self) -> Option<String> {
+    pub(crate) fn blocked_status(&self) -> (Option<String>, bool) {
         if let Some(guard) = self
             .guard
             .lock()
@@ -297,13 +297,15 @@ impl LocalApiRuntime {
             .as_ref()
         {
             if !guard.is_active() {
-                return Some(format!("Local API access was revoked: {} Retry to create a new token after permissions are secured.", guard.verdict().explain()));
+                return (Some(format!("Local API access was revoked: {} Retry to create a new token after permissions are secured.", guard.verdict().explain())), true);
             }
         }
-        self.blocked_reason
+        let reason = self
+            .blocked_reason
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .clone();
+        (reason, false)
     }
 
     /// Stop the server and remove the discovery file.
@@ -463,6 +465,7 @@ impl DiscoveryPermissions {
 #[serde(rename_all = "camelCase")]
 pub struct LocalApiStatus {
     pub blocked_reason: Option<String>,
+    pub access_revoked: bool,
     /// Whether the user has switched it on.
     pub enabled: bool,
     /// Whether it is listening right now.
@@ -504,11 +507,13 @@ pub async fn local_api_status(
         .filter(|_| api.is_running())
         .map(Served::port);
     let permissions = api.permissions_now();
+    let (blocked_reason, access_revoked) = api.blocked_status();
 
     Ok(LocalApiStatus {
         enabled,
         running: api.is_running(),
-        blocked_reason: api.blocked_reason(),
+        blocked_reason,
+        access_revoked,
         port,
         discovery_path: port.map(|_| api.discovery_path.display().to_string()),
         discovery_permissions: permissions.as_ref().map(DiscoveryPermissions::from),
@@ -574,7 +579,8 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(api.blocked_reason().is_some());
+        assert!(api.blocked_status().0.is_some());
+        assert!(api.blocked_status().1);
         api.stop().await;
     }
 
@@ -593,7 +599,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         assert!(!api.is_running());
-        assert!(api.blocked_reason().is_some());
+        assert!(api.blocked_status().0.is_some());
         let port = api.start().await.unwrap();
         let (_, new_token, new_cert) = discovery::read_session(&api.discovery_path).unwrap();
         assert_ne!(old_cert, new_cert);
@@ -633,7 +639,7 @@ mod tests {
         assert!(api.start().await.is_err());
         assert!(!api.is_running());
         assert!(api.served.lock().await.is_none());
-        assert!(api.blocked_reason().is_some());
+        assert!(api.blocked_status().0.is_some());
     }
 
     #[tokio::test]

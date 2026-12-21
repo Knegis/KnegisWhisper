@@ -231,6 +231,29 @@ export async function runMeetingsCalendar(options) {
         return { starts };
       });
 
+      await check("minimum panel minimizes from the keyboard without stopping the meeting", async shots => {
+        await open({ ...f, live: f.status }, { panel: true, width: 392, height: 280 });
+        await hasText(".notify-panel", LINKED);
+        // Start on Stop so a tab-order regression cannot silently pass by
+        // focusing Minimize directly. Shift+Tab must reach a distinct button.
+        await cdp.evaluate("document.querySelector('.notify-record').focus(); true");
+        const press = async (key, windowsVirtualKeyCode, modifiers = 0) => {
+          const event = { key, code: key, windowsVirtualKeyCode, modifiers };
+          await cdp.send("Input.dispatchKeyEvent", { ...event, type: "keyDown", text: key === "Enter" ? "\r" : undefined });
+          await cdp.send("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
+        };
+        await press("Tab", 9, 8);
+        assert(await cdp.evaluate('document.activeElement?.matches(\'button[aria-label="Minimize meeting"]\')'), "Shift+Tab reaches Minimize");
+        shots.push(await shot("panel-keyboard-minimize"));
+        await press("Enter", 13);
+        await waitFor(cdp, "window.__chipStub.log.some(x => x.cmd === 'meeting_panel_minimize')", "Minimize invocation");
+        const minimize = await calls("meeting_panel_minimize");
+        assert(minimize.length === 1 && minimize[0].sessionId === f.status.sessionId &&
+          minimize[0].documentId === "fixture-panel", "Minimize targets only the current document and meeting");
+        assert((await calls("meeting_stop")).length === 0, "Enter on Minimize never stops recording");
+        return { minimize };
+      });
+
       for (const panel of [false, true]) for (const linked of [true, false]) await check(`${panel ? "panel" : "live view"} ${linked ? "linked" : "overlap"}`, async shots => {
         const live = { ...f.status, plan: { ...f.status.plan, calendar: linked ? f.status.plan.calendar : null }, calendarNotice: linked ? null : "overlap" };
         await open({ ...f, live }, panel ? { panel: true, width: 440, height: 560 } : {});

@@ -53,6 +53,7 @@ pub fn extract(
     // All handles and symbol borrows are scoped inside this library's lifetime.
     // Only our installed pinned path is supplied; dependencies use the DLL's
     // directory and system directories, never the working directory or PATH.
+    // SAFETY: The pinned C ABI uses repr(C) layouts and matching calling conventions. Input buffers outlive each synchronous call and native objects are dropped before their libraries.
     unsafe {
         use kw_notes_core::known_voices::{normalize, DIM};
         use std::{
@@ -74,6 +75,7 @@ pub fn extract(
         }
         impl Drop for Owned {
             fn drop(&mut self) {
+                // SAFETY: Each successful constructor supplies a matching destructor and transfers sole ownership to this guard.
                 unsafe { (self.destroy)(self.ptr) }
             }
         }

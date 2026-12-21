@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { refusalText } from "../lib/refusal";
 import { LearnMore } from "./LearnMore";
 
 /**
@@ -19,13 +18,14 @@ import { LearnMore } from "./LearnMore";
 export function FailureLine({
   text,
   detail = null,
+  refusal = null,
   children,
 }: {
   text: string;
   detail?: string | null;
+  refusal?: string | null;
   children?: ReactNode;
 }) {
-  const refusal = refusalText(detail);
   if (refusal !== null) {
     return (
       <div className="failure-line" role="alert">

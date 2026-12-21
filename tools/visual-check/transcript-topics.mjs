@@ -30,6 +30,10 @@ async function open(cdp, title) {
 
 const invoke = (cmd, args) => `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`;
 
+// Supply the current revision on every regeneration, as the summary pane does.
+const regenerate = `${invoke("note_summary_get", { id: 106 })}.then(s =>
+  window.__TAURI_INTERNALS__.invoke("note_summary_generate", { id: 106, revision: s.revision, replaceEdited: true, retry: false }))`;
+
 export async function runTranscriptTopics(options) {
   const out = resolve(options.out);
   await mkdir(out, { recursive: true });
@@ -65,7 +69,7 @@ export async function runTranscriptTopics(options) {
       expectation: `After a summary is made and the note opened again, the section titles are exactly ${JSON.stringify(TOPICS)}, and every row is still in a section.`,
       note: "Summary settings given a provider and model, a summary made through the fixtures' note_summary_generate, then another note opened and this one again." }, async () => {
       await cdp.evaluate(`${invoke("summary_settings_set", { settings: { enabled: false, provider: "openai", model: "gpt-fixture", selfHostedUrl: null, enterprise: false, language: "match", contextBudget: 16384 } })}.then(() => true)`);
-      const made = await cdp.evaluate(`${invoke("note_summary_get", { id: 106 })}.then(() => ${invoke("note_summary_generate", { id: 106, replaceEdited: true })}).then(s => s.topics.length, e => String(e))`);
+      const made = await cdp.evaluate(`${regenerate}.then(s => s.topics.length, e => String(e))`);
       await open(cdp, OTHER);
       await open(cdp, NOTE);
       const titles = await cdp.evaluate(TITLES);
@@ -78,7 +82,7 @@ export async function runTranscriptTopics(options) {
     await run({ id: "3", claim: "Adding a person, which makes the summary out of date, puts the time blocks back without reopening the note.",
       expectation: "With the topics showing, a person added through the note's own Add person form: every section title reads as a clock range, the note still open.",
       note: "A fresh summary made first; the form filled and submitted in the page (no CDP keystrokes); the fixtures mark the summary out of date, as Rust's freshness check does." }, async () => {
-      await cdp.evaluate(`${invoke("note_summary_generate", { id: 106, replaceEdited: true })}.then(() => true)`);
+      await cdp.evaluate(`${regenerate}.then(() => true)`);
       await open(cdp, OTHER);
       await open(cdp, NOTE);
       const before = await cdp.evaluate(TITLES);
@@ -101,7 +105,7 @@ export async function runTranscriptTopics(options) {
     await run({ id: "4", claim: "Once the person edits the summary, the sections are time blocks again.",
       expectation: "After an edit saved through note_summary_update and the note opened again, every section title reads as a clock range.",
       note: "The edit is the fixtures' note_summary_update, as the summary pane's save sends it, on a summary made fresh again first." }, async () => {
-      await cdp.evaluate(`${invoke("note_summary_generate", { id: 106, replaceEdited: true })}.then(() => true)`);
+      await cdp.evaluate(`${regenerate}.then(() => true)`);
       await cdp.evaluate(`${invoke("note_summary_get", { id: 106 })}.then(s => ${"window.__TAURI_INTERNALS__"}.invoke('note_summary_update', { id: 106, revision: s.revision, content: 'Edited by hand.' }))`);
       await open(cdp, OTHER);
       await open(cdp, NOTE);

@@ -104,7 +104,10 @@ pub(super) async fn remove_recording(
     if let Err(error) =
         kw_notes_core::recording_state::establish(db.pool(), note_id, &key, status).await
     {
-        return (Some(RecordingRemoval::DeleteFailed), Some(error));
+        return (
+            Some(RecordingRemoval::DeleteFailed),
+            Some(error.to_string()),
+        );
     }
     if removal != RecordingRemoval::Deleted {
         return (Some(removal), None);
@@ -118,7 +121,10 @@ pub(super) async fn remove_recording(
             };
             (Some(result), state.error)
         }
-        Err(error) => (Some(RecordingRemoval::DeleteFailed), Some(error)),
+        Err(error) => (
+            Some(RecordingRemoval::DeleteFailed),
+            Some(error.to_string()),
+        ),
     }
 }
 

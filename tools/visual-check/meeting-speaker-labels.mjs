@@ -73,7 +73,7 @@ const chip = (cdp, words) => cdp.evaluate(`(() => {
   return { tag: found.tagName.toLowerCase(), pressed: found.getAttribute('aria-pressed'), title: found.getAttribute('title') };
 })()`);
 
-const costShown = (cdp) => cdp.evaluate("[...document.querySelectorAll('.control-note')].some((note) => note.textContent.includes('five minutes'))");
+const costShown = (cdp) => cdp.evaluate("[...document.querySelectorAll('.control-note')].some((note) => note.textContent.trim() === 'Speaker labels take extra processing time after the note is saved. Accuracy may vary outside English.')");
 
 async function openMeetings(cdp, words) {
   await cdp.evaluate(snippets.clickText(NAV_PILL, "Meetings"));

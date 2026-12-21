@@ -134,9 +134,9 @@ pub(super) const fn live_state(
 ///
 /// Identity is the cell itself rather than a counter, because the cell is
 /// already per-session and already shared with exactly the task that needs it.
-pub(super) fn is_this_session(
-    found: Option<&Arc<OnceLock<String>>>,
-    mine: &Arc<OnceLock<String>>,
+pub(super) fn is_this_session<T>(
+    found: Option<&Arc<OnceLock<T>>>,
+    mine: &Arc<OnceLock<T>>,
 ) -> bool {
     found.is_some_and(|cell| Arc::ptr_eq(cell, mine))
 }
@@ -161,8 +161,8 @@ pub(super) fn is_this_session(
 pub(super) async fn announce_transcript_ended(
     live: &Mutex<Option<Live>>,
     shell: &dyn MeetingShell,
-    mine: &Arc<OnceLock<String>>,
-    reason: String,
+    mine: &Arc<OnceLock<TranscriptFailure>>,
+    failure: TranscriptFailure,
 ) {
     let held = live.lock().await;
     if !is_this_session(held.as_ref().map(|live| &live.transcript_failure), mine) {
@@ -172,10 +172,10 @@ pub(super) async fn announce_transcript_ended(
     }
 
     tracing::error!(
-        %reason,
+        reason = %failure.reason,
         "the live transcription ended while the meeting was still recording"
     );
-    let _ = mine.set(reason);
+    let _ = mine.set(failure);
     let recorder = held
         .as_ref()
         .and_then(|session| session.recorder_end.get().copied());

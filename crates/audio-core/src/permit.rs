@@ -66,6 +66,7 @@ impl CapturePermit {
     /// A late heartbeat cannot revive an expired lease. Check expiry inside
     /// the CAS loop so a racing Stop always wins.
     #[must_use]
+    #[allow(deprecated)] // fetch_update is the available spelling on our Rust 1.90 minimum.
     pub fn renew(&self, lifetime: Duration) -> bool {
         !lifetime.is_zero()
             && self

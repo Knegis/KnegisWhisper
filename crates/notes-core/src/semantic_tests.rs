@@ -5,7 +5,11 @@ use crate::transcript::Segment;
 
 const MODEL: &str = "bge-m3-q8_0";
 
-async fn pending(pool: &SqlitePool, model: &str, limit: usize) -> Result<Vec<PendingRow>, String> {
+async fn pending(
+    pool: &SqlitePool,
+    model: &str,
+    limit: usize,
+) -> Result<Vec<PendingRow>, NoteError> {
     PendingPass::new(model).next(pool, limit).await
 }
 

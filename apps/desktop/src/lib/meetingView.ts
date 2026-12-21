@@ -478,11 +478,12 @@ export function recentPicture(id: number): "dusk" | "streak" | "orb" {
 
 
 /** Keep provider diagnostics and meeting content off the shareable indicator. */
-export function captionInterruption(reason: string | null | undefined): string {
-  if (reason?.includes("fell behind")) return "Captions stopped. The transcriber fell behind.";
-  if (reason?.includes("could not be written")) return "Captions stopped. Some audio couldn’t be saved.";
-  if (reason?.includes("stopped accepting audio") || reason?.includes("resume in time")) {
-    return "Captions stopped. The transcriber didn’t respond.";
+export function captionInterruption(kind: import("../generated/ipc-types.js").CaptionInterruption | null | undefined): string {
+  switch (kind) {
+    case "overflow": return "Captions stopped. The transcriber fell behind.";
+    case "write": return "Captions stopped. Some audio couldn’t be saved.";
+    case "send-timeout":
+    case "resume-timeout": return "Captions stopped. The transcriber didn’t respond.";
+    default: return "Captions stopped. Check Meetings for details.";
   }
-  return "Captions stopped. Check Meetings for details.";
 }

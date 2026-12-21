@@ -404,7 +404,20 @@ impl MeetingRuntime {
                         .map_err(|failure| &failure.error),
                     ended.get().copied(),
                 );
-                announce_transcript_ended(&live, shell.as_ref(), &mine, reason).await;
+                let interruption = match result.as_ref().err().map(|failure| &failure.error) {
+                    Some(MeetingError::LiveAudio(kind)) => Some(*kind),
+                    _ => None,
+                };
+                announce_transcript_ended(
+                    &live,
+                    shell.as_ref(),
+                    &mine,
+                    TranscriptFailure {
+                        reason,
+                        interruption,
+                    },
+                )
+                .await;
                 result
             }
         });
@@ -442,6 +455,7 @@ impl MeetingRuntime {
         let owner = Arc::downgrade(self);
         let control = attempt.control.clone();
         let generation = attempt.generation;
+        let ended = attempt.ended.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -452,6 +466,18 @@ impl MeetingRuntime {
                     control.stop();
                     return;
                 };
+                // The live provider may have ended before the recorder.
+                // Its exit event cannot then clear a native recording badge.
+                if matches!(
+                    ended.as_ref().and_then(|cell| cell.get()),
+                    Some(RecorderEnd::Panicked)
+                ) {
+                    let lifecycle = runtime.lifecycle.lock().await;
+                    if lifecycle.recording(generation) {
+                        runtime.emit_state(MeetingState::Stalled);
+                        return;
+                    }
+                }
                 let pulse = async {
                     if matches!(
                         tokio::time::timeout(

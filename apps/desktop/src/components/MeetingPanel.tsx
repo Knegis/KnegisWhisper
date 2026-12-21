@@ -1,7 +1,7 @@
 import { listenUntilDisposed } from "../lib/tauriEvents";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clock } from "../MeetingNotification";
-import { handoffMeetingEdit, onMeetingNotesHandoff, confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingEdit, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
+import { minimizeMeetingPanel, handoffMeetingEdit, onMeetingNotesHandoff, confirmMeetingNotesFlush, onMeetingNotesFlush, onMeetingNotesFocus, setMeetingCalendar, stopMeeting, updateMeetingNotes, type MeetingEdit, type MeetingStatus, type CalendarSetChoice } from "../lib/ipc";
 import { calendarNoticeLabels, calendarProviderLabel, eventTitle, upcomingTime } from "../lib/upcoming";
 import type { LiveRow } from "../lib/liveTranscript";
 import { useAutosave } from "../lib/useAutosave";
@@ -68,6 +68,7 @@ export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcr
   const draft = useRef<MeetingEdit | null>(null);
   const sessionId = calendarStatus?.sessionId ?? null;
   const content = draft.current?.sessionId === sessionId ? draft.current.markdown : initialNotes;
+  const [minimizeProblem, setMinimizeProblem] = useState<string | null>(null);
   const [stopProblem, setStopProblem] = useState<string | null>(null);
   const stopping = useRef(false);
   const [stopPending, setStopPending] = useState(false);
@@ -140,10 +141,16 @@ export function MeetingPanel({ stalled, session, elapsed, detail, alert, transcr
     <div className="notify-header" title="Drag to move">
       <span className={stalled ? "indicator" : "indicator indicator-recording"} aria-hidden="true" />
       <span className="notify-body" data-recording-indicator><strong>{stalled ? "Stopped" : "Recording"} {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
-      <button type="button" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
+      <button type="button" className="notify-minimize" aria-label="Minimize meeting" title="Minimize meeting" data-tauri-drag-region="false"
+        disabled={!sessionId || stopPending || stalled} onClick={() => {
+          setMinimizeProblem(null);
+          if (sessionId) void minimizeMeetingPanel(sessionId).catch(error => setMinimizeProblem(String(error)));
+        }}><span aria-hidden="true">−</span></button>
+      <button type="button" data-tauri-drag-region="false" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
-    {showDetails && calendarStatus ? <CalendarRecordingLine key={calendarStatus.sessionId} status={calendarStatus} /> : null}
-    {showDetails && calendarStatus ? <LiveLanguageControl key={sessionId} status={calendarStatus} /> : null}
+    {minimizeProblem && <p className="save-status error" role="alert">{minimizeProblem}</p>}
+    {showDetails && calendarStatus ? <CalendarRecordingLine key={"calendar-" + calendarStatus.sessionId} status={calendarStatus} /> : null}
+    {showDetails && calendarStatus ? <LiveLanguageControl key={"language-" + sessionId} status={calendarStatus} /> : null}
     <div className="notify-panel-body" data-tauri-drag-region="false" ref={body} onScroll={() => {
       const element = body.current;
       if (element && tab === "transcript") nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;

@@ -136,6 +136,8 @@ kw-security.workspace = true
 kw-storage.workspace = true
 
 [dev-dependencies]
+# Exercise the log-to-tracing bridge used by the WebSocket transport.
+tracing-log = "0.2"
 sqlx.workspace = true
 # Only for the `#[ignore]`d HEAD-request test that re-measures the local-LLM
 # sizes against Hugging Face. The application itself never names `reqwest` --

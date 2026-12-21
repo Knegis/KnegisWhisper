@@ -421,8 +421,13 @@ pub async fn summary_settings_set(
     Ok(())
 }
 #[tauri::command]
-pub async fn note_summary_get(state: State<'_, AppState>, id: i64) -> Result<SummaryState, String> {
-    summary::state(state.db().pool(), id).await
+pub async fn note_summary_get(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<SummaryState, kw_notes_core::note_error::NoteReadError> {
+    summary::state(state.db().pool(), id)
+        .await
+        .map_err(Into::into)
 }
 #[tauri::command]
 pub async fn note_summary_generate(
@@ -433,26 +438,33 @@ pub async fn note_summary_generate(
     revision: i64,
     replace_edited: bool,
     retry: bool,
-) -> Result<SummaryState, String> {
+) -> Result<SummaryState, kw_notes_core::write_error::WriteError> {
     let _enqueue = state
         .policy()
         .processing()
         .summary_settings()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| kw_notes_core::write_error::WriteError::rejected(e.to_string()))?;
     let settings: SummarySettings = kw_storage::settings::get_or(
         state.db().pool(),
         SUMMARY_SETTINGS_KEY,
         SummarySettings::default(),
     )
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| {
+        kw_notes_core::note_error::NoteError::Storage(error)
+            .before_write("Could not read the summary settings. Please retry.")
+    })?;
     state
         .policy()
         .processing()
-        .ensure(route(&settings)?.on_device())
-        .map_err(|e| e.to_string())?;
+        .ensure(
+            route(&settings)
+                .map_err(kw_notes_core::write_error::WriteError::rejected)?
+                .on_device(),
+        )
+        .map_err(|e| kw_notes_core::write_error::WriteError::rejected(e.to_string()))?;
     if let SummaryReadiness::NeedsSetup { reason, .. } = readiness(&state, &llm, &settings) {
-        return Err(reason);
+        return Err(kw_notes_core::write_error::WriteError::rejected(reason));
     }
     summary::enqueue(
         state.db().pool(),
@@ -464,14 +476,16 @@ pub async fn note_summary_generate(
     )
     .await?;
     let _ = app.emit(SUMMARY_EVENT, id);
-    summary::state(state.db().pool(), id).await
+    summary::state(state.db().pool(), id)
+        .await
+        .map_err(|error| error.after_write("Summary queued. Reload to check progress."))
 }
 #[tauri::command]
 pub async fn note_summary_cancel(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
-) -> Result<(), String> {
+) -> Result<(), kw_notes_core::write_error::WriteError> {
     summary::cancel(state.db().pool(), id).await?;
     let _ = app.emit(SUMMARY_EVENT, id);
     Ok(())
@@ -521,39 +535,39 @@ pub async fn note_summary_export(
 }
 
 pub fn start(app: AppHandle, state: AppState, llm: Arc<LocalLlm>) {
+    use crate::job_worker::{next_job, retry_storage, Operation};
     tauri::async_runtime::spawn(async move {
-        if summary::recover(state.db().pool()).await.is_err() {
+        if retry_storage(Operation::Recover, || summary::recover(state.db().pool()))
+            .await
+            .is_err()
+        {
             tracing::error!("could not recover summary jobs");
             return;
         }
         loop {
-            match summary::claim(state.db().pool()).await {
-                Ok(Some(job)) => {
-                    let _ = app.emit(SUMMARY_EVENT, job.note_id);
-                    let run = generate(&app, &state, &llm, &job);
-                    let invalidated = async {
-                        loop {
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            if !summary::active(state.db().pool(), &job)
-                                .await
-                                .unwrap_or(false)
-                            {
-                                break;
-                            }
-                        }
-                    };
-                    let result = tokio::select! { result=run=>result, ()=invalidated=>Err("Generation stopped because the note, summary or job changed.".into()) };
-                    if let Err(error) = result {
-                        let _ = summary::fail(state.db().pool(), &job, &error).await;
-                    }
-                    let _ = app.emit(SUMMARY_EVENT, job.note_id);
-                }
-                Ok(None) => tokio::time::sleep(Duration::from_millis(500)).await,
-                Err(_) => {
-                    tracing::warn!("could not read summary queue");
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+            let job = next_job("summary", || summary::claim(state.db().pool())).await;
+            let _ = app.emit(SUMMARY_EVENT, job.note_id);
+            let run = generate(&app, &state, &llm, &job);
+            let result = crate::job_worker::while_current(Duration::from_millis(300), run, || {
+                summary::active(state.db().pool(), &job)
+            })
+            .await;
+            // A generation can become obsolete while its own row
+            // remains processing (for example after a transcript edit).
+            // fail() only settles this generation if it still owns the row.
+            if let Err(error) = result.unwrap_or_else(|| {
+                Err("Generation stopped because the note, summary or job changed.".into())
+            }) {
+                if retry_storage(Operation::RecordFailure, || {
+                    summary::fail(state.db().pool(), &job, &error)
+                })
+                .await
+                .is_err()
+                {
+                    tracing::warn!("could not record failed summary");
                 }
             }
+            let _ = app.emit(SUMMARY_EVENT, job.note_id);
         }
     });
 }
@@ -573,9 +587,11 @@ async fn generate(
         .enter_when_ready(destination.on_device())
         .await
         .map_err(|e| e.to_string())?;
-    if !summary::active(state.db().pool(), job)
-        .await
-        .unwrap_or(false)
+    if !crate::job_worker::retry_storage(crate::job_worker::Operation::Verify, || {
+        summary::active(state.db().pool(), job)
+    })
+    .await
+    .map_err(|_| "Could not check summary status. Retry when storage is available.")?
     {
         return Err("The summary or its source changed. Review it before retrying.".into());
     }
@@ -625,16 +641,16 @@ async fn generate(
         .map_err(|_| "Too many summary chunks.")?;
     let mut cache: BTreeMap<String, Summary> = serde_json::from_str(&job.chunks_json)
         .map_err(|_| "Saved summary progress is invalid. Regenerate to start over.")?;
-    summary::progress(
-        state.db().pool(),
-        job,
-        i64::try_from(cache.len()).map_err(|_| "Too many cached summary steps.")?,
-        total,
-        &job.chunks_json,
-    )
+    let cached = i64::try_from(cache.len()).map_err(|_| "Too many cached summary steps.")?;
+    crate::job_worker::retry_storage(crate::job_worker::Operation::Checkpoint, || {
+        summary::progress(state.db().pool(), job, cached, total, &job.chunks_json)
+    })
     .await
     .map_err(|_| "Could not save summary progress.")?;
     let _ = app.emit(SUMMARY_EVENT, job.note_id);
+    // Keep the first uncached step's lease through extraction and reduction.
+    // Drop restores the previous model even if the worker cancels this future.
+    let mut lease = None;
     let mut layer = Vec::new();
     let mut weights = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
@@ -643,6 +659,7 @@ async fn generate(
             app,
             state,
             llm,
+            &mut lease,
             job,
             &settings,
             &destination,
@@ -684,6 +701,7 @@ async fn generate(
                 app,
                 state,
                 llm,
+                &mut lease,
                 job,
                 &settings,
                 &destination,
@@ -705,6 +723,7 @@ async fn generate(
         layer = next;
         level += 1;
     }
+    drop(lease);
     let final_summary = layer.pop().ok_or("The model returned no summary.")?;
     let note = kw_notes_core::notes::get(state.db().pool(), job.note_id)
         .await
@@ -752,6 +771,7 @@ async fn generate(
         &final_summary.language,
     )
     .await
+    .map_err(Into::into)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -759,6 +779,7 @@ async fn step(
     app: &AppHandle,
     state: &AppState,
     llm: &Arc<LocalLlm>,
+    lease: &mut Option<LocalSummaryLease>,
     job: &Job,
     settings: &SummarySettings,
     destination: &ChatRoute,
@@ -790,20 +811,7 @@ async fn step(
     };
     let registry = kw_provider_registry::registry().map_err(|_| "Model registry unavailable.")?;
     let result = if matches!(destination, ChatRoute::Local) {
-        let endpoint = llm.endpoint();
-        let guard = Arc::clone(&endpoint.requests).lock_owned().await;
-        let previous = llm.running_model();
-        let _lease = LocalSummaryLease {
-            llm: Arc::clone(llm),
-            app: app.clone(),
-            previous: previous.clone(),
-            guard: Some(guard),
-        };
-        if previous.as_deref() != Some(settings.model.as_str()) {
-            llm.stop().await;
-            crate::local_llm::start_and_watch(llm,app.clone(),&settings.model).await.map_err(|_|"Could not start the selected local model. Install it in Settings > Local text models and retry.")?;
-        }
-        let server = endpoint.server().ok_or("The local model stopped.")?;
+        let server = local_summary_server(llm, app, &settings.model, lease).await?;
         let result = Chat::new(state.policy(), state.credentials())
             .with_local_server(Some(server))
             .for_summary()
@@ -811,9 +819,11 @@ async fn step(
             .await;
         result
     } else {
-        if !summary::active(state.db().pool(), job)
-            .await
-            .map_err(|_| "Could not verify summary permission.")?
+        if !crate::job_worker::retry_storage(crate::job_worker::Operation::Verify, || {
+            summary::active(state.db().pool(), job)
+        })
+        .await
+        .map_err(|_| "Could not verify summary permission.")?
         {
             return Err("Summary cancelled before sending.".into());
         }
@@ -845,12 +855,42 @@ async fn step(
     let checkpoint =
         serde_json::to_string(cache).map_err(|_| "Could not save summary progress.")?;
     let completed = i64::try_from(cache.len()).map_err(|_| "Too many summary chunks.")?;
-    summary::progress(state.db().pool(), job, completed, total, &checkpoint)
-        .await
-        .map_err(|_| "Could not save summary progress.")?;
+    crate::job_worker::retry_storage(crate::job_worker::Operation::Checkpoint, || {
+        summary::progress(state.db().pool(), job, completed, total, &checkpoint)
+    })
+    .await
+    .map_err(|_| "Could not save summary progress.")?;
     let _ = app.emit(SUMMARY_EVENT, job.note_id);
     tokio::task::yield_now().await;
     Ok(result)
+}
+
+async fn local_summary_server(
+    llm: &Arc<LocalLlm>,
+    app: &AppHandle,
+    model: &str,
+    lease: &mut Option<LocalSummaryLease>,
+) -> Result<kw_reasoning_core::LocalServer, String> {
+    let endpoint = llm.endpoint();
+    // Preserve the model across uninterrupted chunks. A waiting
+    // dictation gets the restored endpoint before we can reacquire it.
+    endpoint
+        .lease_for_chunk(lease, |guard| LocalSummaryLease {
+            llm: Arc::clone(llm),
+            app: app.clone(),
+            previous: llm.running_model(),
+            guard: Some(guard),
+        })
+        .await;
+    if !llm.model_running(model).await {
+        llm.stop().await;
+        crate::local_llm::start_and_watch(llm, app.clone(), model)
+                .await
+                .map_err(|_| "Could not start the selected local model. Install it in Settings > Local text models and retry.")?;
+    }
+    endpoint
+        .server()
+        .ok_or_else(|| "The local model stopped.".to_owned())
 }
 
 // Restoration owns the lease even when cancellation drops the request future.
@@ -870,7 +910,7 @@ impl Drop for LocalSummaryLease {
         tauri::async_runtime::spawn(async move {
             let _guard = guard;
             if let Some(previous) = previous {
-                if llm.running_model().as_deref() != Some(previous.as_str()) {
+                if !llm.model_running(&previous).await {
                     llm.stop().await;
                     if crate::local_llm::start_and_watch(&llm, app, &previous)
                         .await
@@ -884,4 +924,79 @@ impl Drop for LocalSummaryLease {
             }
         });
     }
+}
+
+/// KW_SUMMARY_TEST_ASSETS must point at trusted models/ and sidecars/
+/// sources. Copy just the server and Qwen2.5 1.5B into a new, empty
+/// KW_AUTOMATION_PROFILE. No user note or provider is needed.
+#[cfg(all(test, windows, debug_assertions, feature = "tauri-test"))]
+#[test]
+#[ignore = "Starts the native local text server with a disposable model cache"]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+fn native_summary_chunk_startup() {
+    const MODEL: &str = "qwen2.5-1.5b-instruct-q5_k_m";
+    let assets = std::path::PathBuf::from(
+        std::env::var_os("KW_SUMMARY_TEST_ASSETS").expect("fixture assets"),
+    );
+    let profile = kw_storage::paths::debug_profile().expect("new isolated profile");
+    assert!(!profile.try_exists().unwrap(), "use a fresh directory");
+    let mut context = tauri::generate_context!();
+    let _guard = crate::development_profile::prepare(&context.config().identifier)
+        .unwrap()
+        .expect("use an isolated profile");
+    let model = format!("models/{MODEL}.gguf");
+    std::fs::create_dir(profile.join("models")).unwrap();
+    std::fs::copy(assets.join(&model), profile.join(&model)).unwrap();
+    let server = profile.join("sidecars/llama");
+    std::fs::create_dir_all(&server).unwrap();
+    for file in std::fs::read_dir(assets.join("sidecars/llama")).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name();
+        if (name == ".kw-install.json"
+            || name == "llama-server.exe"
+            || file.path().extension().is_some_and(|ext| ext == "dll"))
+            && file.file_type().unwrap().is_file()
+        {
+            std::fs::copy(file.path(), server.join(name)).unwrap();
+        }
+    }
+    context.config_mut().app.windows.clear();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .build(context)
+        .unwrap();
+    tauri::async_runtime::block_on(async {
+        let llm =
+            Arc::new(LocalLlm::new(kw_network_policy::NetworkPolicy::new().unwrap()).unwrap());
+        for (retain, expected) in [(false, 3), (true, 1)] {
+            let start = std::time::Instant::now();
+            let mut last = None;
+            let mut lease = None;
+            let mut starts = 0;
+            for _ in 0..3 {
+                let server = local_summary_server(&llm, app.handle(), MODEL, &mut lease)
+                    .await
+                    .unwrap();
+                if last.as_ref() != Some(&server) {
+                    starts += 1;
+                }
+                last = Some(server);
+                if !retain {
+                    drop(lease.take());
+                }
+            }
+            drop(lease);
+            // Restoration retains the lock until the original state is back.
+            let _restored =
+                tokio::time::timeout(Duration::from_secs(30), llm.endpoint().request_lease())
+                    .await
+                    .unwrap();
+            assert!(llm.running_model().is_none());
+            eprintln!(
+                "retained={retain} starts={starts} elapsed={:?}",
+                start.elapsed()
+            );
+            assert_eq!(starts, expected);
+        }
+    });
 }

@@ -398,3 +398,87 @@ async fn an_interrupted_migration_is_rolled_back_and_reopens_on_retry() {
         verify(&copy, before, true).await;
     }
 }
+
+#[tokio::test]
+async fn autosaves_keep_transcript_hits_and_replace_only_changed_text() {
+    let db = Db::open_in_memory().await.unwrap();
+    let pool = db.pool();
+    sqlx::query("INSERT INTO notes(id,title,content,note_type,transcript) VALUES(1,'Header','early','meeting',?)")
+        .bind(WORDS).execute(pool).await.unwrap();
+    for change in [
+        "content='later'",
+        "enhanced_content='recap'",
+        "title='revised'",
+        "folder_id=NULL",
+    ] {
+        sqlx::query(&format!("UPDATE notes SET {change} WHERE id=1"))
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            notes::search(pool, "Projektåterblick", 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    assert!(notes::search(pool, "early", 1).await.unwrap().is_empty());
+    assert_eq!(notes::search(pool, "later", 1).await.unwrap().len(), 1);
+    sqlx::query("UPDATE notes SET title='final',transcript=NULL WHERE id=1")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(notes::search(pool, "Projektåterblick", 1)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(notes::search(pool, "final", 1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "explicit synthetic timing comparison, no machine-dependent assertion"]
+async fn long_transcript_timings() {
+    let segments = (0..1800)
+        .map(|i| {
+            serde_json::json!({
+                "timestamp": i * 2,
+                "text": "meeting discussion example words and minutes"
+            })
+        })
+        .collect::<Vec<_>>();
+    let transcript = serde_json::to_string(&segments).unwrap();
+    for version in [28, 29] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bench.db");
+        historical(&path, version).await;
+        let pool = connect(&path).await;
+        sqlx::query("UPDATE notes SET transcript=? WHERE id=201")
+            .bind(&transcript)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for action in ["autosave", "search"] {
+            let mut samples = Vec::new();
+            for i in 0..15 {
+                let started = std::time::Instant::now();
+                if action == "autosave" {
+                    sqlx::query("UPDATE notes SET content=? WHERE id=201")
+                        .bind(format!("typed {i}"))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                } else {
+                    assert_eq!(
+                        notes::search(&pool, "discussion", 200).await.unwrap().len(),
+                        1
+                    );
+                }
+                samples.push(started.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            eprintln!("schema={version} {action} median_us={:?}", samples.get(7));
+        }
+        pool.close().await;
+    }
+}

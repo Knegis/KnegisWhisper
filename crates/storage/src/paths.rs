@@ -210,6 +210,7 @@ fn fallback_parent() -> std::io::Result<PathBuf> {
             UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
         };
         // Resolve the same machine folder as the uninstall coordinator.
+        // SAFETY: The folder ID is static. Copy the returned UTF-16 string before freeing the COM allocation once.
         unsafe {
             let value = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None)
                 .map_err(std::io::Error::other)?;

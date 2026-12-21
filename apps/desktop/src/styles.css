@@ -1973,6 +1973,8 @@ label:has(> input[type="checkbox"]) {
 /* The larger recording window gives notes and transcript their own body while
  * compact offers and finishing retain the single-row strip. */
 .notify-panel { flex-direction: column; align-items: stretch; padding: 0.9rem; }
+.notify button.notify-minimize { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; min-height: 32px; padding: 0; margin: 0; line-height: 1; border: 0; border-radius: var(--r-control); background: var(--control); color: var(--text); font-size: 20px; cursor: pointer; }
+.notify button.notify-minimize:hover:not(:disabled) { background: var(--control-hover); }
 .notify-panel .notify-header { display: flex; align-items: center; gap: 0.7rem; flex: none; }
 /* The body owns scrolling so the recording indicator and view tabs stay put;
  * typed notes and transcript text must override the strip's no-selection rule. */

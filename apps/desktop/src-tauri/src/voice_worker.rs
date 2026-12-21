@@ -265,6 +265,7 @@ mod job {
     pub struct Job(HANDLE);
     impl Job {
         pub fn assign(child: &tokio::process::Child) -> Result<Self, String> {
+            // SAFETY: The guard owns the new job. The size matches the initialized limits structure and child owns the process handle throughout assignment.
             unsafe {
                 let handle = CreateJobObjectW(None, None).map_err(|e| e.to_string())?;
                 let job = Self(handle);
@@ -284,9 +285,11 @@ mod job {
         }
     }
     // A kernel handle has no thread affinity; the guard owns it exclusively.
+    // SAFETY: The job handle can cross threads and this guard is its sole owner.
     unsafe impl Send for Job {}
     impl Drop for Job {
         fn drop(&mut self) {
+            // SAFETY: Only the owner closes the handle, once, after successful creation.
             unsafe {
                 let _ = CloseHandle(self.0);
             }

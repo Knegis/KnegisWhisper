@@ -66,6 +66,7 @@ impl Scope {
                 let mut flags = ptr::null_mut();
                 // SAFETY: the iterator's current entry and its flag set are live.
                 status(unsafe { acl_get_flagset_np(entry, &mut flags) })?;
+                // SAFETY: the previous call returned flags borrowed from this live ACL entry.
                 match unsafe { acl_get_flag_np(flags, ACL_ENTRY_FILE_INHERIT) } {
                     0 => Ok(true),
                     1 => Ok(false),

@@ -4,10 +4,8 @@
 # and CI runs Clippy with -D warnings. An exception carries an
 # #[allow(clippy::disallowed_methods)] with a comment saying why.
 #
-# Not caught: `reqwest::Client::default()` and `ClientBuilder::default()`.
-# Clippy cannot name a method of a trait impl here ("does not refer to a
-# reachable function", measured with Clippy 1.99 on 2026-12-10). None is
-# used today.
+# Default is a trait method, so the repository contracts also run
+# tools/command-audit/network.mjs for Client and ClientBuilder defaults.
 disallowed-methods = [
     { path = "reqwest::Client::new", reason = "build HTTP clients only in crates/network-policy (docs/NETWORK_BOUNDARY.md)" },
     { path = "reqwest::Client::builder", reason = "build HTTP clients only in crates/network-policy (docs/NETWORK_BOUNDARY.md)" },

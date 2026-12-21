@@ -18,11 +18,11 @@ active without evidence.
 | Linux KDE Wayland | CI compile only | ⚠️ unverified |
 | Linux Hyprland | CI compile only | ⚠️ unverified |
 
-Development happens on a Windows-only machine with a single Rust target
-(`x86_64-pc-windows-msvc`). macOS-native code — the `tauri-nspanel` non-activating panel,
-EventKit calendar access, and CoreAudio process taps — is written behind traits and
-compile-checked in CI, but **nothing has run it**. It stays marked unverified here until someone
-runs it on hardware. Treat any claim to the contrary in this table as a bug in the table.
+Development runs primarily on Windows. The [Apple Calendar adapter](../crates/calendar-core/src/apple.rs)
+describes the EventKit interface and returns an unsupported result. The application
+has no `tauri-nspanel` dependency and no CoreAudio process tap implementation.
+The macOS overlay and audio sections below distinguish planned work from the
+available controls. A compile check cannot establish runtime behavior.
 
 ## Providers verified against a live service
 
@@ -125,7 +125,7 @@ measured by reading its source; it has not yet been verified by instrument.
 | Capability | Windows | macOS | Linux X11 | Linux Wayland |
 | --- | --- | --- | --- | --- |
 | Transparent, undecorated | yes | private API, compile-verified only — see below | yes | compositor-dependent |
-| Non-activating (no focus steal) | `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` — **new work** | `NSWindowStyleMaskNonActivatingPanel` via `tauri-nspanel` — unverified | window-type hint | compositor-dependent |
+| Non-activating (no focus steal) | `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` — **new work** | `NSWindowStyleMaskNonActivatingPanel` via `tauri-nspanel` — planned, unsupported | window-type hint | compositor-dependent |
 | Always-on-top | `"pop-up-menu"` level | `"floating"` level 1 | `"screen-saver"` level | GNOME: `"floating"` |
 | Visible on all workspaces | not applicable | `CanJoinAllSpaces` | yes | compositor-dependent |
 | Visible over full-screen apps | partial | `FullScreenAuxiliary` | partial | compositor-dependent |
@@ -171,20 +171,12 @@ And one that is this project's own, recorded 2026-09-08 (KNEG-221):
 | Capability | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Microphone | `cpal` | `cpal` | `cpal` |
-| System audio | WASAPI process loopback | CoreAudio process taps | PipeWire via xdg-desktop-portal |
-| System audio floor | — | **macOS 14.4+** for `cidre` process taps; 14.2+ for the helper-based tap | PipeWire, or PulseAudio via `pipewire-pulse` |
+| System audio | Default output through WASAPI loopback using `cpal` | Unsupported | PulseAudio or PipeWire monitor input, unverified |
 | Acoustic echo cancellation | None | None | None |
 
 There is no echo cancellation. The WebRTC APM helper is deferred (`platform:aec` in
 `config/integration-manifest.json`). On speakers, the other participants' voices can be transcribed
 twice; with headphones there is nothing to cancel.
-
-The macOS version floor matters. Pluely declares `minimumSystemVersion: "10.13"` while using an
-API that needs 14.4 — a hard runtime failure rather than graceful degradation. We gate on the
-OS version and report `unsupported` below the floor.
-
-Linux system audio works through the desktop portal. Without a portal implementation, or on a
-PulseAudio-only system without `pipewire-pulse`, it reports `unsupported`.
 
 ## System audio
 
@@ -1190,5 +1182,4 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
   Re-runnable: `cargo run -p kw-storage --example native_path_probe`. **Still unmeasured:** a real
   Windows account whose *own name* is non-ASCII, as opposed to a directory underneath an ASCII one.
   The relocation is what that would exercise, and nobody has an account like it.
-- **`tauri-nspanel` is an unpinned git branch dependency** upstream. We pin it to a revision;
-  a branch move would otherwise break macOS builds with no version change.
+- Upstream uses `tauri-nspanel`. KnegisWhisper does not currently include that dependency.

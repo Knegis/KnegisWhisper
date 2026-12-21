@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kw_provider_registry::SherpaModel;
-use kw_sidecar::{port, process, Catalog, Launch, PidStore, Running, StartTimings};
+use kw_sidecar::{process, Catalog, Launch, PidStore, Running, StartTimings};
 use kw_storage::paths;
 
 /// The sidecar id in `config/sidecars.json` for the streaming server.
@@ -199,12 +199,7 @@ impl SherpaStream {
         let model = model_named(model_id)?;
         let files = model_files(&model)?;
 
-        let chosen = port::allocate(
-            spec.port_range()
-                .ok_or_else(|| format!("{SIDECAR} declares no port range"))?,
-            &port::BindProbe,
-        )
-        .map_err(|err| err.to_string())?;
+        let chosen = process::server_port(spec)?;
 
         let launch = Launch {
             executable,
@@ -217,11 +212,7 @@ impl SherpaStream {
         // model, and the port allocator would happily give the second one a
         // different port and leave the first running.
         held.invalidate();
-        if let Some(running) = held.running.take() {
-            running.stop(&self.inner.pids).await.unwrap_or_else(|err| {
-                tracing::warn!(error = %err, "could not stop the streaming server cleanly");
-            });
-        }
+        process::stop_managed(&mut held.running, &self.inner.pids).await;
         held.forget();
 
         let running = process::start(

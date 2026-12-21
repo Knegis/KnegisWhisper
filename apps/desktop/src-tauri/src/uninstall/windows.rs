@@ -38,12 +38,14 @@ pub(super) fn fail<T>(s: impl Into<String>) -> Result<T> {
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
+        // SAFETY: This guard uniquely owns a successfully opened kernel handle.
         unsafe {
             let _ = CloseHandle(self.0);
         }
     }
 }
 pub(super) fn folder(id: &windows::core::GUID) -> Result<PathBuf> {
+    // SAFETY: The folder ID is borrowed and the returned string is copied before CoTaskMemFree.
     unsafe {
         let value = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let result = value.to_string();
@@ -52,6 +54,7 @@ pub(super) fn folder(id: &windows::core::GUID) -> Result<PathBuf> {
     }
 }
 fn current_sid() -> Result<String> {
+    // SAFETY: TokenUser supplies its required byte count. The usize allocation is pointer aligned, stays live through SID conversion and is read only after success.
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
@@ -76,6 +79,7 @@ fn current_sid() -> Result<String> {
 }
 pub fn show_error(message: &str) {
     let message = wide(format!("Uninstall did not complete. Some requested data may already have been removed. The application has been kept where possible.\n\n{message}\n\nClose the listed programs or correct the problem, then retry. Deletion cannot be undone."));
+    // SAFETY: The NUL-terminated UTF-16 buffers outlive the synchronous message box.
     unsafe {
         MessageBoxW(
             None,
@@ -101,6 +105,7 @@ fn option(instruction: &str, description: &str, checkbox: &str) -> Result<Option
     };
     let mut button = 0;
     let mut selected = BOOL(0);
+    // SAFETY: The initialized task dialog config borrows live text and the two output variables are writable.
     unsafe {
         TaskDialogIndirect(&config, Some(&mut button), None, Some(&mut selected))?;
     }
@@ -108,6 +113,7 @@ fn option(instruction: &str, description: &str, checkbox: &str) -> Result<Option
 }
 fn confirm(personal: bool, shared: bool) -> bool {
     let text = wide(format!("Remove KnegisWhisper?\n\nYour notes, recordings, settings, downloads and credentials: {}\nShared downloads and temporary audio for all users: {}\n\nSelected data deletion is permanent. Exported copies stay where you saved them. Windows will ask for administrator access before anything is deleted.", if personal { "DELETE" } else { "KEEP" }, if shared { "DELETE" } else { "KEEP" }));
+    // SAFETY: The dialog borrows a NUL-terminated message and static title for this call.
     unsafe {
         MessageBoxW(
             None,
@@ -126,6 +132,7 @@ fn retry<T>(interactive: bool, mut operation: impl FnMut() -> Result<T>) -> Resu
                     return Err(error);
                 }
                 let text = wide(format!("{error}\n\nClose any listed programs or correct the problem, then retry. Cancel stops uninstall; data already deleted cannot be restored."));
+                // SAFETY: Both wide strings are valid through the modal call and no pointer is retained.
                 if unsafe {
                     MessageBoxW(
                         None,
@@ -142,6 +149,7 @@ fn retry<T>(interactive: bool, mut operation: impl FnMut() -> Result<T>) -> Resu
     }
 }
 fn elevated(process: HANDLE) -> Result<bool> {
+    // SAFETY: The process handle is borrowed for OpenProcessToken. The owned token guard outlives the correctly sized TOKEN_ELEVATION output.
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
@@ -159,6 +167,7 @@ fn elevated(process: HANDLE) -> Result<bool> {
     }
 }
 fn authenticate_process(pid: u32) -> Result<Handle> {
+    // SAFETY: OpenProcess returns an owned handle on success. Its guard outlives the synchronous process queries.
     unsafe {
         let process = Handle(OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -176,6 +185,7 @@ fn authenticate_process(pid: u32) -> Result<Handle> {
 fn process_image(process: HANDLE) -> Result<PathBuf> {
     let mut buffer = vec![0u16; 32768];
     let mut size = buffer.len() as u32;
+    // SAFETY: The output count starts at the writable UTF-16 buffer length and is updated only by the API.
     unsafe {
         QueryFullProcessImageNameW(
             process,
@@ -218,6 +228,7 @@ fn erase_node(path: &Path) -> Result<()> {
     let disposition = FILE_DISPOSITION_INFO {
         DeleteFile: true.into(),
     };
+    // SAFETY: file keeps the handle open and FileDispositionInfo receives the exact initialized structure size.
     unsafe {
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),
@@ -268,6 +279,7 @@ fn erase_credentials() -> Result<()> {
     erase_matching_credentials(belongs_to_app)
 }
 fn erase_matching_credentials(matches: impl Fn(&str, &str) -> bool) -> Result<()> {
+    // SAFETY: CredEnumerateW supplies count pointers on success. The entries guard retains their storage throughout iteration and releases the whole array once.
     unsafe {
         let mut count = 0;
         let mut entries = std::ptr::null_mut();
@@ -285,6 +297,7 @@ fn erase_matching_credentials(matches: impl Fn(&str, &str) -> bool) -> Result<()
         struct Entries(*mut *mut CREDENTIALW);
         impl Drop for Entries {
             fn drop(&mut self) {
+                // SAFETY: This is the single owning pointer returned by CredEnumerateW, including all nested strings.
                 unsafe {
                     CredFree(self.0.cast());
                 }
@@ -324,6 +337,7 @@ fn erase_personal() -> Result<()> {
             "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
         ),
     ] {
+        // SAFETY: The current-user root is predefined and the names are NUL-terminated Unicode constants.
         let result = unsafe {
             RegDeleteKeyValueW(HKEY_CURRENT_USER, key, windows::core::w!("KnegisWhisper"))
         };
@@ -371,6 +385,7 @@ fn require_idle(dir: &Path) -> Result<()> {
         .join("sidecars")
         .canonicalize()
         .ok();
+    // SAFETY: The snapshot guard owns the handle and PROCESSENTRY32W has its size initialized before enumeration.
     unsafe {
         let snapshot = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
         let mut item = PROCESSENTRY32W {
@@ -435,6 +450,7 @@ fn installation() -> Result<PathBuf> {
     // caller-supplied profile, installation path or executable is accepted.
     let mut location = vec![0u16; 32768];
     let mut bytes = (location.len() * 2) as u32;
+    // SAFETY: bytes bounds writes to the UTF-16 vector and both registry names are static.
     unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -479,6 +495,7 @@ fn elevate(params: &str) -> Result<Handle> {
         nShow: SW_HIDE.0,
         ..Default::default()
     };
+    // SAFETY: The initialized execution info borrows live strings for the call and the process handle is checked before use.
     unsafe {
         ShellExecuteExW(&mut info)?;
     }
@@ -501,6 +518,7 @@ fn pipe_server() -> Result<(File, String)> {
         "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{})",
         current_sid()?
     ));
+    // SAFETY: The UTF-16 strings and descriptor outlive pipe creation. The descriptor is freed once and only a valid handle is transferred.
     unsafe {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -536,6 +554,7 @@ fn accept(pipe: &File, child: &Handle) -> Result<()> {
     let start = Instant::now();
     let handle = HANDLE(pipe.as_raw_handle());
     loop {
+        // SAFETY: The pipe owner outlives this non-overlapped connect. No asynchronous buffer is passed.
         unsafe {
             match ConnectNamedPipe(handle, None) {
                 Ok(()) => break,
@@ -554,6 +573,7 @@ fn accept(pipe: &File, child: &Handle) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(30));
     }
+    // SAFETY: The open pipe and child handles outlive the synchronous identity checks. pid is writable.
     unsafe {
         let mut pid = 0;
         GetNamedPipeClientProcessId(handle, &mut pid)?;
@@ -592,6 +612,7 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
         return fail("Invalid uninstall session");
     }
     let dir = installation()?;
+    // SAFETY: GetCurrentProcess returns a borrowed pseudo-handle valid for this process.
     if !unsafe { elevated(GetCurrentProcess())? } {
         return fail("Cleanup broker requires administrator access");
     }
@@ -606,6 +627,7 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
         .write(true)
         .custom_flags(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0)
         .open(pipe_name)?;
+    // SAFETY: The pipe file stays live while Windows fills the server process ID.
     unsafe {
         let mut pid = 0;
         GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid)?;
@@ -668,6 +690,7 @@ pub fn run() -> Result<i32> {
     let installation = installation()?;
     // Never guess which profile an already-elevated launch intended. In
     // particular, an alternate administrator's profile must not be selected.
+    // SAFETY: The process pseudo-handle remains valid throughout the token query.
     if !quiet && unsafe { elevated(GetCurrentProcess())? } {
         return fail("Open the uninstall helper without Run as administrator, from the Windows account whose data you want to remove. An already-elevated launch cannot safely identify the initiating account.");
     }
@@ -714,6 +737,7 @@ pub fn run() -> Result<i32> {
                 "KnegisWhisper was uninstalled. Data you chose to keep remains on this computer."
             )
         };
+        // SAFETY: Both strings have static UTF-16 storage and the call is synchronous.
         unsafe {
             MessageBoxW(None, text, windows::core::w!("KnegisWhisper"), MB_OK);
         }
@@ -870,11 +894,13 @@ mod tests {
         let path = temp.path().join("readonly");
         std::fs::write(&path, b"fixture").unwrap();
         let name = wide(&path);
+        // SAFETY: The fixture path is NUL terminated and remains live through the attribute change.
         unsafe {
             SetFileAttributesW(PCWSTR(name.as_ptr()), FILE_ATTRIBUTE_READONLY).unwrap();
         }
         let failed = erase_beneath(temp.path(), "readonly").is_err();
         let retained = path.exists();
+        // SAFETY: The same live path buffer is used to restore attributes before cleanup.
         unsafe {
             SetFileAttributesW(PCWSTR(name.as_ptr()), FILE_ATTRIBUTE_NORMAL).unwrap();
         }
@@ -920,6 +946,7 @@ mod tests {
             .env("KW_TEST_UNINSTALL_PARENT", std::process::id().to_string())
             .spawn()
             .unwrap();
+        // SAFETY: The returned handle is owned by the guard and no output pointers are supplied.
         let handle = unsafe {
             Handle(
                 OpenProcess(
@@ -964,6 +991,7 @@ mod tests {
         impl Drop for Fixtures {
             fn drop(&mut self) {
                 for target in &self.0 {
+                    // SAFETY: The test owns the terminated target name for the duration of deletion.
                     unsafe {
                         let _ = CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, 0);
                     }
@@ -993,6 +1021,7 @@ mod tests {
                 ..Default::default()
             };
             fixtures.0.push(target.clone());
+            // SAFETY: All strings and blob storage referenced by the initialized credential outlive CredWriteW.
             unsafe {
                 CredWriteW(&credential, 0).unwrap();
             }
@@ -1006,8 +1035,10 @@ mod tests {
         for (index, target) in fixtures.0.iter().enumerate() {
             let mut entry = std::ptr::null_mut();
             let result =
+                // SAFETY: The target stays live and entry is a writable pointer slot read only on success.
                 unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, 0, &mut entry) };
             if result.is_ok() {
+                // SAFETY: Only a successful CredReadW transfers the allocation to this single cleanup call.
                 unsafe {
                     CredFree(entry.cast());
                 }

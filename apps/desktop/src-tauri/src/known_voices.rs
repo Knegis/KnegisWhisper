@@ -12,25 +12,44 @@ pub const KNOWN_VOICES_ENABLED_KEY: &str = "meetings.knownVoices";
 pub struct KnownVoicesStatus {
     pub enabled: bool,
     pub ready: bool,
+    pub can_install: bool,
     pub reason: Option<String>,
     pub voices: Vec<voices::KnownVoice>,
     pub enrollment_reason: Option<String>,
 }
-fn blocker() -> Option<String> {
+enum Blocker {
+    NeedsRuntime,
+    Unavailable(String),
+}
+
+impl Blocker {
+    fn message(self) -> String {
+        match self {
+            Self::NeedsRuntime => {
+                "Install the Known voices runtime to recognise returning participants.".into()
+            }
+            Self::Unavailable(reason) => reason,
+        }
+    }
+}
+
+fn blocker() -> Option<Blocker> {
     if !cfg!(windows) {
-        return Some("Known voices currently requires Windows.".into());
+        return Some(Blocker::Unavailable(
+            "Known voices currently requires Windows.".into(),
+        ));
     }
     if voices::RELEASE_POLICY.is_none() {
-        return Some(
+        return Some(Blocker::Unavailable(
             "Known voices is awaiting validation on labelled recordings from separate days.".into(),
-        );
+        ));
     }
     if !crate::diarization::voice_runtime_ready() {
-        return Some(
-            "Install the Known voices runtime to recognise returning participants.".into(),
-        );
+        return Some(Blocker::NeedsRuntime);
     }
-    crate::diarization::voice_model().err()
+    crate::diarization::voice_model()
+        .err()
+        .map(Blocker::Unavailable)
 }
 #[tauri::command]
 pub async fn known_voices_status(
@@ -38,7 +57,9 @@ pub async fn known_voices_status(
     note_id: Option<i64>,
     speaker_id: Option<String>,
 ) -> Result<KnownVoicesStatus, String> {
-    let reason = blocker();
+    let blocked = blocker();
+    let can_install = matches!(blocked, Some(Blocker::NeedsRuntime));
+    let reason = blocked.map(Blocker::message);
     let reason = if reason.is_none() && !crate::diarization::is_enabled(state.db()).await {
         Some("Enable Speaker labels first.".into())
     } else {
@@ -48,6 +69,7 @@ pub async fn known_voices_status(
         enrollment_reason: enrollment_reason(&state, note_id, speaker_id.as_deref()).await,
         enabled: voices::enabled(state.db().pool()).await,
         ready: reason.is_none(),
+        can_install,
         reason,
         voices: voices::list(state.db().pool())
             .await
@@ -95,7 +117,7 @@ pub async fn known_voices_set_enabled(
 ) -> Result<(), String> {
     if enabled {
         if let Some(reason) = blocker() {
-            return Err(reason);
+            return Err(reason.message());
         }
         if !crate::diarization::is_enabled(state.db()).await {
             return Err("Enable Speaker labels first".into());
@@ -114,7 +136,7 @@ pub async fn known_voice_enroll(
     replace_id: Option<i64>,
 ) -> Result<i64, String> {
     if let Some(reason) = blocker() {
-        return Err(reason);
+        return Err(reason.message());
     }
     let policy = voices::RELEASE_POLICY.ok_or("Known voices has not passed validation")?;
     let expected_generation = voices::generation(state.db().pool())

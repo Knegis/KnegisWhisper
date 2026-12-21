@@ -1675,8 +1675,8 @@ export function discoveryPermissionsLabel(p: DiscoveryPermissions): Stated {
  * token (`local_api.rs`, `blocked_reason`) has something to do; any other
  * reason is a start that failed.
  */
-export function blockedLine(reason: string): string {
-  return reason.startsWith("Local API access was revoked")
+export function blockedLine(accessRevoked: boolean): string {
+  return accessRevoked
     ? "Local API access was revoked. Start it again once the discovery file's permissions are secured."
     : "The local API couldn't start.";
 }

@@ -90,6 +90,7 @@ test("KNEG-226: worktree copies are excluded while ordinary manifests remain aud
     ".claude/worktrees/chip-menus/apps/desktop/Cargo.toml",
     ".worktrees/stale/apps/desktop/Cargo.toml",
     ".worktrees/stale/crates/obsolete/Cargo.toml",
+    ".validation/product/apps/desktop/Cargo.toml",
   ];
   for (const manifest of manifests) {
     mkdirSync(dirname(join(root, manifest)), { recursive: true });

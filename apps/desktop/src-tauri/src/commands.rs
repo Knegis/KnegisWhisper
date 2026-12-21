@@ -41,6 +41,20 @@ use crate::state::AppState;
 /// A command failure, as the frontend sees it.
 type CmdResult<T> = Result<T, String>;
 
+/// The UI displays a refusal directly and folds technical failures under Details.
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "code", content = "message", rename_all = "kebab-case")]
+pub enum ActionError {
+    Busy(String),
+    Failed(String),
+}
+
+impl From<String> for ActionError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
 fn fail(context: &str, err: impl std::fmt::Display) -> String {
     // Deliberately not `{err:?}`: Debug on some error types is more verbose than
     // anything a user should read, and redaction is implemented on Display.

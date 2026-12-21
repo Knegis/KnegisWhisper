@@ -364,6 +364,7 @@ struct Script {
     live_switch: bool,
     rotate_clock: bool,
     lose_finish_reply: bool,
+    fail_during_capture: bool,
     whole: Whole,
     /// What the meeting window answers when exit asks for its notes.
     flush: Result<(), String>,
@@ -383,6 +384,7 @@ impl Default for Script {
             live_switch: false,
             rotate_clock: false,
             lose_finish_reply: false,
+            fail_during_capture: false,
             whole: Whole::Text("the whole recording, transcribed"),
             flush: Ok(()),
         }
@@ -399,6 +401,8 @@ enum Whole {
 /// Gates, trace, script and drain ticks, shared by every fake of one runtime.
 #[derive(Debug, Default)]
 struct Rig {
+    #[cfg(all(windows, feature = "tauri-test", debug_assertions))]
+    native_panel: std::sync::OnceLock<tauri::AppHandle>,
     gates: Gates,
     trace: Mutex<Vec<Step>>,
     traced: Notify,
@@ -625,6 +629,10 @@ impl Devices for FakeDevices {
                 Err(sync_mpsc::TryRecvError::Empty) => {}
             }
             if self.rig.take_tick(Duration::from_millis(2)) {
+                assert!(
+                    !self.rig.script().fail_during_capture,
+                    "synthetic recorder failure"
+                );
                 self.draining = true;
                 return Err(sync_mpsc::RecvTimeoutError::Timeout);
             }
@@ -875,6 +883,10 @@ struct FakeShell(Arc<Rig>);
 #[async_trait::async_trait]
 impl MeetingShell for FakeShell {
     async fn indicate(&self, _session: &str, _restore: bool) -> Result<(), String> {
+        #[cfg(all(windows, feature = "tauri-test", debug_assertions))]
+        if let Some(app) = self.0.native_panel.get() {
+            return super::indicator::verify(app, _session, _restore).await;
+        }
         if self.0.script().indicator_missing {
             return Err("Missing indicator".into());
         }
@@ -887,6 +899,10 @@ impl MeetingShell for FakeShell {
         self.0.note(Step::IndicatorLost);
     }
     fn state(&self, state: MeetingState) {
+        #[cfg(all(windows, feature = "tauri-test", debug_assertions))]
+        if let Some(app) = self.0.native_panel.get() {
+            super::indicator::set_state(app, state);
+        }
         self.0.note(Step::State(state));
     }
 
@@ -1096,6 +1112,9 @@ impl Drop for Harness {
 fn outcome_of(value: &serde_json::Value) -> &str {
     value["outcome"].as_str().unwrap_or_default()
 }
+
+#[cfg(all(windows, feature = "tauri-test", debug_assertions))]
+mod native_panel;
 
 /* ------------------------------------------------------------------- tests */
 
@@ -1478,10 +1497,12 @@ async fn socket_overflow_interrupts_a_stuck_send_without_stopping_the_file() {
             steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
         })
         .await;
-    assert!(h
-        .runtime
-        .status()
-        .await
+    let status = h.runtime.status().await;
+    assert_eq!(
+        status.caption_interruption,
+        Some(kw_meeting_core::feed::CaptionInterruption::Overflow)
+    );
+    assert!(status
         .transcript_failure
         .is_some_and(|s| s.contains("fell behind")));
     assert_eq!(h.stats().gaps(), 1);
@@ -1501,6 +1522,32 @@ async fn socket_overflow_interrupts_a_stuck_send_without_stopping_the_file() {
     assert!(unwritten_seconds.abs() < f64::EPSILON);
     assert_eq!(h.rig.count(|step| matches!(step, Step::Sent(_))), 0);
     assert_eq!(h.rig.count(|step| matches!(step, Step::Sending(_))), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recorder_loss_after_the_live_provider_exits_is_still_announced() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| script.fail_on_send = Some(1));
+    within(h.start(false)).await.unwrap();
+    h.drain(1).await;
+    h.rig
+        .until("captions stopped", |steps| {
+            steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
+        })
+        .await;
+    h.rig.edit(|script| script.fail_during_capture = true);
+    h.rig.tick(1);
+    h.rig
+        .until("recording stopped", |steps| {
+            steps.contains(&Step::State(MeetingState::Stalled))
+        })
+        .await;
+    assert_eq!(h.runtime.state().await, MeetingState::Stalled);
+    assert!(!h.rig.steps().contains(&Step::IndicatorLost));
+    assert!(matches!(
+        within(h.runtime.stop()).await.unwrap(),
+        MeetingOutcome::Failed { .. }
+    ));
 }
 
 /// A provider that accepted words, showed them, and then failed must hand

@@ -299,6 +299,7 @@ mod windows_impl {
     }
 
     pub(super) fn is_non_activating(window: NativeWindow) -> Result<bool, PlatformError> {
+        // SAFETY: The native ID is borrowed for this synchronous style query. Win32 validates the HWND.
         let style = unsafe { GetWindowLongPtrW(hwnd(window), GWL_EXSTYLE) };
         if style == 0 {
             return Err(PlatformError::Window(
@@ -310,6 +311,7 @@ mod windows_impl {
     }
 
     pub(super) fn work_area(window: NativeWindow) -> Result<WorkArea, PlatformError> {
+        // SAFETY: The HWND is borrowed and the returned monitor is checked before use.
         let monitor = unsafe { MonitorFromWindow(hwnd(window), MONITOR_DEFAULTTONEAREST) };
         if monitor.is_invalid() {
             return Err(PlatformError::Window(
@@ -323,6 +325,7 @@ mod windows_impl {
             })?,
             ..Default::default()
         };
+        // SAFETY: The monitor came from MonitorFromWindow and info is writable with cbSize initialized.
         let read = unsafe { GetMonitorInfoW(monitor, &mut info) };
         if !read.as_bool() {
             return Err(PlatformError::Window(format!(
@@ -345,6 +348,7 @@ mod windows_impl {
         // WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004 (build 19041). On older
         // builds the call fails, which lands in the Failed arm below with the
         // OS's own message rather than a guess.
+        // SAFETY: The window handle belongs to the calling process. Only a documented affinity flag is supplied.
         if let Err(err) = unsafe { SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) } {
             return CaptureExclusion::Failed {
                 error: format!(
@@ -357,6 +361,7 @@ mod windows_impl {
         // Ask what actually took effect. This is the whole point: the affinity
         // is readable, so there is no need to assume.
         let mut affinity: u32 = 0;
+        // SAFETY: The handle is borrowed and affinity points to writable storage for the returned DWORD.
         if let Err(err) = unsafe { GetWindowDisplayAffinity(handle, &mut affinity) } {
             return CaptureExclusion::unknown(format!(
                 "the flag was set, but GetWindowDisplayAffinity failed ({err}), \
@@ -386,6 +391,7 @@ mod windows_impl {
     pub(super) fn set_non_activating(window: NativeWindow) -> Result<bool, PlatformError> {
         let handle = hwnd(window);
 
+        // SAFETY: GWL_EXSTYLE returns flags, never a pointer we dereference.
         let current = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) };
         if current == 0 {
             // GetWindowLongPtrW returns 0 both for "no extended styles" and for
@@ -399,10 +405,12 @@ mod windows_impl {
         }
 
         let wanted = current | (WS_EX_NOACTIVATE.0 as isize);
+        // SAFETY: Only the extended style flags change. No pointer or callback is installed.
         unsafe { SetWindowLongPtrW(handle, GWL_EXSTYLE, wanted) };
 
         // Read back rather than trusting the return value, which is the previous
         // style and so cannot tell us whether the new one stuck.
+        // SAFETY: This reads back flags on the same borrowed HWND without retaining it.
         let now = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) };
         let applied = now & (WS_EX_NOACTIVATE.0 as isize) != 0;
 
@@ -526,6 +534,7 @@ mod windows_impl {
             PlatformError::TextInsertion("INPUT struct size does not fit in an i32".to_owned())
         })?;
 
+        // SAFETY: The slice outlives SendInput and size is the size of one INPUT, as the API requires.
         let sent = unsafe { SendInput(inputs, size) };
 
         // SendInput returns how many events it managed to insert. A short count
@@ -590,6 +599,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn the_windows_desktop_returns_a_real_work_area() {
+        // SAFETY: GetDesktopWindow has no preconditions and returns a borrowed HWND.
         let desktop = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
         let area = work_area(NativeWindow(desktop.0 as isize)).unwrap();
         assert!(area.right > area.left);

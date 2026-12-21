@@ -59,9 +59,23 @@ try {
   }
   for (const task of ['Dictation','Meetings']) {
     await notes(); await gate(task, true); await pill(task);
-    await waitFor(c, 'Boolean(document.querySelector(".task-loading [role=alert]"))');
-    assert.equal(await c.evaluate('document.querySelector(".task-loading [role=alert]").textContent'), 'Synthetic loading failure');
-    assert.equal(await c.evaluate('document.querySelector(".task-loading section").getAttribute("aria-busy")'), 'false');
+    if (task === 'Dictation') {
+      // The microphone list can fail independently of the session and history.
+      await waitFor(c, 'Boolean(document.querySelector(".task-arrival [role=alert] button"))');
+      assert.match(await c.evaluate('document.querySelector(".task-arrival [role=alert]").textContent'), /load microphones\. Retry/);
+      assert.equal(await c.evaluate('document.querySelector(".task-arrival .control-start").textContent.trim()'), 'Start dictation');
+      assert.equal(await c.evaluate('Boolean(document.querySelector(".history-row .history-copy"))'), true);
+      assert.equal(await c.evaluate('Boolean(document.querySelector(\'button[aria-label^="Microphone:"]\'))'), false);
+      await release();
+      await c.evaluate(clickText('.task-arrival [role=alert] button', 'Retry'));
+      await waitFor(c, 'Boolean(document.querySelector(\'button[aria-label^="Microphone:"]\'))');
+      assert.equal(await c.evaluate('Boolean(document.querySelector(".task-arrival [role=alert]"))'), false);
+      results.push('Dictation: a failed microphone read keeps controls and history, retry restores the selector');
+    } else {
+      await waitFor(c, 'Boolean(document.querySelector(".task-loading [role=alert]"))');
+      assert.equal(await c.evaluate('document.querySelector(".task-loading [role=alert]").textContent'), 'Synthetic loading failure');
+      assert.equal(await c.evaluate('document.querySelector(".task-loading section").getAttribute("aria-busy")'), 'false');
+    }
     await notes(); await gate(task); await pill(task);
     await waitFor(c, 'Boolean(document.querySelector(".task-loading"))');
     await notes(); await release(); await delay(220);

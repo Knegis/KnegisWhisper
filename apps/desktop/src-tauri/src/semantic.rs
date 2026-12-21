@@ -19,16 +19,16 @@ use std::time::{Duration, Instant};
 use kw_network_policy::managed_peer::ManagedPeer;
 use kw_network_policy::NetworkPolicy;
 use kw_notes_core::semantic::{self, IndexCounts, MeaningHit};
-use kw_security::{LocalApiToken, Secret};
-use kw_sidecar::process::{self, HttpHealth, Launch, Running, StartTimings};
-use kw_sidecar::{catalog::Catalog, pid::PidStore, port};
+use kw_security::Secret;
+use kw_sidecar::process::{self, HttpHealth, Launch, Running};
+use kw_sidecar::{catalog::Catalog, pid::PidStore};
 use kw_storage::{paths, Db};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _, Manager as _, State};
 use tokio::sync::{Mutex, Notify};
 use ts_rs::TS;
 
-use crate::local_llm::{download_gguf, gguf_url, DigestCheck, SizeCheck, API_KEY_ENV};
+use crate::local_llm::{download_gguf, gguf_url, DigestCheck, SizeCheck};
 use crate::state::AppState;
 
 /// Whether search by meaning is on. Off by default.
@@ -309,30 +309,14 @@ impl Semantic {
             .executable()
             .ok_or_else(|| installation.explain("the local model server"))?
             .to_path_buf();
-        let chosen = port::allocate(
-            spec.port_range()
-                .ok_or_else(|| format!("{} is a stdio child and serves no port", spec.name))?,
-            &port::BindProbe,
-        )
-        .map_err(|e| e.to_string())?;
+        let chosen = process::server_port(spec)?;
         let launch = Launch {
             executable,
             args: server_args(&path, chosen),
             port: chosen,
         };
-        let key = LocalApiToken::generate().map_err(|e| e.to_string())?;
-        let running = process::start_with_env(
-            spec,
-            &launch,
-            &[(API_KEY_ENV, key.expose())],
-            &self.pids,
-            &health,
-            StartTimings::default(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let (running, secret) = process::start_llama(spec, &launch, &self.pids, &health).await?;
         let peer = running.peer();
-        let secret = Secret::new(key.expose().to_owned());
         *held = Some(Server {
             running,
             port: chosen,
@@ -489,7 +473,11 @@ where
         let vectors = embed(texts).await?;
         let made: Vec<_> = rows.into_iter().zip(vectors).collect();
         counts
-            .store(semantic::store(db.pool(), model, at, &made))
+            .store(async {
+                semantic::store(db.pool(), model, at, &made)
+                    .await
+                    .map_err(String::from)
+            })
             .await?;
         Ok(made.len())
     };
@@ -505,7 +493,11 @@ async fn enabled(state: &AppState) -> bool {
 async fn status_of(state: &AppState, semantic: &Semantic) -> Result<SemanticStatus, String> {
     let counts = semantic
         .counts
-        .get(semantic::counts(state.db().pool(), &pin().id))
+        .get(async {
+            semantic::counts(state.db().pool(), &pin().id)
+                .await
+                .map_err(String::from)
+        })
         .await?;
     Ok(SemanticStatus {
         enabled: enabled(state).await,
@@ -528,7 +520,7 @@ async fn index_pending(
     let db = state.db();
     let pool = db.pool();
     let began = semantic::generation(pool).await?;
-    let pruned = semantic::prune(pool, model);
+    let pruned = async { semantic::prune(pool, model).await.map_err(String::from) };
     if judged(db, began, pruned).await?.is_none() {
         return Ok(false);
     }
@@ -740,7 +732,9 @@ pub async fn semantic_search(
         let vector = vectors
             .first()
             .ok_or("The embedding server returned no vector.")?;
-        semantic::search(pool, &pin().id, vector, limit.unwrap_or(5).min(10), FLOOR).await
+        semantic::search(pool, &pin().id, vector, limit.unwrap_or(5).min(10), FLOOR)
+            .await
+            .map_err(String::from)
     };
     Ok(judged(state.db(), at, asked).await?.unwrap_or_default())
 }
@@ -839,7 +833,7 @@ mod tests {
         assert!(
             failed
                 .as_ref()
-                .is_err_and(|e| e.contains("note_row_vectors")),
+                .is_err_and(|e| e == "Could not access note storage. Please retry."),
             "{failed:?}"
         );
 

@@ -25,7 +25,7 @@ impl CalendarRuntime {
         let email = match self.read_previous_account(provider).await {
             Ok(Some(email)) => email,
             Ok(None) => return Err(format!("no {} account is connected", provider.name())),
-            Err(_) => return Ok(sync_failure(CalendarProblem::Storage)),
+            Err(error) => return Ok(sync_failure(storage_problem()(error))),
         };
         let result = async {
             let client = self.client(provider).await?;
@@ -348,10 +348,10 @@ impl CalendarRuntime {
             &snapshot.keep_ids,
         )
         .await
-        .map_err(|_| CalendarProblem::Storage)?;
+        .map_err(storage_problem())?;
         calendars_repo::set_sync_token(self.db.pool(), provider.kind(), calendar_id, None)
             .await
-            .map_err(|_| CalendarProblem::Storage)?;
+            .map_err(storage_problem())?;
         Ok((
             u32::try_from(snapshot.rows.len()).unwrap_or(u32::MAX),
             u32::try_from(removed).unwrap_or(u32::MAX),

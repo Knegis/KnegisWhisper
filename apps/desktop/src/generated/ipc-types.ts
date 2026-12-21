@@ -525,6 +525,12 @@ export type WriteError = { code: WriteCode, message: string, recovery: WriteReco
 unchanged: boolean, reference: string, };
 
 /**
+ * A read has no commit to reconcile. The UI can close a missing note
+ * or retry the read without offering to repeat a mutation.
+ */
+export type NoteReadError = { "code": "missing", message: string, } | { "code": "unavailable", message: string, reference: string, };
+
+/**
  * What a note shows of its speaker labels. `None` for a note that never
  * asked for them.
  */
@@ -908,6 +914,18 @@ export type ActivityRecord = { kind: ActivityKind, operation: string, stage: str
 
 export type ActivitySnapshot = { records: Array<ActivityRecord>, meeting: MeetingState, finalisation: FinalisationUpdate, };
 
+export type OverlayPreferences = { supported: boolean, enabled: boolean, vertical: boolean, };
+
+/**
+ * Import an existing OpenWhispr database.
+ */
+export type ImportRequest = {
+/**
+ * Absolute path to the source `transcriptions.db`, as
+ * [`pick_import_file`] returned it.
+ */
+path: string, };
+
 export type RecognitionJob = { operation: string, stage: string, model: string, language: string, reason: string | null, deleteAfter: boolean, };
 
 export type ReviewLine = { start: number, text: string, };
@@ -921,6 +939,12 @@ export type LiveLanguage = { revision: number, current: string, requested: strin
 export type FinalisationProgress = { operationId: number, kind: Kind, stage: Stage, elapsedSeconds: number, };
 
 export type FinalisationUpdate = { revision: number, progress: FinalisationProgress | null, };
+
+/**
+ * A short, non-sensitive classification for the recording indicator.
+ * Provider diagnostics are never used as instructions to the renderer.
+ */
+export type CaptionInterruption = "overflow" | "write" | "resume-timeout" | "send-timeout";
 
 /**
  * What can be said about the meeting session.
@@ -942,6 +966,10 @@ export type MeetingStatus = { liveLanguage: LiveLanguage | null, sessionId: stri
  * running.
  */
 transcriptFailure: string | null,
+/**
+ * Safe for the small panel even when the detailed failure is private.
+ */
+captionInterruption: CaptionInterruption | null,
 /**
  * The provider in use, while there is one.
  */
@@ -1795,6 +1823,11 @@ verifiedBy: VerifiedBy, };
 export type LocalRuntime = { "state": "stopped" } | { "state": "checking", model: string, } | { "state": "loading", model: string, } | { "state": "ready", model: string, port: number, } | { "state": "failed", error: string, } | { "state": "exited", report: string, };
 
 /**
+ * The UI displays a refusal directly and folds technical failures under Details.
+ */
+export type ActionError = { "code": "busy", "message": string } | { "code": "failed", "message": string };
+
+/**
  * What can be said about the local model server without touching the network.
  */
 export type LocalStatus = { runtimeMessage: string,
@@ -1843,6 +1876,11 @@ installDir: string, installDirFellBack: boolean,
  * sentence, for Diagnostics.
  */
 runtime: LocalRuntime, };
+
+/**
+ * The runtime-only projection polled by Dictation.
+ */
+export type ServerHealth = { runtimeMessage: string, runtime: LocalRuntime, port: number | null, };
 
 export type SpeechSetupOptions = { cpuThreads: number, runtimeBytes: number | null, remembered: string | null, };
 
@@ -2014,7 +2052,7 @@ enabled: boolean,
  */
 ready: boolean, modelsDir: string, };
 
-export type KnownVoicesStatus = { enabled: boolean, ready: boolean, reason: string | null, voices: Array<KnownVoice>, enrollmentReason: string | null, };
+export type KnownVoicesStatus = { enabled: boolean, ready: boolean, canInstall: boolean, reason: string | null, voices: Array<KnownVoice>, enrollmentReason: string | null, };
 
 export type KnownVoice = { id: number, displayName: string, compatible: boolean, };
 
@@ -2186,7 +2224,7 @@ count: number, } | { "state": "still-inheriting" } | { "state": "grants-everyone
 /**
  * What the settings screen shows about the local API.
  */
-export type LocalApiStatus = { blockedReason: string | null,
+export type LocalApiStatus = { blockedReason: string | null, accessRevoked: boolean,
 /**
  * Whether the user has switched it on.
  */
@@ -2233,7 +2271,7 @@ export type BinaryLocation = { "state": "sibling", path: string, } | { "state": 
 /**
  * What `Integrations > CLI` shows.
  */
-export type CliStatus = { blockedReason: string | null,
+export type CliStatus = { blockedReason: string | null, accessRevoked: boolean,
 /**
  * The binary's name on this platform, e.g. `knegiswhisper.exe`.
  */
@@ -2262,7 +2300,7 @@ discoveryPermissions: DiscoveryPermissions | null, };
 /**
  * What `Integrations > MCP` shows.
  */
-export type McpStatus = { blockedReason: string | null,
+export type McpStatus = { blockedReason: string | null, accessRevoked: boolean,
 /**
  * The binary's name on this platform, e.g. `knegiswhisper-mcp.exe`.
  */

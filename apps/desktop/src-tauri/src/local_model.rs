@@ -18,9 +18,10 @@
 
 use std::sync::{Arc, RwLock};
 
+use crate::commands::ActionError;
 use kw_sidecar::pid::PidStore;
 use kw_sidecar::process::Health as _;
-use kw_sidecar::{port, process, Catalog, HttpHealth, Launch, Running, StartTimings};
+use kw_sidecar::{process, Catalog, HttpHealth, Launch, Running, StartTimings};
 use kw_storage::paths;
 use kw_transcription_core::local::{self, ServerOptions};
 use kw_transcription_core::models;
@@ -119,12 +120,7 @@ impl Drop for RouteSwitchGuard {
     }
 }
 
-/// What every refusal of a change starts with.
-///
-/// Settings shows a failure that starts with this in view, rather than folded
-/// under Details with the other errors (`src/lib/refusal.ts`): a refusal is
-/// only useful if the person reads what to do. Keep the two in step; the
-/// tests here and in `local_llm` pin every refusal to it.
+/// Keep the existing English copy consistent. It has no role in classification.
 #[cfg(test)]
 pub(crate) const NOT_NOW: &str = "Not now: ";
 const ALREADY_CHANGING: &str =
@@ -366,6 +362,16 @@ impl LocalTranscription {
         )
     }
 
+    /// Run once at startup, before any consumer tries to locate a binary.
+    pub(crate) fn recover_interrupted_installs(&self) {
+        let directory = paths::sidecar_dir().path;
+        for spec in self.catalog.all() {
+            if let Err(error) = kw_sidecar::install::recover_interrupted_install(&directory, spec) {
+                tracing::warn!(sidecar = %spec.name, %error, "could not restore the previous sidecar");
+            }
+        }
+    }
+
     /// For tests elsewhere in the crate, such as the meeting runtime harness:
     /// scratch audio and process records in `dir`, and nothing under the
     /// real data directory, which [`Self::new`] prepares on construction.
@@ -431,11 +437,7 @@ impl LocalTranscription {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.set_runtime(LocalRuntime::Stopped);
         let mut held = self.running.lock().await;
-        if let Some(running) = held.take() {
-            running.stop(&self.pids).await.unwrap_or_else(|err| {
-                tracing::warn!(error = %err, "could not stop the local model server cleanly");
-            });
-        }
+        process::stop_managed(&mut held, &self.pids).await;
         if let Ok(mut port) = self.port.write() {
             *port = None;
         }
@@ -888,36 +890,32 @@ pub struct ModelStatus {
     pub verified_by: VerifiedBy,
 }
 
-/// Everything the settings screen needs, with no network access.
+/// The runtime-only projection polled by Dictation.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerHealth {
+    pub runtime_message: String,
+    pub runtime: LocalRuntime,
+    pub port: Option<u16>,
+}
+
+/// Health polling must never enumerate or hash installed model files.
 #[tauri::command]
-pub async fn local_model_status(
+pub async fn local_server_health(
     local: State<'_, Arc<LocalTranscription>>,
-) -> Result<LocalStatus, String> {
-    let cache = paths::sidecar_dir();
-    let models_dir = paths::model_cache_dir();
+) -> Result<ServerHealth, String> {
+    let (runtime, alive) = server_runtime(&local).await;
+    let port = alive
+        .then(|| local.port.read().ok().and_then(|p| *p))
+        .flatten();
+    Ok(ServerHealth {
+        runtime_message: runtime.message(),
+        runtime,
+        port,
+    })
+}
 
-    let availability = Availability::of(&local.catalog, SIDECAR);
-
-    // One call for both, so they cannot disagree: `Freshness::NotInstalled` is
-    // exactly the case `locate` reports as absent or incomplete.
-    let freshness = sidecar_freshness(&local.catalog, SIDECAR, &cache.path);
-    let server_installed = !matches!(freshness, kw_sidecar::Freshness::NotInstalled);
-
-    let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-    let models = registry
-        .local_asr
-        .whisper
-        .iter()
-        .map(|model| ModelStatus {
-            id: model.id.clone(),
-            name: model.name.clone(),
-            size_mb: model.size_mb,
-            recommended: model.recommended,
-            installed: models::is_installed(&models_dir.path, model),
-            verified_by: VerifiedBy::declared_for(model),
-        })
-        .collect();
-
+async fn server_runtime(local: &LocalTranscription) -> (LocalRuntime, bool) {
     let mut runtime = local
         .runtime
         .read()
@@ -934,6 +932,45 @@ pub async fn local_model_status(
             };
         }
     }
+    (runtime, alive)
+}
+
+/// Everything the settings screen needs, with no network access.
+#[tauri::command]
+pub async fn local_model_status(
+    local: State<'_, Arc<LocalTranscription>>,
+) -> Result<LocalStatus, String> {
+    let cache = paths::sidecar_dir();
+    let models_dir = paths::model_cache_dir();
+
+    let availability = Availability::of(&local.catalog, SIDECAR);
+
+    // One call for both, so they cannot disagree: `Freshness::NotInstalled` is
+    // exactly the case `locate` reports as absent or incomplete.
+    let freshness = sidecar_freshness(&local.catalog, SIDECAR, &cache.path);
+    let server_installed = !matches!(freshness, kw_sidecar::Freshness::NotInstalled);
+
+    let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
+    let root = models_dir.path.clone();
+    let models = tokio::task::spawn_blocking(move || {
+        registry
+            .local_asr
+            .whisper
+            .iter()
+            .map(|model| ModelStatus {
+                id: model.id.clone(),
+                name: model.name.clone(),
+                size_mb: model.size_mb,
+                recommended: model.recommended,
+                installed: models::is_installed(&root, model),
+                verified_by: VerifiedBy::declared_for(model),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| "Model verification interrupted.")?;
+
+    let (runtime, alive) = server_runtime(&local).await;
     Ok(LocalStatus {
         runtime_message: runtime.message(),
         runtime,
@@ -1225,22 +1262,13 @@ pub struct RefreshOutcome {
 
 /// Replace the installed server binary with the one this build pins.
 ///
-/// **Stop, replace, restart.** The application owns the process, so it can put
-/// it down for the length of the install and bring it back afterwards; that is
-/// the whole reason this is a few lines rather than a mechanism.
-///
-/// The alternative considered and rejected was renaming the running install
-/// aside and unpacking over the vacated name. Measured on 2026-09-01 with
-/// `cargo run -p kw-sidecar --example running_exe_lock_probe`, that does work
-/// as far as it goes — on Windows, `rename` of a directory holding a running
-/// executable succeeds where `remove_dir_all` fails with `os error 5`, and the
-/// vacated name can be created immediately. It was rejected because of the
-/// probe's third line: **the renamed-aside directory is still undeletable.**
-/// The lock is on the mapped image file, not on the path. So rename-aside buys
-/// a shorter outage and inherits a directory that cannot be removed until the
-/// process ends, which needs a cleanup pass at some later moment and an
-/// `install` that tolerates finding one. More machinery, for the case where the
-/// user has explicitly asked to replace the thing they are using.
+/// **Stop, replace, restart.** Windows can rename a directory containing a
+/// running server while keeping the executable locked. The app stops its
+/// server first. The installer also checks for other running copies before
+/// renaming the old directory to `.previous`. If publishing fails it restores
+/// that directory. Startup can recover it after an interrupted swap. Only
+/// after publication does the old directory move into staging for cleanup.
+/// See `cargo run -p kw-sidecar --example running_exe_lock_probe`.
 ///
 /// Nothing calls this on its own. Like every other download in this
 /// application, it happens because somebody pressed a button.
@@ -1248,7 +1276,7 @@ pub struct RefreshOutcome {
 pub async fn local_server_refresh(
     app: AppHandle,
     local: State<'_, Arc<LocalTranscription>>,
-) -> Result<RefreshOutcome, String> {
+) -> Result<RefreshOutcome, ActionError> {
     // A change: it stops the server, so it is refused while a dictation, a
     // meeting or an import is using it, and anything that needs the server
     // meanwhile waits for the restart (KNEG-414). Before `operation`, so a
@@ -1258,7 +1286,7 @@ pub async fn local_server_refresh(
     // a revive queued behind it brings back that same model, and refusing
     // dictation here would refuse cloud and Parakeet routes too for the whole
     // download, for a switch that is not happening (KNEG-388).
-    let _change = local.begin_change(None)?;
+    let _change = local.begin_change(None).map_err(ActionError::Busy)?;
     let _operation = local.operation.lock().await;
     let (spec, asset) = local
         .catalog
@@ -1324,7 +1352,7 @@ pub async fn local_server_refresh(
         Err(err) => Err(refresh_failure(&err.to_string(), &restart)),
     }
     }.await;
-    download.finish(result).await
+    download.finish(result).await.map_err(Into::into)
 }
 
 /// Start the local server with an installed model.
@@ -1337,13 +1365,15 @@ pub async fn local_server_start(
     asr: State<'_, Arc<crate::local_asr::LocalAsr>>,
     model_id: String,
     setup_languages: Option<Vec<String>>,
-) -> Result<u16, String> {
+) -> Result<u16, ActionError> {
     let languages = setup_languages
         .map(crate::dictation::validated_local_languages)
         .transpose()?;
     let _switching = local.switching.begin();
     let _route = crate::processing::edit(state.policy().processing(), &runtime)?;
-    let _change = local.begin_change(Some(&model_id))?;
+    let _change = local
+        .begin_change(Some(&model_id))
+        .map_err(ActionError::Busy)?;
     let port = local.start_model(&model_id).await?;
     setup::remember(state.db(), &model_id, languages.as_deref())
         .await
@@ -1914,13 +1944,7 @@ impl LocalTranscription {
             ));
         }
 
-        let chosen = port::allocate(
-            spec.port_range().ok_or_else(|| {
-                format!("{} is a stdio child and does not serve a port", spec.name)
-            })?,
-            &port::BindProbe,
-        )
-        .map_err(|err| err.to_string())?;
+        let chosen = process::server_port(spec)?;
 
         let options = ServerOptions {
             model_path: model_path.display().to_string(),
@@ -1970,11 +1994,13 @@ impl LocalTranscription {
 
 /// Stop the local server.
 #[tauri::command]
-pub async fn local_server_stop(local: State<'_, Arc<LocalTranscription>>) -> Result<(), String> {
+pub async fn local_server_stop(
+    local: State<'_, Arc<LocalTranscription>>,
+) -> Result<(), ActionError> {
     // Refused while something is using the server, as the local text model's
     // stop is while it answers (KNEG-414). On Windows the server also ends with
     // the application through its job; on macOS and Linux it can outlive Quit.
-    let _change = local.begin_change(None)?;
+    let _change = local.begin_change(None).map_err(ActionError::Busy)?;
     local.stop().await;
     Ok(())
 }
@@ -2005,6 +2031,49 @@ pub(crate) async fn ensure_whisper(
 )]
 mod tests {
     use super::*;
+
+    /// Compare only the work the two polling paths differ on. Synthetic
+    /// model bytes keep the timing independent of any installed user model.
+    #[cfg(feature = "tauri-test")]
+    #[tokio::test]
+    #[ignore = "timing probe using a synthetic pinned 16 MiB model"]
+    async fn health_poll_timings() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let local = LocalTranscription::in_directory(
+            kw_network_policy::NetworkPolicy::new().unwrap(),
+            root.path(),
+        )
+        .unwrap();
+        let mut model = kw_provider_registry::registry()
+            .unwrap()
+            .local_asr
+            .whisper
+            .first()
+            .unwrap()
+            .clone();
+        model.file_name = "synthetic.bin".into();
+        let bytes = vec![37_u8; 16 * 1024 * 1024];
+        model.sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+        model.expected_size_bytes = Some(bytes.len() as u64);
+        std::fs::write(root.path().join(&model.file_name), &bytes).unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            assert!(models::is_installed(root.path(), &model));
+            std::hint::black_box(server_runtime(&local).await);
+        }
+        let old = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            std::hint::black_box(server_runtime(&local).await);
+        }
+        let new = start.elapsed();
+        eprintln!("3 polls, one pinned 16 MiB model, server stopped. With integrity pass {old:?}, runtime only {new:?}");
+        // The uncached verification used by the full inventory must still
+        // reject a replacement of exactly the same length.
+        std::fs::write(root.path().join(&model.file_name), vec![38_u8; bytes.len()]).unwrap();
+        assert!(!models::is_installed(root.path(), &model));
+    }
 
     /* ------------------------------- the server's state, as data (KNEG-357) */
 
@@ -2791,10 +2860,8 @@ mod tests {
         assert_eq!(users.try_change().err().as_deref(), Some(IN_USE));
     }
 
-    /// Settings shows a failure that starts with this in view rather than
-    /// under Details (`src/lib/refusal.ts`), so every refusal starts with it.
     #[test]
-    fn every_refusal_starts_with_not_now() {
+    fn model_refusals_cross_ipc_with_a_code_and_the_original_message() {
         for refusal in [
             ServerUser::Dictation.refusal(),
             ServerUser::Meeting.refusal(),
@@ -2802,7 +2869,11 @@ mod tests {
             ALREADY_CHANGING,
             IN_USE,
         ] {
-            assert!(refusal.starts_with(NOT_NOW), "{refusal}");
+            let wire = serde_json::json!(ActionError::Busy(refusal.to_owned()));
+            assert_eq!(
+                wire,
+                serde_json::json!({"code": "busy", "message": refusal})
+            );
         }
     }
 

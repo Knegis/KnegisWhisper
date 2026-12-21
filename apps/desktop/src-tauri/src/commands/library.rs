@@ -515,8 +515,13 @@ pub async fn note_speaker_suggestions(
 pub async fn note_recording_state(
     state: State<'_, AppState>,
     id: i64,
-) -> CmdResult<Option<kw_notes_core::recording_state::NoteRecordingState>> {
-    kw_notes_core::recording_state::get(state.db().pool(), id, state.recording_directory()).await
+) -> Result<
+    Option<kw_notes_core::recording_state::NoteRecordingState>,
+    kw_notes_core::note_error::NoteReadError,
+> {
+    kw_notes_core::recording_state::get(state.db().pool(), id, state.recording_directory())
+        .await
+        .map_err(Into::into)
 }
 
 /// Explicitly retry the deletion requested for this specific recording.
@@ -524,8 +529,13 @@ pub async fn note_recording_state(
 pub async fn note_recording_retry_deletion(
     state: State<'_, AppState>,
     id: i64,
-) -> CmdResult<kw_notes_core::recording_state::NoteRecordingState> {
-    kw_notes_core::recording_state::retry(state.db().pool(), id, state.recording_directory()).await
+) -> Result<
+    kw_notes_core::recording_state::NoteRecordingState,
+    kw_notes_core::write_error::WriteError,
+> {
+    kw_notes_core::recording_state::retry(state.db().pool(), id, state.recording_directory())
+        .await
+        .map_err(Into::into)
 }
 
 /// The recording attached to a note, if it has one.

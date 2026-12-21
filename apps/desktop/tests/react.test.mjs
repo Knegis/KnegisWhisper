@@ -1,0 +1,264 @@
+import test, { after, before, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { createServer } from "vite";
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
+import { mockIPC, mockWindows, clearMocks } from "@tauri-apps/api/mocks";
+
+let vite, dom, root, host;
+before(async () => {
+  dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
+  for (const key of ["window", "document", "HTMLElement", "Node", "Event", "CustomEvent", "MutationObserver", "localStorage"]) {
+    globalThis[key] = dom.window[key];
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  host = document.querySelector("#root");
+  vite = await createServer({
+    configFile: false, appType: "custom", logLevel: "silent",
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: "automatic" },
+  });
+});
+async function mount(Component, props = {}) {
+  root = createRoot(host);
+  await act(async () => root.render(h(Component, props)));
+}
+afterEach(async () => {
+  if (root) await act(async () => root.unmount());
+  root = undefined;
+  clearMocks();
+});
+after(async () => { await vite?.close(); dom?.window.close(); });
+
+test("a successful retry clears the read error without erasing a failed mutation", async () => {
+  const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
+  let api, fail = true;
+  const load = async () => { if (fail) throw Error("offline"); return "loaded"; };
+  function Probe() {
+    api = useRefresh(load);
+    return h("div", null, api.error ?? api.data);
+  }
+  await mount(Probe);
+  assert.equal(host.textContent, "offline");
+  fail = false;
+  await act(api.reload);
+  assert.equal(host.textContent, "loaded");
+  await act(() => api.guard(async () => { throw Error("write failed"); }));
+  await act(api.reload);
+  assert.equal(host.textContent, "write failed");
+});
+
+test("health polling uses the lightweight command and clears the timer on unmount", async t => {
+  const { LocalServerHealth } = await vite.ssrLoadModule("/src/components/LocalServerHealth.tsx");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  mockIPC(cmd => {
+    calls.push(cmd);
+    return { runtimeMessage: "Synthetic ready", runtime: { state: "ready", port: 8191 } };
+  });
+  await mount(LocalServerHealth);
+  assert.match(host.textContent, /Synthetic ready/);
+  assert.deepEqual(calls, ["local_server_health"]);
+  await act(async () => t.mock.timers.tick(2000));
+  assert.deepEqual(calls, ["local_server_health", "local_server_health"]);
+  await act(async () => root.unmount());
+  root = undefined;
+  await act(async () => t.mock.timers.tick(4000));
+  assert.equal(calls.length, 2);
+});
+
+test("Dictation keeps Stop and Retry available during a partial read failure", async () => {
+  mockWindows("main");
+  mockIPC(cmd => {
+    if (cmd === "dictation_state") return "recording";
+    if (cmd === "history") return [];
+    throw Error("synthetic read failure");
+  }, { shouldMockEvents: true });
+  const { DictationView } = await vite.ssrLoadModule("/src/views/Dictation.tsx");
+  await mount(DictationView, { onGoTo: () => {} });
+  assert.match(host.textContent, /Stop and transcribe/);
+  assert.match(host.textContent, /Discard/);
+  assert.match(host.textContent, /Retry/);
+});
+
+test("Dictation keeps the last route read-only across a provider outage and recovers on retry", async t => {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { emit } = await import("@tauri-apps/api/event");
+  const { DictationView } = await vite.ssrLoadModule("/src/views/Dictation.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const original = bridge.invoke;
+  let unavailable;
+  bridge.invoke = async (command, ...args) => {
+    if (command === unavailable) throw Error("Provider inventory unavailable");
+    return original(command, ...args);
+  };
+  await mount(DictationView, { onGoTo: () => {} });
+  const button = label => [...host.querySelectorAll("button")].find(b => b.textContent.trim() === label);
+  const start = button("Start dictation");
+  assert.ok(start);
+  assert.equal(start.disabled, false);
+  assert.match(host.textContent, /Swedish/);
+  for (const command of ["providers", "dictation_route"]) {
+    unavailable = command;
+    await act(async () => { await emit("dictation-languages", ["en"]); });
+    assert.match(host.textContent, /Showing previous speech settings/);
+    assert.match(host.textContent, /Swedish/);
+    assert.equal(button("Start dictation").disabled, true);
+    unavailable = undefined;
+    await act(async () => button("Retry").click());
+    assert.doesNotMatch(host.textContent, /Showing previous speech settings/);
+    assert.equal(button("Start dictation").disabled, false);
+  }
+});
+
+test("fixture refusals use the same recovery codes as recording and summary commands", async t => {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { getNoteSummary, updateNoteSummary, retryNoteRecordingDeletion } = await vite.ssrLoadModule("/src/lib/ipc.ts");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  await assert.rejects(getNoteSummary(-1), { code: "missing" });
+  await assert.rejects(updateNoteSummary(-1, 0, "Draft"), { code: "missing", recovery: "copy", unchanged: true });
+  await assert.rejects(retryNoteRecordingDeletion(-1), { code: "rejected", recovery: "retry", unchanged: true });
+});
+
+test("a microphone refusal remains actionable after translation", async () => {
+  mockWindows("main");
+  mockIPC(command => {
+    if (command === "microphone_check") throw { code: "busy", message: "Vänta tills mötet är slut." };
+    if (command === "input_devices") return [];
+    return null;
+  });
+  const { useMicrophone } = await vite.ssrLoadModule("/src/lib/useMicrophone.ts");
+  let audio;
+  function Probe() { audio = useMicrophone(0); return null; }
+  await mount(Probe);
+  await act(async () => audio.testMicrophone());
+  assert.equal(audio.check.state, "failed");
+  assert.equal(audio.check.refusal, "Vänta tills mötet är slut.");
+});
+
+test("an older read cannot erase a newer success or reintroduce a stale error", async () => {
+  const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
+  const pending = [];
+  const load = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  let api;
+  function Probe() {
+    api = useRefresh(load);
+    return h("div", null, api.error ?? api.data);
+  }
+  await mount(Probe);
+  let latest;
+  await act(async () => { latest = api.reload(); });
+  await act(async () => { pending[1].resolve("newest"); await latest; });
+  await act(async () => { pending[0].reject(Error("late")); });
+  assert.equal(host.textContent, "newest");
+});
+
+test("autosave serializes queued patches and keeps the newest text", async () => {
+  const { useAutosave } = await vite.ssrLoadModule("/src/lib/useAutosave.ts");
+  const saved = [];
+  const pending = Promise.withResolvers();
+  let api;
+  function Probe() {
+    api = useAutosave({ delayMs: 30000, save: async patch => {
+      saved.push(patch);
+      if (saved.length === 1) await pending.promise;
+    } });
+    return h("div", null, api.status);
+  }
+  await mount(Probe);
+  let flushed;
+  await act(async () => {
+    api.schedule({ content: "first" });
+    flushed = api.flush();
+    api.schedule({ title: "title", content: "second" });
+    api.schedule({ content: "latest" });
+  });
+  assert.deepEqual(saved, [{ content: "first" }]);
+  assert.ok(api.hasPending());
+  await act(async () => { pending.resolve(); await flushed; });
+  assert.deepEqual(saved, [{ content: "first" }, { title: "title", content: "latest" }]);
+  assert.equal(api.hasPending(), false);
+  assert.equal(host.textContent, "saved");
+});
+
+test("a refusal remains visible even when the message changes language", async () => {
+  const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
+  const { FailureLine } = await vite.ssrLoadModule("/src/components/FailureLine.tsx");
+  const { startLocalServer } = await vite.ssrLoadModule("/src/lib/ipc.ts");
+  mockIPC(() => { throw { code: "busy", message: "Vänta på mötet." }; });
+  let api;
+  const load = async () => true;
+  function Probe() {
+    api = useRefresh(load);
+    return api.error ? h(FailureLine, { text: "Technical failure", detail: api.error, refusal: api.refusal }) : null;
+  }
+  await mount(Probe);
+  await act(() => api.guard(() => startLocalServer("test")));
+  assert.equal(host.querySelector('[role="alert"]').textContent, "Vänta på mötet.");
+});
+
+test("the keyboard-accessible meeting control minimizes only the current panel and reports refusal", async () => {
+  mockWindows("meeting");
+  const calls = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "meeting_panel_register") return "test-document";
+    if (cmd === "meeting_panel_minimize") {
+      calls.push(args);
+      throw new Error("Wait for the indicator.");
+    }
+    if (cmd === "meeting_stop") throw new Error("Unexpected stop");
+    return null;
+  }, { shouldMockEvents: true });
+  const { MeetingPanel } = await vite.ssrLoadModule("/src/components/MeetingPanel.tsx");
+  const props = {
+    stalled: false, session: 7, elapsed: 3, detail: "Microphone", alert: false,
+    transcriptAllowed: false, rows: [], initialNotes: null, onProblem: () => {},
+    calendarStatus: { sessionId: "test-session" },
+  };
+  await mount(MeetingPanel, props);
+  const button = host.querySelector('button[aria-label="Minimize meeting"]');
+  assert.equal(button.tabIndex, 0);
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("data-tauri-drag-region"), "false");
+  await act(async () => button.click());
+  assert.deepEqual(calls, [{ sessionId: "test-session", documentId: "test-document" }]);
+  assert.match(host.querySelector('[role="alert"]').textContent, /Wait for the indicator/);
+  assert.match(host.textContent, /Stop/);
+  await act(async () => root.render(h(MeetingPanel, { ...props, stalled: true })));
+  assert.equal(button.disabled, true);
+  assert.equal(host.querySelector(".notify-record").disabled, false);
+  assert.match(host.querySelector("[data-recording-indicator]").textContent, /Stopped/);
+});
+
+test("updating the floating meeting session cannot leave a previous calendar line beside Stop", async () => {
+  mockWindows("meeting");
+  mockIPC(() => null, { shouldMockEvents: true });
+  const { MeetingPanel } = await vite.ssrLoadModule("/src/components/MeetingPanel.tsx");
+  const props = {
+    stalled: false, elapsed: 3, detail: "Microphone", alert: false, transcriptAllowed: true,
+    rows: [], initialNotes: null, onProblem: () => {},
+  };
+  const status = (sessionId, title) => ({
+    sessionId, state: "recording", calendarChoices: [], plan: { calendar: { title } },
+    liveLanguage: { revision: 1, current: "en", requested: null },
+  });
+  await mount(MeetingPanel, { ...props, session: 8, calendarStatus: status("first", "Previous calendar event") });
+  await act(async () => root.render(h(MeetingPanel,
+    { ...props, session: 9, calendarStatus: status("second", "Current calendar event") })));
+  assert.equal(host.querySelectorAll(".recording-calendar").length, 1);
+  assert.doesNotMatch(host.textContent, /Previous calendar event/);
+  assert.match(host.textContent, /Current calendar event/);
+  assert.equal(host.querySelectorAll(".live-language").length, 1);
+});

@@ -424,6 +424,12 @@ pub enum CalendarLinkNotice {
     NotSaved,
 }
 
+#[derive(Debug)]
+struct TranscriptFailure {
+    reason: String,
+    interruption: Option<kw_meeting_core::feed::CaptionInterruption>,
+}
+
 /// What can be said about the meeting session.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -448,6 +454,8 @@ pub struct MeetingStatus {
     /// explanation is closer to the truth than a claim that the transcript is
     /// running.
     pub transcript_failure: Option<String>,
+    /// Safe for the small panel even when the detailed failure is private.
+    pub caption_interruption: Option<kw_meeting_core::feed::CaptionInterruption>,
     /// The provider in use, while there is one.
     pub provider: Option<String>,
     /// What the running meeting will be saved as (KNEG-365). `None` unless a
@@ -718,7 +726,7 @@ struct Live {
     /// second start while the first is finishing; the ending task still compares
     /// the cell it was given with the one it found, so this local invariant does
     /// not depend on that wider policy remaining unchanged.
-    transcript_failure: Arc<OnceLock<String>>,
+    transcript_failure: Arc<OnceLock<TranscriptFailure>>,
 }
 
 struct ProviderBuild {
@@ -1010,6 +1018,7 @@ impl MeetingRuntime {
                     MeetingState::Finishing
                 },
                 transcript_failure: None,
+                caption_interruption: None,
                 provider: None,
                 plan: None,
                 session_id,
@@ -1039,7 +1048,14 @@ impl MeetingRuntime {
                         live.pump.is_finished(),
                         live.recorder_end.get().copied(),
                     ),
-                    transcript_failure: live.transcript_failure.get().cloned(),
+                    transcript_failure: live
+                        .transcript_failure
+                        .get()
+                        .map(|failure| failure.reason.clone()),
+                    caption_interruption: live
+                        .transcript_failure
+                        .get()
+                        .and_then(|failure| failure.interruption),
                     provider: Some(live.provider_id.clone()),
                     plan: Some(live.plan.clone()),
                     session_id,
@@ -1060,6 +1076,7 @@ impl MeetingRuntime {
                     finalisation: self.finalisation.lock().await.snapshot(),
                     state: MeetingState::Idle,
                     transcript_failure: None,
+                    caption_interruption: None,
                     provider: None,
                     plan: None,
                     session_id,

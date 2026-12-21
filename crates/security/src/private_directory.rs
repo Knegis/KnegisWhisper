@@ -399,6 +399,7 @@ fn open_input(path: &Path, from_picker: bool) -> std::io::Result<std::fs::File> 
                 // SAFETY: root is a null-terminated drive root.
                 if !from_picker
                     && !matches!(
+                        // SAFETY: The UTF-16 drive root has a trailing NUL and lives through the query.
                         unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) },
                         2 | 3 | 5 | 6
                     )

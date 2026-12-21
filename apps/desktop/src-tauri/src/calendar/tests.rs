@@ -2178,10 +2178,12 @@ async fn a_previous_account_read_failure_is_propagated_not_treated_as_absent() {
         .read_previous_account(CalendarProvider::Google)
         .await
         .unwrap_err();
-    assert!(
-        err.contains("could not read"),
-        "a read failure must surface as an error, not as Ok(None): {err}"
-    );
+    assert!(matches!(
+        err,
+        kw_storage::StorageError::Sqlx(sqlx::Error::PoolClosed)
+    ));
+    // A caller must be able to distinguish the failure without inspecting prose.
+    assert_eq!(storage_problem()(err), CalendarProblem::Storage);
 }
 
 #[tokio::test]

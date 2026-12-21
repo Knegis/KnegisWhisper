@@ -1,4 +1,4 @@
-import { writeCode, writeFailure } from "./writeError.js";
+import { readFailure, writeCode, writeFailure } from "./writeError.js";
 import { readTranscriptPages } from "./transcriptPages.js";
 /**
  * Typed wrappers over the Tauri command boundary.
@@ -22,29 +22,36 @@ import { readTranscriptPages } from "./transcriptPages.js";
  * Rust method and are asserted against it by a Rust test.
  */
 
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { RecognitionStatus, ReviewPage } from "../generated/ipc-types.js";
-import type { ActivitySnapshot } from "../generated/ipc-types.js";
-export const getActivity = () => invoke<ActivitySnapshot>("activity_snapshot");
-export const getRecognition = (noteId: number) => invoke<RecognitionStatus>("meeting_recognition_status", { noteId });
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import type { Commands } from "../generated/commands.js";
+import { actionFailure } from "./refusal.js";
+
+type Args<K extends keyof Commands> = Commands[K]["args"];
+type Params<K extends keyof Commands> = keyof Args<K> extends never ? [] : [args: Args<K>];
+
+function invoke<K extends keyof Commands>(command: K, ...params: Params<K>): Promise<Commands[K]["result"]> {
+  return tauriInvoke(command, params[0]);
+}
+export const getActivity = () => invoke("activity_snapshot");
+export const getRecognition = (noteId: number) => invoke("meeting_recognition_status", { noteId });
 export const startRecognition = (noteId: number, model: string, language: string, previous: string | null) =>
-  invoke<string>("meeting_recognition_start", { noteId, model, language, previous });
+  invoke("meeting_recognition_start", { noteId, model, language, previous });
 export const reviewRecognition = (noteId: number, operation: string, offset: number) =>
-  invoke<ReviewPage>("meeting_recognition_review", { noteId, operation, offset });
+  invoke("meeting_recognition_review", { noteId, operation, offset });
 export const cancelRecognition = (noteId: number, operation: string) =>
-  invoke<void>("meeting_recognition_cancel", { noteId, operation });
+  invoke("meeting_recognition_cancel", { noteId, operation });
 export const acceptRecognition = (noteId: number, operation: string, deleteAfter: boolean, confirmed: boolean) =>
-  invoke<void>("meeting_recognition_accept", { noteId, operation, confirmed, deleteAfter });
-import type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
+  invoke("meeting_recognition_accept", { noteId, operation, confirmed, deleteAfter });
+import type { ShareOptions } from "../generated/sharing-types.js";
 export type { ShareOptions, SharePreview, ShareStatus } from "../generated/sharing-types.js";
-export const folderSharePreview = (folderId: number) => invoke<SharePreview>("folder_share_preview", { folderId });
-export const folderShareExport = (folderId: number, noteIds: number[], options: ShareOptions) => invoke<string>("folder_share_export", { folderId, noteIds, options });
-export const folderSharePickImport = () => invoke<string>("folder_share_pick_import");
-export const folderShareStatus = () => invoke<ShareStatus | null>("folder_share_status");
-export const folderShareImport = (operationId: string, folderName: string) => invoke<void>("folder_share_import", { operationId, folderName });
-export const folderShareCancel = (operationId: string) => invoke<void>("folder_share_cancel", { operationId });
-export const folderShareDismiss = (operationId: string) => invoke<void>("folder_share_dismiss", { operationId });
-export const folderShareShowExport = (operationId: string) => invoke<void>("folder_share_show_export", { operationId });
+export const folderSharePreview = (folderId: number) => invoke("folder_share_preview", { folderId });
+export const folderShareExport = (folderId: number, noteIds: number[], options: ShareOptions) => invoke("folder_share_export", { folderId, noteIds, options });
+export const folderSharePickImport = () => invoke("folder_share_pick_import");
+export const folderShareStatus = () => invoke("folder_share_status");
+export const folderShareImport = (operationId: string, folderName: string) => invoke("folder_share_import", { operationId, folderName });
+export const folderShareCancel = (operationId: string) => invoke("folder_share_cancel", { operationId });
+export const folderShareDismiss = (operationId: string) => invoke("folder_share_dismiss", { operationId });
+export const folderShareShowExport = (operationId: string) => invoke("folder_share_show_export", { operationId });
 import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { QuitAnswer } from "./settingsDrafts.js";
 
@@ -122,6 +129,8 @@ import type {
   LocalLlmProgress,
   LocalLlmStatus,
   LocalRuntime,
+  OverlayPreferences,
+  ServerHealth,
   LocalStatus,
   McpStatus,
   MediaImportProgress,
@@ -379,31 +388,31 @@ export function isCaptureExclusionConfirmed(c: CaptureExclusion): boolean {
 }
 
 export async function getDiagnostics(): Promise<Diagnostics> {
-  return invoke<Diagnostics>("diagnostics");
+  return invoke("diagnostics");
 }
 
 /* ----------------------------------------------------------------- hotkeys */
 
 export function startHotkeyCapture(): Promise<number> {
-  return invoke<number>("hotkey_capture_start");
+  return invoke("hotkey_capture_start");
 }
 export function endHotkeyCapture(token: number): Promise<void> {
-  return invoke<void>("hotkey_capture_end", { token });
+  return invoke("hotkey_capture_end", { token });
 }
 
 export async function setHotkeyPortal(enabled: boolean): Promise<void> {
-  return invoke<void>("hotkey_set_portal", { enabled });
+  return invoke("hotkey_set_portal", { enabled });
 }
 
 export async function getHotkeys(): Promise<HotkeyReport> {
-  return invoke<HotkeyReport>("hotkeys");
+  return invoke("hotkeys");
 }
 
 export async function setHotkey(
   action: HotkeyAction,
   accelerators: string,
 ): Promise<HotkeyChange> {
-  return invoke<HotkeyChange>("hotkey_set", { action, accelerators });
+  return invoke("hotkey_set", { action, accelerators });
 }
 
 /**
@@ -418,7 +427,7 @@ export async function setHotkeyMode(
   action: HotkeyAction,
   mode: HotkeyMode,
 ): Promise<HotkeyChange> {
-  return invoke<HotkeyChange>("hotkey_set_mode", { action, mode });
+  return invoke("hotkey_set_mode", { action, mode });
 }
 
 /** Fired when a registered hotkey is pressed. Mirrors `shortcuts::HotkeyFired`. */
@@ -444,21 +453,21 @@ export async function onHotkey(
  * reporting as permitted with no client behind any of them.
  */
 export async function getMeetingProviders(): Promise<MeetingProviderSummary[]> {
-  return invoke<MeetingProviderSummary[]>("meeting_providers");
+  return invoke("meeting_providers");
 }
 
 export function changeMeetingLanguage(sessionId: string, revision: number, language: string): Promise<LiveLanguage> {
-  return invoke<LiveLanguage>("meeting_change_language", { sessionId, revision, language });
+  return invoke("meeting_change_language", { sessionId, revision, language });
 }
 
 export async function getMeetingStatus(): Promise<MeetingStatus> {
-  return invoke<MeetingStatus>("meeting_status");
+  return invoke("meeting_status");
 }
 export async function getRecoverableRecordings(): Promise<RecoverableRecording[]> {
-  return invoke<RecoverableRecording[]>("meeting_recoverable_recordings");
+  return invoke("meeting_recoverable_recordings");
 }
 export async function recoverMeetingRecording(storageKey: string): Promise<MeetingOutcome> {
-  return invoke<MeetingOutcome>("meeting_recover_recording", { storageKey });
+  return invoke("meeting_recover_recording", { storageKey });
 }
 
 /**
@@ -468,7 +477,7 @@ export async function recoverMeetingRecording(storageKey: string): Promise<Meeti
  * recording a note owns.
  */
 export async function deleteMeetingRecordings(storageKeys: readonly string[]): Promise<void> {
-  return invoke("meeting_delete_recording", { storageKeys });
+  return invoke("meeting_delete_recording", { storageKeys: [...storageKeys] });
 }
 export async function saveMeetingNotificationPlacement(): Promise<void> { return invoke("meeting_notification_placement_save"); }
 export async function resetMeetingNotificationPlacement(): Promise<void> { return invoke("meeting_notification_placement_reset"); }
@@ -495,8 +504,8 @@ export async function startMeeting(
   systemAudio: boolean,
   options: MeetingStartOptions = {},
 ): Promise<Sources> {
-  return invoke<Sources>("meeting_start", {
-    provider, systemAudio, title: options.title, folderId: options.folderId,
+  return invoke("meeting_start", {
+    provider, systemAudio, title: options.title ?? null, folderId: options.folderId ?? null,
     ...(options.calendar === undefined ? {} : { calendar: options.calendar }),
   });
 }
@@ -512,11 +521,16 @@ export async function onMeetingPlanChanged(handler: () => void): Promise<Unliste
 type IndicatorRequest = { sessionId: string; documentId: string; requestId: string };
 let registration: Promise<string> | undefined;
 export function registerMeetingPanel(): Promise<string> {
-  registration ??= invoke<string>("meeting_panel_register").catch((error: unknown) => {
+  registration ??= invoke("meeting_panel_register").catch((error: unknown) => {
     registration = undefined;
     throw error;
   });
   return registration;
+}
+
+export async function minimizeMeetingPanel(sessionId: string): Promise<void> {
+  const documentId = await registerMeetingPanel();
+  return invoke("meeting_panel_minimize", { sessionId, documentId });
 }
 
 export function onMeetingIndicator(handler: (challenge: IndicatorRequest) => void): UnlistenFn {
@@ -547,9 +561,9 @@ export function onMeetingIndicatorLost(handler: () => void): UnlistenFn {
 
 export type MeetingEdit = { sessionId: string; revision: number; markdown: string };
 export async function stopMeeting(sessionId: string | null, edit?: MeetingEdit): Promise<MeetingOutcome> {
-  const lastEdit = edit?.sessionId === sessionId ? [edit.revision, edit.markdown] : null;
+  const lastEdit: [number, string] | null = edit?.sessionId === sessionId ? [edit.revision, edit.markdown] : null;
   const documentId = registration ? await registration : null;
-  return invoke<MeetingOutcome>("meeting_stop", { sessionId, documentId, lastEdit });
+  return invoke("meeting_stop", { sessionId, documentId, lastEdit });
 }
 export async function updateMeetingNotes(edit: MeetingEdit, stageOnly = false): Promise<void> {
   const request = { ...edit, documentId: await registerMeetingPanel() };
@@ -559,7 +573,7 @@ export async function updateMeetingNotes(edit: MeetingEdit, stageOnly = false): 
 export async function pendingMeetingDraft(dismiss: string | null = null): Promise<[string, string] | null> {
   return invoke("meeting_pending_draft", { dismiss });
 }
-export async function getMeetingNotes(sessionId: string): Promise<string> { return invoke<string>("meeting_notes_get", { sessionId, documentId: await registerMeetingPanel() }); }
+export async function getMeetingNotes(sessionId: string): Promise<string> { return invoke("meeting_notes_get", { sessionId, documentId: await registerMeetingPanel() }); }
 
 type MeetingNotesFlush = { requestId: string; error: string | null };
 let nextMeetingNotesFlush = 0;
@@ -670,7 +684,7 @@ export async function setMeetingPrompt(enabled: boolean): Promise<void> {
  * so a running meeting's own choice is `MeetingStatus.plan.deleteRecording`.
  */
 export async function getMeetingDeleteRecordings(): Promise<boolean> {
-  return invoke<boolean>("meeting_delete_recordings");
+  return invoke("meeting_delete_recordings");
 }
 
 export async function setMeetingDeleteRecordings(enabled: boolean): Promise<void> {
@@ -679,7 +693,7 @@ export async function setMeetingDeleteRecordings(enabled: boolean): Promise<void
 
 /** The two diarization models, and whether speaker labels can run. */
 export async function getDiarizationStatus(): Promise<DiarizationStatus> {
-  return invoke<DiarizationStatus>("diarization_status");
+  return invoke("diarization_status");
 }
 
 /**
@@ -706,7 +720,7 @@ export async function setDiarizationEnabled(enabled: boolean): Promise<void> {
 }
 
 export async function getMeetingDetectLists(): Promise<DetectLists> {
-  return invoke<DetectLists>("meeting_detect_lists");
+  return invoke("meeting_detect_lists");
 }
 
 export async function setMeetingDetectLists(lists: DetectLists): Promise<void> {
@@ -718,7 +732,7 @@ export async function setMeetingDetectLists(lists: DetectLists): Promise<void> {
  * detection where the provider supports it.
  */
 export async function getMeetingLanguage(): Promise<string> {
-  return invoke<string>("meeting_language");
+  return invoke("meeting_language");
 }
 
 export async function setMeetingLanguage(language: string): Promise<void> {
@@ -731,7 +745,7 @@ export async function setMeetingLanguage(language: string): Promise<void> {
  * a detection offer reads the same choice inside the native recording command.
  */
 export async function getMeetingProvider(): Promise<string | null> {
-  return invoke<string | null>("meeting_provider");
+  return invoke("meeting_provider");
 }
 
 /** Rejects an id this build has no client for; the setting never holds one. */
@@ -744,7 +758,7 @@ export async function setMeetingProvider(provider: string): Promise<void> {
  * Automatic. Read by Rust at Start; the screens read it to show and to check it.
  */
 export async function getMeetingLocalModel(): Promise<string | null> {
-  return invoke<string | null>("meeting_local_model");
+  return invoke("meeting_local_model");
 }
 
 /** `null` is Automatic. Rejects a model this build doesn't know. */
@@ -754,7 +768,7 @@ export async function setMeetingLocalModel(model: string | null): Promise<void> 
 
 /** Terms to bias recognition towards. How many survive depends on the provider. */
 export async function getMeetingKeyterms(): Promise<string[]> {
-  return invoke<string[]>("meeting_keyterms");
+  return invoke("meeting_keyterms");
 }
 
 export async function setMeetingKeyterms(keyterms: string[]): Promise<void> {
@@ -774,7 +788,7 @@ export async function reviewMeetingConfig(
   language: string,
   keyterms: string[],
 ): Promise<ConfigReview> {
-  return invoke<ConfigReview>("meeting_review_config", {
+  return invoke("meeting_review_config", {
     provider,
     language,
     keyterms,
@@ -797,7 +811,7 @@ export async function onMeetingOffer(
 /* ---------------------------------------------------------------- providers */
 
 export async function getProviders(): Promise<ProviderSummary[]> {
-  return invoke<ProviderSummary[]>("providers");
+  return invoke("providers");
 }
 
 /**
@@ -808,7 +822,7 @@ export async function getProviders(): Promise<ProviderSummary[]> {
  * `config/provider-registry.json` through Rust, so no screen writes a slot name.
  */
 export async function getCredentialSlots(): Promise<CredentialSlotStatus[]> {
-  return invoke<CredentialSlotStatus[]>("credential_slots");
+  return invoke("credential_slots");
 }
 
 /**
@@ -843,7 +857,7 @@ export async function setProviderCredential(
 export async function isProviderCredentialPresent(
   slot: string,
 ): Promise<boolean> {
-  return invoke<boolean>("provider_credential_present", { slot });
+  return invoke("provider_credential_present", { slot });
 }
 
 /**
@@ -851,7 +865,7 @@ export async function isProviderCredentialPresent(
  * provider is connected — a stored credential does not.
  */
 export async function probeProviders(): Promise<ProbeReport> {
-  return invoke<ProbeReport>("probe_providers");
+  return invoke("probe_providers");
 }
 
 /**
@@ -878,7 +892,7 @@ export function isProviderConnected(
  * with no credential resolves differently from what the setting says.
  */
 export async function getReasoningStatus(): Promise<ReasoningStatus> {
-  return invoke<ReasoningStatus>("reasoning_status");
+  return invoke("reasoning_status");
 }
 
 /**
@@ -890,7 +904,7 @@ export async function getReasoningStatus(): Promise<ReasoningStatus> {
 export async function setCleanup(
   settings: CleanupSettings,
 ): Promise<CleanupRoute> {
-  return invoke<CleanupRoute>("reasoning_set_cleanup", { settings });
+  return invoke("reasoning_set_cleanup", { settings });
 }
 
 /**
@@ -920,7 +934,7 @@ export async function clearEnterpriseConfig(provider: string): Promise<void> {
  * yet dismissed, on a profile that has never dictated.
  */
 export async function isSetupGuidePending(): Promise<boolean> {
-  return invoke<boolean>("setup_guide_pending");
+  return invoke("setup_guide_pending");
 }
 
 /** The setup guide was finished or skipped. It is not shown again. */
@@ -932,12 +946,12 @@ export async function dismissSetupGuide(): Promise<void> {
 
 /** Whether KnegisWhisper starts when you sign in: the system's own entry, read each time (KNEG-630). */
 export async function getStartAtSignIn(): Promise<boolean> {
-  return invoke<boolean>("autostart_get");
+  return invoke("autostart_get");
 }
 
 /** Start, or stop starting, at sign-in. Resolves to the state read back. Refused in a development build. */
 export async function setStartAtSignIn(enabled: boolean): Promise<boolean> {
-  return invoke<boolean>("autostart_set", { enabled });
+  return invoke("autostart_set", { enabled });
 }
 
 /* ------------------------------------------------------------------ history */
@@ -948,18 +962,18 @@ export async function getHistory(
 ): Promise<Transcription[]> {
   // `after` is a cursor, not an offset: entries are ordered by id descending,
   // so paging by id stays stable while new dictations arrive.
-  return invoke<Transcription[]>("history", {
+  return invoke("history", {
     limit: limit ?? null,
     after: after ?? null,
   });
 }
 
 export async function deleteHistoryEntry(id: number): Promise<boolean> {
-  return invoke<boolean>("history_delete", { id });
+  return invoke("history_delete", { id });
 }
 
 export async function clearHistory(): Promise<number> {
-  return invoke<number>("history_clear");
+  return invoke("history_clear");
 }
 
 /**
@@ -972,11 +986,11 @@ export async function clearHistory(): Promise<number> {
  * `clearHistory` above is the only thing that removes what is already stored.
  */
 export async function getHistoryEnabled(): Promise<boolean> {
-  return invoke<boolean>("history_enabled");
+  return invoke("history_enabled");
 }
 
 export async function setHistoryEnabled(enabled: boolean): Promise<void> {
-  return invoke<void>("history_set_enabled", { enabled });
+  return invoke("history_set_enabled", { enabled });
 }
 
 /**
@@ -990,11 +1004,11 @@ export async function setHistoryEnabled(enabled: boolean): Promise<void> {
  * second version to be kept on.
  */
 export async function getKeepRawText(): Promise<boolean> {
-  return invoke<boolean>("history_keep_raw_text");
+  return invoke("history_keep_raw_text");
 }
 
 export async function setKeepRawText(enabled: boolean): Promise<void> {
-  return invoke<void>("history_set_keep_raw_text", { enabled });
+  return invoke("history_set_keep_raw_text", { enabled });
 }
 
 /* --------------------------------------------------------------------- notes */
@@ -1016,7 +1030,7 @@ export async function getNotes(options?: {
   person?: string;
   limit?: number;
 }): Promise<Note[]> {
-  return invoke<Note[]>("notes_list", {
+  return invoke("notes_list", {
     noteType: options?.noteType ?? null,
     folderId: options?.folderId ?? null,
     person: options?.person ?? null,
@@ -1026,26 +1040,26 @@ export async function getNotes(options?: {
 
 /** Lightweight desktop lists; full `getNotes` remains available to existing callers. */
 export async function getNoteSummaries(options?: { noteType?: string; folderId?: number; person?: string; limit?: number; unfiled?: boolean }): Promise<NoteListItem[]> {
-  return invoke<NoteListItem[]>("notes_list_summaries", {
+  return invoke("notes_list_summaries", {
     noteType: options?.noteType ?? null, folderId: options?.folderId ?? null,
     person: options?.person ?? null, limit: options?.limit ?? null,
     unfiled: options?.unfiled ?? null,
   });
 }
 /** How many notes there are outside Trash: in all, in no folder and per folder (KNEG-601). */
-export const getNoteCounts = () => invoke<import("../generated/ipc-types.js").NoteCounts>("notes_counts");
-export const getNoteSummaryMetadata = (id: number) => invoke<NoteListItem | null>("notes_get_summary", { id });
+export const getNoteCounts = () => invoke("notes_counts");
+export const getNoteSummaryMetadata = (id: number) => invoke("notes_get_summary", { id });
 
 /**
  * Everyone named by email on a note, the most notes first (KNEG-362). People
  * with a name and no email are not listed: the email is who they are.
  */
 export async function getPeoplePage(limit = 51, offset = 0): Promise<Person[]> {
-  return invoke<Person[]>("people_page", { limit, offset });
+  return invoke("people_page", { limit, offset });
 }
 
 export async function getPeople(): Promise<Person[]> {
-  return invoke<Person[]>("people_list");
+  return invoke("people_list");
 }
 
 /**
@@ -1054,7 +1068,7 @@ export async function getPeople(): Promise<Person[]> {
  * comes back in plain words, to be shown as it is.
  */
 export async function setNoteParticipants(id: number, participants: ParticipantRequest[]): Promise<boolean> {
-  return invoke<boolean>("notes_set_participants", { id, participants });
+  return invoke("notes_set_participants", { id, participants });
 }
 
 /** Full-text search. The query is prose; Rust escapes it into FTS5 syntax. */
@@ -1062,18 +1076,18 @@ export async function searchNotes(
   query: string,
   limit?: number,
 ): Promise<SearchHit[]> {
-  return invoke<SearchHit[]>("notes_search", {
+  return invoke("notes_search", {
     query,
     limit: limit ?? null,
   });
 }
 
 export async function getNote(id: number): Promise<WorkspaceNote | null> {
-  return invoke<WorkspaceNote | null>("notes_get", { id });
+  return invoke("notes_get", { id });
 }
 
 export async function createNote(request: NewNote): Promise<number> {
-  return invoke<number>("notes_create", { request });
+  return invoke("notes_create", { request });
 }
 
 /** Returns whether the note existed. */
@@ -1083,7 +1097,7 @@ export async function updateNote(
   id: number,
   request: NoteUpdate,
 ): Promise<boolean> {
-  return invoke<boolean>("notes_update", { id, request }).catch(writeFailure);
+  return invoke("notes_update", { id, request }).catch(writeFailure);
 }
 
 /**
@@ -1092,7 +1106,7 @@ export async function updateNote(
  * absent or set.
  */
 export async function setNoteFolder(id: number, folderId: number | null): Promise<boolean> {
-  return invoke<boolean>("notes_set_folder", { id, folderId });
+  return invoke("notes_set_folder", { id, folderId });
 }
 
 /* --------------------------------------------------------------------- trash */
@@ -1103,12 +1117,12 @@ export async function setNoteFolder(id: number, folderId: number | null): Promis
  * already in Trash. `restoreNote` undoes it.
  */
 export async function trashNote(id: number): Promise<boolean> {
-  return invoke<boolean>("notes_trash", { id });
+  return invoke("notes_trash", { id });
 }
 
 /** Bring a note back from Trash. Returns whether it came back. */
 export async function restoreNote(id: number): Promise<boolean> {
-  return invoke<boolean>("notes_restore", { id });
+  return invoke("notes_restore", { id });
 }
 
 /**
@@ -1117,12 +1131,12 @@ export async function restoreNote(id: number): Promise<boolean> {
  * for good from here.
  */
 export async function deleteNoteForever(id: number): Promise<boolean> {
-  return invoke<boolean>("notes_delete_forever", { id });
+  return invoke("notes_delete_forever", { id });
 }
 
 /** Everything in Trash, most recently trashed first, with what their recordings take. */
 export async function getTrash(): Promise<TrashSummary> {
-  return invoke<TrashSummary>("notes_trash_list");
+  return invoke("notes_trash_list");
 }
 
 /**
@@ -1131,20 +1145,20 @@ export async function getTrash(): Promise<TrashSummary> {
  * say -- stays. Returns how many went.
  */
 export async function emptyTrash(ids: number[]): Promise<number> {
-  return invoke<number>("notes_empty_trash", { ids });
+  return invoke("notes_empty_trash", { ids });
 }
 
 export async function getFolders(): Promise<Folder[]> {
-  return invoke<Folder[]>("folders_list");
+  return invoke("folders_list");
 }
 
 export async function createFolder(name: string): Promise<number> {
-  return invoke<number>("folder_create", { name });
+  return invoke("folder_create", { name });
 }
 
 /** Delete a folder. Its notes survive, with no folder. */
 export async function deleteFolder(id: number): Promise<boolean> {
-  return invoke<boolean>("folder_delete", { id });
+  return invoke("folder_delete", { id });
 }
 
 /* --------------------------------------------------------------- recordings */
@@ -1159,21 +1173,21 @@ export async function deleteFolder(id: number): Promise<boolean> {
  * direction.
  */
 export async function getNoteRecordingState(id: number): Promise<NoteRecordingState | null> {
-  return invoke<NoteRecordingState | null>("note_recording_state", { id });
+  return invoke("note_recording_state", { id }).catch(readFailure);
 }
 export async function retryNoteRecordingDeletion(id: number): Promise<NoteRecordingState> {
-  return invoke<NoteRecordingState>("note_recording_retry_deletion", { id });
+  return invoke("note_recording_retry_deletion", { id }).catch(writeFailure);
 }
 
 export async function getNoteRecording(
   id: number,
 ): Promise<NoteRecording | null> {
-  return invoke<NoteRecording | null>("note_recording_get", { id });
+  return invoke("note_recording_get", { id });
 }
 
 /** Rust picks and copies the original WAV; cancellation returns null. */
 export async function attachNoteRecording(id: number): Promise<NoteRecording | null> {
-  return invoke<NoteRecording | null>("note_recording_attach_from_dialog", { id }).catch(writeFailure);
+  return invoke("note_recording_attach_from_dialog", { id }).catch(writeFailure);
 }
 
 /**
@@ -1186,7 +1200,7 @@ export async function getNoteTranscriptRows(
   id: number,
   active?: () => boolean,
 ): Promise<TranscriptRow[]> {
-  return readTranscriptPages(continuation => invoke<TranscriptPage>("note_transcript_rows", { id, continuation }), active);
+  return readTranscriptPages(continuation => invoke("note_transcript_rows", { id, continuation }), active);
 }
 
 /** Name one diarised speaker of a note. An empty name removes the name; the rows go back to "Speaker N". */
@@ -1196,7 +1210,7 @@ export async function renameNoteSpeaker(id: number, speakerId: string, name: str
 
 /** Names worth offering while typing: this note's calendar participants, then names used on other notes. */
 export async function getNoteSpeakerSuggestions(id: number): Promise<string[]> {
-  return invoke<string[]>("note_speaker_suggestions", { id });
+  return invoke("note_speaker_suggestions", { id });
 }
 
 /**
@@ -1237,7 +1251,7 @@ export async function exportNote(
   id: number,
   format: ExportFormat,
 ): Promise<ExportedTranscript> {
-  return invoke<ExportedTranscript>("note_export", { id, format });
+  return invoke("note_export", { id, format });
 }
 
 /**
@@ -1251,18 +1265,18 @@ export async function exportNoteToFile(
   id: number,
   format: ExportFormat,
 ): Promise<string | null> {
-  return invoke<string | null>("note_export_to_file", { id, format });
+  return invoke("note_export_to_file", { id, format });
 }
 
 /* ------------------------------------------------------------------ settings */
 
-export const getHomeTitlesHidden = () => invoke<boolean>("home_titles_hidden");
+export const getHomeTitlesHidden = () => invoke("home_titles_hidden");
 export async function setHomeTitlesHidden(hidden: boolean): Promise<void> {
-  return invoke<void>("home_set_titles_hidden", { hidden });
+  return invoke("home_set_titles_hidden", { hidden });
 }
 
 export async function getSetting(key: string): Promise<unknown> {
-  return invoke<unknown>("settings_get", { key });
+  return invoke("settings_get", { key });
 }
 
 export async function setSetting(key: string, value: unknown): Promise<void> {
@@ -1284,13 +1298,13 @@ export async function setSetting(key: string, value: unknown): Promise<void> {
  * every key look reachable.
  */
 export async function getSettingsKeys(): Promise<string[]> {
-  return invoke<string[]>("settings_keys");
+  return invoke("settings_keys");
 }
 
 /* -------------------------------------------------------------------- import */
 
 export async function importOpenWhispr(path: string): Promise<ImportReport> {
-  return invoke<ImportReport>("import_openwhispr", { request: { path } });
+  return invoke("import_openwhispr", { request: { path } });
 }
 
 /**
@@ -1321,7 +1335,7 @@ export async function importOpenWhispr(path: string): Promise<ImportReport> {
 export async function pickImportFile(
   kind: ImportPickKind,
 ): Promise<string | null> {
-  return invoke<string | null>("pick_import_file", { kind });
+  return invoke("pick_import_file", { kind });
 }
 
 /* ---------------------------------------------------------------- dictation */
@@ -1331,20 +1345,20 @@ export function pendingPaste(dismiss: number | null = null): Promise<[number, st
 }
 
 export async function getDictationState(): Promise<SessionState> {
-  return invoke<SessionState>("dictation_state");
+  return invoke("dictation_state");
 }
 
 /** Start recording, or finish and transcribe. One call, because one hotkey. */
 export async function toggleDictation(): Promise<DictationOutcome> {
-  return invoke<DictationOutcome>("dictation_toggle");
+  return invoke("dictation_toggle");
 }
 
 export async function cancelDictation(): Promise<DictationOutcome> {
-  return invoke<DictationOutcome>("dictation_cancel");
+  return invoke("dictation_cancel");
 }
 
 export async function getInputDevices(): Promise<InputDevice[]> {
-  return invoke<InputDevice[]>("input_devices");
+  return invoke("input_devices");
 }
 
 /**
@@ -1354,7 +1368,7 @@ export async function getInputDevices(): Promise<InputDevice[]> {
  * the microphone it opened.
  */
 export async function setInputDevice(device: string | null): Promise<void> {
-  return invoke<void>("dictation_set_device", { device });
+  return invoke("dictation_set_device", { device });
 }
 
 /**
@@ -1365,7 +1379,7 @@ export async function setInputDevice(device: string | null): Promise<void> {
  * KNEG-341, and meetings read the same choice at Start.
  */
 export async function getInputDevice(): Promise<string | null> {
-  return invoke<string | null>("dictation_device");
+  return invoke("dictation_device");
 }
 
 /**
@@ -1376,7 +1390,7 @@ export async function getInputDevice(): Promise<string | null> {
  * a dictation records, or another check runs.
  */
 export async function checkMicrophone(): Promise<MicrophoneCheck> {
-  return invoke<MicrophoneCheck>("microphone_check");
+  return invoke("microphone_check").catch(actionFailure);
 }
 
 /**
@@ -1386,7 +1400,7 @@ export async function checkMicrophone(): Promise<MicrophoneCheck> {
  * the end of their first dictation. False on Linux today.
  */
 export async function isInsertionSupported(): Promise<boolean> {
-  return invoke<boolean>("insertion_supported");
+  return invoke("insertion_supported");
 }
 
 export async function onDictationState(
@@ -1430,13 +1444,18 @@ export async function onAudioLevel(
 
 /* -------------------------------------------------------- local transcription */
 
+export type { ServerHealth };
+export async function getServerHealth(): Promise<ServerHealth> {
+  return invoke("local_server_health");
+}
+
 export async function getLocalStatus(): Promise<LocalStatus> {
-  return invoke<LocalStatus>("local_model_status");
+  return invoke("local_model_status");
 }
 
 /** Download and verify the server and one model. Returns how it was verified. */
 export async function installLocalModel(modelId: string, approvedBytes?: number): Promise<string> {
-  return invoke<string>("local_model_install", { modelId, approvedBytes });
+  return invoke("local_model_install", { modelId, approvedBytes: approvedBytes ?? null });
 }
 
 export async function getSpeechSetupOptions(): Promise<SpeechSetupOptions> {
@@ -1449,11 +1468,11 @@ export async function activateSpeechSetup(modelId: string, setupLanguages: strin
 }
 
 export async function startLocalServer(modelId: string, setupLanguages?: string[]): Promise<number> {
-  return invoke<number>("local_server_start", { modelId, setupLanguages });
+  return invoke("local_server_start", { modelId, setupLanguages: setupLanguages ?? null }).catch(actionFailure);
 }
 
 export async function stopLocalServer(): Promise<void> {
-  return invoke<void>("local_server_stop");
+  return invoke("local_server_stop").catch(actionFailure);
 }
 
 /**
@@ -1464,14 +1483,14 @@ export async function stopLocalServer(): Promise<void> {
  * from the replacement because they can go different ways.
  */
 export async function refreshLocalServer(): Promise<RefreshOutcome> {
-  return invoke<RefreshOutcome>("local_server_refresh");
+  return invoke("local_server_refresh").catch(actionFailure);
 }
 
 /* ---------------------------------------------------- local ASR (sherpa) */
 
 /** The sherpa models, what is installed, and which one is selected. */
 export async function getSherpaStatus(): Promise<SherpaStatus> {
-  return invoke<SherpaStatus>("sherpa_status");
+  return invoke("sherpa_status");
 }
 
 /**
@@ -1482,12 +1501,12 @@ export async function getSherpaStatus(): Promise<SherpaStatus> {
  * progress bar would be a way for them to disagree.
  */
 export async function installSherpaModel(modelId: string): Promise<void> {
-  return invoke<void>("sherpa_install_model", { modelId });
+  return invoke("sherpa_install_model", { modelId });
 }
 
 /** Send dictation to one installed sherpa model. */
 export async function selectSherpaModel(modelId: string): Promise<void> {
-  return invoke<void>("sherpa_use_model", { modelId });
+  return invoke("sherpa_use_model", { modelId });
 }
 
 /**
@@ -1503,7 +1522,7 @@ export async function selectSherpaModel(modelId: string): Promise<void> {
  * advertise.
  */
 export async function selectSherpaStreamModel(modelId: string): Promise<void> {
-  return invoke<void>("sherpa_use_stream_model", { modelId });
+  return invoke("sherpa_use_stream_model", { modelId });
 }
 
 export async function onInstallProgress(
@@ -1517,7 +1536,7 @@ export async function onInstallProgress(
 /* --------------------------------------------------- local text generation */
 
 export async function getLocalLlmStatus(): Promise<LocalLlmStatus> {
-  return invoke<LocalLlmStatus>("local_llm_status");
+  return invoke("local_llm_status");
 }
 
 /**
@@ -1526,16 +1545,16 @@ export async function getLocalLlmStatus(): Promise<LocalLlmStatus> {
  * These are gigabytes. The caller shows the size before offering the button.
  */
 export async function installLocalLlm(modelId: string): Promise<void> {
-  return invoke<void>("local_llm_install", { modelId });
+  return invoke("local_llm_install", { modelId });
 }
 
 /** Start the server on a model, and return the port it took. */
 export async function startLocalLlm(modelId: string): Promise<number> {
-  return invoke<number>("local_llm_start", { modelId });
+  return invoke("local_llm_start", { modelId }).catch(actionFailure);
 }
 
 export async function stopLocalLlm(): Promise<void> {
-  return invoke<void>("local_llm_stop");
+  return invoke("local_llm_stop").catch(actionFailure);
 }
 
 /**
@@ -1553,7 +1572,7 @@ export async function stopLocalLlm(): Promise<void> {
  * gigabytes until the application exits.
  */
 export async function refreshLocalLlmServer(): Promise<RefreshOutcome> {
-  return invoke<RefreshOutcome>("local_llm_refresh_server");
+  return invoke("local_llm_refresh_server").catch(actionFailure);
 }
 
 /**
@@ -1572,7 +1591,7 @@ export async function refreshLocalLlmServer(): Promise<RefreshOutcome> {
 export async function recheckLocalLlmModel(
   modelId: string,
 ): Promise<RecheckOutcome> {
-  return invoke<RecheckOutcome>("local_llm_recheck_model", { modelId });
+  return invoke("local_llm_recheck_model", { modelId });
 }
 
 /**
@@ -1592,39 +1611,39 @@ export async function onLocalLlmProgress(
 /* ---------------------------------------------------------------- local api */
 
 export async function getLocalApiStatus(): Promise<LocalApiStatus> {
-  return invoke<LocalApiStatus>("local_api_status");
+  return invoke("local_api_status");
 }
 
 export async function startLocalApi(): Promise<number> {
-  return invoke<number>("local_api_start");
+  return invoke("local_api_start");
 }
 
 export async function stopLocalApi(): Promise<void> {
-  return invoke<void>("local_api_stop");
+  return invoke("local_api_stop");
 }
 
 /* ---------------------------------------------------------------- CLI, MCP */
 
 export async function getCliStatus(): Promise<CliStatus> {
-  return invoke<CliStatus>("cli_status");
+  return invoke("cli_status");
 }
 
 export async function getMcpStatus(): Promise<McpStatus> {
-  return invoke<McpStatus>("mcp_status");
+  return invoke("mcp_status");
 }
 
 /* ------------------------------------------------------------ media import */
 
 /** ffmpeg's and yt-dlp's availability and install state, for `Notes > Upload`. */
 export async function getMediaImportStatus(): Promise<SidecarStatus[]> {
-  return invoke<SidecarStatus[]>("media_import_status");
+  return invoke("media_import_status");
 }
 
 /** Download, verify and unpack one media-import sidecar. Nothing installs on its own. */
 export async function installMediaImportSidecar(
   sidecar: MediaSidecar,
 ): Promise<void> {
-  return invoke<void>("media_import_install_sidecar", { sidecar });
+  return invoke("media_import_install_sidecar", { sidecar });
 }
 
 /** Convert a local audio file with ffmpeg, then transcribe it. */
@@ -1632,7 +1651,7 @@ export async function importAudioFile(
   path: string,
   retryOf?: string | null,
 ): Promise<MediaImportResult> {
-  return invoke<MediaImportResult>("media_import_audio", { path, retryOf: retryOf ?? null });
+  return invoke("media_import_audio", { path, retryOf: retryOf ?? null });
 }
 
 /** Convert a local video file with ffmpeg (which drops the video track), then transcribe it. */
@@ -1640,7 +1659,7 @@ export async function importVideoFile(
   path: string,
   retryOf?: string | null,
 ): Promise<MediaImportResult> {
-  return invoke<MediaImportResult>("media_import_video", { path, retryOf: retryOf ?? null });
+  return invoke("media_import_video", { path, retryOf: retryOf ?? null });
 }
 
 /** Progress of installing a media-import sidecar, or of a running import. */
@@ -1655,20 +1674,20 @@ export async function onMediaImportProgress(
 /* ------------------------------------------------------------------- route */
 
 export async function getProcessingStatus(): Promise<ProcessingStatus> {
-  return invoke<ProcessingStatus>("processing_status");
+  return invoke("processing_status");
 }
 
 export async function setLocalOnly(localOnly: boolean): Promise<void> {
-  return invoke<void>("processing_set_local_only", { localOnly });
+  return invoke("processing_set_local_only", { localOnly });
 }
 
 export async function getDictationRoute(): Promise<RouteReport> {
-  return invoke<RouteReport>("dictation_route");
+  return invoke("dictation_route");
 }
 
 /** Point dictation at the local model, or back at the configured provider. */
 export async function setLocalModelEnabled(useLocal: boolean): Promise<void> {
-  return invoke<void>("dictation_use_local", { useLocal });
+  return invoke("dictation_use_local", { useLocal });
 }
 
 /**
@@ -1682,7 +1701,7 @@ export async function setCloudProvider(
   provider: string,
   model: string,
 ): Promise<void> {
-  return invoke<void>("dictation_set_cloud_provider", { provider, model });
+  return invoke("dictation_set_cloud_provider", { provider, model });
 }
 
 /* -------------------------------------------------------------- updater */
@@ -1693,12 +1712,12 @@ export async function setCloudProvider(
  * this manual entry point does not change that schedule. See `updater.rs`.
  */
 export async function checkForUpdate(): Promise<UpdateCheckResult> {
-  return invoke<UpdateCheckResult>("update_check");
+  return invoke("update_check");
 }
 
 /** What the last check found, without starting a new one. `null` until the first manual or automatic check. */
 export async function getLastUpdateCheck(): Promise<UpdateCheckResult | null> {
-  return invoke<UpdateCheckResult | null>("update_check_last");
+  return invoke("update_check_last");
 }
 
 /** Hide the update notification window without forgetting what it found. */
@@ -1713,7 +1732,7 @@ export async function openUpdateReleasePage(): Promise<void> {
 
 /** Read automatic checking and the attempt time without reaching the network. */
 export async function getUpdatePreferences(): Promise<UpdatePreferences> {
-  return invoke<UpdatePreferences>("update_preferences");
+  return invoke("update_preferences");
 }
 
 /** Takes effect at the next hourly evaluation. */
@@ -1739,21 +1758,21 @@ export async function onUpdateCheckResult(
  * never reaches the network on its own.
  */
 export async function getCalendarStatus(): Promise<CalendarStatus> {
-  return invoke<CalendarStatus>("calendar_status");
+  return invoke("calendar_status");
 }
 
 /** Cached calendar projections never refresh tokens or make network requests. */
 export async function getUpcomingMeetings(limit: number): Promise<UpcomingMeetings> {
-  return invoke<UpcomingMeetings>("calendar_upcoming", { limit });
+  return invoke("calendar_upcoming", { limit });
 }
 
 export async function getMeetingCalendarCandidates(): Promise<CalendarCandidates> {
-  return invoke<CalendarCandidates>("meeting_calendar_candidates");
+  return invoke("meeting_calendar_candidates");
 }
 
 /** Called when Meetings opens; Rust applies the per-provider five-minute throttle. */
 export async function syncCalendarsIfStale(): Promise<ProviderSync[]> {
-  return invoke<ProviderSync[]>("calendar_sync_if_stale");
+  return invoke("calendar_sync_if_stale");
 }
 
 export async function onCalendarChanged(handler: () => void): Promise<UnlistenFn> {
@@ -1791,7 +1810,7 @@ export async function setCustomCalendarClient(
 export async function connectCalendar(
   provider: CalendarProvider,
 ): Promise<ConnectOutcome> {
-  return invoke<ConnectOutcome>("calendar_connect", { provider });
+  return invoke("calendar_connect", { provider });
 }
 
 /** Stop waiting for browser sign-in; a no-op when no redirect is pending. */
@@ -1824,7 +1843,7 @@ export async function disconnectCalendar(
 export async function syncCalendar(
   provider: CalendarProvider,
 ): Promise<SyncOutcome> {
-  return invoke<SyncOutcome>("calendar_sync", { provider });
+  return invoke("calendar_sync", { provider });
 }
 
 /** Toggle whether one calendar is synced. */
@@ -1837,11 +1856,11 @@ export async function setCalendarSelected(
 }
 
 export function getMediaImportSnapshot(): Promise<ImportSnapshot | null> {
-  return invoke<ImportSnapshot | null>("media_import_snapshot");
+  return invoke("media_import_snapshot");
 }
 
 
-export interface OverlayPreferences { supported: boolean; enabled: boolean; vertical: boolean }
+export type { OverlayPreferences };
 export async function getOverlayPreferences(): Promise<OverlayPreferences> { return invoke("overlay_preferences"); }
 export async function setOverlayPreferences(enabled: boolean): Promise<OverlayPreferences> { return invoke("overlay_preferences_set", { enabled }); }
 export async function resetOverlayPosition(): Promise<void> { return invoke("overlay_position_reset"); }
@@ -1864,14 +1883,13 @@ export async function setOverlayLanguageMenu(visible: boolean): Promise<void> { 
 
 /* Shared vocabulary: types generated from Rust. */
 export type { DictionaryWord, DictionaryChange, VocabularyReview } from "../generated/ipc-types.js";
-import type { DictionaryWord, DictionaryChange, VocabularyReview } from "../generated/ipc-types.js";
-export const getVocabulary = () => invoke<DictionaryWord[]>("vocabulary_list");
-export const updateVocabulary = (add: string[], remove: string[]) => invoke<DictionaryChange>("vocabulary_update", { add, remove });
-export const editVocabulary = (id: number, word: string) => invoke<void>("vocabulary_edit", { id, word });
-export const reviewVocabulary = (provider: string, model: string | null = null) => invoke<VocabularyReview>("vocabulary_review", { provider, model });
+export const getVocabulary = () => invoke("vocabulary_list");
+export const updateVocabulary = (add: string[], remove: string[]) => invoke("vocabulary_update", { add, remove });
+export const editVocabulary = (id: number, word: string) => invoke("vocabulary_edit", { id, word });
+export const reviewVocabulary = (provider: string, model: string | null = null) => invoke("vocabulary_review", { provider, model });
 
-export const deleteVocabulary = (id: number) => invoke<void>("vocabulary_delete", { id });
-export const restoreVocabulary = () => invoke<void>("vocabulary_restore");
+export const deleteVocabulary = (id: number) => invoke("vocabulary_delete", { id });
+export const restoreVocabulary = () => invoke("vocabulary_restore");
 
 
 export type { SummarySettings, SummaryState, SummaryReference, SummaryTopic, SummaryReadiness, SummarySetupTarget } from "../generated/ipc-types.js";
@@ -1900,32 +1918,31 @@ export async function searchByMeaning(query: string, limit = 5): Promise<import(
   return invoke("semantic_search", { query, limit });
 }
 export const onSemanticChanged = (handler: () => void) => listen("semantic-changed", () => handler());
-import type { SummarySettings, SummaryState, SummaryReadiness } from "../generated/ipc-types.js";
-export const getSummaryReadiness = () => invoke<SummaryReadiness>("summary_readiness_get");
-export const getSummarySettings = () => invoke<SummarySettings>("summary_settings_get");
-export async function setSummarySettings(settings: SummarySettings): Promise<void> { return invoke<void>("summary_settings_set", { settings }); }
-export const getNoteSummary = (id: number) => invoke<SummaryState>("note_summary_get", { id });
-export const generateNoteSummary = (id: number, revision: number, replaceEdited: boolean, retry: boolean) => invoke<SummaryState>("note_summary_generate", { id, revision, replaceEdited, retry });
-export const cancelNoteSummary = (id: number) => invoke<void>("note_summary_cancel", { id });
-export const updateNoteSummary = (id: number, revision: number, content: string) => invoke<SummaryState>("note_summary_update", { id, revision, content }).catch(writeFailure);
-export const exportNoteSummary = (id: number, format: "md" | "txt") => invoke<string | null>("note_summary_export", { id, format });
+import type { SummarySettings } from "../generated/ipc-types.js";
+export const getSummaryReadiness = () => invoke("summary_readiness_get");
+export const getSummarySettings = () => invoke("summary_settings_get");
+export async function setSummarySettings(settings: SummarySettings): Promise<void> { return invoke("summary_settings_set", { settings }); }
+export const getNoteSummary = (id: number) => invoke("note_summary_get", { id }).catch(readFailure);
+export const generateNoteSummary = (id: number, revision: number, replaceEdited: boolean, retry: boolean) => invoke("note_summary_generate", { id, revision, replaceEdited, retry }).catch(writeFailure);
+export const cancelNoteSummary = (id: number) => invoke("note_summary_cancel", { id }).catch(writeFailure);
+export const updateNoteSummary = (id: number, revision: number, content: string) => invoke("note_summary_update", { id, revision, content }).catch(writeFailure);
+export const exportNoteSummary = (id: number, format: "md" | "txt") => invoke("note_summary_export", { id, format });
 export const onNoteSummaryChanged = (handler: (id: number) => void) => listen<number>("note-summary-changed", event => handler(event.payload));
 
 // Speaker labels are added to a meeting note after it is saved. `null` is a
 // note that never asked for them.
 export type { SpeakerLabelState } from "../generated/ipc-types.js";
-import type { SpeakerLabelState } from "../generated/ipc-types.js";
-export const getNoteSpeakerLabels = (id: number) => invoke<SpeakerLabelState | null>("note_speaker_labels_get", { id });
-export const retryNoteSpeakerLabels = (id: number) => invoke<SpeakerLabelState | null>("note_speaker_labels_retry", { id });
-export const dismissNoteSpeakerLabels = (id: number) => invoke<SpeakerLabelState | null>("note_speaker_labels_dismiss", { id });
+export const getNoteSpeakerLabels = (id: number) => invoke("note_speaker_labels_get", { id }).catch(readFailure);
+export const retryNoteSpeakerLabels = (id: number) => invoke("note_speaker_labels_retry", { id }).catch(writeFailure);
+export const dismissNoteSpeakerLabels = (id: number) => invoke("note_speaker_labels_dismiss", { id }).catch(writeFailure);
 export const onNoteSpeakerLabelsChanged = (handler: (id: number) => void) => listen<number>("note-speaker-labels-changed", event => handler(event.payload));
 
 /** Lightweight participant acknowledgement; never fetch the note body. */
 export async function getNoteMetadataForPeople(id: number): Promise<NoteListItem | null> {
-  return invoke<NoteListItem | null>("notes_get_summary", { id });
+  return invoke("notes_get_summary", { id });
 }
 
-export async function getSpeechInstallations(): Promise<SpeechInstallSnapshot> { return invoke<SpeechInstallSnapshot>("speech_installations"); }
+export async function getSpeechInstallations(): Promise<SpeechInstallSnapshot> { return invoke("speech_installations"); }
 export function onSpeechInstallations(handler: (jobs: SpeechInstallSnapshot) => void): Promise<UnlistenFn> { return listen<SpeechInstallSnapshot>("speech-installations", event => handler(event.payload)); }
 
 /** Runtime progress for Stop/recovery; revisions order snapshots and events. */

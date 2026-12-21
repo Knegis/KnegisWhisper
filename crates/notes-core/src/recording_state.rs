@@ -1,4 +1,5 @@
 //! Durable, local deletion intent for one specific attached recording.
+use crate::note_error::NoteError;
 use std::path::Path;
 
 use serde::Serialize;
@@ -23,22 +24,29 @@ pub struct NoteRecordingState {
     pub can_retry: bool,
 }
 
-async fn stored(pool: &SqlitePool, id: i64) -> Result<Option<Stored>, String> {
+async fn stored(pool: &SqlitePool, id: i64) -> Result<Option<Stored>, NoteError> {
     sqlx::query_as(
         "SELECT storage_key, status, last_error FROM note_recording_state WHERE note_id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| e.to_string())
+    .map_err(NoteError::from)
 }
 
 /// Only establish intent while the matching attachment is on a live note.
-pub async fn establish(pool: &SqlitePool, id: i64, key: &str, status: &str) -> Result<(), String> {
+pub async fn establish(
+    pool: &SqlitePool,
+    id: i64,
+    key: &str,
+    status: &str,
+) -> Result<(), NoteError> {
     let changed = sqlx::query("INSERT INTO note_recording_state(note_id,storage_key,status) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM note_recordings r JOIN notes n ON n.id=r.note_id WHERE r.note_id=? AND r.storage_key=?) ON CONFLICT(note_id) DO UPDATE SET storage_key=excluded.storage_key,status=excluded.status,last_error=NULL")
-        .bind(id).bind(key).bind(status).bind(id).bind(key).execute(pool).await.map_err(|e| e.to_string())?.rows_affected();
+        .bind(id).bind(key).bind(status).bind(id).bind(key).execute(pool).await?.rows_affected();
     if changed == 0 {
-        return Err("The recording is no longer attached to this note.".into());
+        return Err(NoteError::Conflict(
+            "The recording is no longer attached to this note.",
+        ));
     }
     Ok(())
 }
@@ -48,17 +56,16 @@ pub async fn get(
     pool: &SqlitePool,
     id: i64,
     directory: &Path,
-) -> Result<Option<NoteRecordingState>, String> {
+) -> Result<Option<NoteRecordingState>, NoteError> {
     let Some(saved) = stored(pool, id).await? else {
         return Ok(None);
     };
-    let attachment = recordings::get(pool, id).await.map_err(|e| e.to_string())?;
+    let attachment = recordings::get(pool, id).await?;
     let live =
         sqlx::query_scalar::<_, i64>("SELECT 1 FROM notes WHERE id=? AND trashed_at IS NULL")
             .bind(id)
             .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?
+            .await?
             .is_some();
     let retry = matches!(saved.status.as_str(), "delete-pending" | "delete-failed");
     let same = attachment
@@ -77,10 +84,7 @@ pub async fn get(
     if retry {
         let path =
             recordings::resolve(directory, &saved.storage_key).ok_or("Invalid recording name.")?;
-        if !tokio::fs::try_exists(path)
-            .await
-            .map_err(|e| format!("Could not inspect the recording: {e}"))?
-        {
+        if !tokio::fs::try_exists(path).await? {
             status = "deleted-update-failed".into();
         }
     }
@@ -96,30 +100,26 @@ pub async fn retry(
     pool: &SqlitePool,
     id: i64,
     directory: &Path,
-) -> Result<NoteRecordingState, String> {
+) -> Result<NoteRecordingState, NoteError> {
     let saved = stored(pool, id)
         .await?
         .ok_or("This note has no recording deletion request.")?;
     if saved.status == "deleted" {
-        return get(pool, id, directory)
-            .await?
-            .ok_or("The note no longer exists.".into());
+        return get(pool, id, directory).await?.ok_or(NoteError::Missing);
     }
     if !matches!(saved.status.as_str(), "delete-pending" | "delete-failed") {
         return Err("This recording was kept; there is no deletion to retry.".into());
     }
-    let state = get(pool, id, directory)
-        .await?
-        .ok_or("The note no longer exists.")?;
+    let state = get(pool, id, directory).await?.ok_or(NoteError::Missing)?;
     if !state.can_retry {
         return Err("Restore the note first, or check whether its recording was replaced.".into());
     }
     match recordings::delete_attached_expected(pool, id, directory, &saved.storage_key).await {
         Ok(true) => {}
         Ok(false) => {
-            return Err(
-                "The recording changed or the note is in Trash; nothing was deleted.".into(),
-            )
+            return Err(NoteError::Conflict(
+                "The recording changed or the note is in Trash; nothing was deleted.",
+            ))
         }
         Err(error) => {
             // Keep the durable intent even if this best-effort error update fails.
@@ -127,9 +127,16 @@ pub async fn retry(
                 .bind(&error).bind(id).bind(&saved.storage_key).execute(pool).await;
         }
     }
+    // After the filesystem operation, a failed read cannot establish that
+    // the file survived. Require a read-back before offering another retry.
     get(pool, id, directory)
-        .await?
-        .ok_or("The note no longer exists.".into())
+        .await
+        .and_then(|state| state.ok_or(NoteError::Missing))
+        .map_err(|cause| {
+            NoteError::Write(
+                cause.after_write("Reload to check whether the recording was removed."),
+            )
+        })
 }
 
 #[cfg(test)]

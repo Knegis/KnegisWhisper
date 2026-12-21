@@ -49,6 +49,47 @@ pub struct Launch {
     pub port: u16,
 }
 
+/// Pick a candidate from the manifest. The launch still verifies that the
+/// newly started process owns the peer before handing it to a caller.
+pub fn server_port(spec: &SidecarSpec) -> Result<u16, String> {
+    let range = spec
+        .port_range()
+        .ok_or_else(|| format!("{} declares no port range", spec.name))?;
+    crate::port::allocate(range, &crate::port::BindProbe).map_err(|e| e.to_string())
+}
+
+/// Both text generation and embedding use the same authenticated server.
+/// The token belongs to this process lifetime and never enters argv or logs.
+pub async fn start_llama(
+    spec: &SidecarSpec,
+    launch: &Launch,
+    store: &PidStore,
+    health: &HttpHealth,
+) -> Result<(Running, kw_security::Secret), String> {
+    let key = kw_security::LocalApiToken::generate().map_err(|e| e.to_string())?;
+    let running = start_with_env(
+        spec,
+        launch,
+        &[("LLAMA_API_KEY", key.expose())],
+        store,
+        health,
+        StartTimings::default(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok((running, kw_security::Secret::new(key.expose().to_owned())))
+}
+
+/// Consume the managed process exactly once, keeping the caller's lifecycle
+/// lock held until shutdown and PID cleanup have completed.
+pub async fn stop_managed(slot: &mut Option<Running>, store: &PidStore) {
+    if let Some(running) = slot.take() {
+        if let Err(error) = running.stop(store).await {
+            tracing::warn!(%error,"could not stop managed server cleanly");
+        }
+    }
+}
+
 /// Why a sidecar did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessError {

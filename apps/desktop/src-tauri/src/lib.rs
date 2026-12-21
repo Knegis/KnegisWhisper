@@ -1,10 +1,9 @@
 //! The KnegisWhisper desktop shell.
 //!
-//! Deliberately thin. Window creation, plugin setup, and command registration
-//! live here; everything with behaviour lives in a `kw-*` crate so it can be
-//! tested without a running application. Upstream's equivalent file grew to
-//! 10,678 lines holding 478 IPC handlers, which is the outcome this split exists
-//! to avoid.
+//! This entry point creates windows and registers plugins and commands.
+//! Desktop modules also coordinate recording, summary generation, model
+//! downloads and background workers. The kw-* crates own the reusable
+//! state machines, provider clients, process helpers and durable storage.
 //!
 //! Setup opens the database, creates the tray and overlay, and registers
 //! hotkeys locally. The automatic update check is the one network exception:
@@ -37,6 +36,7 @@ mod capture_interlock;
 mod development_profile;
 #[cfg(test)]
 mod ipc_types;
+mod job_worker;
 mod local_api;
 mod local_asr;
 mod local_llm;
@@ -219,6 +219,8 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
         .map_err(|e| anyhow::anyhow!(e))
         .context("could not load config/sidecars.json")?,
     );
+
+    local.recover_interrupted_installs();
 
     // The streaming model server behind the `local-streaming` meeting
     // provider. Not started here -- a 630 MB model held from launch for
@@ -600,7 +602,9 @@ fn desktop(
                         tauri::WindowEvent::CloseRequested { api, .. } if panel.protected() => {
                             api.prevent_close()
                         }
-                        tauri::WindowEvent::Destroyed => panel.replace(),
+                        tauri::WindowEvent::Destroyed => {
+                            panel.replace();
+                        }
                         _ => {}
                     }
                 }
@@ -712,7 +716,6 @@ fn desktop(
             sharing::folder_share_show_export,
             dictation::dictation_state,
             dictation::dictation_route,
-            dictation::dictation_set_route,
             dictation::dictation_use_local,
             dictation::dictation_local_language,
             dictation::dictation_set_local_language,
@@ -731,6 +734,7 @@ fn desktop(
             dictation::input_devices,
             microphone_check::microphone_check,
             dictation::insertion_supported,
+            local_model::local_server_health,
             local_model::local_model_status,
             local_model::setup::speech_setup_options,
             local_model::local_model_install,
@@ -777,6 +781,7 @@ fn desktop(
             meeting::meeting_recoverable_recordings,
             meeting::meeting_recover_recording,
             meeting::meeting_delete_recording,
+            meeting::indicator::meeting_panel_minimize,
             meeting::indicator::meeting_panel_register,
             meeting::indicator::meeting_indicator_ack,
             meeting::indicator::meeting_notes_flush_ack,

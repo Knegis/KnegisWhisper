@@ -74,7 +74,7 @@ export const WORKFLOW_DIR = ".github/workflows";
 const SKIP = new Set(["target", "node_modules", ".git", ".worktrees", "dist", "coverage"]);
 // Claude Code's worktrees, matched by their path from the root rather than by
 // name: a directory called `worktrees` anywhere else is still audited (KNEG-379).
-const SKIP_PATHS = new Set([".claude/worktrees"]);
+const SKIP_PATHS = new Set([".claude/worktrees", ".validation/product"]);
 
 /**
  * Every Cargo.toml in the tree, not only the workspace members. A feature on a

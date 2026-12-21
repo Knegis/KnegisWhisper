@@ -10,7 +10,7 @@ React owns editing sessions and current user intent. See the
 ```text
 apps/desktop/
   src/                     React 19 + Vite + TypeScript
-  src-tauri/               desktop runtime adapters, window creation, IPC and capabilities
+  src-tauri/               desktop workflows, runtime adapters, windows, IPC and capabilities
 crates/
   app-core/                dictation orchestration, insertion outcomes, settings
   calendar-core/           calendar clients and cache
@@ -45,12 +45,68 @@ system audio, clipboard and text insertion, database access, credential access, 
 detection, the local API, sidecar lifecycle, provider dispatch, network policy, file management,
 and import orchestration.
 
+The desktop runtime assembles the meeting session, summary pipeline and model
+downloads. The [background worker](../apps/desktop/src-tauri/src/job_worker.rs)
+checks generation changes for summaries and speaker labels. A failed status
+read leaves the worker running. [Sidecar helpers](../crates/sidecar/src/process.rs)
+share port selection, local model launch and shutdown operations. Each runtime
+retains its own readiness checks, lifetime policy and restart behavior.
+
+The meeting watchdog accepts an explicitly minimized taskbar window only for
+the current, previously painted document and recording. Windows adds a recording
+badge and title. Restoring the panel resumes frame acknowledgments. A replaced
+webview must establish its own indicator. The synthetic Windows test in
+[the meeting harness](../apps/desktop/src-tauri/src/meeting/runtime_harness/native_panel.rs)
+exercises movement, live updates and the recording across two minimize cycles.
+Losing captions leaves capture active. A stalled recorder clears the Windows
+recording badge and restores the panel so the user can save the available audio.
+
 **React owns** rendering, local UI state, forms, settings, transcript display, meeting controls,
 notes, model selection, and provider configuration.
 
 They communicate only through typed Tauri commands and events. The frontend has **no**
 unrestricted shell, filesystem, HTTP, process-spawning, database, or credential access — and no
 `http:` capability at all.
+
+### Command contracts
+
+The [command generator](../tools/command-audit/generate.mjs) reads the Tauri
+registration list and command signatures. Run `node tools/command-audit/generate.mjs`
+after changing a command. To refresh exported payload types, set
+`KW_WRITE_IPC_TYPES=1` for `cargo test -p knegiswhisper --lib ipc_types`.
+Clear the variable before checking the result. The renderer wrappers and the
+development handlers use the same generated command map. Run
+`npm --prefix apps/desktop test` to check regeneration, TypeScript, pure
+logic and mounted React components. The repository contracts also check the
+generated map. Body validation and native IPC permissions still need Rust tests.
+
+### Recovering a note operation
+
+The [write contract](../crates/notes-core/src/write_error.rs) covers note
+updates, summary edits and job changes, and recording attachment or deletion
+retries. Keep the draft until the result is known. The renderer uses the
+code for decisions and displays the message and short support reference.
+
+| Code | Recovery | Handling |
+|---|---|---|
+| `conflict` | `review` | Compare the stored revision before replacing another edit. |
+| `missing` | `copy` | Keep a copy of the draft. The original note is gone. |
+| `trashed` | `restore` | Restore the note before saving. |
+| `rejected` | `retry` | The write did not commit. Correct the problem before retrying. |
+| `unknown-commit` | `read-back` | Read storage first. Reconcile what survived before repeating the action. |
+
+Only the last case sets `unchanged` to false. A lost reply, older string
+response or unrecognized code gets the same conservative treatment in
+[writeError.ts](../apps/desktop/src/lib/writeError.ts). For a summary, compare
+the attempted text and the expected next revision. A match settles the save.
+A different edit requires review. If the read fails, keep the draft and
+try the read again. A failed read after a committed action also requires
+read-back, even when the action was a recording deletion.
+
+Read-only summary, recording and speaker-label commands distinguish
+`missing` from `unavailable`. Retry an unavailable read without repeating
+a mutation. Storage diagnostics record the failing category and a reference
+or source location. Keep SQL values and provider responses out of the log.
 
 ### Direct Rust dependencies
 

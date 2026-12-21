@@ -160,7 +160,6 @@
       "what": "Where dictation audio goes (the local engine, or a named cloud provider and model), and Dictation's languages: local Whisper decodes with them, and a cloud route is sent the language when exactly one is chosen and detects it otherwise (KNEG-370). Imports share both.",
       "writtenBy": [
         "processing_set_local_only",
-        "dictation_set_route",
         "dictation_use_local",
         "local_server_start",
         "dictation_set_cloud_provider",
