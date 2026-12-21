@@ -423,7 +423,7 @@ pub(super) async fn verify(app: &AppHandle, session: &str, restore: bool) -> Res
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -437,13 +437,12 @@ mod tests {
             let middle = pixels.chunks_exact(stride).nth(size as usize / 2).unwrap();
             assert_eq!(middle[3], 0);
             assert_eq!(middle[stride / 2 + 3], 255);
-            let diameter: f64 = middle
-                .chunks_exact(4)
-                .map(|p| f64::from(p[3]) / 255.0)
-                .sum();
+            let (across, _) = middle.as_chunks::<4>();
+            let diameter: f64 = across.iter().map(|p| f64::from(p[3]) / 255.0).sum();
             assert!((diameter - 10.0 * scale).abs() < 0.1);
-            assert!(pixels.chunks_exact(4).any(|p| (1..255).contains(&p[3])));
-            for pixel in pixels.chunks_exact(4) {
+            let (all, _) = pixels.as_chunks::<4>();
+            assert!(all.iter().any(|p| (1..255).contains(&p[3])));
+            for pixel in all {
                 assert_eq!(pixel[..3], [0xff, 0x3f, 0x61]);
             }
         }
