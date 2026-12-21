@@ -46,13 +46,18 @@ jobs:
       - name: Build the test binary
         run: cargo test --no-run --profile ci --locked -p knegiswhisper --lib --features tauri-test
 
-      - name: 2. The same test with its output shown
+      - name: Native Windows WebView checks, all six, as CI runs them
         if: always()
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:GITHUB_WORKSPACE "target\ci-evidence\diagnose-2"
-          New-Item -ItemType Directory -Force $root | Out-Null
-          $env:KW_AUTOMATION_PROFILE = Join-Path $root "native-progress-profile"
-          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root "webview"
-          cargo test --profile ci --locked -p knegiswhisper --lib --features tauri-test -- --ignored --exact --nocapture --test-threads=1 window_ipc_native_test::window_ipc_native_commands_private_events_and_playback
-          exit $LASTEXITCODE
+        run: node tools/ci/native-windows.mjs
+
+      - name: Measure Windows app performance, as CI runs it
+        if: always()
+        run: node tools/ci/performance.mjs --samples 11 --runner windows-ci --baselines tools/ci/performance-baselines
+
+      - name: Windows uninstall helper tests, as CI runs them
+        if: always()
+        run: cargo test --profile ci -p knegiswhisper --bin knegiswhisper-uninstall --features tauri-test,windows-uninstall
+
+      - name: Windows uninstall helper lint, as CI runs it
+        if: always()
+        run: cargo clippy --profile ci -p knegiswhisper --bin knegiswhisper-uninstall --tests --features tauri-test,windows-uninstall -- -D warnings
