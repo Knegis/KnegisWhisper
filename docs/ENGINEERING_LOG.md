@@ -13,6 +13,40 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-21 — 23 of 25 dependency advisories resolved, two recorded, and a weekly check (KNEG-627)
+
+`cargo audit` reported 25 advisories in 11 locked crates. Seventeen went with compatible lockfile
+updates (`cookie`, `quinn-proto`, `quinn-udp`, `rustls`, `rustls-webpki`, `serde_json`, `url`,
+`webpki-roots`), which also cleared the six yanked versions and two of the three unsound warnings.
+The rest needed a decision:
+
+* **`zip` 2 to 9** (six advisories, all in extraction helpers or AES entries). Neither caller uses
+  those: both read entry by entry and write through their own checked paths, and encrypted entries are refused in a
+  shared folder. Upgraded anyway, since a listed exception has to be re-argued each time a caller
+  changes. `zip` 9 returns an error for a name it cannot decode, which now refuses the archive, and
+  it stops an entry that inflates past its declared size before our own budget does.
+* **`rsa` 0.9 to 0.10** (the Marvin timing attack). It signs the Vertex token request. That code had
+  no test, so one now signs with a generated key and verifies with its public half. Nothing here has
+  sent such a token to Google with the new version.
+* **`rsa` 0.9.10 is still in `Cargo.lock`**, as an optional dependency of `sqlx`'s MySQL driver. No
+  target builds it. Recorded in `.cargo/audit.toml`.
+* **SQLite before 3.54.0** (RUSTSEC-2026-0459) can answer a query with stale process memory when a
+  database is opened beside a `-wal` of another page size. The fix needs `sqlx` 0.9, which needs
+  Rust 1.94 (this workspace declares 1.90) and changes how built-up SQL strings are passed. Not
+  done here. Instead the import, the one place a database from another program is opened, refuses
+  such a pair. Recorded in `.cargo/audit.toml`.
+* **`rustls` now marks its `ring` provider deprecated**, because it has no post-quantum key exchange.
+  The local API keeps it, with the lint allowed at that one call and its test: it listens on this
+  computer only, and the replacement provider needs a C toolchain in every build.
+
+Still reported as warnings, which do not fail the check: 13 entries for unmaintained crates
+(`chrono` is the only one this workspace names itself) and `glib` 0.18, which is Linux only.
+`npm audit` still lists four low-severity entries through KaTeX; the offered fix downgrades the
+editor.
+
+`.github/workflows/advisories.yml` runs the release checklist's script every Monday. It has not run
+on GitHub yet.
+
 ## 2026-12-13 — An undone summary edit is no longer saved, and a lost reply is read back (plan 1 T2)
 
 Review finding X-5 of the 2026-12-13 whole-repository review: undoing a summary edit before the

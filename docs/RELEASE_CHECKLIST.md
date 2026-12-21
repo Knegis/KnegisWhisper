@@ -15,13 +15,16 @@ independently. Cargo reports RustSec findings for the workspace lockfile.
 The npm check covers production dependencies and fails at high severity.
 A missing tool, interrupted check or unavailable advisory service leaves the
 check incomplete. Keep the output with the candidate's evidence.
+The same script runs every Monday in `.github/workflows/advisories.yml` (KNEG-627).
+That run does not replace this one: it reads `main`, not the candidate.
 
 Investigate the affected dependency chain using `cargo tree -i <crate>` or
 `npm explain <package>` in the desktop directory. Prefer a compatible
 targeted update or an upstream dependency fix. Review lockfile and license
 changes, rerun `python tools/licenses/generate.py --check`, the affected tests
-and both advisory checks. Record any unresolved findings and the decision for
-the candidate. Do not apply a forced dependency downgrade automatically.
+and both advisory checks. Record any unresolved Rust finding in `.cargo/audit.toml`
+with the reason it stays and what would remove it, and the decision for the
+candidate. Do not apply a forced dependency downgrade automatically.
 
 ## Prepare the two builds
 

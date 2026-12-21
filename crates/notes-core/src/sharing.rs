@@ -628,7 +628,7 @@ pub fn stage_package(
         if entry.encrypted()
             || entry.is_dir()
             || entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000)
-            || !actual.insert(entry.name().to_owned())
+            || !actual.insert(entry.name().map_err(err)?.into_owned())
         {
             return Err(
                 "Encrypted, duplicate, directory and symbolic-link entries are not supported."
@@ -1757,13 +1757,13 @@ mod tests {
             let mut wavs = 0;
             for index in 0..archive.len() {
                 let mut entry = archive.by_index(index).unwrap();
-                if entry.name().ends_with(".wav") {
+                if entry.name().unwrap().ends_with(".wav") {
                     wavs += 1;
                     let mut actual = Vec::new();
                     entry.read_to_end(&mut actual).unwrap();
                     assert_eq!(actual, fs::read(root.join("original.wav")).unwrap());
                 } else {
-                    assert!(entry.name().ends_with(".json"));
+                    assert!(entry.name().unwrap().ends_with(".json"));
                     entry.read_to_string(&mut text).unwrap();
                 }
             }
@@ -1951,7 +1951,7 @@ mod tests {
             let mut entry = zip.by_index(i).unwrap();
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).unwrap();
-            entries.push((entry.name().to_owned(), bytes));
+            entries.push((entry.name().unwrap().into_owned(), bytes));
         }
         let manifest_index = entries
             .iter()

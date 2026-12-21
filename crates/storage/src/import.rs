@@ -452,7 +452,52 @@ pub async fn hold_picker_read_transaction(
     Ok(tx)
 }
 
+/// Refuse a database whose `-wal` was written for another page size.
+///
+/// SQLite before 3.54.0 can answer a query on such a pair with stale bytes of
+/// this process's memory (RUSTSEC-2026-0459), and the bundled SQLite is older.
+/// An import is the one place a database another program wrote is opened. SQLite
+/// never writes such a pair, because the page size is fixed while in WAL mode.
+fn refuse_mismatched_wal(path: &Path) -> Result<(), StorageError> {
+    let unreadable =
+        |e: std::io::Error| StorageError::Import(format!("could not read {}: {e}", path.display()));
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let Some(header) = first_bytes::<100>(path).map_err(unreadable)? else {
+        return Ok(()); // Too short to be a database. SQLite says so.
+    };
+    let Some(wal) = first_bytes::<32>(Path::new(&wal)).map_err(unreadable)? else {
+        return Ok(()); // No WAL, or none with a header.
+    };
+    let [.., high, low] = *header.first_chunk::<18>().unwrap_or(&[0; 18]);
+    // The database header stores 65536, which does not fit, as 1.
+    let page = match u16::from_be_bytes([high, low]) {
+        1 => 65_536,
+        size => u32::from(size),
+    };
+    let [.., a, b, c, d] = *wal.first_chunk::<12>().unwrap_or(&[0; 12]);
+    if u32::from_be_bytes([a, b, c, d]) != page {
+        return Err(StorageError::Import(format!(
+            "{} and its -wal file do not belong together",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The first `N` bytes of a file, or `None` when it is missing or shorter.
+fn first_bytes<const N: usize>(path: &Path) -> std::io::Result<Option<[u8; N]>> {
+    use std::io::{ErrorKind, Read as _};
+    let mut bytes = [0; N];
+    match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut bytes)) {
+        Ok(()) => Ok(Some(bytes)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 async fn open_source_read_only(path: &Path) -> Result<SqlitePool, StorageError> {
+    refuse_mismatched_wal(path)?;
     let options = SqliteConnectOptions::new()
         .filename(path)
         .read_only(true)
@@ -1198,6 +1243,51 @@ mod tests {
         // Failure to count an exotic or unreadable table is nonfatal.
         assert_eq!(count_source_table(&source, "missing table").await, 0);
         source.close().await;
+    }
+
+    /// The pair RUSTSEC-2026-0459 needs. The matching pair is the control: it is
+    /// the same database, and it opens.
+    #[tokio::test]
+    async fn a_database_whose_wal_was_written_for_another_page_size_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.db");
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE a (n INTEGER)")
+            .execute(&writer)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA wal_checkpoint(FULL)")
+            .execute(&writer)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO a VALUES (1)")
+            .execute(&writer)
+            .await
+            .unwrap();
+        // Copied while open, as closing the last connection removes the WAL.
+        let copy = dir.path().join("copy.db");
+        let wal = dir.path().join("copy.db-wal");
+        std::fs::copy(&path, &copy).unwrap();
+        std::fs::copy(dir.path().join("source.db-wal"), &wal).unwrap();
+        open_source_read_only(&copy).await.unwrap().close().await;
+
+        let mut bytes = std::fs::read(&wal).unwrap();
+        bytes[8..12].copy_from_slice(&8192_u32.to_be_bytes());
+        std::fs::write(&wal, bytes).unwrap();
+        let error = open_source_read_only(&copy).await.unwrap_err();
+        assert!(
+            error.to_string().contains("do not belong together"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

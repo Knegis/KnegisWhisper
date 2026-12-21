@@ -584,7 +584,8 @@ pub fn vertex_assertion(account: &ServiceAccount, issued_at: i64) -> Result<Stri
     use rsa::pkcs1v15::SigningKey;
     use rsa::pkcs8::DecodePrivateKey as _;
     use rsa::signature::{SignatureEncoding as _, Signer as _};
-    use sha2::Sha256;
+    // The digest `rsa` was built with, not this crate's own `sha2` for SigV4.
+    use rsa::sha2::Sha256;
 
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -601,7 +602,7 @@ pub fn vertex_assertion(account: &ServiceAccount, issued_at: i64) -> Result<Stri
     );
     let signing_input = format!("{header}.{claims}");
 
-    let key = rsa::RsaPrivateKey::from_pkcs8_pem(&account.private_key).map_err(|e| {
+    let key = rsa::PrivateKey::from_pkcs8_pem(&account.private_key).map_err(|e| {
         ChatError::ShapeNotImplemented {
             provider: format!("the Vertex service-account private key could not be read: {e}"),
         }
@@ -699,6 +700,40 @@ pub fn interpret_converse(status: u16, body: &str) -> Result<String, ChatError> 
 mod tests {
     use super::*;
     use crate::params::Intent;
+
+    /// Google checks this signature with the account's public key, so the test
+    /// does too. The key is made here: no private key belongs in the repository.
+    #[test]
+    fn a_vertex_assertion_is_signed_with_the_accounts_key_and_names_its_scope() {
+        use rsa::pkcs8::{EncodePrivateKey as _, LineEnding};
+        use rsa::signature::Verifier as _;
+        use rsa::Generate as _;
+
+        let key = rsa::PrivateKey::generate();
+        let account = ServiceAccount {
+            client_email: "robot@example.iam.gserviceaccount.com".to_owned(),
+            private_key: key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
+            token_uri: VERTEX_TOKEN_URI.to_owned(),
+        };
+        let assertion = vertex_assertion(&account, 1_700_000_000).unwrap();
+
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let (input, signature) = assertion.rsplit_once('.').unwrap();
+        let (header, claims) = input.split_once('.').unwrap();
+        let read =
+            |part: &str| -> Value { serde_json::from_slice(&b64.decode(part).unwrap()).unwrap() };
+        assert_eq!(read(header), json!({"alg": "RS256", "typ": "JWT"}));
+        let claims = read(claims);
+        assert_eq!(claims["iss"], account.client_email);
+        assert_eq!(claims["aud"], VERTEX_TOKEN_URI);
+        assert_eq!(claims["exp"], 1_700_003_600);
+
+        let signature = b64.decode(signature).unwrap();
+        let signature = rsa::pkcs1v15::Signature::try_from(signature.as_slice()).unwrap();
+        let public = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key.to_public_key());
+        public.verify(input.as_bytes(), &signature).unwrap();
+        assert!(public.verify(b"another request", &signature).is_err());
+    }
 
     fn options() -> RequestOptions {
         RequestOptions {
