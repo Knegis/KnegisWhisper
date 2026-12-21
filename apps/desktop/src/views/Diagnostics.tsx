@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 
 import { DiagnosticHelp } from "../components/DiagnosticHelp";
 import { useRefresh } from "../lib/useRefresh";
+import { listenUntilDisposed } from "../lib/tauriEvents";
 import { LearnMore } from "../components/LearnMore";
 import { LocalServerHealth } from "../components/LocalServerHealth";
 import { Row, type RowTone } from "../components/Row";
@@ -147,26 +148,18 @@ export function DiagnosticsView({ diagnostics: initial }: { diagnostics: Diagnos
   useEffect(() => {
     // These are local reads. Rust owns the automatic schedule and reports
     // its results through the same event as the manual check.
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    const problem = (err: unknown) => { if (!disposed) setUpdateProblem(String(err)); };
-    const reloadPreferences = () => getUpdatePreferences().then((next) => {
-      if (!disposed) setPreferences(next);
-    }).catch(problem);
-    void onUpdateCheckResult((next) => {
-      if (disposed) return;
+    // An event that arrives before the last result is read is newer than it.
+    let heard = false;
+    const problem = (err: unknown) => setUpdateProblem(String(err));
+    const reloadPreferences = () => getUpdatePreferences().then(setPreferences).catch(problem);
+    void getLastUpdateCheck().then((last) => { if (!heard) setUpdateResult(last); }).catch(problem);
+    void reloadPreferences();
+    return listenUntilDisposed(onUpdateCheckResult, (next) => {
+      heard = true;
       setUpdateResult(next);
       setOpenProblem(null);
       void reloadPreferences();
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    }).catch(problem);
-    void getLastUpdateCheck().then((next) => {
-      if (!disposed) setUpdateResult(next);
-    }).catch(problem);
-    void reloadPreferences();
-    return () => { disposed = true; unlisten?.(); };
+    }, problem);
   }, []);
 
   return (

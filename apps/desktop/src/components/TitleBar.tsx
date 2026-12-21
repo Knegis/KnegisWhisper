@@ -2,6 +2,7 @@ import { TitleBarSearch } from "./TitleBarSearch";
 import { Icon } from "./Icon";
 import { JobPills, KnegisMark, SettingsPill } from "./NavPills";
 import type { ViewId } from "../lib/navigation";
+import { listenAllUntilDisposed, listener } from "../lib/tauriEvents";
 import { useEffect, useState } from "react";
 import { getCurrentWindow, type Window as AppWindow } from "@tauri-apps/api/window";
 
@@ -27,24 +28,18 @@ export function TitleBar({ view, onSelect, sheetOpen, onOpenSheet, onOpenNote, c
   useEffect(() => {
     if (!native) return;
     const appWindow = getCurrentWindow();
-    let disposed = false;
     let revision = 0;
-    const stops: (() => void)[] = [];
-    const refresh = async () => {
+    const failed = (e: unknown) => setError(String(e));
+    // Only the newest read counts, and none does after the cleanup.
+    const refresh = () => {
       const current = ++revision;
-      try {
-        const value = await appWindow.isMaximized();
-        if (!disposed && current === revision) setMaximized(value);
-      } catch (e) { if (!disposed) setError(String(e)); }
+      void appWindow.isMaximized().then(value => { if (current === revision) setMaximized(value); }).catch(failed);
     };
-    void Promise.all([
-      appWindow.onResized(() => { void refresh(); }),
-      appWindow.onFocusChanged(() => { void refresh(); }),
-    ].map(async subscription => {
-      const stop = await subscription;
-      if (disposed) stop(); else stops.push(stop);
-    })).then(refresh).catch(e => { if (!disposed) setError(String(e)); });
-    return () => { disposed = true; stops.forEach(stop => stop()); };
+    const stop = listenAllUntilDisposed([
+      listener<unknown>(handler => appWindow.onResized(handler), refresh),
+      listener<unknown>(handler => appWindow.onFocusChanged(handler), refresh),
+    ], failed, refresh);
+    return () => { revision++; stop(); };
   }, [native]);
   const act = async (action: (appWindow: AppWindow) => Promise<void>) => {
     setError(null);

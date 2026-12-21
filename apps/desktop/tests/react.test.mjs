@@ -244,6 +244,23 @@ test("a refusal remains visible even when the message changes language", async (
   assert.equal(host.querySelector('[role="alert"]').textContent, "Vänta på mötet.");
 });
 
+test("an update result that arrives first is not replaced by the slower read of an older one", async () => {
+  // The read and the event race in every window that shows the result (KNEG-607).
+  mockWindows("update-notification");
+  let answer;
+  mockIPC(command => command === "update_check_last"
+    ? new Promise(resolve => { answer = resolve; }) : null, { shouldMockEvents: true });
+  const { UpdateNotification } = await vite.ssrLoadModule("/src/UpdateNotification.tsx");
+  const { emit } = await import("@tauri-apps/api/event");
+  await mount(UpdateNotification);
+  await act(async () => { await emit("update-check-result", { state: "update-available", current: "0.2.0", latest: "9.9.9", url: "" }); });
+  const shown = host.innerHTML;
+  assert.match(shown, /9\.9\.9/);
+  assert.ok(answer, "the last result was asked for");
+  await act(async () => { answer({ state: "up-to-date", current: "0.2.0", latest: "0.2.0" }); });
+  assert.equal(host.innerHTML, shown);
+});
+
 test("the keyboard-accessible meeting control minimizes only the current panel and reports refusal", async () => {
   mockWindows("meeting");
   const calls = [];

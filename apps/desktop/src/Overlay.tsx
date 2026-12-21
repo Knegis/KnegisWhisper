@@ -1,4 +1,4 @@
-import { listen } from "@tauri-apps/api/event";
+import { listen, type Event } from "@tauri-apps/api/event";
 /** Renders authoritative dictation state; the floating control shares the same pipeline. */
 import { useEffect, useRef, useState } from "react";
 import { getDictationState, onDictationState, onOverlayDictationError, onOverlayDictationNotice, toggleOverlayDictation, getOverlayPreferences, onOverlayPreferences, dragOverlay, setOverlayMessage, setOverlayLanguageMenu, type SessionState, type OverlayPreferences } from "./lib/ipc";
@@ -7,6 +7,7 @@ import { Icon } from "./components/Icon";
 import { LevelMeter } from "./components/LevelMeter";
 import { StatusDot } from "./components/Row";
 import { cutShortNote } from "./lib/cutShort";
+import { listenAllUntilDisposed, listener } from "./lib/tauriEvents";
 import "./styles.css";
 export function Overlay() {
   const [state, setState] = useState<SessionState | null>(null);
@@ -38,47 +39,32 @@ export function Overlay() {
     return queue.current;
   };
   useEffect(() => {
-    let disposed = false;
-    const stops: (() => void)[] = [];
     let revision = 0;
     let prefRevision = 0;
-    void (async () => {
-      await Promise.all([
-        listen<{ x: number; y: number }>("overlay-anchor-offset", event => { if (!disposed) setAnchorOffset(event.payload); }),
-        listen<boolean>("overlay-language-menu", event => { if (!disposed) setMenuOpen(event.payload); }),
-        listen("overlay-outside-click", () => { if (!disposed) setMenuOpen(false); }),
-        onDictationState(value => { revision++; if (!disposed) {
-          setState(value);
-          setUnavailable(false);
-          // A new dictation, however it was started, clears what the last one said
-          // (the review of 8208148): a hotkey start never passes through act().
-          if (value === "recording") { setError(null); setNotice(null); }
-        } }),
-        onOverlayPreferences(value => { prefRevision++; if (!disposed) {
-          setPrefs(value);
-        } }),
-        onOverlayDictationError(message => { if (!disposed) { setNotice(null); setError(message); } }),
-        onOverlayDictationNotice(minutes => { if (!disposed) { setError(null); setNotice(cutShortNote(minutes)); } }),
-      ].map(async (subscription) => {
-        const stop = await subscription;
-        if (disposed)
-          stop();
-        else
-          stops.push(stop);
-      }));
+    const failed = (e: unknown) => { setUnavailable(true); setError(String(e)); };
+    return listenAllUntilDisposed([
+      listener<Event<{ x: number; y: number }>>(handler => listen("overlay-anchor-offset", handler), event => setAnchorOffset(event.payload)),
+      listener<Event<boolean>>(handler => listen("overlay-language-menu", handler), event => setMenuOpen(event.payload)),
+      listener<unknown>(handler => listen("overlay-outside-click", handler), () => setMenuOpen(false)),
+      listener(onDictationState, value => {
+        revision++;
+        setState(value);
+        setUnavailable(false);
+        // A new dictation, however it was started, clears what the last one said
+        // (the review of 8208148): a hotkey start never passes through act().
+        if (value === "recording") { setError(null); setNotice(null); }
+      }),
+      listener(onOverlayPreferences, value => { prefRevision++; setPrefs(value); }),
+      listener(onOverlayDictationError, message => { setNotice(null); setError(message); }),
+      listener(onOverlayDictationNotice, minutes => { setError(null); setNotice(cutShortNote(minutes)); }),
+    ], failed, live => {
       const before = revision;
       const beforePrefs = prefRevision;
-      await Promise.all([
-        getDictationState().then(value => { if (!disposed && before === revision)
-          setState(value); }),
-        getOverlayPreferences().then(value => { if (!disposed && beforePrefs === prefRevision)
-          setPrefs(value); }),
-      ]);
-    })().catch(e => { if (!disposed) {
-      setUnavailable(true);
-      setError(String(e));
-    } });
-    return () => { disposed = true; stops.forEach(stop => stop()); };
+      void Promise.all([
+        getDictationState().then(value => { if (live() && before === revision) setState(value); }),
+        getOverlayPreferences().then(value => { if (live() && beforePrefs === prefRevision) setPrefs(value); }),
+      ]).catch(e => { if (live()) failed(e); });
+    });
   }, []);
   useEffect(() => { setError(null); setNotice(null); setMenuOpen(false); }, [prefs?.enabled]);
   useEffect(() => {

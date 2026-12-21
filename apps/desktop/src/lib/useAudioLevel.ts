@@ -16,6 +16,7 @@ import { useEffect, useState } from "react";
 
 import { onAudioLevel, type LevelSession, type LevelSource } from "./ipc";
 import { STALE_MS, levelAt, showDelay, type LevelSample } from "./levelMeter";
+import { listenUntilDisposed } from "./tauriEvents";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
@@ -28,10 +29,6 @@ export function useAudioLevel(session: LevelSession, source: LevelSource): numbe
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    // `disposed` because `listen` resolves after the effect returns: a meter
-    // unmounted first must still unlisten, and must not set state after.
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
     let pending: LevelSample | null = null;
     let lastShownAt: number | null = null;
     let showTimer: ReturnType<typeof setTimeout> | undefined;
@@ -39,20 +36,18 @@ export function useAudioLevel(session: LevelSession, source: LevelSource): numbe
 
     const show = () => {
       showTimer = undefined;
-      if (disposed || pending === null) return;
+      if (pending === null) return;
       const next = pending;
       pending = null;
       lastShownAt = Date.now();
       setSample(next);
       setNow(lastShownAt);
       clearTimeout(staleTimer);
-      staleTimer = setTimeout(() => {
-        if (!disposed) setNow(Date.now());
-      }, STALE_MS);
+      staleTimer = setTimeout(() => setNow(Date.now()), STALE_MS);
     };
 
-    onAudioLevel((reading) => {
-      if (disposed || reading.session !== session || reading.source !== source) return;
+    const stop = listenUntilDisposed(onAudioLevel, (reading) => {
+      if (reading.session !== session || reading.source !== source) return;
       pending = { level: reading.level, at: Date.now() };
       // Already waiting out the reduced-motion interval: the newest reading
       // replaces the one that was waiting, and goes when the wait ends.
@@ -60,20 +55,14 @@ export function useAudioLevel(session: LevelSession, source: LevelSource): numbe
       const wait = showDelay(lastShownAt, Date.now(), window.matchMedia(REDUCED_MOTION).matches);
       if (wait === 0) show();
       else showTimer = setTimeout(show, wait);
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch((cause: unknown) => {
-        // A meter is decoration: a page that cannot hear levels still works,
-        // and shows silence. Said in the console for whoever is looking.
-        if (!disposed) console.warn("Could not listen for sound levels", cause);
-      });
+    }, (cause) => {
+      // A meter is decoration: a page that cannot hear levels still works,
+      // and shows silence. Said in the console for whoever is looking.
+      console.warn("Could not listen for sound levels", cause);
+    });
 
     return () => {
-      disposed = true;
-      unlisten?.();
+      stop();
       clearTimeout(showTimer);
       clearTimeout(staleTimer);
     };

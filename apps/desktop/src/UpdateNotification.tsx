@@ -22,6 +22,7 @@ import {
   type UpdateCheckResult,
 } from "./lib/ipc";
 import { updateCheckLabel } from "./lib/labels";
+import { listenUntilDisposed } from "./lib/tauriEvents";
 
 export function UpdateNotification() {
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
@@ -33,20 +34,16 @@ export function UpdateNotification() {
     // Read once as well as subscribing: this window is created hidden at
     // startup, so by the time it is shown the event that caused it may
     // already have been delivered to a component that had not mounted yet.
-    void getLastUpdateCheck()
-      .then(setResult)
-      .catch((err: unknown) => setStateReadProblem(String(err)));
-
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void onUpdateCheckResult((next) => {
+    // Not after subscribing, as elsewhere: a failed subscription must not cost
+    // the result Rust already has. An event that comes first is newer than it.
+    let heard = false;
+    const failed = (err: unknown) => setStateReadProblem(String(err));
+    void getLastUpdateCheck().then((last) => { if (!heard) setResult(last); }).catch(failed);
+    return listenUntilDisposed(onUpdateCheckResult, (next) => {
+      heard = true;
       setResult(next);
       setOpenProblem(null);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    }).catch((err: unknown) => setStateReadProblem(String(err)));
-    return () => { disposed = true; unlisten?.(); };
+    }, failed);
   }, []);
 
   // Nothing was readable and no event has arrived since, so this window cannot
