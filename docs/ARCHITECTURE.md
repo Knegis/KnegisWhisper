@@ -276,7 +276,7 @@ for each scenario. Run `node tools/ci/workflows.mjs --layer rust` and
 | Save or change pages | [useAutosave](../apps/desktop/src/lib/useAutosave.ts) serializes queued edits. [Note writes](../apps/desktop/src/lib/noteSave.ts) and [summary writes](../apps/desktop/src/lib/summarySave.ts) compare against the expected version. After an uncertain reply they check the stored value before another write. [SettingsDrafts](../apps/desktop/src/components/SettingsDrafts.tsx) registers work for navigation and quit. |
 | Open a transcript or recap | [The workspace](../apps/desktop/src/components/NoteWorkspace.tsx) owns tabs, selection and the player. [Recap items](../apps/desktop/src/lib/meetingRecap.ts) derive from the current summary. Links point into the transcript. Recheck a source before playback or sharing. |
 | Correct a language | [The review dialog](../apps/desktop/src/components/note/Correction.tsx) previews a candidate. [Correction storage](../crates/notes-core/src/correction.rs) checks the source again before replacing it. The original remains readable until approval. |
-| Return to unfinished work | [Activity](../apps/desktop/src-tauri/src/activity.rs) projects durable work and current operations. It links back to the owner of the retry or decision. The dashboard reads recent work subject to the local title preference and recording state. |
+| Return to unfinished work | Home shows a title-free summary of running work and review requests. Its [Activity](../apps/desktop/src-tauri/src/activity.rs) page lists ongoing and recent operations and links to the screen that owns each decision or retry. |
 
 [IPC tests](../apps/desktop/src-tauri/src/commands/workflow_ipc_tests.rs)
 exercise real command dispatch and a disposable database. Use the

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { useHomeTitles } from "../components/HomePrivacy";
-import { groupActivity } from "../lib/activity";
+import { homeActivity } from "../lib/activity";
 import { parseStoredTime } from "../lib/dayGroups";
 import { homeAgenda, homeMeeting } from "../lib/home";
 import { getHotkeys, getNoteSummaries, getUpcomingMeetings, onCalendarChanged, onMeetingOutcome } from "../lib/ipc";
@@ -24,19 +24,21 @@ async function dictationShortcut() {
 }
 
 function ActivityLink({ open }: { open: () => void }) {
-  const { data, failed } = useActivity();
-  const counts = data && groupActivity(data.snapshot, data.recordings.length, data.share);
-  const attention = counts?.count("attention") ?? 0;
-  const active = counts?.count("running") ?? 0;
-  const detail = failed || data?.warnings.length ? "Open Activity to check progress"
-    : !counts ? "Checking progress…"
-    : active + attention === 0 ? "No unfinished work"
-    : [attention && (attention === 1 ? "1 needs attention" : attention + " need attention"),
-        active && active + " in progress"].filter(Boolean).join(" · ");
-  return <button type="button" className="home-activity" onClick={open}>
-    <Icon name="clock" size={18} /><strong>Activity</strong>
-    <span role="status" aria-atomic="true">{detail}</span><Icon name="chevronRight" size={16} />
-  </button>;
+  const { data, failed, refresh } = useActivity();
+  const activity = data && !failed ? homeActivity(data.snapshot, data.recordings.length, data.share) : null;
+  const problem = failed ? "Couldn’t load activity." : data?.warnings.length ? "Some activity couldn’t be checked." : null;
+  return <div className="home-activity-slot" role="status" aria-atomic="true">
+    {activity === "recent" ? <button type="button" className="home-recent-activity" onClick={open}>
+      <Icon name="clock" size={16} />Recent activity<Icon name="chevronRight" size={14} />
+    </button> : activity && <button type="button" className="home-activity" onClick={open}>
+      <Icon name="clock" size={18} />
+      <span><strong>{activity.headline}</strong>{activity.detail && <small>{activity.detail}</small>}</span>
+      <span className="home-activity-open">View activity<Icon name="chevronRight" size={16} /></span>
+    </button>}
+    {problem && <div className="home-activity-error">{problem}{" "}
+      <button type="button" className="pill" onClick={() => void refresh()}>Try again</button>
+    </div>}
+  </div>;
 }
 
 export function Home({ onGoTo, onOpenNote }: { onGoTo: (view: ViewId) => void; onOpenNote: (id: number) => void }) {

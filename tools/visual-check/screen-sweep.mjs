@@ -27,7 +27,7 @@ const SCREENS = [
   ["Dictation", [NAV("Dictation")]],
   ["Meetings", [NAV("Meetings")]],
   ["Notes", [NAV("Notes")]],
-  ["Activity", [NAV("Activity")]],
+  ["Activity", [NAV("Home"), "document.querySelector('.home-activity')"]],
   ["Import", [NAV("Notes"), `[...document.querySelectorAll('.list-panel button')].find(b => b.textContent.trim() === 'Import')`, `[...document.querySelectorAll('.notes-context-menu button')].find(b => b.textContent.trim() === 'Audio or video')`]],
   ["Settings", [NAV("Settings")]],
   ...["Microphone", "Languages", "Cleanup & summaries", "Privacy", "Shortcuts", "Meetings", "Vocabulary", "Calendar", "Transcription", "Local text models", "Providers", "Local API", "CLI", "MCP", "Diagnostics"].map((t) => [`S-${t}`, [NAV("Settings"), TILE(t)]]),
@@ -44,6 +44,7 @@ try {
     await reload(c, 30_000);
     await waitFor(c, "Boolean(window.kw && document.querySelector('button.nav-pill'))", `${name} shell`, 30_000);
     await c.evaluate(removeFixtureBanner());
+    if (name === "Activity") await c.evaluate('kw.interrupted("20260901-101500-3f2a9c1e.wav", true, "Example meeting")');
     for (const step of steps) {
       await waitFor(c, `Boolean(${step})`, `${name} control ${step}`);
       await c.evaluate(`(${step}).click(); true`);

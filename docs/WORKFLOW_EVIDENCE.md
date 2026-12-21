@@ -293,7 +293,7 @@ were supplied. Verification and changes are local.
   `onFocus` updates the roving tab stop. The Edge `privacy-settings` check
   now verifies the tab stop and re-entry following the Advanced jump.
 
-## Activity (KNEG-658)
+## Activity (KNEG-658, KNEG-700)
 
 - `cargo test --profile ci --locked -p kw-notes-core --test activity --test upgrades`
   exercises file-backed interruption and two reopens with interrupted
@@ -303,12 +303,13 @@ were supplied. Verification and changes are local.
   of the same model. Downloads keep byte counters per active file in memory.
   Receipt rows contain a catalog id, operation id and outcome, never the URL.
   A completed receipt describes the download, not current installation state.
-- `node tools/visual-check/run-all.mjs --only activity,search-controls,shell-title-bar`
-  uses Edge and synthetic IPC. It exercises keyboard navigation, counts in
-  the live region, real-size header layout, recovery, failed reads, import
-  consent and navigation during finalisation. Actual screen-reader speech
+- `node tools/visual-check/run-all.mjs --only home,activity,recognition,search-controls,shell-title-bar`
+  uses Edge and synthetic IPC. It exercises keyboard navigation from Home,
+  Back and Forward after an import, live status updates, narrow header layout,
+  recovery, failed reads, transcript review, import consent and navigation
+  during finalisation. Actual screen-reader speech
   and an installed Windows interruption still require release observations.
-- The dashboard shows unfinished work and the most recent 40 saved results
+- Activity opens under Home and lists unfinished work and the most recent 40 saved results
   from the underlying jobs and notes. Opening Activity performs no automatic
   recovery. Retry reuses the relevant setup or review screen. An import
   requires a fresh picker grant, and policy checks still run at execution.
@@ -424,11 +425,14 @@ supply an assignment. A changed transcript invalidates the links.
   typing. Native WebView input, IME composition, physical capture and the
   quality of generated claims still require installed-candidate checks.
 
-## Home (KNEG-659)
+## Home (KNEG-659, KNEG-700)
 
 The title bar opens Home without changing the Dictation landing view. Home
-shows five recent note summaries, current Activity counts and up to three
-events from connected, selected calendars. It only reads cached calendars.
+shows five recent note summaries and up to three events from connected,
+selected calendars. It only reads cached calendars. The Activity link
+prioritizes recovery and review over ongoing work, becomes **Recent activity**
+when only completed work remains and disappears when the list is empty.
+The link omits titles and filenames. Failed status checks offer a retry.
 The dashboard honors the saved title preference in Privacy and hides titles
 during a meeting, after Stop on the same visit and when privacy is uncertain.
 Opening Notes or another page can expose content in a screen share.

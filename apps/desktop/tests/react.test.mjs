@@ -68,6 +68,41 @@ test("health polling uses the lightweight command and clears the timer on unmoun
   assert.equal(calls.length, 2);
 });
 
+test("Home retries Activity in place, keeps privacy available and opens work without starting it", async () => {
+  mockWindows("main");
+  let unavailable = true;
+  const visits = [], calls = [];
+  mockIPC(command => {
+    calls.push(command);
+    if (command === "meeting_status") return { state: "idle" };
+    if (command === "home_titles_hidden") return true;
+    if (command === "notes_list_summaries" || command === "meeting_recoverable_recordings") return [];
+    if (command === "calendar_upcoming") return { providers: [], events: [] };
+    if (command === "hotkeys") return { bindings: [], registrations: [] };
+    if (command === "folder_share_status") return null;
+    if (command === "activity_snapshot") {
+      if (unavailable) throw Error("Private read failure");
+      return { meeting: "idle", finalisation: { revision: 1, progress: null },
+        records: [{ kind: "import", stage: "interrupted", title: "Private file.wav" }] };
+    }
+    throw Error("Unexpected command");
+  }, { shouldMockEvents: true });
+  const { Home } = await vite.ssrLoadModule("/src/views/Home.tsx");
+  await mount(Home, { onGoTo: view => visits.push(view) });
+  const status = host.querySelector(".home-activity-slot[role=status]");
+  assert.match(status.textContent, /Couldn’t load activity/);
+  assert.doesNotMatch(status.textContent, /Private/);
+  assert.equal(host.querySelector(".home-privacy-toggle").textContent, "Show titles");
+  unavailable = false;
+  await act(async () => status.querySelector("button").click());
+  assert.match(status.textContent, /1 import to retry/);
+  assert.doesNotMatch(status.textContent, /Private|Try again/);
+  calls.length = 0;
+  await act(async () => status.querySelector("button").click());
+  assert.deepEqual(visits, ["activity"]);
+  assert.deepEqual(calls, []);
+});
+
 test("Dictation keeps Stop and Retry available during a partial read failure", async () => {
   mockWindows("main");
   mockIPC(cmd => {

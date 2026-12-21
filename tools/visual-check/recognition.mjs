@@ -81,7 +81,9 @@ try {
     await status("Recognizing Swedish");
     await click(".correction-heading button");
     await c.evaluate('job.stage="ready"');
-    await go("Activity");
+    await go("Home");
+    await wait('document.querySelector(".home-activity strong")?.textContent==="1 transcript to review"');
+    await click(".home-activity");
     await wait('Boolean(document.querySelector(".activity-row button"))');
     await click(".activity-row button");
     await status("Vi ses på fredag 1");

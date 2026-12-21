@@ -2,6 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initialHistory, navigationHistory as reduce, type NavigationHistory, type Destination, settingsReturnDestination } from "../src/lib/navigationHistory.js";
 const visit = (state: NavigationHistory, destination: Destination) => reduce(state, { type: "visit", destination });
+test("Activity keeps its own history entry under Home including the return from a retry", () => {
+  const home = visit(initialHistory, { view: "home" });
+  const activity = visit(home, { view: "activity" });
+  const retry = visit(activity, { view: "notes-upload", retryOf: "attempt" });
+  const returned = visit(retry, { view: "activity" });
+  const back = reduce(returned, { type: "back" });
+  assert.deepEqual(back.entries[back.index], { view: "notes-upload", retryOf: "attempt" });
+  assert.deepEqual(reduce(back, { type: "forward" }), returned);
+  assert.deepEqual(settingsReturnDestination(visit(returned, { view: "transcription" })), { view: "activity" });
+  const first = reduce(back, { type: "back" });
+  assert.equal(first.entries[first.index]?.view, "activity");
+  const start = reduce(first, { type: "back" });
+  assert.equal(start.entries[start.index]?.view, "home");
+});
 test("back and forward retain destinations and stop at each boundary", () => {
   assert.equal(reduce(initialHistory, { type: "back" }), initialHistory);
   const second = visit(initialHistory, { view: "providers" });

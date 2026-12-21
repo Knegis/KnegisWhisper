@@ -41,9 +41,10 @@ v0.2.0 preview predates these changes.
    installed local model. Review the proposed transcript before accepting it.
    This runs speech recognition again. Your personal notes stay in place.
    Deleted recordings cannot be used for correction.
-5. Check **Activity** for unfinished work, review requests and recovery
-   options. Use **Home** to reopen a note or start work. Hide recent titles
-   in **Settings > Privacy** before sharing your screen.
+5. On **Home**, select **View activity** to check progress, review a
+   transcript or recover an interrupted recording. Once work is complete,
+   **Recent activity** opens the same list. Home hides the link when the
+   list is empty. Select **Hide titles** before sharing your screen.
 6. Review decisions and next steps against the transcript before sharing.
    Folder sharing starts with **Summary only**. **Standard** adds transcripts.
    **Everything** also includes personal notes and recordings. Check the
