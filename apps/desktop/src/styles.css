@@ -3220,7 +3220,7 @@ button.tile-cta { display: inline-flex; align-items: center; height: 52px; margi
 button.tile-cta[data-busy="true"] { opacity: 1; animation: kw-drift 3s linear infinite; }
 
 /* A picture tile: the design's squircle, with a label at its head and its button at its foot. */
-.picture-tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 16px; min-height: 380px; padding: 30px 28px 34px; border-radius: var(--r-tile); overflow: hidden; color: #fff; }
+.picture-tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 16px; padding: 30px 28px 34px; border-radius: var(--r-tile); overflow: hidden; color: #fff; }
 .tile-lavender { background: #c8b6f4; }
 .tile-orb { position: absolute; left: 14%; top: 13%; width: 72%; height: 74%; border-radius: 120px; background: radial-gradient(circle at 50% 50%, #4fbf7f 0%, #86d2a8 28%, #9cc9f0 50%, #c9b8f2 76%, #c8b6f4 100%); filter: blur(8px); will-change: transform, opacity; animation: kw-breathe 8s steps(15) infinite; }
 [data-tone="recording"] > .tile-orb { animation-duration: 2.2s; }
@@ -3240,10 +3240,17 @@ button.tile-cta[data-busy="true"] { opacity: 1; animation: kw-drift 3s linear in
 .task-page .task { display: block; min-height: 0; }
 /* The design's 1100 and 1180 are widths of content; these boxes include their padding. */
 .task-page .task-hero { flex: none; gap: 22px; max-width: 1148px; margin: 0 auto; padding: 10px 24px 56px; }
-.task-meetings .task-hero { padding: 10px 24px 40px; }
+.task-hero:has(.call-card) { padding-bottom: 40px; }
+@media (max-height: 600px) {
+  .task-page .task-hero { gap: 12px; padding-block: 0 16px; }
+}
 .task-page .hero-note { margin: 0; font-size: 14px; line-height: 1.4; color: var(--muted); }
 .task-page .task-hero > .learn-more { width: min(560px, 100%); margin: 0; }
 .task-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 20px; max-width: 1228px; margin: 0 auto; padding: 0 24px; }
+/* Dictation and Meetings share a height independent of the options beside
+ * them. Leave room for a detected call above Start on shorter windows
+ * (KNEG-575). An open calendar picker can still grow the tile. */
+.task-grid > .picture-tile { align-self: start; min-height: clamp(300px, 100vh - 360px, 390px); }
 
 /* The white card (`ControlBar`) in that grid. */
 .task-grid .control-bar { display: flex; flex-direction: column; gap: 22px; width: auto; padding: 28px 32px 30px; border-radius: var(--r-sheet); box-shadow: none; overflow: visible; animation: none; }
@@ -4469,16 +4476,7 @@ button.calendar-settings-link { height: auto; min-height: 0; padding: 0; border-
   .service-row { grid-template-columns: minmax(0, 1fr); }
 }
 
-/*
- * Meetings (KNEG-575). The tile keeps its own height: it stretched to the
- * options card beside it, which grows with every note and caveat, and Start
- * is pinned to the tile's foot, so it went under the fold at 1280x800.
- * And the recordings with no note, as one line and a list, where each was a
- * card ahead of every saved meeting.
- */
-.task-meetings .task-grid { align-items: start; }
-/* Without the idle clock the tile holds a label and the form, so it needs less room than the 380px every picture tile starts from. */
-.task-meetings .task-grid > .tile-dusk { min-height: 320px; }
+/* Meetings (KNEG-575). Recordings with no note share a summary and a list. */
 .unfinished { display: flex; flex-direction: column; gap: 12px; margin-bottom: 18px; padding: 16px 20px; border-radius: var(--r-sheet); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
 .unfinished-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .unfinished-count { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; color: var(--warm-ink); }

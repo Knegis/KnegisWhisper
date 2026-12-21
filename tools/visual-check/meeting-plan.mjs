@@ -11,8 +11,8 @@
  * would. The page's `invoke` is wrapped (`installInvokeStub`) to log what
  * reached `meeting_start`. The fixtures keep the plan on `meeting_status`
  * while the meeting runs, as Rust keeps it with the session, and save a new
- * note at Stop as Rust's `keep` does. Each check starts from a fresh load at
- * 1000x720.
+ * note at Stop as Rust's `keep` does. Also compares the recording tile with
+ * Dictation and checks that Start stays visible with a call in progress.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -165,7 +165,7 @@ async function notesLibrary(cdp) {
 
 const planOf = (call) => ({ title: call?.title ?? null, folderId: call?.folderId ?? null });
 
-const SETUP_NOTE = "Each check starts from a fresh load at 1000x720 on Meetings. The name is typed with CDP Input.insertText into the focused field and the folder chosen by pressing the Folder chip and its row; buttons are pressed with real CDP pointer presses. The fixtures keep the plan on meeting_status while the meeting runs and save a new note at Stop, as Rust does; Rust's own saving is covered by its tests, not here.";
+const SETUP_NOTE = "The recording checks start from a fresh load at 1000x720 on Meetings. The name is typed with CDP Input.insertText into the focused field and the folder chosen by pressing the Folder chip and its row; buttons are pressed with real CDP pointer presses. The fixtures keep the plan on meeting_status while the meeting runs and save a new note at Stop, as Rust does; Rust's own saving is covered by its tests, not here.";
 
 export async function runMeetingPlan(options) {
   const out = resolve(options.out);
@@ -334,6 +334,39 @@ export async function runMeetingPlan(options) {
           && live.liveTitle === "Meeting"
           && title !== null && UNNAMED.test(title) && library.unfiled.includes(title),
       };
+    });
+
+    await check({
+      id: "6",
+      claim: "Meetings and Dictation use the same size recording tile.",
+      expectation: "At 1280x750 the tiles align and are at least 380px tall. Start recording stays in view at 1000x720 with a detected call and at the minimum window size.",
+    }, async () => {
+      const measured = [];
+      const tile = () => cdp.evaluate(`(() => {
+        const { width, height, top } = document.querySelector(".task-grid .picture-tile").getBoundingClientRect();
+        const start = document.querySelector(".task-grid .control-start").getBoundingClientRect();
+        return { width, height, top, startBottom: start.bottom, call: !!document.querySelector(".call-card") };
+      })()`);
+      for (const [width, height, call] of [[1280, 750, false], [1000, 720, true], [720, 520, false]]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await reload(cdp);
+        await waitFor(cdp, "Boolean(document.querySelector('.tile-lavender .control-start'))", "Dictation");
+        await cdp.evaluate(snippets.removeFixtureBanner());
+        await cdp.evaluate(snippets.installInvokeStub());
+        if (!call) await cdp.evaluate(snippets.stubInvoke({ merge: {
+          meeting_status: { detected: [] }, meeting_calendar_candidates: { events: [], auto: null },
+        } }));
+        await delay(400);
+        const dictation = await tile();
+        await cdp.evaluate(snippets.clickText(NAV_PILL, "Meetings"));
+        await waitFor(cdp, START_ENABLED, "Start recording");
+        await delay(400);
+        measured.push({ width, height, call, dictation, meeting: await tile() });
+      }
+      return { measured, matches: measured.every(({ height, call, dictation, meeting }) =>
+        meeting.width === dictation.width && meeting.height === dictation.height &&
+        meeting.call === call && meeting.startBottom <= height &&
+        (height !== 750 || (meeting.height >= 380 && Math.abs(meeting.top - dictation.top) <= 1))) };
     });
 
     const markdown = renderMarkdown(report);
