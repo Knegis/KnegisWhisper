@@ -13,6 +13,23 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-21 — A failed attachment no longer leads to a second note (KNEG-625)
+
+Where the early save at Stop had not happened and the note could not be saved with its recording, it
+was saved alone, and Recover then made a second note. It is now saved with a claim on the recording,
+as the early save is, so Recover completes that same note. The cost, accepted by the owner: the note
+gets no summary and no speaker labels until Recover is pressed. Its recording details and the
+Meetings page both say so, and the page no longer suggests Attach recording there, which the claim
+refuses.
+
+If the claim can't be saved either, the note is saved alone as before, because losing it would be
+worse. That takes two database errors in a row and is the one way left to get two notes.
+
+Four sentences assumed that a claimed note meant the application had closed, or that its recording
+had never been transcribed. Neither is true here, so they now say only that saving did not finish.
+
+Tested with a trigger that refuses the attachment, through to one completed note after Recover.
+
 ## 2026-12-21 — A meeting's hold on the streaming server ends when it is dropped (KNEG-610)
 
 `StreamLease` was a plain number that nine places had to hand back by hand. It now gives itself back

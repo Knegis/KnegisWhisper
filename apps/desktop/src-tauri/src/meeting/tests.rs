@@ -75,6 +75,7 @@ fn the_states_serialise_as_the_frontend_reads_them() {
         duration_seconds: 61.0,
         recording_path: "C:/x.wav".to_owned(),
         recording_attached: false,
+        recovery_completes_note: true,
         gaps: 2,
         reconnects: 1,
         transcript_is_partials: true,
@@ -91,6 +92,7 @@ fn the_states_serialise_as_the_frontend_reads_them() {
     assert_eq!(json["outcome"], "saved");
     assert_eq!(json["noteId"], 7);
     assert_eq!(json["recordingAttached"], false);
+    assert_eq!(json["recoveryCompletesNote"], true);
     assert_eq!(json["gaps"], 2);
     assert_eq!(json["reconnects"], 1);
     assert_eq!(json["transcriptIsPartials"], true);
@@ -1077,7 +1079,7 @@ async fn recovery_completes_the_claimed_note_without_overwriting_its_edited_body
         .execute(db.pool())
         .await
         .unwrap();
-    let details = "Recovered after the application closed while this meeting was being saved. The transcript is from the whole recording, transcribed afterwards.";
+    let details = "Recovered after saving this meeting was interrupted. The transcript is from the whole recording, transcribed afterwards.";
     let outcome = save_recovered_labelling(
         &db,
         &finished.path,
@@ -1305,9 +1307,9 @@ async fn deleting_a_claimed_recording_keeps_its_note_and_queues_its_summary() {
         assert_eq!(
             note.recording_details.as_deref(),
             Some(if heard {
-                "(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)"
+                "(The recording was deleted before this meeting had finished saving, so the transcript may be the running one from during the meeting.)"
             } else {
-                "(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)"
+                "(The recording was deleted before this meeting had finished saving. This note holds what was typed during the meeting.)"
             })
         );
         assert_eq!(summary_jobs(&db).await, i64::from(heard));
@@ -1421,7 +1423,7 @@ async fn a_stopped_meeting_is_saved_whole_before_its_speakers_are_analysed() {
 }
 
 #[tokio::test]
-async fn a_meeting_whose_recording_could_not_be_attached_says_its_labels_cannot_run() {
+async fn a_recording_that_could_not_be_attached_is_recovered_into_the_same_note() {
     let db = kw_storage::Db::open_in_memory().await.unwrap();
     summaries_on(&db).await;
     sqlx::query("CREATE TRIGGER reject_attachment BEFORE INSERT ON note_recordings BEGIN SELECT RAISE(FAIL, 'injected attachment failure'); END")
@@ -1434,6 +1436,92 @@ async fn a_meeting_whose_recording_could_not_be_attached_says_its_labels_cannot_
         .await
         .unwrap();
 
+    assert!(!saved.recording_attached);
+    assert!(saved.recovery_completes_note);
+    assert!(!saved.speaker_labels_pending);
+    let note = kw_notes_core::notes::get(db.pool(), saved.note_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(note.content, "typed");
+    assert!(note.transcript.unwrap().contains("hello"));
+    let details = note.recording_details.unwrap();
+    assert!(
+        details.starts_with("Recording sources: microphone."),
+        "{details}"
+    );
+    assert!(details.contains("Press Recover"), "{details}");
+    // Both are made from the recording Recover adds.
+    assert_eq!(speaker_job(&db, saved.note_id).await, None);
+    assert_eq!(summary_jobs(&db).await, 0);
+    let offered = recovery::scan(&db, dir.path()).await.unwrap();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].note_id, Some(saved.note_id));
+
+    sqlx::query("DROP TRIGGER reject_attachment")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let outcome = save_recovered_labelling(
+        &db,
+        &wav,
+        &offered[0].storage_key,
+        "",
+        &[segment("hello again", 0.0, None)],
+        "Recovered.",
+        12.0,
+        RecoveredAudio::Complete,
+        offered[0].note_id,
+    )
+    .await
+    .unwrap();
+
+    let MeetingOutcome::Saved {
+        note_id,
+        recording_attached: true,
+        ..
+    } = outcome
+    else {
+        panic!("expected an attached recording, got {outcome:?}");
+    };
+    assert_eq!(note_id, saved.note_id);
+    let notes: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(notes, 1, "Recover made a second note");
+    let note = kw_notes_core::notes::get(db.pool(), note_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(note.content, "typed");
+    assert_eq!(note.recording_details.as_deref(), Some("Recovered."));
+    assert_eq!(summary_jobs(&db).await, 1);
+    assert!(recovery::scan(&db, dir.path()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_note_that_cannot_claim_its_recording_either_is_still_saved() {
+    let db = kw_storage::Db::open_in_memory().await.unwrap();
+    summaries_on(&db).await;
+    for table in ["note_recordings", "meeting_provisional_notes"] {
+        sqlx::query(&format!("CREATE TRIGGER reject_{table} BEFORE INSERT ON {table} BEGIN SELECT RAISE(FAIL, 'injected failure'); END"))
+            .execute(db.pool()).await.unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let plan = told(false);
+    let wav = stopped(dir.path(), &plan);
+
+    let saved = save_stopped_labelling(&db, transcribed(), &plan, &wav, 12.0, None, true)
+        .await
+        .unwrap();
+
+    assert!(!saved.recording_attached);
+    assert!(!saved.recovery_completes_note);
+    assert_eq!(
+        note_details(&db, saved.note_id).await.as_deref(),
+        Some("Recording sources: microphone.")
+    );
     assert!(!saved.speaker_labels_pending);
     assert_eq!(
         speaker_job(&db, saved.note_id).await.as_deref(),
@@ -1481,8 +1569,8 @@ async fn a_recovered_meeting_is_saved_before_its_speakers_are_analysed() {
 
 #[tokio::test]
 async fn a_recording_that_cannot_be_attached_keeps_its_plan_and_is_not_deleted() {
-    // Left with no note, the WAV is offered under Interrupted, and its
-    // plan is what names the note recovered from it.
+    // Its note claims it, so the WAV is still offered, and its plan decides
+    // whether Recover keeps it.
     let db = kw_storage::Db::open_in_memory().await.unwrap();
     sqlx::query("CREATE TRIGGER reject_attachment BEFORE INSERT ON note_recordings BEGIN SELECT RAISE(FAIL, 'injected attachment failure'); END")
         .execute(db.pool()).await.unwrap();

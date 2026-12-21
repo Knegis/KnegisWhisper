@@ -55,7 +55,7 @@ export function unfinishedSummary(count: number): string {
 export const UNFINISHED_PILLS = 3;
 
 export function interruptedMeta(recording: RecoverableRecording): string {
-  if (recording.noteId !== null) return "Saved as a note · whole recording not transcribed";
+  if (recording.noteId !== null) return "Saved as a note · recording not added to it yet";
   return `Not a note yet · recording kept${recording.hasNotes ? " · typed notes kept" : ""}`;
 }
 
@@ -67,7 +67,7 @@ export function earlierRecordingsNotice(recordings: readonly RecoverableRecordin
     return n === 1 ? "A recording from an earlier session has no note." : `${n} recordings from earlier sessions have no note.`;
   }
   if (w === 0) {
-    return n === 1 ? "A recording from an earlier session was not transcribed whole." : `${n} recordings from earlier sessions were not transcribed whole.`;
+    return n === 1 ? "A recording from an earlier session is not in its note yet." : `${n} recordings from earlier sessions are not in their notes yet.`;
   }
-  return `${n} recordings from earlier sessions are waiting: ${w} with no note, ${n - w} not transcribed whole.`;
+  return `${n} recordings from earlier sessions are waiting: ${w} with no note, ${n - w} not in ${n - w === 1 ? "its note" : "their notes"} yet.`;
 }

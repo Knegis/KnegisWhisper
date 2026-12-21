@@ -545,6 +545,9 @@ pub enum MeetingOutcome {
         recording_path: String,
         /// False when the note was saved but its recording could not be attached.
         recording_attached: bool,
+        /// True when the recording could not be attached but pressing Recover
+        /// on it completes this same note (KNEG-625).
+        recovery_completes_note: bool,
         /// Non-zero when audio was never transcribed. A transcript with a hole in
         /// it must not look complete.
         gaps: u32,

@@ -197,8 +197,8 @@ async fn finish_removal(
     .await?;
     if removed.rows_affected() == 1 {
         sqlx::query("UPDATE notes SET recording_details=CASE WHEN length(trim(COALESCE(transcript,'')))>0
-        THEN '(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)'
-        ELSE '(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)' END
+        THEN '(The recording was deleted before this meeting had finished saving, so the transcript may be the running one from during the meeting.)'
+        ELSE '(The recording was deleted before this meeting had finished saving. This note holds what was typed during the meeting.)' END
         WHERE id=?").bind(id).execute(&mut *conn).await?;
         crate::summary::enqueue_automatic(conn, id).await?;
     }
