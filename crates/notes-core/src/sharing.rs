@@ -12,19 +12,62 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ts_rs::TS;
 use uuid::Uuid;
 
-pub type ShareResult<T> = Result<T, String>;
+pub type ShareResult<T> = Result<T, ShareError>;
+
+/// What stopped a share. File and package errors keep their own words, which
+/// say what to do about them (a full disk, a damaged package). A database's
+/// words are for the log.
+#[derive(Debug, thiserror::Error)]
+pub enum ShareError {
+    #[error("Sharing cancelled.")]
+    Cancelled,
+    #[error("{0}")]
+    Refused(String),
+    #[error("Could not access note storage. Please retry.")]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    File(#[from] std::io::Error),
+    #[error(transparent)]
+    Package(#[from] zip::result::ZipError),
+    #[error(transparent)]
+    Format(#[from] serde_json::Error),
+    #[error(transparent)]
+    Id(#[from] uuid::Error),
+    #[error(transparent)]
+    Audio(#[from] hound::Error),
+    #[error(transparent)]
+    Range(#[from] std::num::TryFromIntError),
+}
+impl From<&'static str> for ShareError {
+    fn from(message: &'static str) -> Self {
+        Self::Refused(message.to_owned())
+    }
+}
+impl From<String> for ShareError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+impl From<ShareError> for String {
+    fn from(error: ShareError) -> Self {
+        if let ShareError::Database(cause) = &error {
+            tracing::warn!(failure = %kw_storage::database_diagnostic(cause), "folder sharing failed");
+        }
+        error.to_string()
+    }
+}
 pub const MAX_NOTES: usize = 10_000;
 pub const MAX_TOTAL: u64 = 32 * 1024 * 1024 * 1024;
 pub const MAX_AUDIO: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_NOTE: u64 = 16 * 1024 * 1024;
 pub const MAX_DOCUMENTS: u64 = 256 * 1024 * 1024;
 pub const MAX_MANIFEST: u64 = 8 * 1024 * 1024;
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn err(e: impl Into<ShareError>) -> ShareError {
+    e.into()
 }
 fn cancelled(cancel: &AtomicBool) -> ShareResult<()> {
     if cancel.load(Ordering::Relaxed) {
-        Err("Sharing cancelled.".into())
+        Err(ShareError::Cancelled)
     } else {
         Ok(())
     }
@@ -1352,7 +1395,7 @@ mod tests {
             |bytes| written += bytes,
         )
         .unwrap_err();
-        assert!(error.contains("running low"));
+        assert!(error.to_string().contains("running low"));
         assert_eq!(written, 64 * 1024);
         drop(staged);
         cleanup(db.pool(), &root, &id).await.unwrap();
@@ -1460,7 +1503,7 @@ mod tests {
         }
         drop(file);
         let error = archive::open(File::open(package).unwrap()).unwrap_err();
-        assert!(error.contains("ZIP directory"));
+        assert!(error.to_string().contains("ZIP directory"));
     }
 
     #[tokio::test]
@@ -2029,5 +2072,21 @@ mod tests {
         }
         assert!(!temp.path().join("outside").exists());
         assert_eq!(notes::folders(db.pool()).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_share_and_losing_the_database_are_different_errors() {
+        assert!(matches!(
+            cancelled(&AtomicBool::new(true)),
+            Err(ShareError::Cancelled)
+        ));
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        db.pool().close().await;
+        let error = last_receipt(db.pool()).await.unwrap_err();
+        assert!(matches!(error, ShareError::Database(_)), "{error:?}");
+        assert_eq!(
+            String::from(error),
+            "Could not access note storage. Please retry."
+        );
     }
 }

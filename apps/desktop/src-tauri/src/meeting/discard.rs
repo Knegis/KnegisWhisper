@@ -107,11 +107,11 @@ pub(super) async fn finish(db: &Db, path: &Path) -> Result<Option<i64>, String> 
         },
         || {
             if intent.is_none() {
-                return draft::remove_discarded_audio(path).map_err(|e| e.to_string());
+                return Ok(draft::remove_discarded_audio(path)?);
             }
             companions::remove_if_present(path)
                 .and_then(|()| companions::remove_for(path))
-                .map_err(|_| "Recording deletion is pending. Reopen Meetings to retry.".to_owned())
+                .map_err(|_| "Recording deletion is pending. Reopen Meetings to retry.".into())
         },
     )
     .await?;

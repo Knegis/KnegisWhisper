@@ -50,6 +50,7 @@ pub async fn note_transcript_rows(
         .await
         .read(state.db().pool(), id, continuation)
         .await
+        .map_err(String::from)
 }
 
 /// Load a note and render its transcript.

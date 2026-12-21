@@ -426,7 +426,10 @@ mod tests {
         let refused = sharing::capture(p, dir.path(), folder, &[kept, gone], options)
             .await
             .unwrap_err();
-        assert!(refused.contains("moved or deleted"), "{refused}");
+        assert!(
+            refused.to_string().contains("moved or deleted"),
+            "{refused}"
+        );
     }
 
     /// Other notes' speaker names are offered while naming a speaker; a

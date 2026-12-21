@@ -14,6 +14,17 @@ pub enum NoteError {
     Rejected(String),
     #[error("Could not access note storage. Please retry.")]
     Database(#[from] sqlx::Error),
+    /// A database failure in an operation that can say what failed.
+    #[error("{message}")]
+    During {
+        message: &'static str,
+        source: sqlx::Error,
+    },
+    #[error("could not delete {}: {source}", path.display())]
+    Undeleted {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("Could not read the recording record.")]
     Storage(#[from] kw_storage::StorageError),
     #[error("Could not inspect the recording.")]
@@ -35,12 +46,26 @@ impl From<&'static str> for NoteError {
         Self::Rejected(message.to_owned())
     }
 }
+impl From<String> for NoteError {
+    fn from(message: String) -> Self {
+        Self::Rejected(message)
+    }
+}
 impl NoteError {
+    /// Names what a database failure interrupted, and keeps its cause.
+    pub(crate) fn during(message: &'static str) -> impl Fn(sqlx::Error) -> Self + Copy {
+        move |source| Self::During { message, source }
+    }
+
     fn log_cause(&self, reference: &str) {
         let failure = match self {
-            Self::Database(error) | Self::Commit(error) => kw_storage::database_diagnostic(error),
+            Self::Database(error) | Self::Commit(error) | Self::During { source: error, .. } => {
+                kw_storage::database_diagnostic(error)
+            }
             Self::Storage(error) => error.diagnostic(),
-            Self::File(error) => format!("io-{:?}", error.kind()),
+            Self::File(error) | Self::Undeleted { source: error, .. } => {
+                format!("io-{:?}", error.kind())
+            }
             Self::Format(error) | Self::SpeakerNames(error) => {
                 format!("format-{:?}", error.classify())
             }
@@ -132,6 +157,22 @@ mod tests {
         assert_eq!(response.code, WriteCode::UnknownCommit);
         assert_eq!(response.recovery, WriteRecovery::ReadBack);
         assert!(!response.unchanged);
+    }
+
+    #[test]
+    fn a_named_database_failure_keeps_its_sentence_and_its_cause() {
+        let error = NoteError::during("Could not read the transcription state.")(
+            sqlx::Error::ColumnNotFound("private marker".into()),
+        );
+        assert!(
+            matches!(&error, NoteError::During { source, .. }
+                if kw_storage::database_diagnostic(source) == "column-missing"),
+            "{error:?}"
+        );
+        assert_eq!(
+            String::from(error),
+            "Could not read the transcription state."
+        );
     }
 
     #[test]

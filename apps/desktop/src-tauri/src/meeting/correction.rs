@@ -206,7 +206,7 @@ pub async fn meeting_recognition_review(
     operation: String,
     offset: u32,
 ) -> Result<ReviewPage, String> {
-    jobs::review(runtime.db.pool(), note_id, &operation, offset).await
+    Ok(jobs::review(runtime.db.pool(), note_id, &operation, offset).await?)
 }
 
 #[tauri::command]
@@ -215,7 +215,7 @@ pub async fn meeting_recognition_cancel(
     note_id: i64,
     operation: String,
 ) -> Result<(), String> {
-    jobs::cancel(runtime.db.pool(), note_id, &operation).await
+    Ok(jobs::cancel(runtime.db.pool(), note_id, &operation).await?)
 }
 
 #[tauri::command]

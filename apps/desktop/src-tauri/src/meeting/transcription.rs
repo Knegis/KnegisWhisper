@@ -47,7 +47,11 @@ impl MeetingRuntime {
             || finished.system_delivered == Delivered::Audio;
         let lease = match kw_notes_core::recordings::ownership::reading(&finished.path) {
             Ok(lease) => lease,
-            Err(message) => return MeetingOutcome::Failed { message },
+            Err(error) => {
+                return MeetingOutcome::Failed {
+                    message: error.into(),
+                }
+            }
         };
         let provisional = if notes::live_is_whole(provider_id, &transcript, live_failure, has_audio)
         {

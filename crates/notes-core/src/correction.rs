@@ -2,6 +2,7 @@
 //! approved. No personal notes, settings, credentials or filenames from the
 //! renderer are used to reconstruct a job at startup.
 use crate::{
+    note_error::NoteError,
     transcript_page::{MAX_RAW_BYTES, MAX_ROWS, PAGE_BYTES},
     Segment, TranscribedBy,
 };
@@ -41,7 +42,7 @@ struct Eligibility {
     remove_after_labels: bool,
 }
 
-async fn inspect(db: &mut SqliteConnection, note: i64) -> Result<Source, String> {
+async fn inspect(db: &mut SqliteConnection, note: i64) -> Result<Source, NoteError> {
     let source = sqlx::query_as::<_, Eligibility>(
         "SELECT r.storage_key AS key, s.status AS state, p.note_id IS NOT NULL AS pending,
            j.status AS label_status, COALESCE(j.delete_recording,0) AS remove_after_labels
@@ -54,7 +55,7 @@ async fn inspect(db: &mut SqliteConnection, note: i64) -> Result<Source, String>
     .bind(note)
     .fetch_optional(db)
     .await
-    .map_err(|_| READING)?
+    .map_err(NoteError::during(READING))?
     .ok_or("Select a saved meeting outside Trash.")?;
     if source.pending {
         return Err("Recover the interrupted recording in Activity first.".into());
@@ -89,15 +90,15 @@ async fn inspect(db: &mut SqliteConnection, note: i64) -> Result<Source, String>
     })
 }
 
-pub async fn source(pool: &SqlitePool, note: i64) -> Result<Source, String> {
-    let mut db = pool.acquire().await.map_err(|_| READING)?;
+pub async fn source(pool: &SqlitePool, note: i64) -> Result<Source, NoteError> {
+    let mut db = pool.acquire().await.map_err(NoteError::during(READING))?;
     inspect(&mut db, note).await
 }
 
-pub async fn job(pool: &SqlitePool, note: i64) -> Result<Option<RecognitionJob>, String> {
+pub async fn job(pool: &SqlitePool, note: i64) -> Result<Option<RecognitionJob>, NoteError> {
     sqlx::query_as::<_,RecognitionJob>("SELECT operation,stage,model,language,reason,delete_after
         FROM note_recognition_jobs r JOIN notes n ON n.id=r.note_id WHERE r.note_id=? AND n.trashed_at IS NULL")
-        .bind(note).fetch_optional(pool).await.map_err(|_| READING.to_owned())
+        .bind(note).fetch_optional(pool).await.map_err(NoteError::during(READING))
 }
 
 /// The previous operation is the one shown to the person starting or
@@ -110,31 +111,31 @@ pub async fn begin(
     language: &str,
     model: &str,
     previous: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, NoteError> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
-        .map_err(|_| SAVING)?;
+        .map_err(NoteError::during(SAVING))?;
     if &inspect(&mut tx, note).await? != source {
-        return Err(STALE.into());
+        return Err(NoteError::Conflict(STALE));
     }
     let current: Option<(String, String)> =
         sqlx::query_as("SELECT operation,stage FROM note_recognition_jobs WHERE note_id=?")
             .bind(note)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(|_| READING)?;
+            .map_err(NoteError::during(READING))?;
     if current.as_ref().map(|(op, _)| op.as_str()) != previous
         || current.is_some_and(|(_, stage)| matches!(stage.as_str(), "processing" | "ready"))
     {
-        return Err(STALE.into());
+        return Err(NoteError::Conflict(STALE));
     }
     let busy: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM note_recognition_jobs WHERE stage='processing')",
     )
     .fetch_one(&mut *tx)
     .await
-    .map_err(|_| READING)?;
+    .map_err(NoteError::during(READING))?;
     if busy {
         return Err("Another meeting is being re-transcribed. Check Activity.".into());
     }
@@ -144,8 +145,8 @@ pub async fn begin(
           stage='processing',operation=excluded.operation,storage_key=excluded.storage_key,model=excluded.model,
           language=excluded.language,delete_after=excluded.delete_after,reason=NULL,candidate=NULL,audio_hash=NULL,updated_at=CURRENT_TIMESTAMP")
         .bind(note).bind(&operation).bind(&source.key).bind(model).bind(language).bind(source.delete_after)
-        .execute(&mut *tx).await.map_err(|_| SAVING)?;
-    tx.commit().await.map_err(|_| SAVING)?;
+        .execute(&mut *tx).await.map_err(NoteError::during(SAVING))?;
+    tx.commit().await.map_err(NoteError::during(SAVING))?;
     Ok(operation)
 }
 
@@ -155,17 +156,17 @@ pub async fn interrupt(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-pub async fn running(pool: &SqlitePool, operation: &str) -> Result<bool, String> {
+pub async fn running(pool: &SqlitePool, operation: &str) -> Result<bool, NoteError> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM note_recognition_jobs WHERE operation=? AND stage='processing')")
-        .bind(operation).fetch_one(pool).await.map_err(|_| READING.to_owned())
+        .bind(operation).fetch_one(pool).await.map_err(NoteError::during(READING))
 }
 
-pub async fn cancel(pool: &SqlitePool, note: i64, operation: &str) -> Result<(), String> {
+pub async fn cancel(pool: &SqlitePool, note: i64, operation: &str) -> Result<(), NoteError> {
     let write = sqlx::query("UPDATE note_recognition_jobs SET stage='cancelled',candidate=NULL,audio_hash=NULL,
         updated_at=CURRENT_TIMESTAMP WHERE note_id=? AND operation=? AND stage IN ('processing','ready','interrupted','failed')")
-        .bind(note).bind(operation).execute(pool).await.map_err(|_| SAVING)?;
+        .bind(note).bind(operation).execute(pool).await.map_err(NoteError::during(SAVING))?;
     if write.rows_affected() == 0 {
-        return Err(STALE.into());
+        return Err(NoteError::Conflict(STALE));
     }
     Ok(())
 }
@@ -275,8 +276,8 @@ pub async fn review(
     note: i64,
     operation: &str,
     offset: u32,
-) -> Result<ReviewPage, String> {
-    let mut tx = pool.begin().await.map_err(|_| READING)?;
+) -> Result<ReviewPage, NoteError> {
+    let mut tx = pool.begin().await.map_err(NoteError::during(READING))?;
     let total: i64 = sqlx::query_scalar(
         "SELECT json_array_length(candidate) FROM note_recognition_jobs
         WHERE note_id=? AND operation=? AND stage='ready'",
@@ -285,16 +286,16 @@ pub async fn review(
     .bind(operation)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|_| READING)?
-    .ok_or(STALE)?;
+    .map_err(NoteError::during(READING))?
+    .ok_or(NoteError::Conflict(STALE))?;
     if i64::from(offset) >= total {
-        return Err(STALE.into());
+        return Err(NoteError::Conflict(STALE));
     }
     let rows=sqlx::query_as::<_,ReviewLine>("SELECT CAST(json_extract(s.value,'$.timestamp') AS REAL) AS start,
         json_extract(s.value,'$.text') AS text FROM note_recognition_jobs j,json_each(j.candidate) s
         WHERE j.note_id=? AND j.operation=? AND j.stage='ready' AND s.key>=? ORDER BY s.key LIMIT 20")
-        .bind(note).bind(operation).bind(offset).fetch_all(&mut *tx).await.map_err(|_| READING)?;
-    tx.commit().await.map_err(|_| READING)?;
+        .bind(note).bind(operation).bind(offset).fetch_all(&mut *tx).await.map_err(NoteError::during(READING))?;
+    tx.commit().await.map_err(NoteError::during(READING))?;
     Ok(ReviewPage { rows, total })
 }
 
@@ -302,9 +303,9 @@ pub async fn candidate_hash(
     pool: &SqlitePool,
     note: i64,
     operation: &str,
-) -> Result<String, String> {
+) -> Result<String, NoteError> {
     sqlx::query_scalar("SELECT audio_hash FROM note_recognition_jobs WHERE note_id=? AND operation=? AND stage='ready'")
-        .bind(note).bind(operation).fetch_optional(pool).await.map_err(|_| READING)?.ok_or_else(|| STALE.to_owned())
+        .bind(note).bind(operation).fetch_optional(pool).await.map_err(NoteError::during(READING))?.ok_or(NoteError::Conflict(STALE))
 }
 
 fn provenance(previous: Option<&str>) -> Option<String> {
@@ -332,30 +333,30 @@ pub async fn accept(
     source: &Source,
     hash: &str,
     confirmed: bool,
-) -> Result<(), String> {
+) -> Result<(), NoteError> {
     if !confirmed {
         return Err("Confirm replacement of the transcript and its speaker labels first.".into());
     }
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
-        .map_err(|_| SAVING)?;
+        .map_err(NoteError::during(SAVING))?;
     if &inspect(&mut tx, note).await? != source {
-        return Err(STALE.into());
+        return Err(NoteError::Conflict(STALE));
     }
     let (candidate, previous):(String,Option<String>)=sqlx::query_as(
         "SELECT j.candidate,n.transcribed_by FROM note_recognition_jobs j JOIN notes n ON j.note_id=n.id
          WHERE j.note_id=? AND j.operation=? AND j.stage='ready' AND j.storage_key=? AND j.audio_hash=? AND j.delete_after=?")
         .bind(note).bind(operation).bind(&source.key).bind(hash).bind(source.delete_after)
-        .fetch_optional(&mut *tx).await.map_err(|_| READING)?.ok_or(STALE)?;
+        .fetch_optional(&mut *tx).await.map_err(NoteError::during(READING))?.ok_or(NoteError::Conflict(STALE))?;
     // The trigger that invalidates a concurrent edit must not invalidate our
     // own write. A subsequent error rolls this change back with everything else.
     sqlx::query("UPDATE note_recognition_jobs SET stage='succeeded',candidate=NULL,audio_hash=NULL,updated_at=CURRENT_TIMESTAMP WHERE operation=?")
-        .bind(operation).execute(&mut *tx).await.map_err(|_| SAVING)?;
+        .bind(operation).execute(&mut *tx).await.map_err(NoteError::during(SAVING))?;
     sqlx::query("UPDATE note_summary_jobs SET generation=generation+1,status='cancelled',error=NULL,chunks_json='{}' WHERE note_id=?")
-        .bind(note).execute(&mut *tx).await.map_err(|_| SAVING)?;
+        .bind(note).execute(&mut *tx).await.map_err(NoteError::during(SAVING))?;
     sqlx::query("UPDATE note_speaker_jobs SET generation=generation+1,status='dismissed',error=NULL WHERE note_id=?")
-        .bind(note).execute(&mut *tx).await.map_err(|_| SAVING)?;
+        .bind(note).execute(&mut *tx).await.map_err(NoteError::during(SAVING))?;
     sqlx::query(
         "UPDATE notes SET transcript=?,transcribed_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
     )
@@ -364,7 +365,7 @@ pub async fn accept(
     .bind(note)
     .execute(&mut *tx)
     .await
-    .map_err(|_| SAVING)?;
+    .map_err(NoteError::during(SAVING))?;
     // Speaker numbers have no identity across recognition runs. A new
     // 'speaker 1' must not inherit a previous label, override or voice sample.
     // Saved voice profiles are independent of this note.
@@ -379,7 +380,7 @@ pub async fn accept(
             .bind(note)
             .execute(&mut *tx)
             .await
-            .map_err(|_| SAVING)?;
+            .map_err(NoteError::during(SAVING))?;
     }
     if source.delete_after {
         let intent = sqlx::query(
@@ -390,11 +391,33 @@ pub async fn accept(
         .bind(&source.key)
         .execute(&mut *tx)
         .await
-        .map_err(|_| SAVING)?;
+        .map_err(NoteError::during(SAVING))?;
         if intent.rows_affected() != 1 {
-            return Err(STALE.into());
+            return Err(NoteError::Conflict(STALE));
         }
     }
-    tx.commit().await.map_err(|_| SAVING)?;
+    tx.commit().await.map_err(NoteError::during(SAVING))?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stale_review_and_an_unreachable_database_are_different_errors() {
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let pool = db.pool();
+
+        let stale = cancel(pool, 1, "gone").await.unwrap_err();
+        assert!(matches!(stale, NoteError::Conflict(STALE)), "{stale:?}");
+        let refused = source(pool, 1).await.unwrap_err();
+        assert!(matches!(refused, NoteError::Rejected(_)), "{refused:?}");
+
+        pool.close().await;
+        let failed = cancel(pool, 1, "gone").await.unwrap_err();
+        assert!(matches!(failed, NoteError::During { .. }), "{failed:?}");
+        assert_eq!(failed.to_string(), SAVING);
+    }
 }

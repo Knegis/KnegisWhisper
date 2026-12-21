@@ -13,6 +13,19 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-21 — notes-core no longer returns string errors (KNEG-615)
+
+The last public functions that returned `Result<_, String>` were in `correction`,
+`recordings::ownership`, `recordings` (deleting an attached recording), `transcript_page` and
+`sharing`. The first four now return `NoteError`. Sharing has its own `ShareError`, because its file
+and package messages (a full disk, a damaged package) are worth showing as they are.
+
+Two things change for a person using it. A database error's own words no longer reach the screen from
+these paths: the sentence says what failed and the log keeps the kind of error. Re-transcription used
+to drop the cause altogether, and now logs it.
+
+The other half of the issue, `transcription-core`'s string errors, is not done.
+
 ## 2026-12-21 — A failed attachment no longer leads to a second note (KNEG-625)
 
 Where the early save at Stop had not happened and the note could not be saved with its recording, it
