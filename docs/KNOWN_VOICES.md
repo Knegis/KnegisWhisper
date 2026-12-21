@@ -158,6 +158,15 @@ common chunk must choose that same voice in both comparisons at 0.55 cosine
 and 0.03 margin. Any confident conflicting chunk against the enrolled or
 temporary voices vetoes recovery. Recovered groups never become references.
 
+Single-chunk groups must also reach 0.65 against at least one of the
+two references because the centroid repeats that chunk. Each other
+eligible group left unnamed by direct matching competes with the proposed
+identity. The weaker reference score must beat every such competitor by
+at least 0.03 for the centroid and for supporting chunks. For an undecided
+chunk, an unidentified group scoring above 0.52 vetoes recovery. The list
+of competitors stays fixed through the pass. They can block a name but
+cannot supply one. Only the Windows debug preview policy opts in to recovery.
+
 The Windows debug test `replay_preview` compares direct and final predictions
 in the native matcher. Run the test executable with
 `--ignored replay_preview --nocapture` and pipe a JSON pair of
@@ -173,6 +182,21 @@ cases stayed unnamed. The 48 skipped cases are unscored. Withholding each
 host in turn on 12 also produced no changes. Cases mix labeled clips and
 speaker groups and can share audio. These are regression checks only.
 Independent validation must exercise the complete matcher before release.
+
+The guest regression test reproduces a near-identical guest fragment and
+longer guest group that previously received different labels. Both now
+stay unnamed in either input order. A separate stress test paired the two
+single-speaker references with 141 podcast guest chunks, assigning each a
+four-second test duration and including its parent group. None received a
+name (14 from 06, 49 from 08, 39 from 09 and 39 from 13).
+This combines different recording environments and reuses parent audio.
+
+In a same-episode check on 08, both host groups qualified as references.
+Splitting a guest-labeled group into 4.5-second spans yielded 91 eligible
+fragments after trimming. All stayed unnamed both with and without another
+guest group present. The highest score against the enrolled host was 0.172,
+so none tested the near-miss boundary. The fragments inherit the group
+label and were not individually verified by listening.
 
 Chunk embeddings travel through the bounded worker pipe for matching and
 are discarded. Explicit enrollment stores only the normalized centroid.

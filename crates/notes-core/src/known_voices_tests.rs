@@ -42,6 +42,7 @@ fn policy() -> Policy {
         threshold: 0.9,
         margin: 0.1,
         min_seconds: 3.0,
+        recover_fragments: true,
     }
 }
 fn sample(speaker: &str, index: usize) -> Sample {
@@ -65,13 +66,91 @@ fn angled(name: &str, score: f32, seconds: f64) -> Sample {
     }
 }
 
-#[test]
-fn short_recovery_requires_distinct_strong_direct_groups_and_consistent_evidence() {
-    let p = Policy {
+fn recovery_policy() -> Policy {
+    Policy {
         threshold: 0.525_430_74,
         margin: 0.03,
-        min_seconds: 3.0,
+        ..policy()
+    }
+}
+
+#[test]
+fn guest_fragment_stays_unnamed_even_when_it_matches_both_references() {
+    let p = recovery_policy();
+    let a = angled("a", 0.73, 27.0);
+    let b = angled("b", 0.71, 9.0);
+    let guest = angled("guest", 0.45, 12.0);
+    let fragment = angled("fragment", 0.49, 3.1);
+    let profiles = [(1, vector(0))];
+    for inputs in [[&a, &b, &fragment, &guest], [&b, &a, &guest, &fragment]] {
+        let results = match_meeting(inputs.into_iter(), &profiles, p);
+        assert_eq!(
+            results.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
+            vec![Some(1), Some(1), None, None]
+        );
+    }
+}
+
+#[test]
+fn single_chunk_needs_one_strong_reference_and_explicit_opt_in() {
+    let p = recovery_policy();
+    let profiles = [(1, vector(0))];
+    let a = angled("a", 0.73, 27.0);
+    let b = angled("b", 0.71, 9.0);
+    let predict =
+        |s: &Sample, policy| match_meeting([&a, &b, s].into_iter(), &profiles, policy)[2].1;
+    let mut fragment = angled("fragment", 0.49, 3.1);
+    assert_eq!(
+        predict(
+            &fragment,
+            Policy {
+                recover_fragments: false,
+                ..p
+            }
+        ),
+        None
+    );
+    assert_eq!(predict(&fragment, p), Some(1));
+    fragment.embedding[1] = 0.36;
+    fragment.embedding[2] = (1.0_f32 - 0.49 * 0.49 - 0.36 * 0.36).sqrt();
+    fragment.chunks = vec![fragment.embedding.clone()];
+    for r in [&a, &b] {
+        assert!((0.55..0.65).contains(&cosine(&fragment.embedding, &r.embedding)));
+    }
+    assert_eq!(predict(&fragment, p), None);
+}
+
+#[test]
+fn conflicting_local_chunk_vetoes_even_without_a_direct_vote() {
+    let profiles = [(1, vector(0)), (2, vector(2))];
+    let a = angled("a", 0.73, 12.0);
+    let b = angled("b", 0.71, 9.0);
+    let other = |name| {
+        let mut s = angled(name, 0.71, 10.0);
+        s.embedding.swap(0, 2);
+        s.embedding.swap(1, 3);
+        s.chunks = vec![s.embedding.clone()];
+        s
     };
+    let c = other("c");
+    let d = other("d");
+    let predict = |s: &Sample| {
+        match_meeting(
+            [&a, &b, &c, &d, s].into_iter(),
+            &profiles,
+            recovery_policy(),
+        )[4]
+        .1
+    };
+    let mut fragment = angled("fragment", 0.49, 5.0);
+    assert_eq!(predict(&fragment), Some(1));
+    fragment.chunks.push(vector(3));
+    assert_eq!(predict(&fragment), None);
+}
+
+#[test]
+fn short_recovery_requires_distinct_strong_direct_groups_and_consistent_evidence() {
+    let p = recovery_policy();
     let profiles = vec![(1, vector(0)), (2, vector(2))];
     let a = angled("a", 0.73, 27.0);
     let b = angled("b", 0.71, 9.0);
@@ -84,7 +163,19 @@ fn short_recovery_requires_distinct_strong_direct_groups_and_consistent_evidence
             .map(|(_, id)| id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(predict(&[&near, &a, &no_direct_vote, &b]), vec![Some(1); 4]);
+    assert_eq!(predict(&[&near, &a, &b]), vec![Some(1); 3]);
+    let mut divergent = b.clone();
+    divergent.embedding[1] *= -1.0;
+    divergent.chunks = vec![divergent.embedding.clone()];
+    assert!(
+        meeting_references(&[(&a, Some(1)), (&divergent, Some(1))], &profiles, p)[0].is_empty()
+    );
+    assert_eq!(predict(&[&a, &no_direct_vote, &b]), vec![Some(1); 3]);
+    // Both unresolved groups are closer to each other than to the references.
+    assert_eq!(
+        predict(&[&near, &a, &no_direct_vote, &b]),
+        vec![None, Some(1), None, Some(1)]
+    );
     for other in [&a, &angled("short", 0.71, 5.9), &angled("weak", 0.60, 9.0)] {
         assert_eq!(
             predict(&[&a, other, &near, &no_direct_vote]),
@@ -115,11 +206,7 @@ fn short_recovery_requires_distinct_strong_direct_groups_and_consistent_evidence
 
 #[test]
 fn both_references_must_support_the_same_chunk() {
-    let p = Policy {
-        threshold: 0.525_430_74,
-        margin: 0.03,
-        min_seconds: 3.0,
-    };
+    let p = recovery_policy();
     let a = angled("a", 0.82, 10.0);
     let mut b = angled("b", 0.82, 9.0);
     b.embedding.swap(1, 2);
@@ -144,16 +231,16 @@ async fn recovery_is_local_and_respects_manual_corrections() {
     let groups = [
         angled("speaker_1", 0.95, 10.0),
         angled("speaker_2", 0.96, 7.0),
-        angled("speaker_3", 0.87, 4.0),
+        angled("speaker_3", 0.49, 4.0),
     ];
     let first = note(&db).await;
-    save(&db, first, &groups).await;
+    save_with_policy(&db, first, &groups, recovery_policy()).await;
     assert_eq!(
         speakers::mappings(db.pool(), first).await.unwrap()["speaker_3"],
         "Ada"
     );
     let next = note(&db).await;
-    save(&db, next, &groups[2..]).await;
+    save_with_policy(&db, next, &groups[2..], recovery_policy()).await;
     assert!(speakers::mappings(db.pool(), next)
         .await
         .unwrap()
@@ -161,7 +248,7 @@ async fn recovery_is_local_and_respects_manual_corrections() {
     speakers::rename(db.pool(), next, "speaker_1", "Bea")
         .await
         .unwrap();
-    save(&db, next, &groups).await;
+    save_with_policy(&db, next, &groups, recovery_policy()).await;
     let names = speakers::mappings(db.pool(), next).await.unwrap();
     assert_eq!(names["speaker_1"], "Bea");
     assert_eq!(names["speaker_2"], "Ada");
@@ -229,6 +316,9 @@ async fn remember(
     .await
 }
 async fn save(db: &Db, id: i64, samples: &[Sample]) {
+    save_with_policy(db, id, samples, policy()).await;
+}
+async fn save_with_policy(db: &Db, id: i64, samples: &[Sample], p: Policy) {
     let analysis = Analysis {
         samples: samples.to_vec(),
         source: Some(provenance(id)),
@@ -243,7 +333,7 @@ async fn save(db: &Db, id: i64, samples: &[Sample]) {
         .await
         .unwrap();
     let mut tx = db.pool().begin().await.unwrap();
-    persist(&mut tx, id, &analysis, policy()).await.unwrap();
+    persist(&mut tx, id, &analysis, p).await.unwrap();
     tx.commit().await.unwrap();
 }
 async fn enabled_db() -> Db {

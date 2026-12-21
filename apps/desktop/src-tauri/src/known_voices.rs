@@ -332,6 +332,7 @@ mod tests {
             threshold: 0.9,
             margin: 0.1,
             min_seconds: 3.0,
+            recover_fragments: false,
         });
         let recovered = super::extract_with_policy(&db, &wav, &turns, false, policy)
             .await

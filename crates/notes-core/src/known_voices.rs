@@ -13,6 +13,9 @@ pub struct Policy {
     pub threshold: f32,
     pub margin: f32,
     pub min_seconds: f64,
+    /// Only the isolated development policy opts in. Never enabled by JSON.
+    #[serde(skip)]
+    pub recover_fragments: bool,
 }
 // Replace only with a frozen policy backed by the held-out evaluation report.
 pub const RELEASE_POLICY: Option<Policy> = None;
@@ -29,6 +32,7 @@ fn preview_policy(preview: bool, pinned: bool) -> Option<Policy> {
         threshold: 0.525_430_74,
         margin: 0.03,
         min_seconds: 3.0,
+        recover_fragments: true,
     })
 }
 
@@ -148,6 +152,22 @@ pub fn choose(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> O
 // decode() normalizes each enrolled profile once per save. Keep the two
 // best scores in one pass so chunk checks never sort or copy the profiles.
 fn choose_normalized(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Policy) -> Option<i64> {
+    scored_choice(sample, profiles, policy).map(|(id, _)| id)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x * y)
+        .sum::<f32>()
+        .clamp(-1.0, 1.0)
+}
+
+fn scored_choice(
+    sample: &[f32],
+    profiles: &[(i64, Vec<f32>)],
+    policy: Policy,
+) -> Option<(i64, f32)> {
     if !policy.threshold.is_finite()
         || !(0.0..=1.0).contains(&policy.threshold)
         || !policy.margin.is_finite()
@@ -160,12 +180,7 @@ fn choose_normalized(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Polic
     let (mut best, mut second) = (-1.0, -1.0);
     let mut winner = None;
     for (id, v) in profiles {
-        let score = sample
-            .iter()
-            .zip(v)
-            .map(|(a, b)| a * b)
-            .sum::<f32>()
-            .clamp(-1.0, 1.0);
+        let score = cosine(&sample, v);
         if score > best {
             second = best;
             best = score;
@@ -174,7 +189,9 @@ fn choose_normalized(sample: &[f32], profiles: &[(i64, Vec<f32>)], policy: Polic
             second = score;
         }
     }
-    winner.filter(|_| best >= policy.threshold && best - second >= policy.margin)
+    winner
+        .filter(|_| best >= policy.threshold && best - second >= policy.margin)
+        .map(|id| (id, best))
 }
 
 /// A confident conflicting chunk vetoes the whole speaker group. Averages
@@ -229,7 +246,7 @@ fn meeting_references(
         let (Some(a), Some(b)) = (normalize(&first.embedding), normalize(&second.embedding)) else {
             continue;
         };
-        if a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>() >= 0.65 {
+        if cosine(&a, &b) >= 0.65 {
             panels[0].push((id, a));
             panels[1].push((id, b));
         }
@@ -241,6 +258,7 @@ fn recover_short(
     sample: &Sample,
     profiles: &[(i64, Vec<f32>)],
     panels: &[References; 2],
+    unknown: &[(&str, Vec<f32>)],
     policy: Policy,
 ) -> Option<i64> {
     if sample.seconds > 6.0 || panels[0].is_empty() {
@@ -257,10 +275,27 @@ fn recover_short(
         threshold: policy.threshold.max(0.55),
         ..policy
     };
-    if panels
-        .iter()
-        .any(|p| choose_normalized(&sample.embedding, p, local) != Some(id))
-    {
+    let [Some((first, a)), Some((second, b))] = panels
+        .each_ref()
+        .map(|p| scored_choice(&sample.embedding, p, local))
+    else {
+        return None;
+    };
+    if first != id || second != id {
+        return None;
+    }
+    // An unidentified speaker can veto a name, never supply one. Freeze
+    // these competitors before recovery so iteration order cannot matter.
+    let competes = |v: &[f32], score: f32| {
+        unknown.iter().any(|(speaker, other)| {
+            *speaker != sample.speaker_id && score - cosine(v, other) < policy.margin
+        })
+    };
+    if competes(&normalize(&sample.embedding)?, a.min(b)) {
+        return None;
+    }
+    // With only one chunk the centroid repeats that same evidence.
+    if sample.chunks.len() == 1 && a.max(b) < 0.65 {
         return None;
     }
     let mut supported = false;
@@ -268,13 +303,18 @@ fn recover_short(
         if choose_normalized(chunk, profiles, policy).is_some_and(|vote| vote != id) {
             return None;
         }
-        let votes = panels
-            .each_ref()
-            .map(|p| choose_normalized(chunk, p, local));
-        if votes.iter().flatten().any(|vote| *vote != id) {
+        let votes = panels.each_ref().map(|p| scored_choice(chunk, p, local));
+        if votes.iter().flatten().any(|(vote, _)| *vote != id) {
             return None;
         }
-        supported |= votes == [Some(id); 2];
+        let weaker = votes
+            .into_iter()
+            .map(|vote| vote.map_or(local.threshold, |(_, score)| score))
+            .fold(1.0_f32, f32::min);
+        if competes(&normalize(chunk)?, weaker) {
+            return None;
+        }
+        supported |= votes.iter().all(Option::is_some);
     }
     supported.then_some(id)
 }
@@ -288,14 +328,24 @@ fn match_meeting<'a>(
         .filter(|s| s.seconds.is_finite() && s.seconds >= policy.min_seconds)
         .map(|s| (s, choose_consistent(s, profiles, policy)))
         .collect();
-    if matches
-        .iter()
-        .any(|(s, id)| id.is_none() && s.seconds <= 6.0)
+    if policy.recover_fragments
+        && cfg!(any(test, all(windows, debug_assertions)))
+        && matches
+            .iter()
+            .any(|(s, id)| id.is_none() && s.seconds <= 6.0)
     {
         let panels = meeting_references(&matches, profiles, policy);
+        if panels[0].is_empty() {
+            return matches;
+        }
+        let unknown: Vec<_> = matches
+            .iter()
+            .filter(|(_, id)| id.is_none())
+            .filter_map(|(s, _)| Some((s.speaker_id.as_str(), normalize(&s.embedding)?)))
+            .collect();
         for (sample, id) in &mut matches {
             if id.is_none() {
-                *id = recover_short(sample, profiles, &panels, policy);
+                *id = recover_short(sample, profiles, &panels, &unknown, policy);
             }
         }
     }

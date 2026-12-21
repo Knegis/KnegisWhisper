@@ -2186,6 +2186,7 @@ mod tests {
                 threshold: 0.9,
                 margin: 0.1,
                 min_seconds: 3.0,
+                recover_fragments: false,
             };
             create_with_voices_policy(p, &note, None, &analysis, Some(policy), None)
                 .await
@@ -2378,6 +2379,7 @@ mod voice_save_tests {
                 threshold: 0.9,
                 margin: 0.1,
                 min_seconds: 3.0,
+                recover_fragments: false,
             }),
             None,
         )
