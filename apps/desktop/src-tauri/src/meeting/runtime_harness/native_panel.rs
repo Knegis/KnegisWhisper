@@ -61,6 +61,7 @@ fn movement_and_minimize_preserve_the_recording() {
             indicator::meeting_indicator_ack,
             indicator::meeting_panel_minimize
         ]))
+        .on_window_event(indicator::on_window_event)
         .on_page_load(|window, event| {
             if matches!(event.event(), tauri::webview::PageLoadEvent::Finished) {
                 window.eval(PAGE).unwrap();
@@ -87,10 +88,27 @@ fn movement_and_minimize_preserve_the_recording() {
         })
         .build(context)
         .unwrap();
-    app.run_return(|_, _| {});
+    app.run_return(|_, event| {
+        // The case ends by closing its only window. Only the driver ends the app.
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
     if let Err(panic) = receive.recv().unwrap() {
         std::panic::resume_unwind(panic);
     }
+}
+
+/// What Windows sends a window when Alt+F4 is pressed in it.
+fn press_alt_f4(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SC_CLOSE, WM_SYSCOMMAND};
+    let handle = HWND(window.hwnd().unwrap().0);
+    // SAFETY: a message to a live window this test owns, with no pointers in it.
+    unsafe { PostMessageW(handle, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) }.unwrap();
 }
 
 async fn run(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
@@ -107,6 +125,17 @@ async fn run(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     h.start(false).await.unwrap();
     h.type_notes("Native fixture notes").await;
     h.drain(1).await;
+
+    // A meeting keeps its window (KNEG-641). The same message closes it at the
+    // end of this case, so its being ignored here is the refusal.
+    press_alt_f4(window);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        app.get_webview_window(meeting_window::LABEL).is_some(),
+        "Alt+F4 closed the meeting window while recording"
+    );
+    assert!(window.is_visible().unwrap());
+    assert_eq!(h.runtime.state().await, MeetingState::Recording);
 
     // Move the header past the top of the desktop and wait through a pulse.
     let mut at = window.outer_position().unwrap();
@@ -245,4 +274,12 @@ async fn run(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
         MeetingOutcome::Failed { .. }
     ));
     meeting_window::hide(app);
+
+    press_alt_f4(window);
+    within(async {
+        while app.get_webview_window(meeting_window::LABEL).is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }

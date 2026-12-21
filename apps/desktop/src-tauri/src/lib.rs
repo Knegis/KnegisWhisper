@@ -606,19 +606,7 @@ fn desktop(
             }
         })
         .on_window_event(|window, event| {
-            if window.label() == meeting_window::LABEL {
-                if let Some(panel) = window.try_state::<meeting::indicator::Panel>() {
-                    match event {
-                        tauri::WindowEvent::CloseRequested { api, .. } if panel.protected() => {
-                            api.prevent_close()
-                        }
-                        tauri::WindowEvent::Destroyed => {
-                            panel.replace();
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            meeting::indicator::on_window_event(window, event);
             // Closing the dashboard hides it. Dictation is a background service;
             // quitting is done from the tray, explicitly.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
