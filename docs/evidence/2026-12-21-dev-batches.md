@@ -166,6 +166,11 @@ No review constitutes release acceptance.
 
 ## Dependency advisories
 
+Later the same day 23 of the 25 Rust findings were resolved by upgrades and two
+were recorded in `.cargo/audit.toml` (KNEG-627; see the
+[engineering log](../ENGINEERING_LOG.md)). What follows is the state this batch
+was measured in.
+
 `node tools/release/advisories.mjs` returned exit 1. Cargo reported 25
 advisories across 11 locked crates, plus 13 unmaintained, 3 unsound and
 6 yanked warnings. The production npm audit reported four low-severity

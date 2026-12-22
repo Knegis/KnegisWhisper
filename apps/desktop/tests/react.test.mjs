@@ -2,7 +2,7 @@ import test, { after, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
-import { act, createElement as h } from "react";
+import { act, createElement as h, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows, clearMocks } from "@tauri-apps/api/mocks";
 
@@ -242,6 +242,55 @@ test("a refusal remains visible even when the message changes language", async (
   await mount(Probe);
   await act(() => api.guard(() => startLocalServer("test")));
   assert.equal(host.querySelector('[role="alert"]').textContent, "Vänta på mötet.");
+});
+
+test("an update result that arrives first is not replaced by the slower read of an older one", async () => {
+  // The read and the event race in every window that shows the result (KNEG-607).
+  mockWindows("update-notification");
+  let answer;
+  mockIPC(command => command === "update_check_last"
+    ? new Promise(resolve => { answer = resolve; }) : null, { shouldMockEvents: true });
+  const { UpdateNotification } = await vite.ssrLoadModule("/src/UpdateNotification.tsx");
+  const { emit } = await import("@tauri-apps/api/event");
+  await mount(UpdateNotification);
+  await act(async () => { await emit("update-check-result", { state: "update-available", current: "0.2.0", latest: "9.9.9", url: "" }); });
+  const shown = host.innerHTML;
+  assert.match(shown, /9\.9\.9/);
+  assert.ok(answer, "the last result was asked for");
+  await act(async () => { answer({ state: "up-to-date", current: "0.2.0", latest: "0.2.0" }); });
+  assert.equal(host.innerHTML, shown);
+});
+
+test("a read started before an effect replay does not replace a newer update result", async t => {
+  // StrictMode runs each effect twice in development, so the first run's reads
+  // outlive its cleanup (KNEG-607).
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { emit } = await import("@tauri-apps/api/event");
+  for (const [name, path] of [
+    ["UpdateNotification", "/src/UpdateNotification.tsx"],
+    ["DiagnosticsView", "/src/views/Diagnostics.tsx"],
+  ]) await t.test(name, async () => {
+    installDevFixtures();
+    const fixtures = window.__TAURI_INTERNALS__.invoke;
+    const diagnostics = await fixtures("diagnostics");
+    const reads = [];
+    mockIPC((command, args) => command === "update_check_last"
+      ? new Promise((resolve, reject) => { reads.push({ resolve, reject }); }) : fixtures(command, args),
+    { shouldMockEvents: true });
+    const component = (await vite.ssrLoadModule(path))[name];
+    await mount(StrictMode, { children: h(component, { diagnostics }) });
+    assert.equal(reads.length, 2, "the effect was replayed");
+    await act(async () => { await emit("update-check-result", { state: "update-available", current: "0.2.0", latest: "9.9.9", url: "" }); });
+    assert.match(host.textContent, /9\.9\.9/);
+    await act(async () => { reads[0].resolve({ state: "up-to-date", current: "0.2.0", latest: "0.2.0" }); });
+    assert.match(host.textContent, /9\.9\.9/);
+    await act(async () => { reads[1].reject(Error("late failure")); });
+    assert.match(host.textContent, /9\.9\.9/);
+    assert.doesNotMatch(host.textContent, /late failure/);
+    await act(async () => root.unmount());
+    root = undefined;
+    clearMocks();
+  });
 });
 
 test("the keyboard-accessible meeting control minimizes only the current panel and reports refusal", async () => {

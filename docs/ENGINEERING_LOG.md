@@ -13,6 +13,119 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-22 — An import no longer mistakes a busy database for a changed one (KNEG-703, KNEG-584)
+
+CI on PR #81 failed one test, and the hosted browser checks failed one. Neither came from the pull
+request's changes, and both were races a slow machine exposes.
+
+- **Database import.** SQLite starts a checkpointed `-wal` file over from its first byte and keeps
+  its length. `copy_database_snapshot` compared the whole file before and after copying, so writes
+  inside the old length looked like another file. It now compares the 32-byte header, which SQLite
+  replaces before it overwrites a frame. Frames written during the copy are whole or fail their
+  checksum. The main file is still compared in full. *Rests on:* a new test with a steady writer,
+  failing 5 of 5 before and passing 30 of 30 after, with an integrity check on every copy. No
+  import from a real, running application was tried.
+- **`notes-library-counts`.** Its reload waited for a title bar and could find the old page's. It
+  now uses the shared `reload`, which waits for the new page. With the CPU slowed 12 times, the old
+  wait used the wrong page in 3 of 6 tries and the helper in none of 6.
+
+The fixed `meetings-calendar` passed in that hosted run (50925657990), which passed 60 of 61.
+
+## 2026-12-22 — A Codex review of the eight-issue round found two gaps, both fixed (KNEG-607, KNEG-615)
+
+The review covered `8bcee76` to `e24011a` and returned two findings. Both were right.
+
+- **A read could outlive its screen's effect.** In the update window and Diagnostics, the shared
+  listener guard covered the event but not the first read. React replays effects in development, so
+  the first run's read could then replace a newer result. Diagnostics had that guard until `5328fe0`
+  removed it. The title bar had the same gap for a failed read only, found while checking the other
+  converted screens. A test replays the effect for the first two and failed without the fix.
+- **A failed checkpoint lost its cause.** Deleting a recording first flushes the note to disk. A
+  database error there came back as an ordinary refusal and was not logged. The sentence is the same
+  as before; the error is now `NoteError::During`, and the log keeps its kind.
+
+The reviewer could not run the Rust or frontend suites.
+
+## 2026-12-21 — notes-core no longer returns string errors (KNEG-615)
+
+The last public functions that returned `Result<_, String>` were in `correction`,
+`recordings::ownership`, `recordings` (deleting an attached recording), `transcript_page` and
+`sharing`. The first four now return `NoteError`. Sharing has its own `ShareError`, because its file
+and package messages (a full disk, a damaged package) are worth showing as they are.
+
+Two things change for a person using it. A database error's own words no longer reach the screen from
+these paths: the sentence says what failed and the log keeps the kind of error. Re-transcription used
+to drop the cause altogether, and now logs it.
+
+The other half of the issue, `transcription-core`'s string errors, is not done.
+
+## 2026-12-21 — A failed attachment no longer leads to a second note (KNEG-625)
+
+Where the early save at Stop had not happened and the note could not be saved with its recording, it
+was saved alone, and Recover then made a second note. It is now saved with a claim on the recording,
+as the early save is, so Recover completes that same note. The cost, accepted by the owner: the note
+gets no summary and no speaker labels until Recover is pressed. Its recording details and the
+Meetings page both say so, and the page no longer suggests Attach recording there, which the claim
+refuses.
+
+If the claim can't be saved either, the note is saved alone as before, because losing it would be
+worse. That takes two database errors in a row and is the one way left to get two notes.
+
+Four sentences assumed that a claimed note meant the application had closed, or that its recording
+had never been transcribed. Neither is true here, so they now say only that saving did not finish.
+
+Tested with a trigger that refuses the attachment, through to one completed note after Recover.
+
+## 2026-12-21 — A meeting's hold on the streaming server ends when it is dropped (KNEG-610)
+
+`StreamLease` was a plain number that nine places had to hand back by hand. It now gives itself back
+when dropped, as `ModelLoan` does, and the by-hand calls are gone. Two ways out of Start had none and
+would have kept the 630 MB model loaded until the application closed: the refusal of a recording path
+with no usable name, and a Start cancelled just after the server came up. Both were read from the
+code. Neither has been seen to happen.
+
+The release now runs in its own task, because the lock it needs is async. A meeting that starts
+before that task runs has a newer generation, so the late release is ignored.
+
+The harness gives every fake provider a lease. One test checks that it comes back after a failed
+Start, Stop, Discard and exit, and another that an old lease never releases a later meeting's. Both
+fail with the release removed. The real server was not started for this. Moving the runtime into a
+crate of its own, the issue's second proposal, is not done.
+
+## 2026-12-21 — 23 of 25 dependency advisories resolved, two recorded, and a weekly check (KNEG-627)
+
+`cargo audit` reported 25 advisories in 11 locked crates. Seventeen went with compatible lockfile
+updates (`cookie`, `quinn-proto`, `quinn-udp`, `rustls`, `rustls-webpki`, `serde_json`, `url`,
+`webpki-roots`), which also cleared the six yanked versions and two of the three unsound warnings.
+The rest needed a decision:
+
+* **`zip` 2 to 9** (six advisories, all in extraction helpers or AES entries). Neither caller uses
+  those: both read entry by entry and write through their own checked paths, and encrypted entries are refused in a
+  shared folder. Upgraded anyway, since a listed exception has to be re-argued each time a caller
+  changes. `zip` 9 returns an error for a name it cannot decode, which now refuses the archive, and
+  it stops an entry that inflates past its declared size before our own budget does.
+* **`rsa` 0.9 to 0.10** (the Marvin timing attack). It signs the Vertex token request. That code had
+  no test, so one now signs with a generated key and verifies with its public half. Nothing here has
+  sent such a token to Google with the new version.
+* **`rsa` 0.9.10 is still in `Cargo.lock`**, as an optional dependency of `sqlx`'s MySQL driver. No
+  target builds it. Recorded in `.cargo/audit.toml`.
+* **SQLite before 3.54.0** (RUSTSEC-2026-0459) can answer a query with stale process memory when a
+  database is opened beside a `-wal` of another page size. The fix needs `sqlx` 0.9, which needs
+  Rust 1.94 (this workspace declares 1.90) and changes how built-up SQL strings are passed. Not
+  done here. Instead the import, the one place a database from another program is opened, refuses
+  such a pair. Recorded in `.cargo/audit.toml`.
+* **`rustls` now marks its `ring` provider deprecated**, because it has no post-quantum key exchange.
+  The local API keeps it, with the lint allowed at that one call and its test: it listens on this
+  computer only, and the replacement provider needs a C toolchain in every build.
+
+Still reported as warnings, which do not fail the check: 13 entries for unmaintained crates
+(`chrono` is the only one this workspace names itself) and `glib` 0.18, which is Linux only.
+`npm audit` still lists four low-severity entries through KaTeX; the offered fix downgrades the
+editor.
+
+`.github/workflows/advisories.yml` runs the release checklist's script every Monday. It has not run
+on GitHub yet.
+
 ## 2026-12-13 — An undone summary edit is no longer saved, and a lost reply is read back (plan 1 T2)
 
 Review finding X-5 of the 2026-12-13 whole-repository review: undoing a summary edit before the

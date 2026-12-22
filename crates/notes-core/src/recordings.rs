@@ -17,6 +17,7 @@ pub mod companions;
 pub mod ownership;
 use std::path::{Path, PathBuf};
 
+use crate::note_error::NoteError;
 use kw_storage::StorageError;
 use serde::Serialize;
 use sqlx::{Connection, FromRow, SqliteConnection, SqlitePool};
@@ -229,15 +230,19 @@ pub async fn checkpoint_before_delete(pool: &SqlitePool) -> Result<(), PurgeErro
 }
 
 async fn checkpoint(connection: &mut SqliteConnection) -> Result<(), PurgeError> {
-    let (busy, log, checkpointed): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
-        .fetch_one(connection)
-        .await
-        .map_err(StorageError::from)?;
-    if checkpointed_everything(busy, log, checkpointed) {
+    if flush(connection).await.map_err(StorageError::from)? {
         Ok(())
     } else {
         Err(PurgeError::NotOnDisk)
     }
+}
+
+/// Whether everything committed so far is now in the database file itself.
+async fn flush(connection: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    let (busy, log, checkpointed) = sqlx::query_as("PRAGMA wal_checkpoint(FULL)")
+        .fetch_one(connection)
+        .await?;
+    Ok(checkpointed_everything(busy, log, checkpointed))
 }
 
 async fn purge_one(
@@ -349,7 +354,7 @@ pub async fn delete_attached(
     note_id: i64,
     directory: &Path,
     details: &str,
-) -> Result<bool, String> {
+) -> Result<bool, NoteError> {
     delete_attached_inner(pool, note_id, directory, Some(details), None).await
 }
 
@@ -359,7 +364,7 @@ pub async fn delete_attached_expected(
     note_id: i64,
     directory: &Path,
     expected_key: &str,
-) -> Result<bool, String> {
+) -> Result<bool, NoteError> {
     delete_attached_inner(pool, note_id, directory, None, Some(expected_key)).await
 }
 
@@ -369,13 +374,17 @@ async fn delete_attached_inner(
     directory: &Path,
     details: Option<&str>,
     expected_key: Option<&str>,
-) -> Result<bool, String> {
-    let failed =
-        |error: sqlx::Error| format!("could not delete the recording's attachment: {error}");
+) -> Result<bool, NoteError> {
+    let failed = NoteError::during("Could not delete the recording's attachment.");
     let mut connection = deletion_connection(pool).await.map_err(failed)?;
-    checkpoint(connection.as_mut()).await.map_err(|_| {
-        "The note couldn't yet be confirmed as written to disk, so its recording was kept with it.".to_owned()
-    })?;
+    const KEPT: &str =
+        "The note couldn't yet be confirmed as written to disk, so its recording was kept with it.";
+    if !flush(connection.as_mut())
+        .await
+        .map_err(NoteError::during(KEPT))?
+    {
+        return Err(KEPT.into());
+    }
     let mut tx = connection
         .as_mut()
         .begin_with("BEGIN IMMEDIATE")
@@ -393,9 +402,7 @@ async fn delete_attached_inner(
     };
     let Some(path) = resolve(directory, &key) else {
         tx.rollback().await.map_err(failed)?;
-        return Err(format!(
-            "refused to delete a recording with an invalid name: {key}"
-        ));
+        return Err(format!("refused to delete a recording with an invalid name: {key}").into());
     };
     let _lease = ownership::exclusive(&path)?;
     let pending: bool = sqlx::query_scalar(
@@ -423,17 +430,18 @@ async fn delete_attached_inner(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             tx.rollback().await.map_err(failed)?;
-            return Err(format!("could not delete {}: {error}", path.display()));
+            return Err(NoteError::Undeleted {
+                path,
+                source: error,
+            });
         }
     }
     // The file is gone by now, so a failed commit cannot be undone: the note
     // still lists a recording, and saying it is merely kept would be false.
-    tx.commit().await.map_err(|error| {
-        format!(
-            "the recording's file was deleted, but the note couldn't be updated to match, so it \
-             may still list a recording that's no longer there: {error}"
-        )
-    })?;
+    tx.commit().await.map_err(NoteError::during(
+        "the recording's file was deleted, but the note couldn't be updated to match, so it may \
+         still list a recording that's no longer there.",
+    ))?;
     Ok(true)
 }
 
@@ -759,10 +767,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(
-            delete_attached(db.pool(), id, dir.path(), SAYS).await,
-            Ok(true)
-        );
+        assert!(delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap());
 
         assert!(get(db.pool(), id).await.unwrap().is_none());
         assert!(!dir.path().join("owned.wav").exists());
@@ -794,10 +801,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(
-            delete_attached(db.pool(), id, dir.path(), SAYS).await,
-            Ok(true)
-        );
+        assert!(delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap());
         let note = notes::get(db.pool(), id).await.unwrap().unwrap();
         assert_eq!(note.recording_details.as_deref(), Some(SAYS));
     }
@@ -816,7 +822,8 @@ mod tests {
         let error = delete_attached(db.pool(), id, dir.path(), SAYS)
             .await
             .unwrap_err();
-        assert!(error.contains("locked.wav"), "{error}");
+        assert!(matches!(error, NoteError::Undeleted { .. }), "{error:?}");
+        assert!(error.to_string().contains("locked.wav"), "{error}");
 
         let kept = get(db.pool(), id).await.unwrap().unwrap();
         assert_eq!(kept.storage_key, "locked.wav");
@@ -864,10 +871,9 @@ mod tests {
         std::fs::write(dir.path().join("unrelated.wav"), b"keep").unwrap();
         let id = recorded_note(db.pool(), None).await;
 
-        assert_eq!(
-            delete_attached(db.pool(), id, dir.path(), SAYS).await,
-            Ok(false)
-        );
+        assert!(!delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap());
         let note = notes::get(db.pool(), id).await.unwrap().unwrap();
         assert_eq!(note.recording_details, None);
         assert!(dir.path().join("unrelated.wav").exists());
@@ -882,10 +888,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(
-            delete_attached(db.pool(), id, dir.path(), SAYS).await,
-            Ok(true)
-        );
+        assert!(delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap());
         assert!(get(db.pool(), id).await.unwrap().is_none());
     }
 
@@ -956,10 +961,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(
-            delete_attached(db.pool(), id, dir.path(), SAYS).await,
-            Ok(true)
-        );
+        assert!(delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap());
         assert!(get(db.pool(), id).await.unwrap().is_none());
         assert!(!dir.path().join("owned.wav").exists());
 
@@ -990,6 +994,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_checkpoint_the_database_refuses_keeps_its_cause() {
+        let db = db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let id = recorded_note(db.pool(), None).await;
+        // SQLite refuses to checkpoint on a connection with an open write.
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let error = delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, NoteError::During { .. }), "{error:?}");
+        assert!(error.to_string().contains("written to disk"), "{error}");
+    }
+
+    #[tokio::test]
     async fn a_recording_is_kept_while_its_note_cannot_be_checkpointed() {
         use sqlx::Connection as _;
         let dir = tempfile::tempdir().unwrap();
@@ -1015,7 +1037,8 @@ mod tests {
         let error = delete_attached(&pool, id, dir.path(), SAYS)
             .await
             .unwrap_err();
-        assert!(error.contains("written to disk"), "{error}");
+        assert!(matches!(error, NoteError::Rejected(_)), "{error:?}");
+        assert!(error.to_string().contains("written to disk"), "{error}");
         assert!(dir.path().join("owned.wav").exists());
         assert!(get(db.pool(), id).await.unwrap().is_some());
         assert_eq!(
@@ -1029,7 +1052,7 @@ mod tests {
 
         // Once the reader lets go, the same call deletes.
         held.rollback().await.unwrap();
-        assert_eq!(delete_attached(&pool, id, dir.path(), SAYS).await, Ok(true));
+        assert!(delete_attached(&pool, id, dir.path(), SAYS).await.unwrap());
         assert!(!dir.path().join("owned.wav").exists());
     }
 
@@ -1067,10 +1090,9 @@ mod tests {
             .unwrap();
         assert_eq!(timeout, 5000);
         held.rollback().await.unwrap();
-        assert_eq!(
-            delete_attached(db.pool(), id, dir.path(), SAYS).await,
-            Ok(true)
-        );
+        assert!(delete_attached(db.pool(), id, dir.path(), SAYS)
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

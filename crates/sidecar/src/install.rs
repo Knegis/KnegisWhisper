@@ -648,12 +648,11 @@ pub fn extract(
 ///   is written, so an oversized entry never lands at all. For a tar this is
 ///   the whole story: `tar::Entry`'s reader is an [`io::Take`] over the header
 ///   size, so the bytes cannot exceed what the header said.
-/// - The bytes that actually arrive. A zip entry's reader is a decompressor
-///   over `take(compressed_size)` — read from `zip-2.4.2/src/read.rs`, not
-///   assumed — and nothing in it bounds the *inflated* output to the
-///   `uncompressed_size` the central directory declares. A deflate stream that
-///   understates its own output would sail past a header-only check, which is
-///   precisely the decompression bomb this ceiling exists to refuse.
+/// - The bytes that actually arrive. A deflate stream can produce more than its
+///   header declares, which is the decompression bomb this ceiling exists to
+///   refuse. Until `zip` 9 nothing in that crate bounded the inflated output;
+///   9.10 refuses it itself, as the test with an understated header shows. The
+///   budget is kept so the ceiling does not depend on that.
 ///
 /// At most one byte past `max_bytes` reaches disk before the refusal (the
 /// budget reads one byte more than it allows, so that a full budget can be
@@ -813,14 +812,19 @@ fn extract_zip(
             continue;
         }
 
-        let Some(relative) = payload_relative(entry.name(), payload_dir)? else {
+        // A name that does not decode is refused with the archive, not skipped.
+        let name = entry.name().map_err(|err| InstallError::Archive {
+            archive: archive.to_path_buf(),
+            kind: ArchiveKind::Zip,
+            detail: err.to_string(),
+        })?;
+        let Some(relative) = payload_relative(&name, payload_dir)? else {
             continue;
         };
 
         // The declared uncompressed size, refused before anything is written.
-        // Not sufficient on its own here -- see `extract_with_limit` on what
-        // the zip crate does and does not bound -- which is why `write_entry`
-        // also holds the bytes that actually arrive to the budget.
+        // Not the whole ceiling: `write_entry` also holds the bytes that
+        // actually arrive to the budget. See `extract_with_limit`.
         budget.declare(entry.size())?;
 
         let target = dest.join(&relative);
@@ -1539,7 +1543,7 @@ mod tests {
         let mut buffer = io::Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut buffer);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             for (name, contents) in entries {
                 writer.start_file(*name, options).unwrap();
                 writer.write_all(contents).unwrap();
@@ -2053,13 +2057,10 @@ mod tests {
 
     #[test]
     fn a_zip_whose_header_understates_its_output_is_refused_on_the_real_bytes() {
-        // The measured reason the declared-size check is not the whole ceiling:
-        // a zip entry's reader is a decompressor over `take(compressed_size)`
-        // (zip-2.4.2/src/read.rs), and nothing in it holds the *inflated*
-        // output to the `uncompressed_size` the central directory declares. So
-        // an archive claiming one byte and producing a megabyte would sail past
-        // a header-only check -- which is the decompression bomb this ceiling
-        // exists for.
+        // An archive claiming one byte and producing a megabyte passes a check
+        // of the declared size alone. `zip` 2 let it through to our budget;
+        // `zip` 9 stops it at the declared size. Either refusal will do, and
+        // neither may leave the file behind.
         let dir = tempfile::tempdir().unwrap();
         let bomb = zeros(1024 * 1024);
         let honest = zip_with(&[("Release/lying", &bomb)]);
@@ -2070,10 +2071,17 @@ mod tests {
         let err =
             extract_with_limit(&archive, ArchiveKind::Zip, "Release", "", &dest, 4096).unwrap_err();
         assert!(
-            matches!(err, InstallError::ExtractedTooLarge { limit: 4096, .. }),
+            matches!(
+                err,
+                InstallError::ExtractedTooLarge { limit: 4096, .. }
+                    | InstallError::Io {
+                        action: "write",
+                        ..
+                    }
+            ),
             "a header-only ceiling would have let this through: {err}"
         );
-        assert!(!dest.join("lying").exists());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
     }
 
     #[test]

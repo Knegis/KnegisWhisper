@@ -403,6 +403,8 @@ enum Whole {
 struct Rig {
     #[cfg(all(windows, feature = "tauri-test", debug_assertions))]
     native_panel: std::sync::OnceLock<tauri::AppHandle>,
+    /// Every fake provider holds a lease on this, as local streaming does.
+    stream: std::sync::OnceLock<Arc<crate::sherpa_stream::SherpaStream>>,
     gates: Gates,
     trace: Mutex<Vec<Step>>,
     traced: Notify,
@@ -830,16 +832,18 @@ impl BuildProvider for FakeProviders {
         let id = self.0.script().provider;
         assert_eq!(kw_meeting_core::client(id), Some(client));
         self.0.note(Step::Built);
-        Ok(ProviderBuild::without_stream_lease(Box::new(
-            FakeProvider {
+        let stream = self.0.stream.get().unwrap();
+        Ok(ProviderBuild {
+            stream_lease: Some(stream.lease_without_server().await),
+            ..ProviderBuild::without_stream_lease(Box::new(FakeProvider {
                 rig: Arc::clone(&self.0),
                 events,
                 capabilities: kw_meeting_core::capabilities(id).unwrap(),
                 sends: 0,
                 rotation: None,
                 accepted: Vec::new(),
-            },
-        )))
+            }))
+        })
     }
 }
 
@@ -1000,6 +1004,8 @@ impl Harness {
             .unwrap(),
         );
         let notes = Arc::new(draft::NotesDraft::default());
+        let stream = Arc::new(crate::sherpa_stream::SherpaStream::new().unwrap());
+        rig.stream.set(Arc::clone(&stream)).unwrap();
         let seams = Seams {
             incidents: Default::default(),
             recording_root: Some(root.clone()),
@@ -1017,7 +1023,7 @@ impl Harness {
             crate::local_model::meeting_revive_handle(&local, &db),
             crate::local_model::MeetingServer::new(&local, &db),
             Arc::new(std::sync::RwLock::new(None)),
-            Arc::new(crate::sherpa_stream::SherpaStream::new().unwrap()),
+            stream,
             Arc::clone(&notes),
         ));
         Self {
@@ -2314,6 +2320,45 @@ async fn a_microphone_that_cannot_open_fails_start_and_leaves_nothing_behind() {
     within(h.start(false)).await.unwrap();
     assert_eq!(h.runtime.state().await, MeetingState::Recording);
     within(h.runtime.cancel()).await.unwrap();
+}
+
+/// The streaming server's lease comes back however a meeting ends, including
+/// one that never got under way (KNEG-610).
+#[tokio::test]
+async fn every_ending_gives_the_streaming_server_back() {
+    let returned = |h: &Harness| {
+        let stream = Arc::clone(h.rig.stream.get().unwrap());
+        within(async move {
+            while stream.is_leased().await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    };
+    let h = Harness::new().await;
+    let leased = || h.rig.stream.get().unwrap().is_leased();
+
+    h.rig
+        .edit(|script| script.mic_error = Some("no such device"));
+    within(h.start(true)).await.unwrap_err();
+    assert_eq!(h.rig.count(|step| matches!(step, Step::Built)), 1);
+    returned(&h).await;
+    h.rig.edit(|script| script.mic_error = None);
+
+    within(h.start(true)).await.unwrap();
+    assert!(leased().await);
+    h.drain(1).await;
+    within(h.runtime.stop()).await.unwrap();
+    returned(&h).await;
+
+    within(h.start(true)).await.unwrap();
+    assert!(leased().await);
+    within(h.runtime.cancel()).await.unwrap();
+    returned(&h).await;
+
+    within(h.start(true)).await.unwrap();
+    assert!(leased().await);
+    within(h.runtime.end_for_exit()).await;
+    returned(&h).await;
 }
 
 #[tokio::test]

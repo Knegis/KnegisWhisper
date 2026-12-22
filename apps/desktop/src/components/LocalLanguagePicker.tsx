@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { FailureLine } from "./FailureLine";
 import { LANGUAGES } from "../lib/controlBar";
 import { getLocalDictationLanguages, setLocalDictationLanguages, onLocalDictationLanguages } from "../lib/ipc";
+import { listenUntilDisposed } from "../lib/tauriEvents";
 
 /**
  * `initial` is the value a page has already read, so the picker opens usable
@@ -37,21 +38,19 @@ export function LocalLanguagePicker({
   const alive = useRef(true);
   const [error, setError] = useState<{ text: string; detail: string } | null>(null);
   useEffect(() => {
-    let disposed = false;
     alive.current = true;
-    let stop: (() => void) | undefined;
     let revision = 0;
-    void onLocalDictationLanguages(value => {
+    const failed = (e: unknown) => setError({ text: "Couldn't read the dictation languages.", detail: String(e) });
+    const stop = listenUntilDisposed(onLocalDictationLanguages, value => {
       revision++;
-      if (!disposed && !saving.current && JSON.stringify(wanted.current) === JSON.stringify(committed.current)) { committed.current = value; wanted.current = value; setSelected(value); }
-    }).then(async unlisten => {
-      if (disposed) { unlisten(); return; }
-      stop = unlisten;
+      if (!saving.current && JSON.stringify(wanted.current) === JSON.stringify(committed.current)) { committed.current = value; wanted.current = value; setSelected(value); }
+    }, failed, live => {
       const before = revision;
-      const value = await getLocalDictationLanguages();
-      if (!disposed && before === revision && !saving.current) { committed.current = value; wanted.current = value; setSelected(value); }
-    }).catch(e => { if (!disposed) setError({ text: "Couldn't read the dictation languages.", detail: String(e) }); });
-    return () => { disposed = true; alive.current = false; stop?.(); };
+      void getLocalDictationLanguages().then(value => {
+        if (live() && before === revision && !saving.current) { committed.current = value; wanted.current = value; setSelected(value); }
+      }).catch(e => { if (live()) failed(e); });
+    });
+    return () => { alive.current = false; stop(); };
   }, []);
   const persist = async (languages: string[]) => {
     await setLocalDictationLanguages(languages);

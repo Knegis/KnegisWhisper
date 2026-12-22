@@ -1,5 +1,6 @@
 //! Recording ownership in one SQLite snapshot. File leases are process-local.
 //! All acquisitions are nonblocking, including those under SQLite's writer lock.
+use crate::note_error::NoteError;
 use sqlx::SqliteConnection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -65,15 +66,15 @@ fn gate(path: &Path) -> Arc<RwLock<()>> {
     entry
 }
 
-pub fn reading(path: &Path) -> Result<OwnedRwLockReadGuard<()>, String> {
+pub fn reading(path: &Path) -> Result<OwnedRwLockReadGuard<()>, NoteError> {
     gate(path)
         .try_read_owned()
-        .map_err(|_| "The recording is being removed. Refresh and try again.".to_owned())
+        .map_err(|_| NoteError::Conflict("The recording is being removed. Refresh and try again."))
 }
 
-pub fn exclusive(path: &Path) -> Result<OwnedRwLockWriteGuard<()>, String> {
+pub fn exclusive(path: &Path) -> Result<OwnedRwLockWriteGuard<()>, NoteError> {
     gate(path).try_write_owned().map_err(|_| {
-        "The recording is in use. Try again when processing or playback ends.".to_owned()
+        NoteError::Conflict("The recording is in use. Try again when processing or playback ends.")
     })
 }
 
@@ -85,9 +86,8 @@ pub async fn attached_note(pool: &sqlx::SqlitePool, key: &str) -> Result<Option<
         .await
 }
 
-pub async fn snapshot(pool: &sqlx::SqlitePool) -> Result<HashMap<String, Owner>, String> {
-    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
-    owners(&mut conn).await.map_err(|e| e.to_string())
+pub async fn snapshot(pool: &sqlx::SqlitePool) -> Result<HashMap<String, Owner>, NoteError> {
+    Ok(owners(&mut *pool.acquire().await?).await?)
 }
 
 /// Reserve a newly generated, application-private copy name before the first
@@ -148,15 +148,17 @@ pub async fn remove_recoverable(
     pool: &sqlx::SqlitePool,
     path: &Path,
     expected: Option<i64>,
-    validate: impl Fn() -> Result<(), String>,
-    remove: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+    validate: impl Fn() -> Result<(), NoteError>,
+    remove: impl FnOnce() -> Result<(), NoteError>,
+) -> Result<(), NoteError> {
     let key = super::storage_key_for(path).ok_or("Invalid meeting filename")?;
     let _lease = exclusive(path)?;
-    let error = |e: sqlx::Error| format!("Could not confirm recording deletion: {e}");
+    let error = NoteError::during("Could not confirm recording deletion.");
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(error)?;
     if owners(&mut tx).await.map_err(error)?.get(&key).copied() != expected.map(Owner::Pending) {
-        return Err("The recording changed. Review the list again.".into());
+        return Err(NoteError::Conflict(
+            "The recording changed. Review the list again.",
+        ));
     }
     validate()?;
     if let Some(id) = expected {
@@ -171,7 +173,9 @@ pub async fn remove_recoverable(
         tx.commit().await.map_err(error)?;
         tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(error)?;
         if owners(&mut tx).await.map_err(error)?.get(&key) != Some(&Owner::Pending(id)) {
-            return Err("The recording changed. Review the list again.".into());
+            return Err(NoteError::Conflict(
+                "The recording changed. Review the list again.",
+            ));
         }
         validate()?;
     }
@@ -197,8 +201,8 @@ async fn finish_removal(
     .await?;
     if removed.rows_affected() == 1 {
         sqlx::query("UPDATE notes SET recording_details=CASE WHEN length(trim(COALESCE(transcript,'')))>0
-        THEN '(The recording was deleted before it was transcribed whole, so the transcript is the running one from during the meeting.)'
-        ELSE '(The recording was deleted before it was transcribed. This note holds what was typed during the meeting.)' END
+        THEN '(The recording was deleted before this meeting had finished saving, so the transcript may be the running one from during the meeting.)'
+        ELSE '(The recording was deleted before this meeting had finished saving. This note holds what was typed during the meeting.)' END
         WHERE id=?").bind(id).execute(&mut *conn).await?;
         crate::summary::enqueue_automatic(conn, id).await?;
     }
@@ -210,8 +214,8 @@ async fn finish_removal(
     Ok(())
 }
 
-pub async fn reconcile(pool: &sqlx::SqlitePool, directory: &Path) -> Result<(), String> {
-    let error = |e: sqlx::Error| format!("Could not finish a confirmed recording deletion: {e}");
+pub async fn reconcile(pool: &sqlx::SqlitePool, directory: &Path) -> Result<(), NoteError> {
+    let error = NoteError::during("Could not finish a confirmed recording deletion.");
     let pending: Vec<(String, i64)> =
         sqlx::query_as("SELECT storage_key,note_id FROM pending_recording_deletions")
             .fetch_all(pool)

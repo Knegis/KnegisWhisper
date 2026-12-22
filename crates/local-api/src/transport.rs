@@ -39,14 +39,17 @@ impl SessionIdentity {
             .map_err(io::Error::other)?;
         let certificate = identity.cert.der().clone();
         let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der());
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], key.into())
-        .map_err(io::Error::other)?;
+        // Deprecated since rustls 0.23.48 for having no post-quantum key exchange.
+        // This connection never leaves the computer, and the other provider,
+        // aws-lc-rs, needs a C toolchain.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(io::Error::other)?
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key.into())
+            .map_err(io::Error::other)?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Self {
             certificate: certificate.to_vec(),

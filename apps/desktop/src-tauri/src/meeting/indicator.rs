@@ -146,6 +146,25 @@ impl Panel {
     }
 }
 
+/// The meeting window can't be closed while a meeting runs, by Alt+F4 or any
+/// other way the system asks: its page holds edits that may not have reached
+/// Rust yet, and it is what shows that something is being recorded.
+pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() != LABEL {
+        return;
+    }
+    let Some(panel) = window.try_state::<Panel>() else {
+        return;
+    };
+    match event {
+        tauri::WindowEvent::CloseRequested { api, .. } if panel.protected() => api.prevent_close(),
+        tauri::WindowEvent::Destroyed => {
+            panel.replace();
+        }
+        _ => {}
+    }
+}
+
 // Windows often shows icons without text. Draw a 10px dot in the 16px
 // taskbar overlay at display scale so the shell needn't enlarge a bitmap.
 #[cfg(any(windows, test))]

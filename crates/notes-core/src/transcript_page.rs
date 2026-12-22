@@ -1,4 +1,5 @@
 //! The transcript viewer indexes a bounded snapshot once and decodes one page at a time.
+use crate::note_error::NoteError;
 use crate::transcript::{self, Segment, SpeakerLabels, Word};
 use serde::{
     de::{self, SeqAccess, Visitor},
@@ -113,7 +114,7 @@ impl PendingPages {
         pool: &SqlitePool,
         note: i64,
         continuation: Option<String>,
-    ) -> Result<TranscriptPage, String> {
+    ) -> Result<TranscriptPage, NoteError> {
         let mut reader = if let Some(token) = continuation {
             let index = self
                 .0
@@ -148,20 +149,18 @@ struct Reader {
 }
 
 impl Reader {
-    async fn load(pool: &SqlitePool, id: i64) -> Result<Self, String> {
+    async fn load(pool: &SqlitePool, id: i64) -> Result<Self, NoteError> {
         // SQLite checks stored byte length before copying an old note into Rust.
-        let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+        let mut tx = pool.begin().await?;
         let (raw, created, size): (Option<String>, Option<String>, i64) = sqlx::query_as(
             "SELECT CASE WHEN octet_length(transcript) <= ? THEN transcript END, substr(created_at,1,128), COALESCE(octet_length(transcript),0) FROM notes WHERE id = ?")
-            .bind(MAX_RAW_BYTES as i64).bind(id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?
-            .ok_or("There is no note with that id.")?;
+            .bind(MAX_RAW_BYTES as i64).bind(id).fetch_optional(&mut *tx).await?
+            .ok_or(NoteError::Missing)?;
         if size > MAX_RAW_BYTES as i64 {
             return Err(LIMIT.into());
         }
-        let mappings = crate::speakers::viewer_mappings(&mut tx, id)
-            .await
-            .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
+        let mappings = crate::speakers::viewer_mappings(&mut tx, id).await?;
+        tx.commit().await?;
         Self::new(raw.unwrap_or_default(), created.as_deref(), mappings)
     }
 
@@ -169,7 +168,7 @@ impl Reader {
         raw: String,
         created: Option<&str>,
         mappings: BTreeMap<String, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, NoteError> {
         if raw.len() > MAX_RAW_BYTES {
             return Err(LIMIT.into());
         }
@@ -211,7 +210,7 @@ impl Reader {
         self.origin_ms.map_or(t, |start| (t - start) / 1000.0)
     }
 
-    fn page(&mut self) -> Result<TranscriptPage, String> {
+    fn page(&mut self) -> Result<TranscriptPage, NoteError> {
         let mut page = TranscriptPage {
             rows: vec![],
             speakers: vec![],
@@ -303,7 +302,7 @@ impl Reader {
     }
 }
 
-fn serialized_bytes(value: &impl Serialize) -> Result<usize, String> {
+fn serialized_bytes(value: &impl Serialize) -> Result<usize, NoteError> {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -315,7 +314,7 @@ fn serialized_bytes(value: &impl Serialize) -> Result<usize, String> {
         }
     }
     let mut count = Counter(0);
-    serde_json::to_writer(&mut count, value).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut count, value)?;
     Ok(count.0)
 }
 
@@ -421,7 +420,8 @@ mod tests {
             Reader::new(almost, None, BTreeMap::new())
                 .unwrap()
                 .page()
-                .unwrap_err(),
+                .unwrap_err()
+                .to_string(),
             LIMIT
         );
         let invalid = r#"[{"text":{"private":"synthetic private detail"}}]"#;
@@ -429,7 +429,8 @@ mod tests {
             Reader::new(invalid.into(), None, BTreeMap::new())
                 .unwrap()
                 .page()
-                .unwrap_err(),
+                .unwrap_err()
+                .to_string(),
             INVALID
         );
         let huge = json!([{"text":"x".repeat(PAGE_BYTES)}]).to_string();
@@ -469,7 +470,11 @@ mod tests {
         assert!(detail.has_transcript);
         assert!(detail.note.transcript.is_none());
         assert_eq!(
-            Reader::load(db.pool(), id).await.err().as_deref(),
+            Reader::load(db.pool(), id)
+                .await
+                .err()
+                .map(|e| e.to_string())
+                .as_deref(),
             Some(LIMIT)
         );
     }

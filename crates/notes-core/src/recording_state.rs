@@ -124,7 +124,7 @@ pub async fn retry(
         Err(error) => {
             // Keep the durable intent even if this best-effort error update fails.
             let _ = sqlx::query("UPDATE note_recording_state SET status='delete-failed',last_error=? WHERE note_id=? AND storage_key=? AND status IN ('delete-pending','delete-failed')")
-                .bind(&error).bind(id).bind(&saved.storage_key).execute(pool).await;
+                .bind(String::from(error)).bind(id).bind(&saved.storage_key).execute(pool).await;
         }
     }
     // After the filesystem operation, a failed read cannot establish that

@@ -1,0 +1,18 @@
+# Read by `cargo audit`. An entry here is a finding with a recorded decision, not
+# a dismissed one: each says why it stays and what would remove it. Anything not
+# listed fails `node tools/release/advisories.mjs` and the weekly job that runs it.
+[advisories]
+ignore = [
+    # `rsa` 0.9.10 is in Cargo.lock only because `sqlx` lists its MySQL driver as
+    # optional. No target or feature here builds it: `cargo tree --target all
+    # -e all -i rsa@0.9.10` prints nothing. Our own signing uses `rsa` 0.10.
+    # Goes when `sqlx` moves to 0.9.
+    "RUSTSEC-2023-0071",
+    # SQLite before 3.54.0 can return stale process memory for a database opened
+    # beside a `-wal` of another page size. `sqlx` 0.8 cannot link a fixed
+    # `libsqlite3-sys`, and `sqlx` 0.9 needs Rust 1.94 where this workspace
+    # declares 1.90. The import is the one place a database from another program is
+    # opened, and it refuses such a pair (`refuse_mismatched_wal` in
+    # crates/storage/src/import.rs). Goes when `sqlx` moves to 0.9.
+    "RUSTSEC-2026-0459",
+]

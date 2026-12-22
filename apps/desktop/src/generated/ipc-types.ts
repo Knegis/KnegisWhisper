@@ -1041,6 +1041,11 @@ recordingPath: string,
  */
 recordingAttached: boolean,
 /**
+ * True when the recording could not be attached but pressing Recover
+ * on it completes this same note (KNEG-625).
+ */
+recoveryCompletesNote: boolean,
+/**
  * Non-zero when audio was never transcribed. A transcript with a hole in
  * it must not look complete.
  */

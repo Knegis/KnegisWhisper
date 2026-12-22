@@ -1059,7 +1059,7 @@ export function meetingOutcomeLabel(outcome: MeetingOutcome): { text: string; mo
       // saved the note rather than refuse it (KNEG-365). Said beside where it
       // went, since the chip said somewhere else.
       if (outcome.folderMissing) parts.push("The folder you chose was deleted, so the note isn't in a folder.");
-      const recordingWarning = meetingRecordingWarning(outcome.recordingAttached);
+      const recordingWarning = meetingRecordingWarning(outcome.recordingAttached, outcome.recoveryCompletesNote);
       if (recordingWarning) parts.push(recordingWarning);
       if (outcome.transcriptIsPartials) {
         parts.push(

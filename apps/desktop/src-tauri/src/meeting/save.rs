@@ -247,7 +247,7 @@ pub(super) async fn complete_stopped(
             provisional.note_id,
             provisional.folder_missing,
             &finished.path,
-            true,
+            Link::Attached,
             removal,
             speakers.is_some(),
         )
@@ -355,12 +355,24 @@ pub(super) fn compose_stopped(
     Some((note, removal))
 }
 
+/// How a stopped meeting's note and its recording are held together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Attached,
+    /// Not attached, but Recover completes this note (KNEG-625).
+    Claimed,
+    /// Neither could be saved with the note. Recover makes a second one.
+    None,
+}
+
 /// What a stopped meeting's save made of its note and its recording.
 #[derive(Debug)]
 pub(super) struct Stopped {
     pub(super) note_id: i64,
     pub(super) folder_missing: bool,
     pub(super) recording_attached: bool,
+    /// The recording is not attached, and Recover will add it to this note.
+    pub(super) recovery_completes_note: bool,
     pub(super) recording_removal: Option<RecordingRemoval>,
     pub(super) recording_removal_error: Option<String>,
     /// Speaker labels are queued for the note. A recording that was to be
@@ -404,11 +416,37 @@ pub(super) async fn save_stopped_labelling(
     label_speakers: bool,
 ) -> Result<Stopped, kw_storage::StorageError> {
     let speakers = stopped_speakers(label_speakers, removal);
-    // The note and its recording together, so nothing can end between them
-    // (KNEG-599). When that fails, the note alone: a failed attachment never
-    // costs the note, and its recording is offered under Interrupted.
-    let together = match crate::recordings::storage_key_for(recording) {
-        Some(key) => create_meeting_note_labelling(
+    let (note_id, folder_missing, link) =
+        save_with_recording(db, note, plan, recording, duration_seconds, speakers).await?;
+    Ok(settle_stopped(
+        db,
+        note_id,
+        folder_missing,
+        recording,
+        link,
+        removal,
+        speakers.is_some(),
+    )
+    .await)
+}
+
+const UNLINKED: &str = "(The recording could not be added to this note. Press Recover on this recording under Meetings to transcribe it again and add it here. The note is not summarised, and its speakers are not labelled, until then.)";
+
+/// The note and its recording together, so nothing can end between them
+/// (KNEG-599). When that fails, the note with a claim on its recording, so
+/// Recover completes this note rather than making a second one (KNEG-625).
+/// When even that fails, the note alone: a failed attachment never costs the
+/// note, and its recording is offered under Interrupted.
+async fn save_with_recording(
+    db: &Db,
+    note: kw_notes_core::notes::NewNote,
+    plan: &MeetingPlan,
+    recording: &std::path::Path,
+    duration_seconds: f64,
+    speakers: Option<kw_notes_core::speaker_labels::Request>,
+) -> Result<(i64, bool, Link), kw_storage::StorageError> {
+    if let Some(key) = crate::recordings::storage_key_for(recording) {
+        match create_meeting_note_labelling(
             db,
             note.clone(),
             plan,
@@ -416,33 +454,27 @@ pub(super) async fn save_stopped_labelling(
             speakers,
         )
         .await
-        .map_err(|error| {
-            tracing::error!(%error, "could not save the meeting note with its recording");
-        })
-        .ok(),
-        None => {
-            tracing::error!("could not attach the meeting recording: invalid storage key");
-            None
+        {
+            Ok((id, folder_missing)) => return Ok((id, folder_missing, Link::Attached)),
+            Err(error) => {
+                tracing::error!(%error, "could not save the meeting note with its recording");
+            }
         }
-    };
-    let (note_id, folder_missing, recording_attached) = match together {
-        Some((note_id, folder_missing)) => (note_id, folder_missing, true),
-        None => {
-            let (note_id, folder_missing) =
-                create_meeting_note_labelling(db, note, plan, None, speakers).await?;
-            (note_id, folder_missing, false)
+        let mut claimed = note.clone();
+        let details = claimed.recording_details.get_or_insert_default();
+        if !details.is_empty() {
+            details.push_str("\n\n");
         }
-    };
-    Ok(settle_stopped(
-        db,
-        note_id,
-        folder_missing,
-        recording,
-        recording_attached,
-        removal,
-        speakers.is_some(),
-    )
-    .await)
+        details.push_str(UNLINKED);
+        if let Some(saved) = save_pending_note(db, plan, claimed, recording).await {
+            return Ok((saved.note_id, saved.folder_missing, Link::Claimed));
+        }
+    } else {
+        tracing::error!("could not attach the meeting recording: invalid storage key");
+    }
+    let (id, folder_missing) =
+        create_meeting_note_labelling(db, note, plan, None, speakers).await?;
+    Ok((id, folder_missing, Link::None))
 }
 
 // Sidecar cleanup and deletion follow either way of saving the note.
@@ -451,10 +483,11 @@ async fn settle_stopped(
     note_id: i64,
     folder_missing: bool,
     recording: &std::path::Path,
-    recording_attached: bool,
+    link: Link,
     removal: Option<RecordingRemoval>,
     speakers: bool,
 ) -> Stopped {
+    let recording_attached = link == Link::Attached;
     let (recording_removal, recording_removal_error) = if recording_attached {
         draft::remove_sidecars(recording);
         if speakers {
@@ -465,7 +498,7 @@ async fn settle_stopped(
         }
     } else {
         draft::remove_sidecar(recording);
-        if speakers {
+        if speakers && link == Link::None {
             // Nothing to work the labels out from: say so on the note now,
             // rather than leave it waiting for a recording it will not get.
             if let Err(error) =
@@ -480,6 +513,7 @@ async fn settle_stopped(
         note_id,
         folder_missing,
         recording_attached,
+        recovery_completes_note: link == Link::Claimed,
         recording_removal,
         recording_removal_error,
         speaker_labels_pending: speakers && recording_attached,
@@ -618,6 +652,7 @@ pub(super) async fn save_recovered_labelling(
         duration_seconds: duration,
         recording_path: recording.display().to_string(),
         recording_attached: true,
+        recovery_completes_note: false,
         gaps: 0,
         reconnects: 0,
         transcript_is_partials: partial,

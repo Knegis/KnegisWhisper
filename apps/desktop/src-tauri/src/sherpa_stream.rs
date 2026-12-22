@@ -56,14 +56,33 @@ pub const STREAM_MODEL_KEY: &str = "meetings.streamModel";
 /// How long a loaded streaming model is kept warm after its meeting ends.
 const IDLE_STOP: Duration = Duration::from_secs(5 * 60);
 
-/// The right to use the streaming server for one meeting.
+/// The right to use the streaming server for one meeting. Dropping it, however
+/// the meeting ended or failed to start, stops the server after five idle
+/// minutes.
 ///
-/// The generation is deliberately opaque to the meeting runtime. It only hands
-/// the value back to [`SherpaStream::release`], where it prevents an idle timer
-/// belonging to an earlier meeting from stopping the server under a later one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The generation keeps an idle timer belonging to an earlier meeting from
+/// stopping the server under a later one.
+#[must_use = "the streaming server may stop once this is dropped"]
 pub struct StreamLease {
     generation: u64,
+    inner: Arc<StreamInner>,
+}
+
+impl std::fmt::Debug for StreamLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamLease")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for StreamLease {
+    fn drop(&mut self) {
+        // The state's lock is async, so a drop can't take it here. A meeting
+        // that starts before this task runs has a newer generation, and the
+        // release is then ignored.
+        tauri::async_runtime::spawn(release(Arc::clone(&self.inner), self.generation));
+    }
 }
 
 #[derive(Default)]
@@ -72,21 +91,19 @@ struct StreamState {
     port: Option<u16>,
     model: Option<String>,
     generation: u64,
-    lease: Option<StreamLease>,
+    /// The generation of the meeting using the server.
+    lease: Option<u64>,
 }
 
 impl StreamState {
-    fn acquire_lease(&mut self) -> StreamLease {
+    fn acquire_lease(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
-        let lease = StreamLease {
-            generation: self.generation,
-        };
-        self.lease = Some(lease);
-        lease
+        self.lease = Some(self.generation);
+        self.generation
     }
 
-    fn release_lease(&mut self, lease: StreamLease) -> bool {
-        if self.lease != Some(lease) {
+    fn release_lease(&mut self, generation: u64) -> bool {
+        if self.lease != Some(generation) {
             return false;
         }
         self.lease = None;
@@ -173,8 +190,7 @@ impl SherpaStream {
                 .await
                 .unwrap_or(false);
             if ready {
-                let lease = held.acquire_lease();
-                return Ok((port, lease));
+                return Ok((port, self.lease(&mut held)));
             }
             tracing::warn!(
                 port,
@@ -230,43 +246,51 @@ impl SherpaStream {
         held.port = Some(chosen);
         held.model = Some(model_id.to_owned());
         held.running = Some(running);
-        let lease = held.acquire_lease();
-
-        Ok((chosen, lease))
+        Ok((chosen, self.lease(&mut held)))
     }
 
-    /// Release one meeting's use and stop the server after five idle minutes.
-    pub async fn release(&self, lease: StreamLease) {
-        let generation = {
-            let mut held = self.inner.state.lock().await;
-            if !held.release_lease(lease) {
-                return;
-            }
-            lease.generation
-        };
+    fn lease(&self, held: &mut StreamState) -> StreamLease {
+        StreamLease {
+            generation: held.acquire_lease(),
+            inner: Arc::clone(&self.inner),
+        }
+    }
 
-        let inner = Arc::clone(&self.inner);
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(IDLE_STOP).await;
-            let mut held = inner.state.lock().await;
-            if !held.timer_is_current(generation) {
-                return;
-            }
+    /// A lease with no server behind it, for a meeting whose provider is fake.
+    #[cfg(test)]
+    pub(crate) async fn lease_without_server(&self) -> StreamLease {
+        self.lease(&mut *self.inner.state.lock().await)
+    }
 
-            // The current-generation check and taking the process are one
-            // critical section. A new meeting cannot acquire in between them.
-            if let Some(running) = held.running.take() {
-                tracing::info!(
-                    idle_minutes = IDLE_STOP.as_secs() / 60,
-                    "stopping the streaming model server after being idle"
-                );
-                running.stop(&inner.pids).await.unwrap_or_else(|err| {
-                    tracing::warn!(error = %err, "could not stop the streaming server cleanly");
-                });
-            }
-            held.forget();
+    #[cfg(test)]
+    pub(crate) async fn is_leased(&self) -> bool {
+        self.inner.state.lock().await.lease.is_some()
+    }
+}
+
+/// Release one meeting's use and stop the server after five idle minutes.
+async fn release(inner: Arc<StreamInner>, generation: u64) {
+    if !inner.state.lock().await.release_lease(generation) {
+        return;
+    }
+    tokio::time::sleep(IDLE_STOP).await;
+    let mut held = inner.state.lock().await;
+    if !held.timer_is_current(generation) {
+        return;
+    }
+
+    // The current-generation check and taking the process are one
+    // critical section. A new meeting cannot acquire in between them.
+    if let Some(running) = held.running.take() {
+        tracing::info!(
+            idle_minutes = IDLE_STOP.as_secs() / 60,
+            "stopping the streaming model server after being idle"
+        );
+        running.stop(&inner.pids).await.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "could not stop the streaming server cleanly");
         });
     }
+    held.forget();
 }
 
 /* --------------------------------------------------------------- the pieces */
@@ -625,10 +649,10 @@ mod tests {
         let mut state = StreamState::default();
         let first = state.acquire_lease();
         assert!(state.release_lease(first));
-        assert!(state.timer_is_current(first.generation));
+        assert!(state.timer_is_current(first));
 
         let second = state.acquire_lease();
-        assert!(!state.timer_is_current(first.generation));
+        assert!(!state.timer_is_current(first));
         assert!(!state.release_lease(first), "a stale release is ignored");
         assert_eq!(state.lease, Some(second));
     }
@@ -639,6 +663,30 @@ mod tests {
         let lease = state.acquire_lease();
         assert!(state.release_lease(lease));
         state.invalidate();
-        assert!(!state.timer_is_current(lease.generation));
+        assert!(!state.timer_is_current(lease));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_lease_gives_it_back_and_never_a_later_meetings() {
+        let stream = SherpaStream::new().unwrap();
+        let first = stream.lease_without_server().await;
+        let second = stream.lease_without_server().await;
+
+        // Run to its end rather than spawned, so there is nothing to wait for.
+        release(Arc::clone(&stream.inner), first.generation).await;
+        drop(first);
+        assert!(
+            stream.is_leased().await,
+            "the later meeting keeps its lease"
+        );
+
+        drop(second);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while stream.is_leased().await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("dropping the lease gives it back");
     }
 }

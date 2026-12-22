@@ -98,7 +98,7 @@ getrandom = "0.2"
 # behaviour the network boundary exists to rule out.
 hmac = "0.12"
 base64 = "0.22"
-rsa = { version = "0.9", features = ["sha2"] }
+rsa = { version = "0.10", features = ["encoding", "getrandom", "pkcs1v15"] }
 keyring = { version = "3", features = [
     "apple-native", "windows-native", "sync-secret-service", "crypto-rust",
 ] }
@@ -132,7 +132,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # Pure-Rust decompression on purpose: cmake, ninja, and clang are not installed
 # on the development machine, so a dependency that shells out to a C toolchain
 # would make the workspace unbuildable here.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # ffmpeg ships `.tar.xz` on Linux. Same reasoning as `flate2` above -- pure

@@ -446,7 +446,7 @@ mod tests {
             &wav,
             Some(id),
             || Ok(()),
-            || std::fs::remove_file(&wav).map_err(|e| e.to_string())
+            || Ok(std::fs::remove_file(&wav)?)
         )
         .await
         .is_err());

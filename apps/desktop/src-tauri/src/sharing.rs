@@ -271,7 +271,7 @@ pub async fn folder_share_preview<R: Runtime>(
     folder_id: i64,
 ) -> Result<SharePreview, String> {
     main_window(&window)?;
-    sharing::preview(state.db().pool(), state.recording_directory(), folder_id).await
+    Ok(sharing::preview(state.db().pool(), state.recording_directory(), folder_id).await?)
 }
 #[tauri::command]
 pub fn folder_share_export(
@@ -438,7 +438,11 @@ pub fn folder_share_import<R: Runtime>(
                     e.status.folder_id = Some(folder_id);
                 });
             }
-            Err(e) => runtime.failed(&state, &operation_id, &cancel, e).await,
+            Err(e) => {
+                runtime
+                    .failed(&state, &operation_id, &cancel, e.into())
+                    .await
+            }
         }
     });
     Ok(())

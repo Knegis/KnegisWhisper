@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listenUntilDisposed } from "../src/lib/tauriEvents.js";
+import { listenAllUntilDisposed, listener, listenUntilDisposed } from "../src/lib/tauriEvents.js";
 
 /** A stand-in for an `on<Event>` wrapper whose subscription resolves when told to. */
 function fakeEvent<T>() {
@@ -96,6 +96,54 @@ test("a failed subscription is reported, unless the cleanup came first", async (
   gone.reject("too late");
   await settle();
   assert.deepEqual(reported, ["refused"]);
+});
+
+test("a slow catch-up read can tell that its screen has gone", async () => {
+  const event = fakeEvent<number>();
+  let live: (() => boolean) | undefined;
+  const cleanup = listenUntilDisposed(event.subscribe, () => {}, undefined, (now) => { live = now; });
+  event.resolve();
+  await settle();
+  assert.equal(live?.(), true);
+  cleanup();
+  assert.equal(live?.(), false);
+});
+
+test("several listeners are all registered before the catch-up read, and all removed", async () => {
+  const numbers = fakeEvent<number>(), words = fakeEvent<string>();
+  const seen: unknown[] = [];
+  let reads = 0;
+  const cleanup = listenAllUntilDisposed([
+    listener(numbers.subscribe, (n) => seen.push(n)),
+    listener(words.subscribe, (s) => seen.push(s)),
+  ], (cause) => assert.fail(String(cause)), () => { reads += 1; });
+  numbers.resolve();
+  await settle();
+  assert.equal(reads, 0);
+  words.resolve();
+  await settle();
+  assert.equal(reads, 1);
+  numbers.emit(1); words.emit("a");
+  cleanup();
+  numbers.emit(2); words.emit("b");
+  assert.deepEqual(seen, [1, "a"]);
+  assert.deepEqual([numbers.unlistened(), words.unlistened()], [1, 1]);
+});
+
+test("one failed listener is reported without a read, and the rest are removed whenever they resolve", async () => {
+  const good = fakeEvent<number>(), late = fakeEvent<number>(), bad = fakeEvent<number>();
+  const errors: unknown[] = [];
+  const cleanup = listenAllUntilDisposed(
+    [good, late, bad].map((event) => listener(event.subscribe, () => {})),
+    (cause) => errors.push(cause), () => assert.fail("read after a failed subscription"));
+  good.resolve();
+  bad.reject("refused");
+  await settle();
+  assert.deepEqual(errors, ["refused"]);
+  cleanup();
+  late.resolve();
+  await settle();
+  assert.deepEqual([good.unlistened(), late.unlistened()], [1, 1]);
 });
 
 test("a failed subscription with no error handler is not an unhandled rejection", async () => {

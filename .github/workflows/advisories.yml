@@ -1,0 +1,32 @@
+name: Dependency advisories
+
+# Compares both lockfiles with the published advisories, through the same script
+# the release checklist uses. Until 2026-12-21 only a person ran it, and by then
+# 25 Rust findings had collected (KNEG-627).
+#
+# Weekly rather than per push: an advisory is published on its own schedule, not
+# with our commits, and a new one must not block an unrelated change. A red run
+# means a finding with no recorded decision. Update the dependency, or record why
+# it stays in .cargo/audit.toml.
+on:
+  schedule:
+    # 04:30 UTC every Monday, half an hour after the pin check.
+    - cron: "30 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: Check dependency advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      # No npm ci: both audits read lockfiles, not installed packages.
+      - run: node tools/release/advisories.mjs

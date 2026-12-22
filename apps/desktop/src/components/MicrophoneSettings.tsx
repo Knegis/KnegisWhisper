@@ -2,29 +2,21 @@ import { useSettingsDraft } from "./SettingsDrafts";
 import { useEffect, useState } from "react";
 import { FailureLine } from "./FailureLine";
 import { getOverlayPreferences, setOverlayPreferences, resetOverlayPosition, onOverlayPreferences, type OverlayPreferences } from "../lib/ipc";
+import { listenUntilDisposed } from "../lib/tauriEvents";
 export function MicrophoneSettings({ onGoToVocabulary }: { onGoToVocabulary: () => void }) {
   const [prefs, setPrefs] = useState<OverlayPreferences | null>(null);
   // A failure is a sentence, with the error under Details (KNEG-343).
   const [error, setError] = useState<{ text: string; detail: string } | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
     let revision = 0;
-    void onOverlayPreferences(value => { revision++; if (!disposed)
-      setPrefs(value); }).then(async (fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      stop = fn;
+    const failed = (e: unknown) => setError({ text: "Couldn't read the dictation microphone setting.", detail: String(e) });
+    return listenUntilDisposed(onOverlayPreferences, value => { revision++; setPrefs(value); }, failed, live => {
       const before = revision;
-      const value = await getOverlayPreferences();
-      if (!disposed && revision === before)
-        setPrefs(value);
-    }).catch(e => { if (!disposed)
-      setError({ text: "Couldn't read the dictation microphone setting.", detail: String(e) }); });
-    return () => { disposed = true; stop?.(); };
+      void getOverlayPreferences()
+        .then(value => { if (live() && revision === before) setPrefs(value); })
+        .catch(e => { if (live()) failed(e); });
+    });
   }, []);
   const preferenceDraft = useSettingsDraft({ label: "Dictation microphone", dirty: false, save: async () => {}, discard: () => {} });
   const change = async (action: () => Promise<unknown>, intent: string) => {

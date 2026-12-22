@@ -19,6 +19,7 @@ const saved = {
   durationSeconds: 300,
   recordingPath: PATH,
   recordingAttached: true,
+  recoveryCompletesNote: false,
   gaps: 0,
   reconnects: 0,
   transcriptIsPartials: false,

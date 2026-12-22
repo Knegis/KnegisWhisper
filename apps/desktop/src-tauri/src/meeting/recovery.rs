@@ -269,7 +269,7 @@ pub(super) async fn delete_confirmed<F: std::future::Future<Output = bool>>(
                 }
                 Ok(())
             },
-            || delete_files(directory, storage_key),
+            || Ok(delete_files(directory, storage_key)?),
         )
         .await?;
     }

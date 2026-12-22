@@ -57,8 +57,8 @@ test("the recordings with no note are counted in one line (KNEG-575)", async () 
 test("a meeting saved at Stop says its note holds what was saved", () => {
   assert.equal(interruptedNotice([recording(true, true, 1)]), "A meeting was cut short before its whole recording was transcribed. Its note holds what was saved when it stopped, and its recording is kept on this computer.");
   assert.equal(interruptedNotice([recording(true, false, 1), recording(true, true, 2), recording(false)]), "2 meetings were cut short before their whole recordings were transcribed. Their notes hold what was saved when they stopped, and their recordings are kept on this computer.");
-  assert.equal(interruptedMeta(recording(true, true, 1)), "Saved as a note · whole recording not transcribed");
-  assert.equal(interruptedMeta(recording(false, false, 1)), "Saved as a note · whole recording not transcribed");
+  assert.equal(interruptedMeta(recording(true, true, 1)), "Saved as a note · recording not added to it yet");
+  assert.equal(interruptedMeta(recording(false, false, 1)), "Saved as a note · recording not added to it yet");
 });
 
 test("mixed interrupted meetings distinguish a missing note from a missing whole transcript", () => {
@@ -69,7 +69,7 @@ test("mixed interrupted meetings distinguish a missing note from a missing whole
 test("earlier recordings distinguish no note from a note without its whole transcript", () => {
   assert.equal(earlierRecordingsNotice([recording(false)]), "A recording from an earlier session has no note.");
   assert.equal(earlierRecordingsNotice([recording(false), recording(false, true)]), "2 recordings from earlier sessions have no note.");
-  assert.equal(earlierRecordingsNotice([recording(false, true, 1)]), "A recording from an earlier session was not transcribed whole.");
-  assert.equal(earlierRecordingsNotice([recording(false, true, 1), recording(false, false, 2)]), "2 recordings from earlier sessions were not transcribed whole.");
-  assert.equal(earlierRecordingsNotice([recording(false), recording(false, false, 1)]), "2 recordings from earlier sessions are waiting: 1 with no note, 1 not transcribed whole.");
+  assert.equal(earlierRecordingsNotice([recording(false, true, 1)]), "A recording from an earlier session is not in its note yet.");
+  assert.equal(earlierRecordingsNotice([recording(false, true, 1), recording(false, false, 2)]), "2 recordings from earlier sessions are not in their notes yet.");
+  assert.equal(earlierRecordingsNotice([recording(false), recording(false, false, 1)]), "2 recordings from earlier sessions are waiting: 1 with no note, 1 not in its note yet.");
 });

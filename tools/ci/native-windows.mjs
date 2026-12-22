@@ -81,17 +81,35 @@ export function childEnvironment() {
     .filter(([name]) => !/^(?:KW_|WEBVIEW2_)/i.test(name)));
 }
 
-// Do not upload process output. Extract only a controlled reason and an
-// optional source location. In particular a panic can contain dictation,
-// notes, account paths or provider replies.
+const SOURCE = /(?:apps\/desktop\/src-tauri\/src|crates\/[a-z-]+\/src)\/[\w/-]{1,140}\.rs:\d+:\d+/i;
+
+// Do not upload process output. Extract only controlled words, numbers and
+// source locations. In particular a panic can contain dictation, notes, account
+// paths or provider replies.
+//
+// Every panic is listed, in the order printed. A test that relaunches itself
+// prints its child's output inside its own "child failed" panic, so the first
+// one is the parent's assertion and a later one is the cause (KNEG-701).
 export function failureEvidence(result) {
-  const tail = ((result.stderr ?? "").slice(-4096)+"\n"+(result.stdout ?? "").slice(-4096)).replaceAll("\\","/");
-  const location = tail.match(/(?:apps\/desktop\/src-tauri\/src|crates\/[a-z-]+\/src)\/[\w/-]{1,140}\.rs:\d+:\d+/i)?.[0];
+  const output = ((result.stderr ?? "")+"\n"+(result.stdout ?? "")).replaceAll("\\","/");
+  const panics = [];
+  for (const text of output.split(/panicked at /).slice(1)) {
+    const [header, ...message] = text.split("\n");
+    const location = header.match(SOURCE)?.[0];
+    const said = message.join("\n");
+    // An operating system error as Rust prints one. Its message is left out.
+    const os = said.match(/\bOs \{ code: (\d{1,10}), kind: ([A-Za-z]{1,40}),/);
+    const panic = { reason: /^\s*assertion .*failed/.test(said) ? "assertion" : "panic",
+      ...(location && { location }), ...(os && { osError:Number(os[1]), kind:os[2] }) };
+    if (panics.length < 8 && !panics.some(seen => JSON.stringify(seen) === JSON.stringify(panic))) panics.push(panic);
+  }
+  const location = panics.find(panic => panic.location)?.location ?? output.match(SOURCE)?.[0];
   const reason = result.timedOut ? "timeout" : result.launchError ? "launch"
     : result.code === 0 && !result.ok ? "missing-test"
-    : /assertion .*failed/.test(tail) ? "assertion" : /panicked at/.test(tail) ? "panic"
+    : panics.some(panic => panic.reason === "assertion") ? "assertion" : panics.length ? "panic"
     : result.signal ? "signal" : "exit";
-  return { reason, ...(location && { location }), ...(result.signal && { signal:result.signal }) };
+  return { reason, ...(location && { location }), ...(panics.length > 1 || panics[0]?.kind ? { panics } : {}),
+    ...(result.signal && { signal:result.signal }) };
 }
 
 export function attempt() {

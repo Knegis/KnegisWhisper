@@ -220,21 +220,25 @@ anything to save:
 - **If the application closed first.** The window says "A meeting was cut short
   before its whole recording was transcribed. Its note holds what was saved when
   it stopped, and its recording is kept on this computer." The row on Meetings
-  reads "Saved as a note · whole recording not transcribed". **Recover**
+  reads "Saved as a note · recording not added to it yet". **Recover**
   transcribes the recording and completes that note, attaching the recording in
   the same transaction; what was typed is not written again, because the note
   already holds it and may have been edited. A recovery that transcribes nothing
   changes nothing and says so. **Delete** removes the recording and leaves the
-  note, whose details then say the recording was deleted before it was
-  transcribed whole, and queues the note's summary.
+  note, whose details then say the recording was deleted before the meeting had
+  finished saving, and queues the note's summary.
 - **Not saved first.** A clean local-streaming session runs no pass and is saved
   as before. A meeting with nothing typed and no running transcript has nothing
   to save first, so if the application closes during its pass it is recovered
   as a new note, as above. A first save that fails is logged and Stop carries
   on as it did before. Such a meeting's note is saved with its recording in one
-  transaction too (KNEG-599); when that fails, the note is saved alone and its
-  recording is offered under Interrupted, where Recover makes a second note.
-  That is the one way left to get two, and it needs a database error (KNEG-625).
+  transaction too (KNEG-599). When that fails, the note is saved with a claim on
+  its recording, and Recover completes the same note (KNEG-625). It gets no
+  summary and no speaker labels until then, and its recording details say so.
+  When the claim fails as well, the note is saved alone, because losing it would
+  be worse. Its recording is offered under Interrupted, where Recover makes a
+  second note. That is the one way left to get two, and it needs two database
+  errors in a row.
 
 The alternative was a job on the note with its own worker, as speaker labels
 have. It was not built: the pass would then run beside a new meeting on the one

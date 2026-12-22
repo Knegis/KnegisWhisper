@@ -174,7 +174,7 @@ impl MeetingRuntime {
             ));
         }
         let mut details = if provisional_note_id.is_some() {
-            "Recovered after the application closed while this meeting was being saved. The transcript is from the whole recording, transcribed afterwards."
+            "Recovered after saving this meeting was interrupted. The transcript is from the whole recording, transcribed afterwards."
         } else {
             "Recovered after an interrupted meeting. The recording may end abruptly, and the original capture-source details are unavailable."
         }.to_owned();
