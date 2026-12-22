@@ -13,7 +13,7 @@ import { parseShellArgs, shellUsage } from "./args.mjs";
 import { launchEdge, killBrowser } from "./browser.mjs";
 import { connectCdp } from "./cdp.mjs";
 import { createReport, addCheck, failedChecks, renderMarkdown } from "./report.mjs";
-import { delay, pressText, waitFor } from "./interactions.mjs";
+import { delay, pressText, reload, waitFor } from "./interactions.mjs";
 import * as snippets from "./snippets.mjs";
 import { isEntryPoint } from "../ci/entry.mjs";
 
@@ -112,7 +112,7 @@ export async function runNotesLibraryCounts(options) {
       note: "A fresh load; the library's own read cut again, and one folder's read refused until Retry." }, async () => {
       const target = folders.find(f => (expected.folders.find(c => c.folderId === f.id)?.count ?? 0) > 0 && !expected.notes.some(n => n.id === expected.newest && n.folderId === f.id));
       if (!target) throw new Error("no folder with only older notes");
-      await cdp.send("Page.reload");
+      await reload(cdp);
       await waitFor(cdp, "Boolean(document.querySelector('.app-titlebar'))", "the fixture shell");
       await cdp.evaluate(snippets.removeFixtureBanner());
       await cdp.evaluate(CUT);
