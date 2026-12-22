@@ -140,13 +140,20 @@ impl PickedInput {
             Err(error) => return Err(error),
         };
         // The source transaction prevents a checkpoint from overtaking its reader.
-        // Appends from a writer may continue. Freeze the WAL prefix before copying
-        // and verify the generation and bytes of that prefix before publishing it.
+        // A writer may continue, and once everything is checkpointed it may start
+        // the WAL over from its first byte without shortening the file. SQLite
+        // writes a new header before it overwrites a frame, so an unchanged header
+        // means no copied frame was replaced. Frames written meanwhile are whole
+        // or fail their checksum, and SQLite stops reading there.
         let main_len = self.file.as_file().metadata()?.len();
         let wal_len = wal
             .as_ref()
             .map(|file| file.as_file().metadata().map(|m| m.len()))
             .transpose()?;
+        let generation = match (&wal, wal_len) {
+            (Some(wal), Some(len)) => Some(wal_generation(wal, len)?),
+            _ => None,
+        };
         let stage = tempfile::Builder::new()
             .prefix(DATABASE_PREFIX)
             .rand_bytes(16)
@@ -157,11 +164,8 @@ impl PickedInput {
             &stage.path().join("source.sqlite"),
         )?;
         if let (Some(wal), Some(len)) = (&wal, wal_len) {
-            let copied =
-                copy_snapshot_file(wal.as_file(), len, &stage.path().join("source.sqlite-wal"))?;
-            if open(&wal_path)? != *wal
-                || read_prefix(wal.as_file(), len, &mut std::io::sink(), true)? != copied
-            {
+            copy_snapshot_file(wal.as_file(), len, &stage.path().join("source.sqlite-wal"))?;
+            if open(&wal_path)? != *wal || Some(wal_generation(wal, len)?) != generation {
                 return Err(changed());
             }
         } else if !matches!(open(&wal_path), Err(e) if e.kind() == ErrorKind::NotFound) {
@@ -175,6 +179,13 @@ impl PickedInput {
         }
         Ok(stage)
     }
+}
+
+/// The WAL's header, which SQLite replaces each time it starts the WAL over.
+fn wal_generation(wal: &Handle, len: u64) -> Result<Vec<u8>> {
+    let mut header = Vec::new();
+    read_prefix(wal.as_file(), len.min(32), &mut header, false)?;
+    Ok(header)
 }
 
 fn copy_snapshot_file(source: &File, len: u64, target: &Path) -> Result<[u8; 32]> {
@@ -350,6 +361,79 @@ mod tests {
             .await,
             32
         );
+        pool.close().await;
+    }
+
+    /// SQLite starts a checkpointed WAL over from its first byte and keeps the
+    /// file's length, so a busy writer changes bytes inside the part being copied.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_database_whose_wal_was_started_over_can_be_picked_while_it_is_written() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chosen.db");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .pragma("synchronous", "OFF")
+            .pragma("wal_autocheckpoint", "0");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE a (n INTEGER); CREATE TABLE b (n INTEGER); CREATE TABLE pad (x BLOB);
+             INSERT INTO a VALUES (0); INSERT INTO b VALUES (0);
+             WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<3000)
+             INSERT INTO pad SELECT randomblob(4000) FROM c;
+             PRAGMA wal_checkpoint(PASSIVE);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let input = Arc::new(PickedInput::new(&path, true).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let writes = tokio::spawn({
+            let (pool, stop) = (pool.clone(), stop.clone());
+            async move {
+                let mut commits = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    sqlx::raw_sql("BEGIN; UPDATE a SET n=n+1; UPDATE b SET n=n+1; COMMIT;")
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    commits += 1;
+                }
+                commits
+            }
+        });
+        let mut results = Vec::new();
+        for _ in 0..5 {
+            results.push(input.clone().stage_database(dir.path().to_owned()).await);
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert!(writes.await.unwrap() > 0);
+        for stage in results {
+            let stage = stage.unwrap();
+            let db = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(stage.path().join("source.sqlite"))
+                        .read_only(true),
+                )
+                .await
+                .unwrap();
+            let (a, b, pad, intact): (i64, i64, i64, String) = sqlx::query_as(
+                "SELECT (SELECT n FROM a), (SELECT n FROM b), (SELECT count(*) FROM pad), (SELECT integrity_check FROM pragma_integrity_check)",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!((a, pad, intact.as_str()), (b, 3000, "ok"));
+            db.close().await;
+        }
         pool.close().await;
     }
 }

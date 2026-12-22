@@ -13,6 +13,24 @@ maintained in place rather than appended to, because its purpose is to be curren
 ---
 
 
+## 2026-12-22 — An import no longer mistakes a busy database for a changed one (KNEG-703, KNEG-584)
+
+CI on PR #81 failed one test, and the hosted browser checks failed one. Neither came from the pull
+request's changes, and both were races a slow machine exposes.
+
+- **Database import.** SQLite starts a checkpointed `-wal` file over from its first byte and keeps
+  its length. `copy_database_snapshot` compared the whole file before and after copying, so writes
+  inside the old length looked like another file. It now compares the 32-byte header, which SQLite
+  replaces before it overwrites a frame. Frames written during the copy are whole or fail their
+  checksum. The main file is still compared in full. *Rests on:* a new test with a steady writer,
+  failing 5 of 5 before and passing 30 of 30 after, with an integrity check on every copy. No
+  import from a real, running application was tried.
+- **`notes-library-counts`.** Its reload waited for a title bar and could find the old page's. It
+  now uses the shared `reload`, which waits for the new page. With the CPU slowed 12 times, the old
+  wait used the wrong page in 3 of 6 tries and the helper in none of 6.
+
+The fixed `meetings-calendar` passed in that hosted run (50925657990), which passed 60 of 61.
+
 ## 2026-12-22 — A Codex review of the eight-issue round found two gaps, both fixed (KNEG-607, KNEG-615)
 
 The review covered `8bcee76` to `e24011a` and returned two findings. Both were right.

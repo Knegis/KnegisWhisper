@@ -47,8 +47,11 @@ No installer release is claimed by this entry. See
   it was saved as though whole (KNEG-603).
 - A meeting no longer gets a second note when the application closes just as Stop attaches its
   recording. When the recording can't be attached, the note keeps what was saved when the meeting
-  stopped, and **Recover** finishes that same note. A meeting with nothing to save before its
-  whole recording is transcribed can still get two, on a database error (KNEG-599).
+  stopped, and **Recover** finishes that same note (KNEG-599). That now also holds for a meeting
+  with nothing to save before its whole recording is transcribed. Until **Recover** is pressed,
+  such a note has no summary or speaker labels (KNEG-625).
+- Importing a database works while the application it belongs to is writing to it. Before, a busy
+  one could stop the import with "The selected file changed during import" (KNEG-703).
 - Renaming a speaker marks the note's summary out of date, as changing its people does. A summary
   could keep the old name and read as current. The database moves to version 23, which older
   builds cannot open (KNEG-605).
