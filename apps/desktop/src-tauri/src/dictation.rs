@@ -31,7 +31,7 @@ use std::sync::{mpsc, Arc, RwLock};
 use ts_rs::TS;
 
 use kw_app_core::dictation::{
-    Capture, Cleanup, DictationError, History, HistoryEntry, Inserter, InsertionFailure,
+    Capture, Cleanup, CutShort, DictationError, History, HistoryEntry, Inserter, InsertionFailure,
     InsertionResult, Recorder, Retried, SessionState, StateSink, Transcribed, Transcriber,
 };
 use kw_network_policy::{DestinationChange, NetworkPolicy};
@@ -48,8 +48,8 @@ pub const STATE_EVENT: &str = "dictation-state";
 /// The event a finished dictation is reported on.
 pub const OUTCOME_EVENT: &str = "dictation-outcome";
 
-/// What the floating microphone is told of a dictation cut short: the minutes
-/// kept, and never the text (KNEG-602).
+/// What the floating microphone is told of a dictation cut short: why, and
+/// never the text (KNEG-602, KNEG-708).
 pub const OVERLAY_NOTICE_EVENT: &str = "overlay-dictation-notice";
 
 /* --------------------------------------------------------------- state sink */
@@ -755,8 +755,8 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
         Some(OverlayMessage::Failed(message)) => {
             crate::window_ipc::deliver(app, "overlay", "overlay-dictation-error", &message)
         }
-        Some(OverlayMessage::CutShort(minutes)) => {
-            crate::window_ipc::deliver(app, "overlay", OVERLAY_NOTICE_EVENT, &minutes)
+        Some(OverlayMessage::CutShort(why)) => {
+            crate::window_ipc::deliver(app, "overlay", OVERLAY_NOTICE_EVENT, &why)
         }
         None => Ok(()),
     };
@@ -773,10 +773,10 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
 enum OverlayMessage {
     /// Why it failed.
     Failed(String),
-    /// It was typed, but only this many minutes were kept (KNEG-602). The
+    /// It was typed, but holds less than was said (KNEG-602). The
     /// dashboard may be on another page or hidden in the tray, and this is
     /// the surface that is in view while dictating.
-    CutShort(u32),
+    CutShort(CutShort),
 }
 
 /// Failures and a cut, nothing else: a successful dictation's text stays in
@@ -787,9 +787,9 @@ fn overlay_message(outcome: &kw_app_core::dictation::Outcome) -> Option<OverlayM
             Some(OverlayMessage::Failed(message.clone()))
         }
         kw_app_core::dictation::Outcome::Inserted {
-            kept_minutes: Some(minutes),
+            cut_short: Some(why),
             ..
-        } => Some(OverlayMessage::CutShort(*minutes)),
+        } => Some(OverlayMessage::CutShort(*why)),
         _ => None,
     }
 }

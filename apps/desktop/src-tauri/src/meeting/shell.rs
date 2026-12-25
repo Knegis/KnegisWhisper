@@ -55,7 +55,8 @@ pub(super) trait MeetingShell: Send + Sync + std::fmt::Debug {
     fn offer(&self, offer: Option<&Offer>) -> Result<(), String>;
     /// Where Stop or recovery has got to.
     fn progress(&self, update: FinalisationUpdate);
-    /// The running meeting's plan was edited: every window reads it again.
+    /// The running meeting's plan was edited, or a capture stopped: every
+    /// window reads the status again.
     fn plan_changed(&self);
     /// A note was completed: its speakers and summary may now be worked on.
     fn note_completed(&self, note_id: i64);

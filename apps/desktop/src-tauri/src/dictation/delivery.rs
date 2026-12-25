@@ -121,7 +121,7 @@ pub(crate) async fn read_history_enabled(db: &Db) -> Result<bool, String> {
 fn history_row(entry: HistoryEntry) -> transcriptions::NewTranscription {
     // A dictation cut short says so on its row (KNEG-602). Only on a
     // completed one: a failed row's message is why it failed.
-    let cut_short = entry.kept_minutes.filter(|_| !entry.failed);
+    let cut_short = entry.cut_short.filter(|_| !entry.failed);
     transcriptions::NewTranscription {
         text: entry.text,
         raw_text: entry.raw_text,
@@ -129,9 +129,7 @@ fn history_row(entry: HistoryEntry) -> transcriptions::NewTranscription {
         audio_duration_ms: entry.duration_ms,
         provider: entry.provider,
         model: entry.model,
-        error_message: entry
-            .error
-            .or_else(|| cut_short.map(kw_app_core::dictation::kept_note)),
+        error_message: entry.error.or_else(|| cut_short.map(CutShort::note)),
         error_code: cut_short.map(|_| transcriptions::CUT_SHORT.to_owned()),
         route_kind: Some("dictation".to_owned()),
     }
@@ -187,8 +185,8 @@ impl History for DbHistory {
         } else {
             (
                 transcriptions::Status::Completed,
-                entry.kept_minutes.map(kw_app_core::dictation::kept_note),
-                entry.kept_minutes.map(|_| transcriptions::CUT_SHORT),
+                entry.cut_short.map(CutShort::note),
+                entry.cut_short.map(|_| transcriptions::CUT_SHORT),
             )
         };
         // Idempotent compare-and-set. Never recreate a row after the user

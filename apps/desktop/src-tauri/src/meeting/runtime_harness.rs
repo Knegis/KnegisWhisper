@@ -46,7 +46,9 @@ use tokio::sync::{mpsc, Notify};
 
 use super::finalisation::{FinalisationUpdate, Stage};
 use super::notes::WholePass;
-use super::recorder::{self, Devices, Levels, PendingRecorder, RecorderCommand, Source};
+use super::recorder::{
+    self, Devices, Levels, LostSources, PendingRecorder, RecorderCommand, Source,
+};
 use super::seams::{BuildProvider, OpenRecorder, Seams, TranscribeWhole};
 use super::shell::{MeetingShell, WindowChange, WindowReport};
 use super::{
@@ -56,6 +58,52 @@ use super::{
 use crate::meeting_window::Mode;
 
 mod sustained;
+
+/// KNEG-708: a headset unplugged mid-meeting was only written to the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_microphone_lost_mid_meeting_is_said_while_recording_and_in_the_note() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(3).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    assert_eq!(h.rig.count(|step| *step == Step::PlanChanged), 0);
+
+    h.rig.edit(|script| {
+        script.mic_lost = true;
+        script.mic_per_drain = 0;
+    });
+    h.drain(4).await;
+    h.rig
+        .until("the windows to be told", |steps| {
+            steps.contains(&Step::PlanChanged)
+        })
+        .await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.state, MeetingState::Recording, "the rest goes on");
+    let at = status.lost_sources.microphone.expect("lost");
+    assert!((3.0..=5.0).contains(&at), "{at}");
+    assert_eq!(status.lost_sources.system_audio, None);
+    assert_eq!(
+        h.rig.count(|step| *step == Step::PlanChanged),
+        1,
+        "told once, not at every drain"
+    );
+
+    within(h.runtime.stop()).await.unwrap();
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    let details: Option<String> = sqlx::query_scalar("SELECT recording_details FROM notes")
+        .fetch_one(h.db.pool())
+        .await
+        .unwrap();
+    let details = details.unwrap();
+    assert!(details.contains("(The microphone stopped 0:0"), "{details}");
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quit_before_stop_and_overlapping_recovery_never_duplicate_audio_or_text() {
@@ -355,6 +403,8 @@ struct Script {
     mic_error: Option<&'static str>,
     mic_per_drain: usize,
     mic_level: f32,
+    /// The microphone's stream has ended.
+    mic_lost: bool,
     system_per_drain: usize,
     /// The provider accepts these words as a final after its nth send
     /// (counted from 1, across both captures).
@@ -378,6 +428,7 @@ impl Default for Script {
             mic_error: None,
             mic_per_drain: SECOND,
             mic_level: 0.25,
+            mic_lost: false,
             system_per_drain: SECOND,
             finals: Vec::new(),
             fail_on_send: None,
@@ -549,6 +600,10 @@ impl Source for FakeCapture {
             AudioSource::System => (script.system_per_drain, 0.1),
         };
         Track::mono(vec![level; samples])
+    }
+
+    fn lost(&self) -> bool {
+        self.source == AudioSource::Mic && self.rig.script().mic_lost
     }
 
     fn level(&self) -> LevelReader {

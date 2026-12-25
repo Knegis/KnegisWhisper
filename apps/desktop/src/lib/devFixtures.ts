@@ -659,6 +659,7 @@ let meetingStatus: MeetingStatus = {
   calendarChoices: [],
   elapsedSeconds: 0,
   sources: null,
+  lostSources: { microphone: null, systemAudio: null },
   systemAudio: DIAGNOSTICS.systemAudio,
   // What this machine reported on 2026-09-01, so the harness shows the state a
   // Windows user actually has rather than an invented one.
@@ -2690,7 +2691,7 @@ const HANDLERS: FixtureHandlers = {
       text: "Dictated text from the dev fixtures.",
       clipboardRestored: true,
       historyId: 42,
-      keptMinutes: null,
+      cutShort: null,
     }) satisfies Outcome,
   dictation_cancel: () => ({ outcome: "cancelled" }) satisfies Outcome,
   input_devices: () => INPUT_DEVICES,
@@ -3350,7 +3351,7 @@ const devConsole = {
   setupReceipts() { return { downloads: [...setupDownloads], route: resolvedRoute(), languages: localLanguages, model: LOCAL_MODELS.runningModel }; },
   firstDictation() {
     windowMessage("dictation-outcome", {
-      outcome: "inserted", text: "My first sentence.", clipboardRestored: true, historyId: null, keptMinutes: null,
+      outcome: "inserted", text: "My first sentence.", clipboardRestored: true, historyId: null, cutShort: null,
     } satisfies Outcome);
   },
   dictationState(state: SessionState) {
@@ -3413,10 +3414,10 @@ const devConsole = {
       text: "Everything said in the first half hour of a long dictation.",
       clipboardRestored: true,
       historyId: id,
-      keptMinutes,
+      cutShort: { reason: "limit", minutes: keptMinutes },
     } satisfies Outcome);
-    // As `report` tells the floating microphone: the minutes, never the text.
-    windowMessage("overlay-dictation-notice", keptMinutes);
+    // As `report` tells the floating microphone: why, never the text.
+    windowMessage("overlay-dictation-notice", { reason: "limit", minutes: keptMinutes });
   },
   /**
    * A failed dictation, so `.microphone-error` -- the floating microphone's

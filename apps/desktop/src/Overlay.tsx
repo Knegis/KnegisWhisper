@@ -56,7 +56,7 @@ export function Overlay() {
       }),
       listener(onOverlayPreferences, value => { prefRevision++; setPrefs(value); }),
       listener(onOverlayDictationError, message => { setNotice(null); setError(message); }),
-      listener(onOverlayDictationNotice, minutes => { setError(null); setNotice(cutShortNote(minutes)); }),
+      listener(onOverlayDictationNotice, why => { setError(null); setNotice(cutShortNote(why)); }),
     ], failed, live => {
       const before = revision;
       const beforePrefs = prefRevision;

@@ -41,6 +41,7 @@ use cpal::traits::{DeviceTrait as _, StreamTrait as _};
 
 use crate::capture::CaptureError;
 use crate::level::{rms_peak, LevelMeter, LevelReader};
+use crate::lost::DeviceLost;
 use crate::mix::Track;
 
 /// Whether this platform can capture system audio, and how.
@@ -212,6 +213,7 @@ pub struct SystemCapture {
     /// The callback holds the meter itself; this only reads it, and answers
     /// `None` once the stream, and with it the callback, is gone.
     level: LevelReader,
+    lost: DeviceLost,
     sample_rate: u32,
     channels: u16,
     device: String,
@@ -276,18 +278,21 @@ impl SystemCapture {
 
         // The meter is moved into the callback: the stream is its only owner,
         // so dropping the stream is what ends the reader.
+        let lost = DeviceLost::default();
         let stream = build_stream(
             &device,
             &config,
             Arc::clone(&samples),
             meter,
             permit.clone(),
+            lost.clone(),
         )?;
         Ok(Self {
             stream,
             permit,
             samples,
             level,
+            lost,
             sample_rate,
             channels,
             device: name,
@@ -342,6 +347,13 @@ impl SystemCapture {
         &self.device
     }
 
+    /// Whether the output being captured has gone. The same contract as
+    /// [`crate::capture::Capture::device_lost`].
+    #[must_use]
+    pub fn device_lost(&self) -> bool {
+        self.lost.get()
+    }
+
     /// How loud what the speakers play is, for a meter (KNEG-371). The same
     /// contract as [`crate::capture::Capture::level`]: `None` from the reader
     /// once this capture is gone.
@@ -391,12 +403,11 @@ fn build_stream(
     samples: Arc<Mutex<Vec<f32>>>,
     meter: LevelMeter,
     permit: Option<crate::CapturePermit>,
+    lost: DeviceLost,
 ) -> Result<cpal::Stream, CaptureError> {
     let cap = capacity(config.sample_rate().0, config.channels());
 
-    let on_error = |err: cpal::StreamError| {
-        tracing::error!(error = %err, "system audio stream error");
-    };
+    let on_error = move |err: cpal::StreamError| lost.report("system audio", &err);
 
     let stream_config = config.config();
 

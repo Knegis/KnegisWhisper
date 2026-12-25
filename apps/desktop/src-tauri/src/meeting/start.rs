@@ -305,6 +305,7 @@ impl MeetingRuntime {
             ended: recorder_end,
             levels,
             released,
+            lost,
         } = match prepared {
             Ok(recorder) => recorder,
             Err(error) => {
@@ -406,8 +407,21 @@ impl MeetingRuntime {
             }
         });
 
+        // Every window reads the status again when a capture stops (KNEG-708).
+        // Ends with the recorder thread, which holds the other half.
+        tokio::spawn({
+            let shell = Arc::clone(&self.shell);
+            let mut lost = lost.clone();
+            async move {
+                while lost.changed().await.is_ok() {
+                    shell.plan_changed();
+                }
+            }
+        });
+
         *held = Some(Live {
             languages,
+            lost,
             _processing: processing,
             provider_id: provider_id.to_owned(),
             commands,

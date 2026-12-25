@@ -12,6 +12,7 @@ import {
   meetingLanguageMenu,
   meetingIntro,
   meetingMicrophone,
+  lostSourcesLine,
   MICROPHONE_CHECK_LISTENING,
   microphoneCheckLine,
   privacyProvider,
@@ -477,4 +478,13 @@ test("an installed legacy speaker model can label while the upgrade is optional"
   assert.match(diarizationBlocker(status) ?? "", /CAM\+\+.*ResNet34 LM/);
   assert.match(diarizationBlocker({ ...status, ready: false }) ?? "", /missing/);
   assert.equal(diarizationBlocker({ ...status, models: [{ installed: true }, { installed: true }] }), null);
+});
+
+test("a capture that stopped is named with what is no longer recorded (KNEG-708)", () => {
+  assert.equal(lostSourcesLine(undefined), null);
+  assert.equal(lostSourcesLine({ microphone: null, systemAudio: null }), null);
+  // Zero is a time: it stopped before anything was recorded.
+  assert.match(lostSourcesLine({ microphone: 0, systemAudio: null }) ?? "", /microphone stopped.*What you say/);
+  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /System audio stopped.*other participants/);
+  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /Nothing is being recorded/);
 });

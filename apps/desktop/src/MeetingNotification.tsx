@@ -54,7 +54,7 @@ import {
   type Sources,
 } from "./lib/ipc";
 import { meetingIsLive, offerReason } from "./lib/labels";
-import { captionInterruption, liveElapsed } from "./lib/meetingView";
+import { captionInterruption, liveElapsed, lostSourcesLine } from "./lib/meetingView";
 import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
 
@@ -258,9 +258,10 @@ export function MeetingNotification() {
   }
 
   if (recording) {
+    const lost = lostSourcesLine(calendarStatus?.lostSources);
     return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled}
-      detail={stalled ? "recording stopped — press Stop to keep what was captured" : transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources)}
-      alert={transcriptEnded || stalled} transcriptAllowed={notificationCaptureExcluded}
+      detail={stalled ? "recording stopped — press Stop to keep what was captured" : lost ?? (transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources))}
+      alert={transcriptEnded || stalled || lost !== null} transcriptAllowed={notificationCaptureExcluded}
       rows={rows} initialNotes={notes} onProblem={setProblem} calendarStatus={calendarStatus} />;
   }
 

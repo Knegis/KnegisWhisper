@@ -163,6 +163,7 @@ import type {
   NoteRecordingState,
   NoteUpdateRequest,
   Offer,
+  CutShort,
   Outcome,
   OverlayStatus,
   ParticipantRequest,
@@ -1438,7 +1439,7 @@ export async function onOverlayDictationError(handler: (message: string) => void
 }
 
 /** A dictation was typed but cut short: the minutes kept, never its text (KNEG-602). */
-export async function onOverlayDictationNotice(handler: (keptMinutes: number) => void): Promise<UnlistenFn> {
+export async function onOverlayDictationNotice(handler: (why: CutShort) => void): Promise<UnlistenFn> {
   return onWindowMessage("overlay-dictation-notice", handler);
 }
 

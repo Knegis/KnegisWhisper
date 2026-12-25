@@ -835,6 +835,13 @@ systemAudioReason: string | null, };
 export type Delivered = "not-captured" | "nothing" | "silence" | "audio";
 
 /**
+ * Captures that stopped during a meeting, and how many seconds into the
+ * recording (KNEG-708). An unplugged headset used to be written to the log
+ * and nowhere else, while the meeting went on recording silence for it.
+ */
+export type LostSources = { microphone: number | null, systemAudio: number | null, };
+
+/**
  * What a meeting is saved as, chosen before it starts (KNEG-365).
  *
  * Held by the session and written beside the recording
@@ -979,6 +986,10 @@ provider: string | null,
  * meeting is recording: like `provider`, it belongs to the session.
  */
 plan: MeetingPlan | null, elapsedSeconds: number, sources: Sources | null,
+/**
+ * Captures of the running meeting that have stopped.
+ */
+lostSources: LostSources,
 /**
  * What this platform can do about system audio, whether or not a meeting is
  * running.
@@ -1659,6 +1670,11 @@ export type SessionState = "idle" | "recording" | "transcribing" | "inserting";
 export type GateReason = "unavailable" | "silence" | "insufficient-speech" | "speech-detected";
 
 /**
+ * Why a dictation's recording ended before the person did.
+ */
+export type CutShort = { "reason": "limit", minutes: number, } | { "reason": "microphone-lost" };
+
+/**
  * How a dictation ended, as reported to the UI.
  */
 export type Outcome = { "outcome": "inserted", text: string,
@@ -1667,10 +1683,9 @@ export type Outcome = { "outcome": "inserted", text: string,
  */
 clipboardRestored: boolean, historyId: number | null,
 /**
- * When the recording reached the most a dictation keeps, the minutes
- * that were kept and transcribed; the rest was not kept (KNEG-602).
+ * Why the text holds less than was said, when it does.
  */
-keptMinutes: number | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
+cutShort: CutShort | null, } | { "outcome": "nothing-to-transcribe", reason: GateReason, } | { "outcome": "nothing-heard" } | { "outcome": "cancelled" } | { "outcome": "failed", message: string, historyId: number | null, };
 
 /**
  * An audio input device the user can choose.

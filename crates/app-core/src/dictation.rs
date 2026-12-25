@@ -71,9 +71,8 @@ pub enum Outcome {
         /// Whether the user's clipboard came back as it was.
         clipboard_restored: bool,
         history_id: Option<i64>,
-        /// When the recording reached the most a dictation keeps, the minutes
-        /// that were kept and transcribed; the rest was not kept (KNEG-602).
-        kept_minutes: Option<u32>,
+        /// Why the text holds less than was said, when it does.
+        cut_short: Option<CutShort>,
     },
     /// The recording held no speech, so nothing was sent anywhere.
     NothingToTranscribe { reason: GateReason },
@@ -154,20 +153,43 @@ pub struct Capture {
     /// The recording reached the most a dictation keeps, and what came after
     /// was not kept. `duration_ms` is then the length that was.
     pub truncated: bool,
+    /// The microphone stopped before the person did, as an unplugged headset
+    /// does.
+    pub microphone_lost: bool,
 }
 
 impl Capture {
-    /// The minutes kept, when the recording was cut short (KNEG-602).
-    fn kept_minutes(&self) -> Option<u32> {
-        self.truncated
-            .then(|| u32::try_from(self.duration_ms / 60_000).unwrap_or(u32::MAX))
+    fn cut_short(&self) -> Option<CutShort> {
+        if self.microphone_lost {
+            return Some(CutShort::MicrophoneLost);
+        }
+        self.truncated.then(|| CutShort::Limit {
+            minutes: u32::try_from(self.duration_ms / 60_000).unwrap_or(u32::MAX),
+        })
     }
 }
 
-/// What a history row says of a dictation that was cut short (KNEG-602).
-#[must_use]
-pub fn kept_note(minutes: u32) -> String {
-    format!("Only the first {minutes} minutes were kept.")
+/// Why a dictation's recording ended before the person did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub enum CutShort {
+    /// It reached the most a dictation keeps, which is this long (KNEG-602).
+    Limit { minutes: u32 },
+    /// The microphone was disconnected (KNEG-708).
+    MicrophoneLost,
+}
+
+impl CutShort {
+    /// What the history row says of it.
+    #[must_use]
+    pub fn note(self) -> String {
+        match self {
+            Self::Limit { minutes } => format!("Only the first {minutes} minutes were kept."),
+            Self::MicrophoneLost => {
+                "The microphone stopped before this dictation was finished.".to_owned()
+            }
+        }
+    }
 }
 
 /// Turns audio into text.
@@ -268,7 +290,7 @@ pub struct HistoryEntry {
     pub error: Option<String>,
     pub failed: bool,
     /// Set when the recording was cut short: the minutes that were kept.
-    pub kept_minutes: Option<u32>,
+    pub cut_short: Option<CutShort>,
 }
 
 /// Reports state changes so the overlay can follow them.
@@ -465,7 +487,7 @@ impl Dictation {
             duration_ms: Some(kept.capture.duration_ms as i64),
             error: None,
             failed: false,
-            kept_minutes: kept.capture.kept_minutes(),
+            cut_short: kept.capture.cut_short(),
         };
         match kept.history_id {
             Some(row) => self.history.recover(row, entry).await,
@@ -618,12 +640,26 @@ impl Dictation {
         // Not an error -- the audio up to the cap is still transcribed -- but
         // the user should know their recording was cut short, so the result
         // and the history row say so (KNEG-602).
-        let kept_minutes = capture.kept_minutes();
+        let cut_short = capture.cut_short();
         if capture.truncated {
             tracing::warn!(
                 duration_ms = capture.duration_ms,
                 "the recording reached the maximum length and was truncated"
             );
+        }
+
+        // Silence from a microphone that went away says nothing about whether
+        // anyone spoke.
+        if capture.gate.skip && capture.microphone_lost {
+            #[allow(clippy::cast_possible_wrap)]
+            let duration = capture.duration_ms as i64;
+            return self
+                .fail(
+                    "the microphone was disconnected".to_owned(),
+                    Some(duration),
+                    None,
+                )
+                .await;
         }
 
         // A gate-skipped recording never reaches a provider.
@@ -682,7 +718,7 @@ impl Dictation {
             duration_ms: Some(duration),
             error: None,
             failed: false,
-            kept_minutes,
+            cut_short,
         };
         let enabled = self.history.enabled().await;
         let staged = if enabled {
@@ -712,7 +748,7 @@ impl Dictation {
             text: cleaned,
             clipboard_restored: insertion.clipboard_restored,
             history_id,
-            kept_minutes,
+            cut_short,
         }
     }
 
@@ -756,7 +792,7 @@ impl Dictation {
                 let text = entry.text.clone();
                 entry.failed = true;
                 entry.error = Some(message.clone());
-                entry.kept_minutes = None;
+                entry.cut_short = None;
                 (Some(text), self.delivered(entry, enabled, staged).await)
             }
             None => (
@@ -769,7 +805,7 @@ impl Dictation {
                     duration_ms,
                     error: Some(message.clone()),
                     failed: true,
-                    kept_minutes: None,
+                    cut_short: None,
                 })
                 .await,
             ),
@@ -836,6 +872,7 @@ mod tests {
                     duration_ms: 1_500,
                     gate,
                     truncated: false,
+                    microphone_lost: false,
                 })),
                 ..Default::default()
             }
@@ -1310,12 +1347,12 @@ mod tests {
                 text,
                 clipboard_restored,
                 history_id,
-                kept_minutes,
+                cut_short,
             } => {
                 assert_eq!(text, "hello there");
                 assert!(clipboard_restored);
                 assert_eq!(history_id, Some(1));
-                assert_eq!(kept_minutes, None);
+                assert_eq!(cut_short, None);
             }
             other => panic!("expected Inserted, got {other:?}"),
         }
@@ -1347,14 +1384,84 @@ mod tests {
         );
         h.dictation.start().await.unwrap();
         match h.dictation.finish(&route()).await {
-            Outcome::Inserted { kept_minutes, .. } => assert_eq!(kept_minutes, Some(30)),
+            Outcome::Inserted { cut_short, .. } => {
+                assert_eq!(cut_short, Some(CutShort::Limit { minutes: 30 }))
+            }
             other => panic!("expected Inserted, got {other:?}"),
         }
         let rows = h.history.rows.lock().unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].kept_minutes, Some(30));
+        assert_eq!(rows[0].cut_short, Some(CutShort::Limit { minutes: 30 }));
         assert!(!rows[0].failed);
-        assert_eq!(kept_note(30), "Only the first 30 minutes were kept.");
+        assert_eq!(
+            CutShort::Limit { minutes: 30 }.note(),
+            "Only the first 30 minutes were kept."
+        );
+    }
+
+    /// KNEG-708: a headset unplugged mid-dictation was only written to the log.
+    #[tokio::test]
+    async fn a_microphone_that_went_away_is_said_with_the_text_it_did_record() {
+        let recorder = FakeRecorder::with(speech());
+        recorder
+            .capture
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .microphone_lost = true;
+        let h = harness(
+            recorder,
+            FakeTranscriber::saying("the first half"),
+            FakeInserter::default(),
+            FakeHistory::enabled(),
+            FakeCleanup::default(),
+            false,
+        );
+        h.dictation.start().await.unwrap();
+        match h.dictation.finish(&route()).await {
+            Outcome::Inserted {
+                text, cut_short, ..
+            } => {
+                assert_eq!(text, "the first half");
+                assert_eq!(cut_short, Some(CutShort::MicrophoneLost));
+            }
+            other => panic!("expected Inserted, got {other:?}"),
+        }
+        let rows = h.history.rows.lock().unwrap();
+        assert_eq!(rows[0].cut_short, Some(CutShort::MicrophoneLost));
+    }
+
+    #[tokio::test]
+    async fn silence_from_a_microphone_that_went_away_is_a_failure_not_a_quiet_room() {
+        let recorder = FakeRecorder::with(speech());
+        {
+            let mut held = recorder.capture.lock().unwrap();
+            let capture = held.as_mut().unwrap();
+            capture.gate.skip = true;
+            capture.microphone_lost = true;
+        }
+        let h = harness(
+            recorder,
+            FakeTranscriber::saying("never asked"),
+            FakeInserter::default(),
+            FakeHistory::enabled(),
+            FakeCleanup::default(),
+            false,
+        );
+        h.dictation.start().await.unwrap();
+        let outcome = h.dictation.finish(&route()).await;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Failed {
+                    at: SessionState::Recording,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(h.transcriber.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

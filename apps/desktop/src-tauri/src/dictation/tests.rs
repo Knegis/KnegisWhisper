@@ -256,7 +256,7 @@ async fn interrupted_input_reopens_once_only_when_history_is_enabled() {
         model: None,
         error: None,
         failed: false,
-        kept_minutes: None,
+        cut_short: None,
     };
     for (enabled, acknowledged, cleared) in [
         (false, false, false),
@@ -315,7 +315,7 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
         model: None,
         error: None,
         failed: false,
-        kept_minutes: None,
+        cut_short: None,
     };
     let id = history.stage_delivery(&entry).await.unwrap();
     sqlx::query(
@@ -350,7 +350,7 @@ async fn a_retried_recording_replaces_its_failed_row() {
         duration_ms: Some(1_800_000),
         error: error.map(str::to_owned),
         failed: error.is_some(),
-        kept_minutes: Some(30),
+        cut_short: Some(CutShort::Limit { minutes: 30 }),
     };
     let id = history.record(entry("", Some("offline"))).await.unwrap();
     assert_eq!(
@@ -452,7 +452,7 @@ async fn switching_history_off_removes_nothing_already_written() {
             duration_ms: None,
             error: None,
             failed: false,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .expect("an id");
@@ -501,7 +501,7 @@ async fn a_recorded_entry_round_trips_with_its_status() {
             duration_ms: Some(1500),
             error: None,
             failed: false,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .expect("an id");
@@ -528,7 +528,7 @@ async fn a_failure_is_recorded_as_failed_with_its_reason() {
             duration_ms: Some(900),
             error: Some("provider returned 429".to_owned()),
             failed: true,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .expect("an id");
@@ -551,7 +551,7 @@ async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason
         duration_ms: Some(30 * 60 * 1000),
         error: failed.then(|| "provider returned 413".to_owned()),
         failed,
-        kept_minutes: Some(30),
+        cut_short: Some(CutShort::Limit { minutes: 30 }),
     };
 
     let id = history.record(entry(false)).await.unwrap();
@@ -573,15 +573,15 @@ async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason
 #[test]
 fn the_floating_microphone_hears_a_failure_or_a_cut_and_never_a_dictations_text() {
     use kw_app_core::dictation::Outcome;
-    let inserted = |kept_minutes| Outcome::Inserted {
+    let inserted = |cut_short| Outcome::Inserted {
         text: "private words".to_owned(),
         clipboard_restored: true,
         history_id: None,
-        kept_minutes,
+        cut_short,
     };
     assert_eq!(
-        overlay_message(&inserted(Some(30))),
-        Some(OverlayMessage::CutShort(30))
+        overlay_message(&inserted(Some(CutShort::MicrophoneLost))),
+        Some(OverlayMessage::CutShort(CutShort::MicrophoneLost))
     );
     assert_eq!(overlay_message(&inserted(None)), None);
     assert_eq!(
@@ -611,7 +611,7 @@ async fn history_never_claims_to_have_kept_audio() {
             duration_ms: None,
             error: None,
             failed: false,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .unwrap();

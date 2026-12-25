@@ -28,6 +28,7 @@ impl Recorder for Fixture {
             duration_ms: self.duration_ms,
             gate: self.gate.clone(),
             truncated: false,
+            microphone_lost: false,
         })
     }
 }
