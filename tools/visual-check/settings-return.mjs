@@ -89,6 +89,19 @@ try {
   await returnCheck('Meetings'); await click('[aria-label="Go back"]');
   assert.equal(await page(), 'Local text models');
   results.push('title-bar click-through and Back without duplicate return');
+  // The card shows the model in use, not the first in its list (KNEG-726). Leaving
+  // the page drops what was picked there, so what comes back is what was stored.
+  const model = 'select[aria-label="model for OpenAI"]';
+  await pill('Settings'); await tile('Transcription');
+  await waitFor(c, `Boolean(document.querySelector('${model}'))`);
+  await c.evaluate(`(() => { const s = document.querySelector('${model}'); s.value = 'gpt-4o-transcribe'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await delay(50);
+  await c.evaluate(`document.querySelector('${model}').parentElement.querySelector('button').click()`);
+  await waitFor(c, `document.body.innerText.includes('Dictation now goes to OpenAI (gpt-4o-transcribe)')`);
+  await pill('Dictation'); await ready(); await pill('Settings'); await tile('Transcription');
+  await waitFor(c, `Boolean(document.querySelector('${model}'))`);
+  assert.equal(await c.evaluate(`document.querySelector('${model}').value`), 'gpt-4o-transcribe');
+  results.push('the model in use after a return');
   console.log(JSON.stringify(results, null, 2));
   await writeFile(resolve(out, 'results.json'), JSON.stringify(results, null, 2));
 } catch (error) { console.error(await c.evaluate('document.body.innerText.slice(0,2500)')); await c.screenshot(resolve(out, 'failure.png')); throw error; } finally { await c.close(); await killBrowser(browser.child); }
