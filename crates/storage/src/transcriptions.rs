@@ -315,6 +315,7 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
         .bind(id)
         .execute(pool)
         .await?;
+    crate::erase::finish(pool).await;
     Ok(result.rows_affected() > 0)
 }
 
@@ -323,6 +324,7 @@ pub async fn clear(pool: &SqlitePool) -> Result<u64, StorageError> {
     let result = sqlx::query("DELETE FROM transcriptions")
         .execute(pool)
         .await?;
+    crate::erase::finish(pool).await;
     Ok(result.rows_affected())
 }
 
