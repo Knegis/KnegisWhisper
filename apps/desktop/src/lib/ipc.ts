@@ -556,7 +556,8 @@ export function onMeetingEditUnconfirmed(handler: () => void): UnlistenFn {
   return onWindowMessage("meeting-edit-unconfirmed", handler);
 }
 
-export function onMeetingIndicatorLost(handler: () => void): UnlistenFn {
+/** `slept`: the computer slept, so the recording sign could not be confirmed (KNEG-725). */
+export function onMeetingIndicatorLost(handler: (slept: boolean) => void): UnlistenFn {
   return onWindowMessage("meeting-indicator-lost", handler);
 }
 

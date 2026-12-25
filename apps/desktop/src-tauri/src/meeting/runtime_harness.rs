@@ -954,7 +954,8 @@ impl MeetingShell for FakeShell {
 
     async fn handoff(&self, _session: &str) {}
 
-    fn indicator_lost(&self) {
+    fn indicator_lost(&self, slept: bool) {
+        assert!(!slept, "no test lets the computer sleep");
         self.0.note(Step::IndicatorLost);
     }
     fn state(&self, state: MeetingState) {

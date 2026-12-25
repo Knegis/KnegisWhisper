@@ -43,7 +43,9 @@ pub(super) struct WindowReport {
 #[async_trait::async_trait]
 pub(super) trait MeetingShell: Send + Sync + std::fmt::Debug {
     async fn indicate(&self, session: &str, restore: bool) -> Result<(), String>;
-    fn indicator_lost(&self);
+    /// The recording was stopped because its sign was not confirmed in time,
+    /// `slept` when that was the computer sleeping (KNEG-725).
+    fn indicator_lost(&self, slept: bool);
     async fn handoff(&self, session: &str);
     /// Tell the screens and the tray what the session is doing.
     fn state(&self, state: MeetingState);
@@ -100,8 +102,8 @@ impl MeetingShell for TauriShell {
         }
     }
 
-    fn indicator_lost(&self) {
-        let _ = crate::window_ipc::deliver(&self.app, "main", "meeting-indicator-lost", &());
+    fn indicator_lost(&self, slept: bool) {
+        let _ = crate::window_ipc::deliver(&self.app, "main", "meeting-indicator-lost", &slept);
     }
 
     fn state(&self, state: MeetingState) {

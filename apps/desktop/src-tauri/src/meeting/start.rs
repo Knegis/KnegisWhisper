@@ -9,6 +9,9 @@ use std::future::Future;
 const REVOKED: &str = "Local API access was revoked before capture started.";
 const CANCELLED: &str = "Meeting startup was cancelled.";
 const INDICATOR_LEASE: Duration = Duration::from_secs(2);
+/// A round of [`MeetingRuntime::watch_indicator`] takes under two seconds. One
+/// that took this long was the computer sleeping, not a slow window.
+const SLEPT: Duration = Duration::from_secs(30);
 
 struct Attempt {
     generation: u64,
@@ -456,6 +459,8 @@ impl MeetingRuntime {
         let ended = attempt.ended.clone();
         tokio::spawn(async move {
             loop {
+                // The wall clock: the monotonic one may stand still in sleep.
+                let round = std::time::SystemTime::now();
                 tokio::select! {
                     () = control.stopped() => return,
                     () = tokio::time::sleep(Duration::from_millis(750)) => {}
@@ -506,7 +511,9 @@ impl MeetingRuntime {
                 }
                 control.stop();
                 if runtime.lifecycle.lock().await.recording(generation) {
-                    runtime.shell.indicator_lost();
+                    runtime
+                        .shell
+                        .indicator_lost(round.elapsed().is_ok_and(|took| took > SLEPT));
                     let _ = runtime.stop_session(Some(session), None).await;
                 }
                 return;
