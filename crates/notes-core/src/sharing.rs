@@ -1074,9 +1074,13 @@ pub async fn cleanup(pool: &SqlitePool, recordings: &Path, id: &str) -> ShareRes
     }
     let staging = PathBuf::from(row.get::<String, _>("staging_path"));
     if row.get::<String, _>("direction") == "import" {
-        if staging != recordings.join(".sharing").join(id) {
+        let own = Path::new(".sharing").join(id);
+        if !staging.ends_with(&own) {
             return Err("Refused to clean an unrelated staging directory.".into());
         }
+        // Where it is now. The row keeps the full path from when it was made,
+        // and the data folder can have moved since.
+        let staging = recordings.join(own);
         match fs::symlink_metadata(&staging) {
             Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
                 fs::remove_dir_all(staging).map_err(err)?
@@ -1158,11 +1162,11 @@ pub async fn recover(pool: &SqlitePool, recordings: &Path) -> ShareResult<()> {
                 }
             }
         }
-        if let Err(error) = cleanup(pool, recordings, &id).await {
-            if direction != "export" {
-                return Err(error);
-            }
-            tracing::warn!(operation_id = %id, "previous export staging could not be removed");
+        // Not an error: this runs at startup, and one file that another
+        // program held kept the application from opening at all (KNEG-714).
+        // The row keeps its path, so the next start tries again.
+        if cleanup(pool, recordings, &id).await.is_err() {
+            tracing::warn!(operation_id = %id, %direction, "files from an unfinished share could not be removed");
         }
         if !matches!(
             stage.as_str(),
@@ -1881,6 +1885,49 @@ mod tests {
                 .unwrap();
         assert_eq!(stage, "interrupted");
     }
+    /// KNEG-714: either of these kept the application from starting.
+    #[tokio::test]
+    async fn an_unfinished_import_never_stops_startup_and_is_cleaned_when_it_can_be() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let id = Uuid::new_v4().to_string();
+        let stage = || async {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT stage,staging_path FROM folder_share_operations WHERE id=?",
+            )
+            .bind(&id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+        };
+        let before = temp.path().join("before").join("meetings");
+        let staging = before.join(".sharing").join(&id);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("a.wav"), b"synthetic").unwrap();
+        journal(db.pool(), &id, "import", &staging).await.unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(staging.join("a.wav"))
+                .unwrap();
+            recover(db.pool(), &before).await.unwrap();
+            let (now, path) = stage().await;
+            assert_eq!(now, "interrupted");
+            assert!(!path.is_empty(), "kept, so the next start tries again");
+            drop(held);
+        }
+        // The data folder was moved, as a new account or computer does.
+        fs::rename(temp.path().join("before"), temp.path().join("after")).unwrap();
+        let after = temp.path().join("after").join("meetings");
+        recover(db.pool(), &after).await.unwrap();
+        assert!(!after.join(".sharing").join(&id).exists());
+        assert_eq!(stage().await, ("interrupted".into(), String::new()));
+    }
+
     #[tokio::test]
     async fn recovery_distinguishes_published_exports_from_incomplete_publication() {
         let temp = tempfile::tempdir().unwrap();
