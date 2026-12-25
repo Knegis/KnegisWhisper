@@ -12,6 +12,109 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
+
+- **A failure nobody saw.** With the floating microphone off, the dictation box closed when the
+  recording ended, so a failed dictation left nothing on screen. The box now stays until the text is
+  in place, and says why for eight seconds when it isn't. *Checked* in a browser against invented
+  data; the window itself, shown and hidden by Rust, was not tried.
+- **Local cleanup** worked until the text model had been idle for five minutes and then did nothing.
+  It now starts when a recording starts, and a dictation waits at most ten seconds for it before the
+  text goes in as it was said. A model that needs longer goes on loading and is there for the next
+  dictation. *Measured* with the installed Qwen2.5 1.5B: up after 0.8 to 1.7 seconds in three runs,
+  and one sentence cleaned in about 1.2. *Not measured:* a larger model, or the first load after a
+  restart. The ten seconds are a judgement.
+- **Sleep still ends a meeting.** The permission to record runs out when the recording sign can't be
+  confirmed, and `permit.rs` makes that final on purpose. Renewing it was rejected: the devices are
+  probably gone after sleep as well, so the meeting could go on recording silence. The message now
+  says that the computer slept, instead of blaming the meeting window. "Slept" is inferred from one
+  round of the watch taking more than 30 seconds. *Not tried* with real sleep.
+- **Search** matched whole words, which hides most Swedish forms: "budget" didn't find "budgeten".
+  Each word now finds what begins with it, in the window and in the local API. A word that ends in a
+  symbol is still matched whole, because "C++" is indexed as "c".
+- **Exported file names** lost å, ä and ö. They now keep letters and digits of any language.
+- **The model shown on a service's card** was the first in the list, not the one in use, so pressing
+  the button again could change it. The route now reports its model.
+- **A change that failed half way** left the page showing the old state. It is now read again.
+
+## 2026-12-25 — Startup and meetings: nine faults (KNEG-713 to KNEG-717, KNEG-720, KNEG-722, KNEG-723, KNEG-727)
+
+- **Startup.** Two clean-ups at the start used `?`, so one locked file or an unfinished folder
+  import ended the start. They now log and go on. An import's folder is found from its id, so a
+  moved data folder is cleaned too.
+- **Final transcript.** The pass over the whole recording only looked for a running Whisper server.
+  It now starts one, as dictation, import and live captions did already. After cloud captions, a
+  model chosen under Meetings is still not used for this pass: it uses the one dictation remembers.
+- **Parakeet.** A recording is sent in pieces of at most five minutes, each its own process with no
+  window, a limit of 15 minutes and the job that ends it with the application. *Measured* with the
+  installed model on the fixture sentence repeated with a second between: 16 minutes, where one run
+  crashed, gave all 131 sentences with the timings in order in 3 min 43 s. The cut uses the
+  splitter written for upload limits. No overlap: a cut without a pause can cost a word.
+- **xAI.** The address was OpenAI's. `/v1/stt` answers 401 without a key and the old one 404. Their
+  page also asks for the recording last in the form, so every provider client now sends it last.
+  xAI's documentation moved to `docs.grok.com` and names `api.grok.com`; both hosts answer, and
+  ours stays `api.x.ai`, the one `NETWORK_BOUNDARY.md` lists. *Not tried* with a key.
+- **Deepgram.** `KeepAlive` goes out after four seconds without audio, also in a paused meeting.
+  Deepgram closes at about 12. *Reused* from their page, *not tried* live. No client reconnects.
+- **Panics.** The release profile aborted, so the recorder recovery of KNEG-116 only worked in
+  builds nobody runs. It now unwinds. *Measured:* the Windows program grows from 15.0 to 25.8 MB,
+  and from 5.4 to 7.3 MB compressed with LZMA. That was judged worth a meeting that survives. A build
+  without `tauri/custom-protocol` can't measure this: it refuses to start, so the optimiser drops
+  almost everything and leaves 1.5 MB.
+- **Discard could finish the captions first** (KNEG-727). It told the recorder to stop before it told the
+  caption service to cancel. If the recorder was quicker, the service was finished normally and its
+  last words waited for, in a meeting being thrown away. A test failed on it once in a full run. With
+  60 ms between the two steps the old order failed 5 of 5 times and the new one 0 of 5. The order
+  was there before this branch.
+- **"database is locked".** Nine transactions read before writing, one more than the review found
+  (`prune_calendars`). They now start with `BEGIN IMMEDIATE`. A test holds the lock through each
+  dictionary write. The other four have the same change without a test of their own.
+
+## 2026-12-25 — Who can open the data, and what deleting leaves (KNEG-709 to KNEG-712)
+
+- **The data folder inherited its access.** On the development computer a sandbox group and
+  accounts that no longer exist could change the database, the recordings and the helper programs.
+  Every start now limits the folder and reads the result back. Refusing to start, as macOS and
+  Linux do, was rejected for Windows: a drive without access lists would lock people out of their
+  own notes. *Not covered:* the installation folder, the webview's folder under LocalAppData, and
+  an account that may change the folder above.
+- **Deleted text stayed.** SQLite marks freed pages and FTS5 marks deleted entries; neither removes
+  them. `secure_delete` now does both, a permanent deletion empties the write-ahead log, and an
+  existing file is rewritten once. The tests search the raw bytes, and fail without each part.
+- **A copy before an upgrade was kept for good**, with everything deleted since. It now goes after
+  14 days or at the next permanent deletion. So after deleting something there is no way back to
+  the older version with that copy. Losing the way back was judged better than keeping the text.
+- **A rewrite on a shared pool breaks another connection's next statement.** `VACUUM` with four
+  connections open gave "no such table: notes" in 48 of 500 openings of a new file, and in none
+  without it. Nothing was lost; the connection had an old view of the file. The upgrade now has its
+  own connection, closed before the pool opens: none in 500.
+- **Audio after a crash.** The scratch folder was only cleaned by the work that made the file. The
+  development computer had a recording of 162 MB from 31 August in a folder no version has used
+  since November. The next start removes such files, by exact name.
+
+## 2026-12-25 — Work that was lost while dictating (KNEG-705 to KNEG-708)
+
+- **The shortcut after Win+L.** The lock screen takes the release of a key without telling the
+  hook, and a key believed held blocks every other shortcut. The watcher now asks Windows before
+  each press. *Rests on* a probe that hides releases from the real hook; no real lock screen was
+  tried.
+- **A failed transcription lost the dictation.** The recording is now kept in memory, not on disk:
+  a file would be a new copy of somebody's voice to protect and remove. The cost is that quitting
+  loses it. A retry is offered for copying and never pasted, because the window it was meant for
+  may be gone.
+- **Uploads over 25 MiB** are cut in a pause and joined. One failed part fails the whole.
+- **Cleanup** pasted a reply that had hit its token limit as if it were everything. A reply must
+  now say it is complete. The limit is still 4,096 tokens, so a very long dictation stays
+  uncleaned.
+- **A lost microphone** was only in the log. It is now said wherever the recording is shown, and in
+  the note. *Believed* from reading the vendored cpal: no real unplug was tried, and nothing opens
+  the device again.
+
+## 2026-12-25 — Pull requests now run the whole contract list (KNEG-704)
+
+`ci.yml` had its own copy of the contract steps, without two that the release has. It now runs
+`tools/release/contracts.mjs`, the same list as the release. Whether those checks must pass before
+a merge is a GitHub setting and the owner's decision (KNEG-718).
 
 ## 2026-12-22 — An import no longer mistakes a busy database for a changed one (KNEG-703, KNEG-584)
 

@@ -25,6 +25,48 @@ No installer release is claimed by this entry. See
 - The header and Notes search fields match nearby buttons and keep the
   existing motion. Reduced motion also keeps menus and transcripts usable.
 
+- A dictation whose transcription fails is no longer lost. The recording stays in memory and the
+  window offers **Try again** and **Discard**, also after you change service or key. Quitting still
+  loses it (KNEG-706).
+- A dictation longer than 13 minutes works with services that refuse larger uploads. It is sent in
+  parts, cut in the pauses (KNEG-706).
+- The shortcut works after the screen was locked with Win+L, or after an administrator prompt.
+  Before, it could do nothing until a certain key was pressed again (KNEG-705).
+- Cleanup never replaces a dictation with half of it. When the text service stops early, the
+  original transcript is used (KNEG-707).
+- A microphone or system audio that disappears while recording is reported: on the floating
+  microphone, in Meetings, in the note and in the history. A meeting keeps recording the other
+  source (KNEG-708).
+- On Windows, the folder with your notes and recordings is limited to your account, the system and
+  this computer's administrators at each start. If that isn't possible, the window says so
+  (KNEG-709).
+- Clear history, deleting a dictation, Delete forever and Forget voice remove the text from the
+  database file too, and remove the copies made before an upgrade. Those copies are otherwise
+  removed after 14 days. The first start rewrites the database once, which can take a moment with
+  a large one. The database moves to version 30, which older builds cannot open
+  (KNEG-710, KNEG-711).
+- Audio left on the disk by a crash is removed at the next start (KNEG-712). A temporary file or
+  an unfinished folder import that can't be removed no longer keeps the application from opening
+  (KNEG-713, KNEG-714).
+- Parakeet handles long recordings, five minutes at a time. It used to crash at 15 minutes. It no
+  longer opens a console window, and a run that hangs is stopped (KNEG-723).
+- A meeting with captions from a cloud service gets its final transcript from the local model also
+  when that model wasn't running. The same goes for **Recover** (KNEG-722).
+- Transcription with xAI uses the address and form xAI documents (KNEG-715). Live captions from
+  Deepgram stay connected while nothing plays or the meeting is paused (KNEG-716). Neither has
+  been tried with a real key.
+- An internal error in one task no longer closes the whole application. A meeting whose recorder
+  fails keeps what it had (KNEG-717).
+- Adding or changing a dictionary word, a speaker name or the Local only choice waits for another
+  write to finish. Before, it could fail at once with "database is locked" (KNEG-720).
+- With the floating microphone off, a dictation that fails now says why in the dictation box for a
+  few seconds. The box also stays while the text is being written (KNEG-721).
+- Cleanup with the local model works after a pause too. The model starts when you start dictating.
+  If it isn't ready within ten seconds, the text is inserted as you said it (KNEG-724).
+- When the computer sleeps during a meeting, the message says so. The meeting still ends there, and
+  what was recorded before is kept (KNEG-725).
+- Search finds words that begin with what you type, so "budget" finds "budgeten". Exported files
+  keep å, ä and ö in their names. Settings show the model a service really uses (KNEG-726).
 - A dictation keeps at most 30 minutes. One that runs longer now says so: on the floating
   microphone, on Dictation and in its history row, only the first 30 minutes were kept. Before, the
   rest was dropped and only the log said so. Finishing a dictation with a button now shows its
