@@ -55,7 +55,8 @@ maintained in place rather than appended to, because its purpose is to be curren
   xAI's documentation moved to `docs.grok.com` and names `api.grok.com`; both hosts answer, and
   ours stays `api.x.ai`, the one `NETWORK_BOUNDARY.md` lists. *Not tried* with a key.
 - **Deepgram.** `KeepAlive` goes out after four seconds without audio, also in a paused meeting.
-  Deepgram closes at about 12. *Reused* from their page, *not tried* live. No client reconnects.
+  Deepgram closes at about 12. *Reused* from their page, *not tried* live. OpenAI's
+  connection is renewed before its time limit; no client opens one again after an unexpected drop.
 - **Panics.** The release profile aborted, so the recorder recovery of KNEG-116 only worked in
   builds nobody runs. It now unwinds. *Measured:* the Windows program grows from 15.0 to 25.8 MB,
   and from 5.4 to 7.3 MB compressed with LZMA. That was judged worth a meeting that survives. A build
