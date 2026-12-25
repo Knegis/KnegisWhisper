@@ -1,10 +1,12 @@
 //! Persisted Windows microphone presentation; dictation remains the source of truth.
 use crate::{overlay, state::AppState};
+use kw_app_core::dictation::SessionState;
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
+use std::time::Duration;
 use tauri::{AppHandle, Emitter as _, LogicalSize, Manager as _, PhysicalPosition, WebviewWindow};
 
 /// The separate language popup; the microphone keeps `overlay::LABEL`.
@@ -23,6 +25,8 @@ const POPUP_GAP: f64 = 4.0;
 // Windows clips the window to this, so anything drawn outside it is cut off and can't
 // be clicked. tools/visual-check/floating-windows.mjs compares it with what is drawn.
 const PILL_RECT: [f64; 4] = [2.0, 32.0, 94.0, 64.0];
+/// How long the box says why a dictation failed. The history keeps it.
+const BOX_MESSAGE: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -52,6 +56,11 @@ struct Drag {
 pub struct Controller {
     prefs: Mutex<Preferences>,
     recording: AtomicBool,
+    /// Recording, or working on what was recorded.
+    busy: AtomicBool,
+    /// Counts state changes and messages, so the end of an old message can't
+    /// hide something newer.
+    turn: AtomicU64,
     drag: Mutex<Option<Drag>>,
     writes: tokio::sync::Mutex<()>,
     message: AtomicBool,
@@ -96,14 +105,39 @@ pub fn recording(app: &AppHandle) -> bool {
     app.try_state::<Controller>()
         .is_some_and(|state| state.recording.load(Ordering::SeqCst))
 }
-pub fn state_changed(app: &AppHandle, active: bool) {
+pub fn state_changed(app: &AppHandle, session: SessionState) {
     let Some(state) = app.try_state::<Controller>() else {
         return;
     };
-    state.recording.store(active, Ordering::SeqCst);
+    state
+        .recording
+        .store(session.is_recording(), Ordering::SeqCst);
+    state
+        .busy
+        .store(session != SessionState::Idle, Ordering::SeqCst);
+    state.turn.fetch_add(1, Ordering::SeqCst);
     if let Err(error) = reconcile(app, false) {
         tracing::error!(%error, "could not update dictation indicator");
     }
+}
+/// The overlay was just sent why a dictation failed or was cut short. With the
+/// floating microphone off the box is hidden by then, and nothing else on
+/// screen would say it (KNEG-721), so show it for [`BOX_MESSAGE`].
+pub fn message_sent(app: &AppHandle) {
+    if snapshot(app).map_or(true, |prefs| prefs.enabled) {
+        return;
+    }
+    let turn = controller(app).turn.fetch_add(1, Ordering::SeqCst) + 1;
+    overlay::set_visible(app, true);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(BOX_MESSAGE).await;
+        if controller(&app).turn.load(Ordering::SeqCst) == turn {
+            if let Err(error) = reconcile(&app, false) {
+                tracing::warn!(%error, "could not hide the dictation box");
+            }
+        }
+    });
 }
 fn overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     app.get_webview_window(overlay::LABEL)
@@ -266,9 +300,7 @@ fn restore(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
 }
 pub fn reconcile(app: &AppHandle, restore_position: bool) -> Result<(), String> {
     let window = overlay_window(app)?;
-    let enabled = snapshot(app)?.enabled;
-    let active = recording(app);
-    if enabled {
+    if snapshot(app)?.enabled {
         if restore_position {
             window
                 .set_size(LogicalSize::new(SIZE, SIZE))
@@ -282,7 +314,9 @@ pub fn reconcile(app: &AppHandle, restore_position: bool) -> Result<(), String> 
         window.show().map_err(|e| e.to_string())
     } else {
         update_input_region(app, &window)?;
-        overlay::set_visible(app, active);
+        // Until the text is in place, not only while the microphone is open:
+        // the box is all that says a dictation is being worked on.
+        overlay::set_visible(app, controller(app).busy.load(Ordering::SeqCst));
         Ok(())
     }
 }

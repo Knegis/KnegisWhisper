@@ -70,8 +70,9 @@ impl NonActivating {
 
 /// Create the overlay window and apply the platform treatments.
 ///
-/// The window starts hidden. The presentation controller shows it during
-/// recording, or continuously when the floating microphone is enabled.
+/// The window starts hidden. The presentation controller shows it during a
+/// dictation, for a few seconds after one that failed, or continuously when the
+/// floating microphone is enabled.
 pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Some(existing) = app.get_webview_window(LABEL) {
         return Ok(existing);
@@ -209,8 +210,8 @@ pub fn not_created() -> OverlayStatus {
 
 /// Show or hide the overlay.
 ///
-/// The only thing that changes the overlay's visibility. Called from the
-/// dictation state sink with `state.is_recording()`, which is what keeps the
+/// The only thing that changes the overlay's visibility. Called on every change
+/// of the dictation state, and shown for all but idle, which is what keeps the
 /// promise that the local user always knows the microphone is open.
 ///
 /// Failures are logged rather than returned: the caller is a synchronous state
@@ -227,7 +228,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
         return;
     };
 
-    if visible {
+    if visible && !overlay.is_visible().unwrap_or(false) {
         // A monitor may have moved or changed scale while the overlay was
         // hidden. Re-read the work area before every recording starts.
         crate::window_placement::bottom_center(&overlay, WIDTH, HEIGHT, "dictation overlay");

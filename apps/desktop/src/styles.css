@@ -4273,6 +4273,9 @@ button.language-pill[aria-pressed="true"], button.language-pill[aria-pressed="tr
 .overlay-transcribing { background: var(--iris); background-size: 250% 250%; box-shadow: none; color: #000; }
 .overlay-inserting { background: var(--mint); box-shadow: none; color: #2f5532; }
 .overlay-transcribing .indicator, .overlay-inserting .indicator { background: #fff; }
+/* Why a dictation failed: a sentence, not a state, so the reading face and up to four lines. */
+.overlay-said { gap: 10px; padding: 0 18px; font: 13px/1.3 var(--font-sans); }
+.overlay-message { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; }
 .overlay-level { display: inline-flex; gap: 4px; }
 .overlay-level .level-segment { width: 8px; height: 8px; border-radius: 50%; background: color-mix(in srgb, var(--text) 22%, transparent); }
 .overlay-level .level-segment-lit { background: var(--text); }

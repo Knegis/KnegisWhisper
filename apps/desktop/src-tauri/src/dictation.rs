@@ -86,7 +86,7 @@ impl StateSink for EventSink {
         // Reconcile the recording box or persistent microphone from the same
         // authoritative state. An idle floating button is not a recording
         // indicator in diagnostics.
-        crate::persistent_overlay::state_changed(&self.app, state.is_recording());
+        crate::persistent_overlay::state_changed(&self.app, state);
 
         // The tray is the only indicator that is always on screen, so it says so
         // too. Through `dictating` rather than a setter, because a meeting may
@@ -751,7 +751,9 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
             }
         }
     };
-    let told = match overlay_message(&outcome) {
+    let message = overlay_message(&outcome);
+    let has_message = message.is_some();
+    let told = match message {
         Some(OverlayMessage::Failed(message)) => {
             crate::window_ipc::deliver(app, "overlay", "overlay-dictation-error", &message)
         }
@@ -760,8 +762,10 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
         }
         None => Ok(()),
     };
-    if let Err(err) = told {
-        tracing::warn!(error = %err, "could not report to the floating microphone");
+    match told {
+        Ok(()) if has_message => crate::persistent_overlay::message_sent(app),
+        Ok(()) => {}
+        Err(err) => tracing::warn!(error = %err, "could not report to the overlay"),
     }
     if let Err(err) = crate::window_ipc::deliver(app, "main", OUTCOME_EVENT, &outcome) {
         tracing::warn!(error = %err, "could not report the dictation outcome");

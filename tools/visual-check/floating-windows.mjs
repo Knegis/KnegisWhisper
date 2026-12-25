@@ -78,6 +78,15 @@ try {
   await shot("overlay-inserting", 280, 96);
   const overlayBox = await c.evaluate(`(() => { const o = document.querySelector('.overlay'); return { w: o.scrollWidth, cw: o.clientWidth, r: getComputedStyle(o).borderRadius }; })()`);
   check("overlay holds its content", overlayBox.w <= overlayBox.cw, JSON.stringify(overlayBox));
+  // With the floating microphone off, the box is where a failure is said (KNEG-721).
+  const refusal = "OpenAI refused the recording (401): the key is not valid. Your recording is kept. Open KnegisWhisper to try again, or to choose another service for it.";
+  await c.evaluate(`kw.dictationState('idle'); kw.dictationFailed(${JSON.stringify(refusal)}); true`);
+  await shot("overlay-failed", 280, 96);
+  const said = await c.evaluate(`(() => { const o = document.querySelector('.overlay-said'); const m = o?.querySelector('.overlay-message'); const b = m?.getBoundingClientRect(); return o && { role: o.getAttribute('role'), text: m.textContent, inside: b.top >= 0 && b.bottom <= 96 && b.right <= 280, wide: o.scrollWidth <= o.clientWidth }; })()`);
+  check("a failure is said in the box", said?.role === "alert" && said.text === refusal && said.inside && said.wide, JSON.stringify(said));
+  await c.evaluate(`kw.dictationState('recording'); true`);
+  await c.wait?.(50);
+  check("the next recording clears it", await c.evaluate(`document.querySelector('.overlay-said') === null`), "");
 
   // The floating microphone.
   await open("#overlay", 96, 96);
