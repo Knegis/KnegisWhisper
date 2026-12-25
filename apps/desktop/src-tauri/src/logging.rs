@@ -1,9 +1,9 @@
-//! Log output, to the terminal and to a file, and a panic written down before
-//! the process ends.
+//! Log output, to the terminal and to a file, and a panic written down when
+//! it happens.
 //!
 //! A release build has no console (`main.rs`), so until this existed its log
-//! went nowhere, and a release panic aborts (`panic = "abort"`): an
-//! application that closed on somebody else's computer left nothing to read.
+//! went nowhere: an application that closed on somebody else's computer left
+//! nothing to read. A panic ended the whole application until KNEG-717.
 //! That is how a meeting lost at the end of Stop came to be investigated from
 //! the code alone.
 //!
@@ -220,9 +220,9 @@ fn transport_handshakes_are_excluded_even_at_trace() {
     assert!(!logged.contains("synthetic-secret"));
 }
 
-/// Write a panic to the log before the default hook runs and, in a release
-/// build, the process aborts. Appended directly, not through `tracing`: the
-/// panic may be in the middle of a log call.
+/// Write a panic to the log before the default hook runs and the thread
+/// unwinds. Appended directly, not through `tracing`: the panic may be in the
+/// middle of a log call.
 fn record_panics(path: PathBuf) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
