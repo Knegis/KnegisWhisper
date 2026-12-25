@@ -401,6 +401,7 @@ pub fn verify_open_file(file: &std::fs::File) -> Permissions {
             Ok(meta)
                 if meta.is_file()
                     && meta.nlink() == 1
+                    // SAFETY: geteuid has no preconditions and cannot fail.
                     && meta.uid() == unsafe { libc::geteuid() } =>
             {
                 let mode = meta.mode() & 0o7777;
