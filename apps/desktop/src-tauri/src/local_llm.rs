@@ -1764,14 +1764,19 @@ mod tests {
             .try_init();
 
         const MODEL: &str = "qwen2.5-1.5b-instruct-q5_k_m";
-        let llm = LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap();
-        let port = llm
-            .start_model(MODEL)
-            .await
-            .expect("the model should start");
-        assert!((8221..=8240).contains(&port));
+        /// [`StartForCleanup`] without the application it reports idle stops to.
+        #[derive(Debug)]
+        struct RealStart(Arc<LocalLlm>);
+
+        #[async_trait::async_trait]
+        impl StartText for RealStart {
+            async fn start(&self, model: &str) -> Result<(), String> {
+                self.0.start_model(model).await.map(|_| ())
+            }
+        }
+
+        let llm = Arc::new(LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap());
         let endpoint = llm.endpoint();
-        endpoint.last_used.store(1, Ordering::Relaxed);
         let cleanup = crate::dictation::ModelCleanup::new(
             NetworkPolicy::new().unwrap(),
             Arc::new(kw_security::MemoryCredentialStore::new()),
@@ -1780,8 +1785,18 @@ mod tests {
                 MODEL.to_owned(),
             )))),
             endpoint.clone(),
-            Arc::new(FakeStart::default()),
+            Arc::new(RealStart(Arc::clone(&llm))),
         );
+
+        // Nothing is running until a recording starts (KNEG-724).
+        let began = std::time::Instant::now();
+        cleanup.prepare();
+        drop(endpoint.request_lease().await);
+        println!("the model was up after {:?}", began.elapsed());
+        let port = endpoint.peek_port().expect("the model should start");
+        assert!((8221..=8240).contains(&port));
+        endpoint.last_used.store(1, Ordering::Relaxed);
+
         let raw = "um please bring apples oranges and bananas to the meeting tomorrow";
         let began = std::time::Instant::now();
         let cleaned = cleanup.clean(raw).await;
