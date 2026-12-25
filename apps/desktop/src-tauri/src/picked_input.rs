@@ -15,6 +15,8 @@ const SNAPSHOT_FILES: [&str; 4] = [
     "source.sqlite-shm",
     "source.sqlite-journal",
 ];
+/// The name of a picked file's copy, before its own extension.
+pub(crate) const STAGED: &str = "picked-input";
 
 /// Called only while holding this profile's exclusive instance lock. An interrupted
 /// migration may have left a private source copy containing legacy credentials.
@@ -89,7 +91,7 @@ impl PickedInput {
                 "Choose an audio or video file for media import.",
             ));
         }
-        let mut target = directory.join("picked-input");
+        let mut target = directory.join(STAGED);
         if let Some(extension) = self.path.extension() {
             target.set_extension(extension);
         }

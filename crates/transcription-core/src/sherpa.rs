@@ -49,7 +49,7 @@ use std::process::Stdio;
 use serde::Deserialize;
 
 use crate::local::{Inference, LocalTranscriber, TimedSegment};
-use crate::scratch::{unique_wav_path, ScratchWav};
+use crate::scratch::{unique_wav_path, ScratchWav, SHERPA};
 
 /// The four files sherpa-onnx-offline's transducer model type needs, resolved
 /// to real paths inside one extracted model directory.
@@ -488,7 +488,7 @@ impl LocalTranscriber for SherpaOffline {
             .await
             .map_err(|err| err.to_string())?;
         // `sherpa-onnx-offline` takes a file path, not stdin.
-        let wav_path = unique_wav_path(&self.temp_dir, "sherpa-input");
+        let wav_path = unique_wav_path(&self.temp_dir, SHERPA);
         let _scratch = ScratchWav::write(wav_path.clone(), &wav).await?;
 
         let args = build_args(&self.files, &wav_path, self.num_threads);

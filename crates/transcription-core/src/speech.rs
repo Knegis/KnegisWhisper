@@ -71,7 +71,7 @@ use std::path::{Path, PathBuf};
 use kw_audio_core::vad::VadConfig;
 
 use crate::local::{hundredths, Inference, TimedSegment, TimedWord};
-use crate::scratch::{unique_wav_path, ScratchWav};
+use crate::scratch::{unique_wav_path, ScratchWav, SPEECH};
 
 /// A pause this long or longer ends a chunk.
 ///
@@ -565,7 +565,7 @@ impl FindSpeech for SpeechFinder {
         tokio::fs::create_dir_all(&self.temp_dir)
             .await
             .map_err(|err| err.to_string())?;
-        let staged = unique_wav_path(&self.temp_dir, "speech-input");
+        let staged = unique_wav_path(&self.temp_dir, SPEECH);
         let _scratch = ScratchWav::write(staged.clone(), wav).await?;
 
         let mut command = tokio::process::Command::new(&self.tool);

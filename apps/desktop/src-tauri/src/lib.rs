@@ -130,6 +130,11 @@ enum Launch {
     Isolated,
 }
 
+/// The folder for temporary audio before 2026-11-12 (`e051ba2`).
+fn old_audio_dir() -> std::path::PathBuf {
+    kw_storage::paths::data_dir().join("audio")
+}
+
 fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     let interactive = matches!(launch, Launch::Interactive);
     // Before anything that touches the data folder. The plugin above
@@ -138,11 +143,18 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
     match single_instance::claim(&kw_storage::paths::data_dir()) {
         single_instance::Claim::Held(lock) => {
             app.manage(lock);
-            if let Err(e) = kw_storage::paths::audio_temp_dir()
-                .and_then(|dir| picked_input::clean_abandoned_databases(&dir))
-            {
-                tracing::warn!(%e, "could not clean interrupted private database snapshots");
+            match kw_storage::paths::audio_temp_dir() {
+                Ok(dir) => {
+                    kw_transcription_core::scratch::remove_abandoned(&dir);
+                    if let Err(e) = picked_input::clean_abandoned_databases(&dir) {
+                        tracing::warn!(%e, "could not clean interrupted private database snapshots");
+                    }
+                }
+                Err(e) => tracing::warn!(%e, "could not open the folder for temporary audio"),
             }
+            // Where temporary audio was before `audio_temp_dir` was private.
+            // Nothing writes there now, so nothing else ever removes it.
+            kw_transcription_core::scratch::remove_abandoned(&old_audio_dir());
         }
         single_instance::Claim::Taken => {
             tracing::warn!(
@@ -439,12 +451,17 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
     tauri::async_runtime::block_on(kw_storage::activity::interrupt_downloads(db.pool()))?;
     tauri::async_runtime::block_on(kw_storage::jobs::interrupt_unfinished(db.pool()))?;
     tauri::async_runtime::block_on(media_import.recover_jobs())?;
-    tauri::async_runtime::block_on(automation::clean_job_scratch(
-        &db,
-        &kw_storage::paths::audio_temp_dir()?.join("import"),
-    ))?;
+    for audio in [
+        kw_storage::paths::audio_temp_dir().ok(),
+        Some(old_audio_dir()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        tauri::async_runtime::block_on(automation::clean_job_scratch(&db, &audio.join("import")));
+    }
     let uploads = kw_storage::paths::database_path().with_file_name("api-uploads");
-    automation::clean_uploads(&uploads)?;
+    automation::clean_uploads(&uploads);
     let api = std::sync::Arc::new(local_api::LocalApiRuntime::new(db).with_runtime(
         std::sync::Arc::new(automation::DesktopRuntime::new(handle.clone())),
         uploads,

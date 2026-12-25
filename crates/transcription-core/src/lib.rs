@@ -17,7 +17,7 @@ pub mod executor;
 pub mod local;
 pub mod models;
 pub mod route;
-mod scratch;
+pub mod scratch;
 pub mod sherpa;
 pub mod sherpa_models;
 pub mod speech;

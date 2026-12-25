@@ -6,6 +6,47 @@
 
 use std::path::{Path, PathBuf};
 
+/// What [`crate::sherpa`] calls its files.
+pub(crate) const SHERPA: &str = "sherpa-input";
+/// What [`crate::speech`] calls its files.
+pub(crate) const SPEECH: &str = "speech-input";
+
+/// Remove the recordings a run that ended without cleaning up left in `dir`
+/// (KNEG-712). Only files named as [`unique_wav_path`] names them; anything
+/// else is not this module's.
+///
+/// Call it only while no other copy of the application uses `dir`. A file that
+/// can't be removed is logged and left for the next time.
+pub fn remove_abandoned(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_str().is_some_and(is_scratch_name)
+            && entry.file_type().is_ok_and(|kind| kind.is_file());
+        if !ours {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => tracing::info!("removed a temporary recording an earlier run left"),
+            Err(error) => {
+                tracing::warn!(%error, "could not remove a temporary recording an earlier run left");
+            }
+        }
+    }
+}
+
+fn is_scratch_name(name: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    [SHERPA, SPEECH].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|rest| rest.strip_suffix(".wav"))
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(process, nanos)| number(process) && number(nanos))
+    })
+}
+
 /// A unique path for one call's input WAV, inside `dir`.
 ///
 /// Named uniquely rather than reused so two overlapping calls (a retry racing
@@ -72,6 +113,33 @@ impl Drop for ScratchWav {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// KNEG-712: a recording from August was still there in December.
+    #[test]
+    fn recordings_an_earlier_run_left_are_removed_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = [SHERPA, SPEECH].map(|prefix| unique_wav_path(dir.path(), prefix));
+        let kept = [
+            "sherpa-stream.log",
+            "speech-input-notes.wav",
+            "speech-input-1-2.txt",
+            "my-speech-input-1-2.wav",
+            "speech-input--2.wav",
+        ]
+        .map(|name| dir.path().join(name));
+        for path in left.iter().chain(&kept) {
+            std::fs::write(path, b"synthetic audio").unwrap();
+        }
+        let folder = dir.path().join("speech-input-3-4.wav");
+        std::fs::create_dir(&folder).unwrap();
+
+        remove_abandoned(dir.path());
+        assert!(left.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()));
+        assert!(folder.is_dir());
+        remove_abandoned(&dir.path().join("none"));
+    }
+
     #[tokio::test]
     async fn staged_wav_is_private_and_never_overwrites_an_existing_file() {
         let dir = tempfile::tempdir().unwrap();
