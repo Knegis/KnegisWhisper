@@ -63,7 +63,7 @@ pub async fn rename(
     if speaker_id.trim().is_empty() {
         return Ok(false);
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let exists =
         sqlx::query_scalar::<_, i64>("SELECT 1 FROM notes WHERE id = ? AND trashed_at IS NULL")
             .bind(note_id)
