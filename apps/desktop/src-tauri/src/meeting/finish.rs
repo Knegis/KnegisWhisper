@@ -300,11 +300,13 @@ impl MeetingRuntime {
             self.emit_state(MeetingState::Recording);
             return Err(format!("Still recording. Could not record the discard request: {error}. Press Stop and save to keep the meeting."));
         }
+        // Before the recorder: once its audio ends, an uncancelled transcriber
+        // finishes normally and waits for words that are being thrown away.
+        let _ = live.cancel_pump.send(());
         live.control.stop();
         let (reply, released) = oneshot::channel();
         let _ = live.commands.send(RecorderCommand::Cancel { reply });
         self.emit_state(MeetingState::Finishing);
-        let _ = live.cancel_pump.send(());
         self.notes.flush().await;
         let _ = live.pump.await;
         let _ = live.languages.finish().await;

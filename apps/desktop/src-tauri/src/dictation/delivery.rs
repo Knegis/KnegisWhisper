@@ -117,6 +117,24 @@ pub(crate) async fn read_history_enabled(db: &Db) -> Result<bool, String> {
         .map_err(|error| format!("Could not read the dictation history setting: {error}"))
 }
 
+/// A finished dictation as its history row.
+fn history_row(entry: HistoryEntry) -> transcriptions::NewTranscription {
+    // A dictation cut short says so on its row (KNEG-602). Only on a
+    // completed one: a failed row's message is why it failed.
+    let cut_short = entry.cut_short.filter(|_| !entry.failed);
+    transcriptions::NewTranscription {
+        text: entry.text,
+        raw_text: entry.raw_text,
+        has_audio: false,
+        audio_duration_ms: entry.duration_ms,
+        provider: entry.provider,
+        model: entry.model,
+        error_message: entry.error.or_else(|| cut_short.map(CutShort::note)),
+        error_code: cut_short.map(|_| transcriptions::CUT_SHORT.to_owned()),
+        route_kind: Some("dictation".to_owned()),
+    }
+}
+
 #[async_trait::async_trait]
 impl History for DbHistory {
     async fn enabled(&self) -> bool {
@@ -167,8 +185,8 @@ impl History for DbHistory {
         } else {
             (
                 transcriptions::Status::Completed,
-                entry.kept_minutes.map(kw_app_core::dictation::kept_note),
-                entry.kept_minutes.map(|_| transcriptions::CUT_SHORT),
+                entry.cut_short.map(CutShort::note),
+                entry.cut_short.map(|_| transcriptions::CUT_SHORT),
             )
         };
         // Idempotent compare-and-set. Never recreate a row after the user
@@ -200,29 +218,32 @@ impl History for DbHistory {
         (row.text == entry.text && (entry.failed || row.status == status.as_str())).then_some(id)
     }
 
+    async fn recover(&self, id: i64, entry: HistoryEntry) -> Option<i64> {
+        match transcriptions::recover_dictation(
+            self.db.pool(),
+            id,
+            &history_row(entry),
+            HISTORY_ENABLED_KEY,
+            KEEP_RAW_TEXT_KEY,
+        )
+        .await
+        {
+            Ok(updated) => updated.then_some(id),
+            Err(err) => {
+                // The text is offered for copying either way.
+                tracing::error!(error = %err, "could not update the failed history row");
+                None
+            }
+        }
+    }
+
     async fn record(&self, entry: HistoryEntry) -> Option<i64> {
         let status = if entry.failed {
             transcriptions::Status::Failed
         } else {
             transcriptions::Status::Completed
         };
-
-        // A dictation cut short says so on its row (KNEG-602). Only on a
-        // completed one: a failed row's message is why it failed.
-        let cut_short = entry.kept_minutes.filter(|_| !entry.failed);
-        let row = transcriptions::NewTranscription {
-            text: entry.text,
-            raw_text: entry.raw_text,
-            has_audio: false,
-            audio_duration_ms: entry.duration_ms,
-            provider: entry.provider,
-            model: entry.model,
-            error_message: entry
-                .error
-                .or_else(|| cut_short.map(kw_app_core::dictation::kept_note)),
-            error_code: cut_short.map(|_| transcriptions::CUT_SHORT.to_owned()),
-            route_kind: Some("dictation".to_owned()),
-        };
+        let row = history_row(entry);
 
         match transcriptions::record_dictation(
             self.db.pool(),

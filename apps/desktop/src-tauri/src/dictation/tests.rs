@@ -114,6 +114,8 @@ fn the_route_report_names_the_language_sent_only_on_a_cloud_route() {
     }));
     assert_eq!(batch.destination, "openai");
     assert_eq!(batch.cloud_language.as_deref(), Some("sv"));
+    assert_eq!(batch.cloud_model.as_deref(), Some("whisper-1"));
+    assert_eq!(local.cloud_model, None);
 
     let detecting = route_report(Ok(Transport::HttpBatch {
         provider: "openai".into(),
@@ -256,7 +258,7 @@ async fn interrupted_input_reopens_once_only_when_history_is_enabled() {
         model: None,
         error: None,
         failed: false,
-        kept_minutes: None,
+        cut_short: None,
     };
     for (enabled, acknowledged, cleared) in [
         (false, false, false),
@@ -315,7 +317,7 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
         model: None,
         error: None,
         failed: false,
-        kept_minutes: None,
+        cut_short: None,
     };
     let id = history.stage_delivery(&entry).await.unwrap();
     sqlx::query(
@@ -335,6 +337,49 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
         Some(transcriptions::DELIVERY_UNCONFIRMED)
     );
     assert_eq!(rows.first().unwrap().text, "Fiktiv text åäö");
+}
+
+/// KNEG-706: the row that said a dictation failed becomes the row that holds it.
+#[tokio::test]
+async fn a_retried_recording_replaces_its_failed_row() {
+    let db = Db::open_in_memory().await.unwrap();
+    let history = DbHistory::new(db.clone());
+    let entry = |text: &str, error: Option<&str>| HistoryEntry {
+        text: text.to_owned(),
+        raw_text: None,
+        provider: None,
+        model: None,
+        duration_ms: Some(1_800_000),
+        error: error.map(str::to_owned),
+        failed: error.is_some(),
+        cut_short: Some(CutShort::Limit { minutes: 30 }),
+    };
+    let id = history.record(entry("", Some("offline"))).await.unwrap();
+    assert_eq!(
+        history.recover(id, entry("what was said", None)).await,
+        Some(id)
+    );
+    let rows = transcriptions::recent(db.pool(), 10, None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = rows.first().unwrap();
+    assert_eq!(
+        (row.text.as_str(), row.status.as_str()),
+        ("what was said", "completed")
+    );
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(transcriptions::CUT_SHORT),
+        "the reason for the failure is gone; that it was cut short is not"
+    );
+
+    // Cleared history stays cleared.
+    let id = history.record(entry("", Some("offline"))).await.unwrap();
+    transcriptions::clear(db.pool()).await.unwrap();
+    assert_eq!(history.recover(id, entry("later", None)).await, None);
+    assert!(transcriptions::recent(db.pool(), 10, None)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -409,7 +454,7 @@ async fn switching_history_off_removes_nothing_already_written() {
             duration_ms: None,
             error: None,
             failed: false,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .expect("an id");
@@ -458,7 +503,7 @@ async fn a_recorded_entry_round_trips_with_its_status() {
             duration_ms: Some(1500),
             error: None,
             failed: false,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .expect("an id");
@@ -485,7 +530,7 @@ async fn a_failure_is_recorded_as_failed_with_its_reason() {
             duration_ms: Some(900),
             error: Some("provider returned 429".to_owned()),
             failed: true,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .expect("an id");
@@ -508,7 +553,7 @@ async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason
         duration_ms: Some(30 * 60 * 1000),
         error: failed.then(|| "provider returned 413".to_owned()),
         failed,
-        kept_minutes: Some(30),
+        cut_short: Some(CutShort::Limit { minutes: 30 }),
     };
 
     let id = history.record(entry(false)).await.unwrap();
@@ -530,15 +575,15 @@ async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason
 #[test]
 fn the_floating_microphone_hears_a_failure_or_a_cut_and_never_a_dictations_text() {
     use kw_app_core::dictation::Outcome;
-    let inserted = |kept_minutes| Outcome::Inserted {
+    let inserted = |cut_short| Outcome::Inserted {
         text: "private words".to_owned(),
         clipboard_restored: true,
         history_id: None,
-        kept_minutes,
+        cut_short,
     };
     assert_eq!(
-        overlay_message(&inserted(Some(30))),
-        Some(OverlayMessage::CutShort(30))
+        overlay_message(&inserted(Some(CutShort::MicrophoneLost))),
+        Some(OverlayMessage::CutShort(CutShort::MicrophoneLost))
     );
     assert_eq!(overlay_message(&inserted(None)), None);
     assert_eq!(
@@ -568,7 +613,7 @@ async fn history_never_claims_to_have_kept_audio() {
             duration_ms: None,
             error: None,
             failed: false,
-            kept_minutes: None,
+            cut_short: None,
         })
         .await
         .unwrap();
@@ -604,6 +649,16 @@ async fn an_unsupported_platform_refuses_insertion_without_promising_a_history_r
     assert!(!err.to_string().contains("history"));
 }
 
+#[derive(Debug)]
+struct NothingToStart;
+
+#[async_trait::async_trait]
+impl crate::local_llm::StartText for NothingToStart {
+    async fn start(&self, _: &str) -> Result<(), String> {
+        panic!("cleanup is off, so nothing is started");
+    }
+}
+
 #[tokio::test]
 async fn cleanup_returns_the_transcript_unchanged_when_it_is_switched_off() {
     // Off is the default, and the raw transcript is the right answer rather
@@ -615,6 +670,7 @@ async fn cleanup_returns_the_transcript_unchanged_when_it_is_switched_off() {
         credentials,
         Arc::new(RwLock::new(None)),
         crate::local_llm::LocalEndpoint::default(),
+        Arc::new(NothingToStart),
     );
 
     assert_eq!(cleanup.clean("um, hello there").await, "um, hello there");

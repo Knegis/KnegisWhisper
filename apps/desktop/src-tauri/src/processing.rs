@@ -83,7 +83,12 @@ async fn apply(
     local_only: bool,
 ) -> Result<(), String> {
     const FAILURE: &str = "Could not save your processing choices. Check disk space and try again.";
-    let mut tx = state.db().pool().begin().await.map_err(|_| FAILURE)?;
+    let mut tx = state
+        .db()
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| FAILURE)?;
     let mut cleanup_route = None;
     if local_only {
         let registry =

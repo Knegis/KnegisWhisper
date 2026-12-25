@@ -227,6 +227,7 @@ mod windows_impl {
     use std::thread;
 
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageA, SetWindowsHookExW,
         TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
@@ -302,6 +303,31 @@ mod windows_impl {
         }
     }
 
+    /// The inverse of [`key_of`].
+    const fn vk_of(key: Key) -> u32 {
+        match key {
+            Key::LeftControl => 0xA2,
+            Key::RightControl => 0xA3,
+            Key::LeftShift => 0xA0,
+            Key::RightShift => 0xA1,
+            Key::LeftAlt => 0xA4,
+            Key::RightAlt => 0xA5,
+            Key::LeftSuper => 0x5B,
+            Key::RightSuper => 0x5C,
+            Key::Other(vk) => vk,
+        }
+    }
+
+    /// Whether Windows considers a key down, as of the event *before* this one.
+    ///
+    /// A low-level hook runs before the event it is handed updates this state.
+    /// That is why it cannot be asked about the current event, and it is exactly
+    /// what [`HookWatcher::forget_released`] needs.
+    fn was_down(vk: u32) -> bool {
+        // SAFETY: takes a number and reads global key state.
+        unsafe { GetAsyncKeyState(vk as i32) < 0 }
+    }
+
     /// The hook procedure.
     ///
     /// Runs in the input path of every keystroke on the machine, so it does as
@@ -330,16 +356,20 @@ mod windows_impl {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-                let fired = match wparam.0 as u32 {
-                    WM_KEYDOWN | WM_SYSKEYDOWN => watcher.key_down(key),
-                    WM_KEYUP | WM_SYSKEYUP => watcher.key_up(key),
-                    _ => Fired::Nothing,
+                let (lost, fired) = match wparam.0 as u32 {
+                    WM_KEYDOWN | WM_SYSKEYDOWN => (
+                        watcher.forget_released(|key| was_down(vk_of(key))),
+                        watcher.key_down(key),
+                    ),
+                    WM_KEYUP | WM_SYSKEYUP => (Fired::Nothing, watcher.key_up(key)),
+                    _ => (Fired::Nothing, Fired::Nothing),
                 };
 
                 // Dropped before the callback: `on_fire` must not be able to
                 // re-enter the watcher and deadlock the input path.
                 drop(watcher);
 
+                report(state, lost);
                 report(state, fired);
             }
         });
@@ -367,6 +397,14 @@ mod windows_impl {
             // Ignored rather than guessed at: reporting it as button 5 would be
             // inventing hardware.
             _ => None,
+        }
+    }
+
+    /// The virtual key [`was_down`] takes for a side button.
+    const fn vk_of_button(button: MouseButton) -> u32 {
+        match button {
+            MouseButton::Four => 0x05,
+            MouseButton::Five => 0x06,
         }
     }
 
@@ -402,13 +440,18 @@ mod windows_impl {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-                        let fired = if message == WM_XBUTTONDOWN {
-                            watcher.button_down(button)
+                        let (lost, fired) = if message == WM_XBUTTONDOWN {
+                            (
+                                watcher
+                                    .forget_released_button(button, was_down(vk_of_button(button))),
+                                watcher.button_down(button),
+                            )
                         } else {
-                            watcher.button_up(button)
+                            (Fired::Nothing, watcher.button_up(button))
                         };
 
                         drop(watcher);
+                        report(state, lost);
                         report(state, fired);
                     }
                 }

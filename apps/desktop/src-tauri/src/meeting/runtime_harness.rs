@@ -46,7 +46,9 @@ use tokio::sync::{mpsc, Notify};
 
 use super::finalisation::{FinalisationUpdate, Stage};
 use super::notes::WholePass;
-use super::recorder::{self, Devices, Levels, PendingRecorder, RecorderCommand, Source};
+use super::recorder::{
+    self, Devices, Levels, LostSources, PendingRecorder, RecorderCommand, Source,
+};
 use super::seams::{BuildProvider, OpenRecorder, Seams, TranscribeWhole};
 use super::shell::{MeetingShell, WindowChange, WindowReport};
 use super::{
@@ -56,6 +58,52 @@ use super::{
 use crate::meeting_window::Mode;
 
 mod sustained;
+
+/// KNEG-708: a headset unplugged mid-meeting was only written to the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_microphone_lost_mid_meeting_is_said_while_recording_and_in_the_note() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(3).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    assert_eq!(h.rig.count(|step| *step == Step::PlanChanged), 0);
+
+    h.rig.edit(|script| {
+        script.mic_lost = true;
+        script.mic_per_drain = 0;
+    });
+    h.drain(4).await;
+    h.rig
+        .until("the windows to be told", |steps| {
+            steps.contains(&Step::PlanChanged)
+        })
+        .await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.state, MeetingState::Recording, "the rest goes on");
+    let at = status.lost_sources.microphone.expect("lost");
+    assert!((3.0..=5.0).contains(&at), "{at}");
+    assert_eq!(status.lost_sources.system_audio, None);
+    assert_eq!(
+        h.rig.count(|step| *step == Step::PlanChanged),
+        1,
+        "told once, not at every drain"
+    );
+
+    within(h.runtime.stop()).await.unwrap();
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    let details: Option<String> = sqlx::query_scalar("SELECT recording_details FROM notes")
+        .fetch_one(h.db.pool())
+        .await
+        .unwrap();
+    let details = details.unwrap();
+    assert!(details.contains("(The microphone stopped 0:0"), "{details}");
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quit_before_stop_and_overlapping_recovery_never_duplicate_audio_or_text() {
@@ -355,6 +403,8 @@ struct Script {
     mic_error: Option<&'static str>,
     mic_per_drain: usize,
     mic_level: f32,
+    /// The microphone's stream has ended.
+    mic_lost: bool,
     system_per_drain: usize,
     /// The provider accepts these words as a final after its nth send
     /// (counted from 1, across both captures).
@@ -378,6 +428,7 @@ impl Default for Script {
             mic_error: None,
             mic_per_drain: SECOND,
             mic_level: 0.25,
+            mic_lost: false,
             system_per_drain: SECOND,
             finals: Vec::new(),
             fail_on_send: None,
@@ -549,6 +600,10 @@ impl Source for FakeCapture {
             AudioSource::System => (script.system_per_drain, 0.1),
         };
         Track::mono(vec![level; samples])
+    }
+
+    fn lost(&self) -> bool {
+        self.source == AudioSource::Mic && self.rig.script().mic_lost
     }
 
     fn level(&self) -> LevelReader {
@@ -899,7 +954,8 @@ impl MeetingShell for FakeShell {
 
     async fn handoff(&self, _session: &str) {}
 
-    fn indicator_lost(&self) {
+    fn indicator_lost(&self, slept: bool) {
+        assert!(!slept, "no test lets the computer sleep");
         self.0.note(Step::IndicatorLost);
     }
     fn state(&self, state: MeetingState) {
@@ -1034,6 +1090,35 @@ impl Harness {
             notes,
             dir,
         }
+    }
+
+    /// A runtime whose final transcript is made by the real code, with
+    /// `revive` in place of starting a model server.
+    fn with_local_engine(&self, revive: Arc<dyn crate::local_model::Revive>) -> MeetingRuntime {
+        let policy = kw_network_policy::NetworkPolicy::new().unwrap();
+        let local = Arc::new(
+            crate::local_model::LocalTranscription::in_directory(
+                policy.clone(),
+                &self.dir.path().join("local"),
+            )
+            .unwrap(),
+        );
+        MeetingRuntime::assemble(
+            Arc::new(FakeShell(Arc::clone(&self.rig))),
+            Seams {
+                recording_root: Some(self.root.clone()),
+                ..Seams::default()
+            },
+            self.db.clone(),
+            policy,
+            Arc::new(kw_security::MemoryCredentialStore::default()),
+            local.shared(),
+            revive,
+            crate::local_model::MeetingServer::new(&local, &self.db),
+            Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(crate::sherpa_stream::SherpaStream::new().unwrap()),
+            Arc::clone(&self.notes),
+        )
     }
 
     async fn start(&self, system_audio: bool) -> Result<Sources, String> {
@@ -1897,6 +1982,67 @@ async fn a_delayed_language_change_cannot_affect_another_session_or_interrupt_ca
         .change_language(&session, requested.revision, "en")
         .await
         .is_err());
+}
+
+/// Starts "the server" by answering on a port that was already listening.
+#[derive(Debug)]
+struct StartsAt(u16);
+
+#[async_trait::async_trait]
+impl crate::local_model::Revive for StartsAt {
+    async fn revive(&self) -> Result<u16, String> {
+        Ok(self.0)
+    }
+}
+
+/// KNEG-722: after cloud captions nothing had started the local model, and
+/// the final transcript was given up instead of starting it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_final_transcript_starts_the_local_model_when_none_is_running() {
+    use std::io::{Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Audio only goes to a server whose process is known, as a started one is.
+    let _peer =
+        kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        // The form ends with its boundary and two dashes.
+        while !request.ends_with(b"--\r\n") {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "the request ended early");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        let body = r#"{"text":"from the recording"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+
+    let h = Harness::new().await;
+    let path = h.root.join("meeting.wav");
+    std::fs::write(&path, kw_audio_core::wav::wrap_pcm(&[0; 32_000], 16_000, 1)).unwrap();
+    let runtime = h.with_local_engine(Arc::new(StartsAt(port)));
+    let pass = within(runtime.transcribe_whole(&path, None, &[]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pass.text, "from the recording");
+    server.join().unwrap();
+
+    // One that can't be started says why.
+    let runtime = h.with_local_engine(Arc::new(crate::local_model::RefusesToRevive));
+    let error = within(runtime.transcribe_whole(&path, None, &[]))
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(error.contains("could not be started"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

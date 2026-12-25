@@ -43,6 +43,7 @@ import {
   privacyProvider,
   speakerLabelsChip,
   speakerLabelsNote,
+  lostSourcesLine,
 } from "../lib/meetingView";
 import { earlierRecordingsNotice, interruptedNotice } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
@@ -276,6 +277,8 @@ export function Meetings({
     });
   };
 
+  const lost = recording && !stalled ? lostSourcesLine(status.lostSources) : null;
+
   // Visible wherever they apply, live or idle: each is something that failed
   // or something to do now.
   const caveats = (
@@ -294,6 +297,13 @@ export function Meetings({
             "The recording thread ended without saying why."}{" "}
           Nothing further is being captured. Stop will still transcribe what
           was recorded before it stopped, and Discard will throw it away.
+        </p>
+      ) : null}
+      {lost ? (
+        <p className="caveat warn">
+          <strong>{lost}</strong>{" "}
+          The device may have been disconnected. Stop to keep what was recorded, then start a new
+          recording once it is back.
         </p>
       ) : null}
       {transcriptEnded ? (

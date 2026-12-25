@@ -840,7 +840,7 @@ async fn step(
         kw_reasoning_core::ChatError::ProviderRejected { status, .. } => format!("The summary provider rejected the request (HTTP {status}). Check the selected model and provider settings."),
         kw_reasoning_core::ChatError::Policy(_) => "Network policy refused the configured summary endpoint. Check the provider settings.".to_owned(),
         kw_reasoning_core::ChatError::ShapeNotImplemented { .. } => "The summary provider configuration is invalid. Check Providers settings.".to_owned(),
-        kw_reasoning_core::ChatError::Transport { provider, .. } if provider == "summary" => "The model refused or truncated the summary. Choose another model or retry.".to_owned(),
+        kw_reasoning_core::ChatError::Incomplete { .. } => "The model refused or truncated the summary. Choose another model or retry.".to_owned(),
         kw_reasoning_core::ChatError::Transport { .. } => "The summary request could not connect or timed out. Check the provider and retry.".to_owned(),
     })?;
     let result = Summary::parse(&text, allowed)?;

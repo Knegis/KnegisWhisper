@@ -125,7 +125,7 @@ test("the setup guide offers Mistral and keeps unavailable Corti transcription o
   const corti = provider("corti", "Corti");
   const mistral = provider("mistral", "Mistral");
   const route: RouteReport = {
-    destination: "openai", isLocal: false, leavesDevice: true, problem: null, cloudLanguage: null,
+    destination: "openai", isLocal: false, leavesDevice: true, problem: null, cloudLanguage: null, cloudModel: null,
   };
   const menu = routeMenu([corti, mistral], local(), sherpa(), route);
   assert.deepEqual(serviceOffer(mistral, route.destination, menu.choices), { kind: "use" });

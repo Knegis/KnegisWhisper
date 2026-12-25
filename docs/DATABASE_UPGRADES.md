@@ -54,11 +54,17 @@ backup inside the profile while preventing replacement of the directory itself.
 For the standard profile, the file is named
 `knegiswhisper.db.pre-upgrade-v<old-version>-<sha256>.sqlite`.
 An identical retry reuses the verified contents. Changed data gets its own
-copy. Leave space for a full snapshot on every attempt. The app retains the
-completed files until you remove them. They contain private notes, settings,
-transcripts and history, including data you may later delete in the app.
-Keep them private and remove obsolete copies after validating the upgrade.
-A database snapshot excludes audio files, sidecars and OS credentials.
+copy. Leave space for a full snapshot on every attempt. They contain private
+notes, settings, transcripts and history, so they don't stay (KNEG-711):
+
+- The app removes a copy 14 days after the last upgrade attempt that used it,
+  at a start with no upgrade pending.
+- Deleting something for good removes all of them at once: clearing dictation
+  history, deleting a dictation, Delete forever and Forget voice. What was
+  deleted would otherwise still be in the copy.
+
+To keep a copy longer, move it out of the profile first. A database snapshot
+excludes audio files, sidecars and OS credentials.
 
 To test a rollback, quit all copies of the app and preserve the entire current
 profile. In a separate, empty profile, copy the matching backup under the
@@ -68,6 +74,18 @@ matching recordings and other profile files from a full backup if needed.
 Open the copy with the build for that schema and check notes, settings,
 search and recording links before using it. Edits made after the snapshot
 will be absent. A file ending in `.partial` is incomplete.
+
+## One rewrite after 0030
+
+Migration 0030 makes the search indexes remove deleted text instead of marking
+it. The first start after it also rewrites the whole file once, because text
+deleted earlier is still in unused parts of it. The rewrite needs free space
+for a second copy. `PRAGMA user_version` is 1 when it is done. If it fails, the
+database is unchanged and the next start tries again.
+
+The upgrade and the rewrite use a single connection, and the application's
+other connections are opened after it closes. With others open, one of them
+answered its next statement with "no such table" in 48 of 500 tries.
 
 ## Interruption and recovery
 

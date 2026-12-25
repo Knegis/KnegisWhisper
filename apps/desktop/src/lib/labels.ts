@@ -401,8 +401,8 @@ export function outcomeLabel(outcome: DictationOutcome): string {
       const inserted = outcome.clipboardRestored
         ? `Inserted ${outcome.text.length} characters; your clipboard was put back.`
         : `Inserted ${outcome.text.length} characters. Your clipboard was left as you changed it.`;
-      // A dictation keeps at most so many minutes; what was said after that wasn't kept (KNEG-602).
-      return outcome.keptMinutes === null ? inserted : `${inserted} ${cutShortNote(outcome.keptMinutes)}`;
+      // The limit was reached or the microphone went away; what was said after that wasn't kept.
+      return outcome.cutShort === null ? inserted : `${inserted} ${cutShortNote(outcome.cutShort)}`;
     }
     case "nothing-to-transcribe":
       // Not an error. Saying "failed" here would send someone looking for a

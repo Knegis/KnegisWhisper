@@ -30,8 +30,14 @@ fixture tests and a new installer build do not establish that result.
 
 ## Audio and models
 
-- Long Parakeet imports have crashed the native runtime. Use Whisper for long
-  recordings; see [the measured findings](PARAKEET_BENCHMARK.md).
+- Parakeet gets a long recording five minutes at a time, because one run
+  crashed at 15 minutes ([the measured findings](PARAKEET_BENCHMARK.md)). A cut
+  falls in the quietest moment of the last half minute. If nobody pauses there,
+  a word at the cut can be misheard.
+- A microphone or system audio that disappears while recording is reported, but
+  not opened again. Start a new recording to use it (KNEG-708).
+- A dictation that failed to transcribe is kept in memory for another try, so
+  quitting loses it (KNEG-706).
 - Replay seeks use available segment timings. Recordings without those timings
   can have only a whole-recording playback cue.
 - A meeting's note is saved once its whole recording is transcribed. If the application ends

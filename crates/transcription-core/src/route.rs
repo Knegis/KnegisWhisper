@@ -165,6 +165,20 @@ pub enum Transport {
 }
 
 impl Transport {
+    /// The most the destination accepts in one upload, when it has a limit.
+    #[must_use]
+    pub const fn max_upload_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Local { .. } => None,
+            Self::ProviderClient {
+                max_upload_bytes, ..
+            }
+            | Self::HttpBatch {
+                max_upload_bytes, ..
+            } => *max_upload_bytes,
+        }
+    }
+
     #[must_use]
     pub fn on_device(&self) -> bool {
         match self {

@@ -20,6 +20,7 @@ use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 
 use crate::gate::{GateDecision, SpeechGate};
 use crate::level::{block_rms_peak, LevelMeter, LevelReader};
+use crate::lost::DeviceLost;
 use crate::mix::Track;
 use crate::wav;
 
@@ -92,6 +93,8 @@ pub struct Recording {
     pub gate: GateDecision,
     /// True when the recording hit [`MAX_RECORDING_SECONDS`] and was cut short.
     pub truncated: bool,
+    /// See [`Capture::device_lost`].
+    pub device_lost: bool,
 }
 
 /// The buffer a capture callback writes into.
@@ -189,6 +192,7 @@ pub struct Capture {
     /// The device actually opened, by the name the system gives it; `None`
     /// when it gave none. See [`Capture::device_name`].
     device_name: Option<String>,
+    lost: DeviceLost,
     sample_rate: u32,
     channels: u16,
 }
@@ -261,13 +265,21 @@ impl Capture {
             "starting microphone capture"
         );
 
-        let stream = Self::build_stream(&device, &config, Arc::clone(&buffer), permit.clone())?;
+        let lost = DeviceLost::default();
+        let stream = Self::build_stream(
+            &device,
+            &config,
+            Arc::clone(&buffer),
+            permit.clone(),
+            lost.clone(),
+        )?;
         Ok(Self {
             stream,
             permit,
             buffer,
             level,
             device_name,
+            lost,
             sample_rate,
             channels,
         })
@@ -287,6 +299,13 @@ impl Capture {
         self.device_name.as_deref()
     }
 
+    /// Whether the microphone has stopped for good, as an unplugged headset
+    /// does. What it delivered before that is still here (KNEG-708).
+    #[must_use]
+    pub fn device_lost(&self) -> bool {
+        self.lost.get()
+    }
+
     /// How loud the microphone is, for a meter (KNEG-371).
     ///
     /// The reader holds the meter weakly, so it outlives nothing: once this
@@ -302,13 +321,9 @@ impl Capture {
         config: &cpal::SupportedStreamConfig,
         buffer: Arc<Mutex<Buffer>>,
         permit: Option<crate::CapturePermit>,
+        lost: DeviceLost,
     ) -> Result<cpal::Stream, CaptureError> {
-        // A device error mid-recording is logged, not propagated: there is
-        // nowhere to propagate to from an audio callback, and the samples
-        // already captured are still worth transcribing.
-        let on_error = |err: cpal::StreamError| {
-            tracing::error!(error = %err, "microphone stream error");
-        };
+        let on_error = move |err: cpal::StreamError| lost.report("microphone", &err);
 
         let stream_config = config.config();
 
@@ -397,6 +412,7 @@ impl Capture {
             duration_ms: wav::duration_ms(frames, self.sample_rate),
             gate: guard.gate.decide(),
             truncated: guard.truncated,
+            device_lost: self.lost.get(),
         }
     }
 

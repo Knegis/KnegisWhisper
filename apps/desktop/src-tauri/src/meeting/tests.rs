@@ -1733,6 +1733,7 @@ fn finished() -> Finished {
         mic_delivered: Delivered::Audio,
         system_delivered: Delivered::Nothing,
         unwritten: None,
+        lost: recorder::LostSources::default(),
     }
 }
 
@@ -1745,6 +1746,35 @@ fn finished_with_a_gap(seconds: f64) -> Finished {
         }),
         ..finished()
     }
+}
+
+/// KNEG-708: from the moment it is first saved, a note says which capture
+/// stopped, rather than leaving an hour of silence to read as a quiet room.
+#[test]
+fn a_note_says_when_a_capture_stopped_before_the_meeting_did() {
+    let mut recording = finished();
+    recording.lost.microphone = Some(754.6);
+    let sentence = "(The microphone stopped 12:34 into the recording";
+    let (note, _) = compose_stopped(
+        &save_as(false, ""),
+        &recording,
+        &chosen(true, false, false),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let details = note.recording_details.unwrap();
+    assert!(details.contains(sentence), "{details}");
+    assert!(!details.contains("System audio stopped"), "{details}");
+    let provisional = compose_provisional(
+        &save_as(false, "typed"),
+        &recording,
+        &MeetingTranscript::default(),
+        "local",
+    )
+    .unwrap();
+    assert!(provisional.recording_details.unwrap().contains(sentence));
 }
 
 /// KNEG-603: a recording that lost audio to a failed write was saved as

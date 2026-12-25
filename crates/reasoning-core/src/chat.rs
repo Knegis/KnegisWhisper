@@ -49,6 +49,10 @@ pub enum ChatError {
     #[error("{provider} answered but sent no message content")]
     NoContent { provider: String },
 
+    /// Cut off at the length limit, filtered, or refused. Part of an answer.
+    #[error("{provider} refused the request or stopped before the end")]
+    Incomplete { provider: String },
+
     #[error("network policy refused the request: {0}")]
     Policy(#[from] kw_network_policy::PolicyError),
 
@@ -95,7 +99,7 @@ pub struct Chat<'a> {
 }
 
 impl<'a> Chat<'a> {
-    /// Long-form generation must never accept a partial result.
+    /// A summary: more time to answer, and its own approval of the destination.
     #[must_use]
     pub const fn for_summary(mut self) -> Self {
         self.summary_request = true;
@@ -426,9 +430,7 @@ impl<'a> Chat<'a> {
             detail: e.to_string(),
         })?;
 
-        if self.summary_request {
-            validate_summary_completion(&text)?;
-        }
+        require_complete(id, &text)?;
         if shaped.converse_response {
             enterprise::interpret_converse(status, &text)
         } else {
@@ -541,9 +543,7 @@ impl<'a> Chat<'a> {
             detail: e.to_string(),
         })?;
 
-        if self.summary_request {
-            validate_summary_completion(&text)?;
-        }
+        require_complete(provider, &text)?;
         interpret_completion(provider, status, &text)
     }
 }
@@ -602,8 +602,11 @@ pub fn finish_reason(body: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A successful HTTP status does not make a truncated or refused summary usable.
-pub fn validate_summary_completion(body: &str) -> Result<(), ChatError> {
+/// Refuse a reply that is only part of one, whatever its HTTP status.
+///
+/// For every request. Half a cleaned-up dictation, pasted as if it were whole,
+/// loses the rest of what was said (KNEG-707).
+pub fn require_complete(provider: &str, body: &str) -> Result<(), ChatError> {
     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let reason = parsed
         .pointer("/choices/0/finish_reason")
@@ -619,11 +622,8 @@ pub fn validate_summary_completion(body: &str) -> Result<(), ChatError> {
         )
         || refused
     {
-        return Err(ChatError::Transport {
-            provider: "summary".into(),
-            detail:
-                "The model refused or truncated the summary. Choose a different model or retry."
-                    .into(),
+        return Err(ChatError::Incomplete {
+            provider: provider.to_owned(),
         });
     }
     Ok(())
@@ -647,20 +647,24 @@ mod tests {
     /* ---------------------------------------------- a 2xx is not a success */
 
     #[test]
-    fn summary_rejects_truncation_and_refusal_in_both_response_shapes() {
+    fn truncation_and_refusal_are_rejected_in_both_response_shapes() {
         for body in [
             r#"{"choices":[{"finish_reason":"length"}]}"#,
             r#"{"choices":[{"message":{"refusal":"declined"}}]}"#,
             r#"{"stopReason":"max_tokens"}"#,
             r#"{"stopReason":"content_filtered"}"#,
         ] {
-            assert!(validate_summary_completion(body).is_err());
+            assert!(matches!(
+                require_complete("p", body),
+                Err(ChatError::Incomplete { .. })
+            ));
         }
-        assert!(validate_summary_completion(
+        assert!(require_complete(
+            "p",
             r#"{"choices":[{"finish_reason":"stop","message":{"refusal":null}}]}"#
         )
         .is_ok());
-        assert!(validate_summary_completion(r#"{"stopReason":"end_turn"}"#).is_ok());
+        assert!(require_complete("p", r#"{"stopReason":"end_turn"}"#).is_ok());
     }
 
     #[test]
@@ -1267,6 +1271,36 @@ mod tests {
             "{head}"
         );
         assert!(!body.contains(LOCAL_KEY), "{body}");
+    }
+
+    /// A reply cut off at the length limit is half a dictation, and pasting it
+    /// loses the rest without a word (KNEG-707). A refusal is not one at all.
+    #[tokio::test]
+    async fn cleanup_that_was_cut_short_or_refused_keeps_the_original() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let original = "first we ship it and then we tell everyone about it";
+        for body in [
+            r#"{"choices":[{"finish_reason":"length","message":{"content":"First we ship it"}}]}"#,
+            r#"{"choices":[{"finish_reason":"content_filter","message":{"content":"First"}}]}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"No.","refusal":"No."}}]}"#,
+        ] {
+            let (port, request) = answer_once("200 OK", body);
+            let cleaned = Chat::new(&policy, &creds)
+                .with_local_server(Some(local_server(port)))
+                .cleanup(registry(), &ChatRoute::Local, "m", original)
+                .await;
+            request.join().unwrap();
+            assert_eq!(cleaned, original, "{body}");
+        }
+
+        let (port, request) = answer_once("200 OK", A_REPLY);
+        let cleaned = Chat::new(&policy, &creds)
+            .with_local_server(Some(local_server(port)))
+            .cleanup(registry(), &ChatRoute::Local, "m", original)
+            .await;
+        request.join().unwrap();
+        assert_eq!(cleaned, "a reply", "a whole reply is still used");
     }
 
     /// A server the person runs themselves on this machine is not ours, so it

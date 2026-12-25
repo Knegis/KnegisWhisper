@@ -216,6 +216,10 @@ Dictation button / overlay / global shortcut
    across pages. Each dismissal names the item. These copies live in memory
    and disappear on exit. Disabling history never silently creates a transcript
    on disk.
+5. When transcription fails, the session keeps the recording in memory (at most
+   256 MB, oldest dropped first) and the same window offers Try again and
+   Discard. `dictation_retry` uses the destination chosen now, offers the text
+   for copying and puts it on the failed history row if that row still exists.
 
 Use the [application tests](../crates/app-core/src/dictation.rs), the
 [desktop history exercise](../apps/desktop/src-tauri/src/meeting/runtime_harness/sustained/dictation.rs)

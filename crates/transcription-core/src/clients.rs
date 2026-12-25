@@ -102,10 +102,13 @@ pub fn shape(
         }
 
         ProviderClientKind::Xai => {
-            // **No `model` field.** xAI's speech endpoint takes none, and
-            // sending one is rejected rather than ignored. The route sets
-            // `model: Some("grok-stt")` for its own bookkeeping; it is
-            // deliberately not forwarded.
+            // From <https://docs.x.ai/developers/model-capabilities/audio/speech-to-text>
+            // and a request without a key, both on 2026-12-25: `/v1/stt`
+            // answers 401 and the address OpenAI uses answers 404 (KNEG-715).
+            //
+            // **No `model` field.** It is optional and accepts one value,
+            // xAI's own default. `grok-stt`, which the route sets for its own
+            // bookkeeping, is not that value.
             let mut fields = Vec::new();
 
             if let Some(language) = language {
@@ -119,7 +122,7 @@ pub fn shape(
 
             Ok(ShapedRequest {
                 provider: "xai",
-                endpoint: "https://api.x.ai/v1/audio/transcriptions".to_owned(),
+                endpoint: "https://api.x.ai/v1/stt".to_owned(),
                 fields,
                 headers: Vec::new(),
                 purpose: RequestPurpose::UserConfiguredTranscriptionProvider,
@@ -218,15 +221,12 @@ mod tests {
 
     /* ------------------------------------------------------------------ xai */
 
-    /// xAI takes no `model`, and sending one is rejected rather than ignored.
-    ///
-    /// The route sets `model: Some("grok-stt")` for its own bookkeeping. This
-    /// asserts it does not reach the wire.
+    /// The documented address, and not the route's own name for the model.
     #[test]
     fn xai_sends_no_model_even_when_the_route_resolved_one() {
         let shaped = shape(ProviderClientKind::Xai, Some("grok-stt"), None, None).unwrap();
 
-        assert_eq!(shaped.endpoint, "https://api.x.ai/v1/audio/transcriptions");
+        assert_eq!(shaped.endpoint, "https://api.x.ai/v1/stt");
         assert!(
             !shaped.fields.iter().any(|(k, _)| k == "model"),
             "{:?}",
@@ -281,6 +281,16 @@ mod tests {
         // What the provider says it used beats what we asked for.
         assert_eq!(transcript.model.as_deref(), Some("voxtral-mini-2507"));
 
+        // xAI's documented answer.
+        let transcript = interpret(
+            "xai",
+            None,
+            200,
+            r#"{"text":"The balance is $167,983.15.","language":"en","duration":3.45,
+                "words":[{"text":"The","start":0.24,"end":0.48}]}"#,
+        )
+        .unwrap();
+        assert_eq!(transcript.text, "The balance is $167,983.15.");
         assert!(interpret("xai", None, 200, r#"{"other":1}"#).is_err());
         assert!(interpret("xai", None, 500, "boom").is_err());
     }

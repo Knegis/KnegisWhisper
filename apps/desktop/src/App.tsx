@@ -344,8 +344,9 @@ function Shell() {
   }, [meetingState]);
   const [editUnconfirmed, setEditUnconfirmed] = useState(false);
   useEffect(() => onMeetingEditUnconfirmed(() => setEditUnconfirmed(true)), []);
-  const [indicatorLost, setIndicatorLost] = useState(false);
-  useEffect(() => onMeetingIndicatorLost(() => setIndicatorLost(true)), []);
+  const [indicatorLost, setIndicatorLost] = useState<"window" | "sleep" | null>(null);
+  useEffect(() => onMeetingIndicatorLost(slept => setIndicatorLost(slept ? "sleep" : "window")), []);
+  const [folderNoted, setFolderNoted] = useState(false);
   const [cutShort, setCutShort] = useState<string | null>(null);
   const [cutShortDismissed, setCutShortDismissed] = useState(false);
   // Not on Meetings: that page says it itself, beside the row that recovers it.
@@ -371,10 +372,12 @@ function Shell() {
       <main className="card">{card}</main>
     </div>
     {indicatorLost && <div className="interrupted-notice" role="alert">
-      <p>The meeting window stopped responding. Recording was stopped to protect your privacy.</p>
+      <p>{indicatorLost === "sleep"
+        ? "The computer went to sleep, so the meeting was stopped. What was recorded before that is kept."
+        : "The meeting window stopped responding. Recording was stopped to protect your privacy."}</p>
       <div className="interrupted-notice-actions">
-        <button type="button" className="secondary" onClick={() => { select("meetings"); setIndicatorLost(false); }}>Check meeting</button>
-        <button type="button" onClick={() => setIndicatorLost(false)}>Dismiss</button>
+        <button type="button" className="secondary" onClick={() => { select("meetings"); setIndicatorLost(null); }}>Check meeting</button>
+        <button type="button" onClick={() => setIndicatorLost(null)}>Dismiss</button>
       </div>
     </div>}
     {editUnconfirmed && !indicatorLost && <div className="interrupted-notice" role="alert">
@@ -382,7 +385,13 @@ function Shell() {
       <button type="button" className="secondary" onClick={() => { select("meetings"); setEditUnconfirmed(false); }}>Review meeting</button>
       <button type="button" onClick={() => setEditUnconfirmed(false)}>Dismiss</button>
     </div>}
-    {!indicatorLost && !editUnconfirmed && cutShortNotice}
+    {!indicatorLost && !editUnconfirmed && (diagnostics?.dataFolderWarning && !folderNoted
+      ? <div className="interrupted-notice" role="alert">
+        <p>{diagnostics.dataFolderWarning}</p>
+        <div className="interrupted-notice-actions">
+          <button type="button" onClick={() => setFolderNoted(true)}>Dismiss</button>
+        </div>
+      </div> : cutShortNotice)}
     <PendingPaste />
     <SettingsSheet open={sheetOpen} view={view} version={diagnostics?.appVersion ?? null} onSelect={selectFromSheet} onHide={() => setSheetOpen(false)} onDismiss={dismissSheet} /></>
   );

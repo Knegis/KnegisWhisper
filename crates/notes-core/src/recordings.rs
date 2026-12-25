@@ -159,6 +159,14 @@ pub async fn empty_trash(
     ids: &[i64],
     directory: &Path,
 ) -> Result<u64, PurgeError> {
+    let result = purge_each(pool, ids, directory).await;
+    if matches!(result, Ok(1..) | Err(PurgeError::Partial { .. })) {
+        kw_storage::erase::finish(pool).await;
+    }
+    result
+}
+
+async fn purge_each(pool: &SqlitePool, ids: &[i64], directory: &Path) -> Result<u64, PurgeError> {
     if ids.is_empty() {
         return Ok(0);
     }

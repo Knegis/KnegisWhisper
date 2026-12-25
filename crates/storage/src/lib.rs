@@ -168,6 +168,10 @@ const CREDENTIAL_COLUMN_ALLOWLIST: [(&str, &str); 3] = [
 ];
 
 mod backup;
+pub mod erase;
+
+/// How long a statement waits for another connection before it gives up.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// An open database.
 #[derive(Debug, Clone)]
@@ -194,7 +198,7 @@ impl Db {
             })?;
         }
 
-        let options = SqliteConnectOptions::new()
+        let options = erase::connection(SqliteConnectOptions::new())
             .filename(path)
             .create_if_missing(!cfg!(unix))
             // WAL so a long read (a full-text search over every note) does not
@@ -202,15 +206,28 @@ impl Db {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
-            .busy_timeout(std::time::Duration::from_secs(5));
+            .busy_timeout(BUSY_TIMEOUT);
+
+        // One connection until the file is ready. When `rewrite_once` ran with
+        // others open, one of them answered its next statement with "no such
+        // table" in 48 of 500 tries, and in none of 500 this way.
+        let setup = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await?;
+        let upgrading = backup::before_upgrade(path, &setup).await?;
+        let ready = Self::from_pool(setup).await?;
+        erase::rewrite_once(ready.pool()).await;
+        ready.close().await;
+        if !upgrading {
+            backup::remove_expired(path);
+        }
 
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
             .await?;
-
-        backup::before_upgrade(path, &pool).await?;
-        Self::from_pool(pool).await
+        Ok(Self { pool })
     }
 
     /// Open a private in-memory database, migrated. For tests, and for the
@@ -220,7 +237,7 @@ impl Db {
     /// its connection, so a pool that opened a second one would hand out an
     /// empty, unmigrated database.
     pub async fn open_in_memory() -> Result<Self, StorageError> {
-        let options = SqliteConnectOptions::new()
+        let options = erase::connection(SqliteConnectOptions::new())
             .in_memory(true)
             .foreign_keys(true);
 

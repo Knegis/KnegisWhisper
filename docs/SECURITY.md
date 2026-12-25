@@ -89,6 +89,29 @@ The callback checks `state` before handling `error`. Only allowlisted `CalendarP
 descriptions cross IPC; provider descriptions and HTTP bodies never leave Rust. Real-account
 consent and refresh are unverified; see [the owner runbook](CALENDAR_PROVIDER_SETUP.md).
 
+## Data on this computer
+
+**Who can open it.** Notes, recordings, the database, models and helper programs are in one data
+folder. On Windows it used to inherit its access from the folder above, and other software adds its
+own accounts there. At every start the application now limits the folder to the current account,
+SYSTEM and this computer's administrators, reads the result back and passes it on to what is
+already inside (`restrict_profile` in `crates/security/src/private_directory.rs`, KNEG-709). If
+that fails, for example on a drive without access lists, the application starts anyway and says so
+in the window. macOS and Linux refuse to start instead. This does not cover the folder the
+application is installed in, the webview's own folder, or an account that may change the folder
+*above*: that account can't read the data folder but can move it aside.
+
+**What is deleted.** Clearing dictation history, deleting one dictation, Delete forever and Forget
+voice remove the text from the database file and the search indexes, empty the write-ahead log, and
+remove the copies made before an upgrade (`crates/storage/src/erase.rs`, KNEG-710). A database from
+an earlier version is rewritten once, at its first start. Until then, text deleted earlier is still
+in it. The drive itself is not overwritten: only disk encryption protects against somebody reading
+the raw drive.
+
+**Temporary audio.** Recordings prepared for a speech model are removed when the work ends. If the
+application crashed first, the next start removes them, in today's folder and in the `audio` folder
+that versions before 12 November 2026 used (KNEG-712).
+
 ## Network
 
 Scratch audio uses a private directory created with restrictive permissions:
@@ -363,8 +386,8 @@ still open as item 1 under `docs/BENCH_CHECK.md`'s Task 12 heading.
 Explicitly allowlisted; the frontend cannot spawn a process. Sidecar downloads are pinned by
 version and verified by digest — `kw_sidecar::manifest::Asset` cannot represent an executable
 without one, so an unpinned binary does not deserialize rather than skipping verification.
-Temporary files are created with restrictive permissions, and temporary audio is deleted
-automatically.
+Temporary files are created with restrictive permissions. "Data on this computer" says when
+temporary audio is removed.
 
 **The digest that was checked is now written down** (2026-09-01, KNEG-113). Until then it was
 verified against the download and then forgotten, so an installed sidecar could be proved to exist
@@ -493,9 +516,10 @@ credential file contents, or full transcripts by default. Secrets are redacted a
 boundary rather than at each call site, so a new call site cannot forget.
 
 The log is also written to one file on this computer, `logs\knegiswhisper.log` in the
-application's data directory, because a release build has no console and a release panic aborts:
-without the file, an application that closed left nothing to read. A panic is appended to it, with
-its location and a backtrace, before the process ends. The file is started again past 5 MB, at
+application's data directory, because a release build has no console: without the file, an
+application that closed left nothing to read. A panic is appended to it, with its location and a
+backtrace. A panic on the main thread ends the process; in a task or another thread it ends that
+work only. The file is started again past 5 MB, at
 launch and while the application runs, with the previous one kept beside it. Nothing sends it anywhere; Settings > Diagnostics shows where it
 is, for a person to attach to a report. The rule above is what keeps it safe to attach, and the
 file makes that rule matter more than it did when the log reached only a developer's terminal.

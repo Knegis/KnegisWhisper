@@ -71,7 +71,7 @@ use std::path::{Path, PathBuf};
 use kw_audio_core::vad::VadConfig;
 
 use crate::local::{hundredths, Inference, TimedSegment, TimedWord};
-use crate::scratch::{unique_wav_path, ScratchWav};
+use crate::scratch::{unique_wav_path, ScratchWav, SPEECH};
 
 /// A pause this long or longer ends a chunk.
 ///
@@ -95,6 +95,12 @@ pub const DETECTION_SECONDS: f64 = 30.0;
 /// What `kw_audio_core` records and media import converts to.
 const RATE: u32 = 16_000;
 const SAMPLE_BYTES: usize = 2;
+
+/// How far back from an upload limit a cut may move to find a pause.
+const CUT_SEARCH_SAMPLES: usize = 30 * RATE as usize;
+
+/// The stretch a cut looks for the quietest of: a tenth of a second.
+const CUT_WINDOW: usize = RATE as usize / 10;
 
 /// A stretch of the recording, in seconds from its start.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -359,6 +365,52 @@ impl<'a> Pcm<'a> {
         kw_audio_core::wav::wrap_pcm(self.bytes(span), RATE, 1)
     }
 
+    /// The recording as consecutive parts whose WAVs are at most `max_bytes`,
+    /// or `None` when the limit is too small for one.
+    ///
+    /// Each cut is at the quietest tenth of a second in the last half minute
+    /// before the limit, so it falls in a pause when there is one.
+    #[must_use]
+    pub fn split_to_fit(&self, max_bytes: u64) -> Option<Vec<Span>> {
+        let count = self.samples.len() / SAMPLE_BYTES;
+        let header = kw_audio_core::wav::wrap_pcm(&[], RATE, 1).len();
+        let room = usize::try_from(max_bytes).ok()?.checked_sub(header)? / SAMPLE_BYTES;
+        if room < 4 * CUT_WINDOW {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let mut start = 0;
+        while count - start > room {
+            let latest = start + room;
+            let cut = self.quietest(latest - CUT_SEARCH_SAMPLES.min(room / 2), latest);
+            parts.push(Span::new(seconds_at(start), seconds_at(cut)));
+            start = cut;
+        }
+        parts.push(Span::new(seconds_at(start), seconds_at(count)));
+        Some(parts)
+    }
+
+    /// The middle of the quietest [`CUT_WINDOW`] between two samples, the
+    /// latest of equals.
+    fn quietest(&self, from: usize, to: usize) -> usize {
+        let loudness = |at: usize| -> u64 {
+            self.samples
+                .get(at * SAMPLE_BYTES..(at + CUT_WINDOW) * SAMPLE_BYTES)
+                .unwrap_or_default()
+                .as_chunks::<SAMPLE_BYTES>()
+                .0
+                .iter()
+                .map(|sample| u64::from(i16::from_le_bytes(*sample).unsigned_abs()))
+                .sum()
+        };
+        (from..=to - CUT_WINDOW)
+            .rev()
+            .step_by(CUT_WINDOW / 2)
+            .min_by_key(|at| loudness(*at))
+            .unwrap_or(from)
+            + CUT_WINDOW / 2
+    }
+
     /// `spans` of the recording, one after another, as a single WAV.
     #[must_use]
     pub fn join(&self, spans: &[Span]) -> Vec<u8> {
@@ -378,6 +430,12 @@ impl<'a> Pcm<'a> {
             .get(first * SAMPLE_BYTES..last * SAMPLE_BYTES)
             .unwrap_or_default()
     }
+}
+
+/// Where a sample falls, in seconds. [`sample_at`] gives the sample back.
+#[allow(clippy::cast_precision_loss)]
+fn seconds_at(sample: usize) -> f64 {
+    sample as f64 / f64::from(RATE)
 }
 
 /// The sample `seconds` falls on. Negative and non-finite times are the start.
@@ -507,7 +565,7 @@ impl FindSpeech for SpeechFinder {
         tokio::fs::create_dir_all(&self.temp_dir)
             .await
             .map_err(|err| err.to_string())?;
-        let staged = unique_wav_path(&self.temp_dir, "speech-input");
+        let staged = unique_wav_path(&self.temp_dir, SPEECH);
         let _scratch = ScratchWav::write(staged.clone(), wav).await?;
 
         let mut command = tokio::process::Command::new(&self.tool);
@@ -566,6 +624,53 @@ mod tests {
 
     fn spans(list: &[(f64, f64)]) -> Vec<Span> {
         list.iter().map(|(s, e)| Span::new(*s, *e)).collect()
+    }
+
+    /* ------------------------------------------- fitting an upload limit */
+
+    /// `seconds` of a loud tone with silence in each of `pauses`.
+    fn tone(seconds: usize, pauses: &[(f64, f64)]) -> Vec<u8> {
+        let mut pcm = Vec::new();
+        for sample in 0..seconds * RATE as usize {
+            let at = seconds_at(sample);
+            let quiet = pauses.iter().any(|(from, to)| at >= *from && at < *to);
+            // Distinct neighbours, so a sample lost or repeated at a cut shows.
+            let loud = i16::try_from(8_000 + sample % 1_000).unwrap();
+            pcm.extend_from_slice(&(if quiet { 0 } else { loud }).to_le_bytes());
+        }
+        kw_audio_core::wav::wrap_pcm(&pcm, RATE, 1)
+    }
+
+    #[test]
+    fn a_long_recording_is_cut_in_its_pauses_and_loses_nothing() {
+        let wav = tone(100, &[(33.0, 33.4), (61.5, 62.0)]);
+        let pcm = Pcm::parse(&wav).unwrap();
+        let limit = 40 * 32_000 + 44;
+        let parts = pcm.split_to_fit(limit).unwrap();
+
+        assert_eq!(parts.len(), 3, "{parts:?}");
+        assert!((33.0..33.4).contains(&parts[0].end), "{parts:?}");
+        assert!((61.5..62.0).contains(&parts[1].end), "{parts:?}");
+        let mut joined = Vec::new();
+        for part in &parts {
+            let piece = pcm.slice(*part);
+            assert!(piece.len() as u64 <= limit);
+            joined.extend_from_slice(Pcm::parse(&piece).unwrap().samples);
+        }
+        assert!(joined == pcm.samples, "every sample once, in order");
+    }
+
+    #[test]
+    fn a_recording_without_a_pause_still_fits_the_limit() {
+        let wav = tone(100, &[]);
+        let pcm = Pcm::parse(&wav).unwrap();
+        let limit = 40 * 32_000 + 44;
+        let parts = pcm.split_to_fit(limit).unwrap();
+        assert!(parts.iter().all(|p| pcm.slice(*p).len() as u64 <= limit));
+        assert!(close(parts.last().unwrap().end, 100.0));
+        // One that fits is one part, and an absurd limit is an answer.
+        assert_eq!(pcm.split_to_fit(100 * 32_000 + 44).unwrap().len(), 1);
+        assert!(pcm.split_to_fit(100).is_none());
     }
 
     /* -------------------------------------------- what the tool printed */

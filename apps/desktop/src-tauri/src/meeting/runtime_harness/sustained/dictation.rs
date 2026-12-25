@@ -36,6 +36,7 @@ impl Recorder for Fixture {
             duration_ms: 1000,
             gate: gate.decide(),
             truncated: false,
+            microphone_lost: false,
         })
     }
 }

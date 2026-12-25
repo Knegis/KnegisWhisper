@@ -645,7 +645,8 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
 /// `C++ (draft)` gets a syntax error, and one typing `NEAR` gets nothing.
 ///
 /// Every token is therefore quoted, which makes it a literal phrase term, and
-/// embedded quotes are doubled. The tokens are combined with `AND` so more words
+/// embedded quotes are doubled. The `*` after the quotes is ours: a word finds
+/// the words that begin with it, so "budget" finds "budgeten" (KNEG-726). The tokens are combined with `AND` so more words
 /// narrows the search, which is what people expect from a search box.
 #[must_use]
 pub fn escape_query(input: &str) -> Option<String> {
@@ -657,14 +658,23 @@ pub fn escape_query(input: &str) -> Option<String> {
     Some(tokens.join(" AND "))
 }
 
-/// Each searchable word of `input` as a quoted FTS5 phrase term.
+/// Each searchable word of `input` as a quoted FTS5 prefix term.
+///
+/// A word that ends in something FTS5 doesn't index is matched whole: "C++" is
+/// indexed as "c", and every word that begins with a c is not what was asked.
 fn query_tokens(input: &str) -> Vec<String> {
     input
         .split_whitespace()
         // Keep only characters FTS5's default tokenizer would index anyway.
-        .map(|token| token.replace('"', "\"\""))
         .filter(|token| token.chars().any(char::is_alphanumeric))
-        .map(|token| format!("\"{token}\""))
+        .map(|token| {
+            let begins = if token.ends_with(char::is_alphanumeric) {
+                "*"
+            } else {
+                ""
+            };
+            format!("\"{}\"{begins}", token.replace('"', "\"\""))
+        })
         .collect()
 }
 
@@ -1649,7 +1659,7 @@ mod tests {
     fn ordinary_words_become_an_and_query() {
         assert_eq!(
             escape_query("warehouse plan").as_deref(),
-            Some("\"warehouse\" AND \"plan\"")
+            Some("\"warehouse\"* AND \"plan\"*")
         );
     }
 
@@ -1678,7 +1688,7 @@ mod tests {
     #[test]
     fn an_embedded_quote_is_doubled() {
         let escaped = escape_query("say \"hello\"").unwrap();
-        assert!(escaped.contains("\"\""), "{escaped}");
+        assert_eq!(escaped, r#""say"* AND """hello""""#);
     }
 
     #[test]
@@ -1712,6 +1722,26 @@ mod tests {
             "the match should be marked: {:?}",
             hits[0].snippet
         );
+    }
+
+    /// KNEG-726: Swedish puts the article on the word, so a search for the
+    /// word itself found nothing.
+    #[tokio::test]
+    async fn a_word_finds_its_longer_forms() {
+        let db = db().await;
+        let p = db.pool();
+        add(p, "Möte", "vi gick igenom budgeten för Åre").await;
+        add(p, "Kurs", "a course on C").await;
+
+        for query in ["budget", "budgeten", "bud åre", "möt"] {
+            assert_eq!(search(p, query, 10).await.unwrap().len(), 1, "{query}");
+        }
+        for query in ["udget", "budgetens", "budget lunch"] {
+            assert!(search(p, query, 10).await.unwrap().is_empty(), "{query}");
+        }
+        // Not every word that begins with a c.
+        add(p, "Other", "coffee").await;
+        assert_eq!(search(p, "C++", 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

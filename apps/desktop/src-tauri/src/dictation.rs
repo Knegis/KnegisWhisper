@@ -31,10 +31,10 @@ use std::sync::{mpsc, Arc, RwLock};
 use ts_rs::TS;
 
 use kw_app_core::dictation::{
-    Capture, Cleanup, DictationError, History, HistoryEntry, Inserter, InsertionFailure,
-    InsertionResult, Recorder, SessionState, StateSink, Transcribed, Transcriber,
+    Capture, Cleanup, CutShort, DictationError, History, HistoryEntry, Inserter, InsertionFailure,
+    InsertionResult, Recorder, Retried, SessionState, StateSink, Transcribed, Transcriber,
 };
-use kw_network_policy::NetworkPolicy;
+use kw_network_policy::{DestinationChange, NetworkPolicy};
 use kw_platform::insertion::{SystemClipboard, TextInserter};
 use kw_security::CredentialStore;
 use kw_storage::{transcriptions, Db};
@@ -48,8 +48,8 @@ pub const STATE_EVENT: &str = "dictation-state";
 /// The event a finished dictation is reported on.
 pub const OUTCOME_EVENT: &str = "dictation-outcome";
 
-/// What the floating microphone is told of a dictation cut short: the minutes
-/// kept, and never the text (KNEG-602).
+/// What the floating microphone is told of a dictation cut short: why, and
+/// never the text (KNEG-602, KNEG-708).
 pub const OVERLAY_NOTICE_EVENT: &str = "overlay-dictation-notice";
 
 /* --------------------------------------------------------------- state sink */
@@ -86,7 +86,7 @@ impl StateSink for EventSink {
         // Reconcile the recording box or persistent microphone from the same
         // authoritative state. An idle floating button is not a recording
         // indicator in diagnostics.
-        crate::persistent_overlay::state_changed(&self.app, state.is_recording());
+        crate::persistent_overlay::state_changed(&self.app, state);
 
         // The tray is the only indicator that is always on screen, so it says so
         // too. Through `dictating` rather than a setter, because a meeting may
@@ -149,6 +149,8 @@ pub struct LocalTargets {
     pub transcription_users: crate::local_model::ServerUsers,
     /// Where the llama server is listening, if it is.
     pub generation: crate::local_llm::LocalEndpoint,
+    /// How cleanup starts that server when it isn't running.
+    pub generation_start: Arc<dyn crate::local_llm::StartText>,
 }
 
 /// What a press of the dictation key did (KNEG-388).
@@ -257,6 +259,7 @@ impl DictationRuntime {
             transcription_switching: switching,
             transcription_users: local_users,
             generation: local_llm,
+            generation_start,
         } = local;
 
         // Each recording's level goes to the Dictation page and the overlay
@@ -296,6 +299,7 @@ impl DictationRuntime {
                 credentials,
                 Arc::clone(&cleanup),
                 local_llm,
+                generation_start,
             )),
             Arc::new(ClipboardInserter::new()),
             Arc::new(DbHistory::new(db.clone())),
@@ -358,6 +362,54 @@ impl DictationRuntime {
         read_route_settings(&self.db).await
     }
 
+    /// Where speech goes now, checked before any is sent or recorded.
+    ///
+    /// Hold the first half until the session is no longer idle: route writers
+    /// use the same gate, so the destination cannot change in between.
+    async fn destination(&self) -> Result<(DestinationChange, Transport), String> {
+        if let Some(refusal) = start_refusal(self.switching.in_progress()) {
+            return Err(refusal);
+        }
+        let settings = self
+            .processing
+            .dictation_settings()
+            .map_err(|e| e.to_string())?;
+        let route = resolve_saved_route(&self.db).await.map_err(|error| {
+            self.incidents
+                .annotate(crate::diagnostics::Issue::Destination, &error)
+        })?;
+        self.processing
+            .ensure(route.on_device())
+            .map_err(|e| e.to_string())?;
+        if matches!(route, Transport::Local { .. }) {
+            self.recognition
+                .check_local_choice(&self.db)
+                .await
+                .map_err(|error| {
+                    self.incidents
+                        .annotate(crate::diagnostics::Issue::Destination, &error)
+                })?;
+        }
+        Ok((settings, route))
+    }
+
+    /// Transcribe a recording that failed, with the service chosen now.
+    /// `false` when it heard no words, and the recording is still kept.
+    pub async fn retry(&self, id: u64) -> Result<bool, String> {
+        if crate::automation::exiting() {
+            return Err("KnegisWhisper is closing.".to_owned());
+        }
+        let (_settings, route) = self.destination().await?;
+        match self.session.retry(id, &route).await {
+            Ok(result) => Ok(result == Retried::Transcribed),
+            Err(DictationError::NotRecording) => {
+                Err("This recording is no longer kept.".to_owned())
+            }
+            Err(error @ DictationError::Busy) => Err(error.to_string()),
+            Err(_) => Err(self.incidents.explain(crate::diagnostics::Issue::Provider)),
+        }
+    }
+
     /// Start if idle, finish if recording.
     ///
     /// One entry point because that is what a single hotkey means. A press while
@@ -376,30 +428,7 @@ impl DictationRuntime {
         }
         match state {
             SessionState::Idle => {
-                if let Some(refusal) = start_refusal(self.switching.in_progress()) {
-                    return Err(refusal);
-                }
-                // Transition to Recording under the same gate used by route writers.
-                let _starting = self
-                    .processing
-                    .dictation_settings()
-                    .map_err(|e| e.to_string())?;
-                let route = resolve_saved_route(&self.db).await.map_err(|error| {
-                    self.incidents
-                        .annotate(crate::diagnostics::Issue::Destination, &error)
-                })?;
-                self.processing
-                    .ensure(route.on_device())
-                    .map_err(|e| e.to_string())?;
-                if matches!(route, Transport::Local { .. }) {
-                    self.recognition
-                        .check_local_choice(&self.db)
-                        .await
-                        .map_err(|error| {
-                            self.incidents
-                                .annotate(crate::diagnostics::Issue::Destination, &error)
-                        })?;
-                }
+                let (_starting, route) = self.destination().await?;
                 self.session
                     .start_recording_on(route)
                     .await
@@ -505,6 +534,26 @@ pub fn dictation_pending_paste(
     dismiss: Option<u64>,
 ) -> Option<(u64, String)> {
     runtime.session.pending_paste(dismiss)
+}
+
+/// The oldest recording that could not be transcribed: its id and length in
+/// milliseconds. `discard` first throws that one away.
+#[tauri::command]
+pub fn dictation_kept_recording(
+    runtime: tauri::State<'_, Arc<DictationRuntime>>,
+    discard: Option<u64>,
+) -> Option<(u64, u64)> {
+    runtime.session.kept_recording(discard)
+}
+
+/// Transcribe a kept recording. The text then waits in
+/// [`dictation_pending_paste`]; `false` when no words were heard.
+#[tauri::command]
+pub async fn dictation_retry(
+    runtime: tauri::State<'_, Arc<DictationRuntime>>,
+    id: u64,
+) -> Result<bool, String> {
+    runtime.retry(id).await
 }
 
 /// Abandon the recording.
@@ -706,17 +755,21 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
             }
         }
     };
-    let told = match overlay_message(&outcome) {
+    let message = overlay_message(&outcome);
+    let has_message = message.is_some();
+    let told = match message {
         Some(OverlayMessage::Failed(message)) => {
             crate::window_ipc::deliver(app, "overlay", "overlay-dictation-error", &message)
         }
-        Some(OverlayMessage::CutShort(minutes)) => {
-            crate::window_ipc::deliver(app, "overlay", OVERLAY_NOTICE_EVENT, &minutes)
+        Some(OverlayMessage::CutShort(why)) => {
+            crate::window_ipc::deliver(app, "overlay", OVERLAY_NOTICE_EVENT, &why)
         }
         None => Ok(()),
     };
-    if let Err(err) = told {
-        tracing::warn!(error = %err, "could not report to the floating microphone");
+    match told {
+        Ok(()) if has_message => crate::persistent_overlay::message_sent(app),
+        Ok(()) => {}
+        Err(err) => tracing::warn!(error = %err, "could not report to the overlay"),
     }
     if let Err(err) = crate::window_ipc::deliver(app, "main", OUTCOME_EVENT, &outcome) {
         tracing::warn!(error = %err, "could not report the dictation outcome");
@@ -728,10 +781,10 @@ fn report(app: &AppHandle, outcome: Result<kw_app_core::dictation::Outcome, Stri
 enum OverlayMessage {
     /// Why it failed.
     Failed(String),
-    /// It was typed, but only this many minutes were kept (KNEG-602). The
+    /// It was typed, but holds less than was said (KNEG-602). The
     /// dashboard may be on another page or hidden in the tray, and this is
     /// the surface that is in view while dictating.
-    CutShort(u32),
+    CutShort(CutShort),
 }
 
 /// Failures and a cut, nothing else: a successful dictation's text stays in
@@ -742,9 +795,9 @@ fn overlay_message(outcome: &kw_app_core::dictation::Outcome) -> Option<OverlayM
             Some(OverlayMessage::Failed(message.clone()))
         }
         kw_app_core::dictation::Outcome::Inserted {
-            kept_minutes: Some(minutes),
+            cut_short: Some(why),
             ..
-        } => Some(OverlayMessage::CutShort(*minutes)),
+        } => Some(OverlayMessage::CutShort(*why)),
         _ => None,
     }
 }

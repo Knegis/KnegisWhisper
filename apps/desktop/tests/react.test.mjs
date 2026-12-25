@@ -49,6 +49,19 @@ test("a successful retry clears the read error without erasing a failed mutation
   assert.equal(host.textContent, "write failed");
 });
 
+test("a change that failed half way is read again (KNEG-726)", async () => {
+  const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
+  let api, stored = "off";
+  const load = async () => stored;
+  function Probe() {
+    api = useRefresh(load);
+    return h("div", null, `${api.data} ${api.error ?? ""}`);
+  }
+  await mount(Probe);
+  await act(() => api.guard(async () => { stored = "half"; throw Error("write failed"); }));
+  assert.equal(host.textContent, "half write failed");
+});
+
 test("health polling uses the lightweight command and clears the timer on unmount", async t => {
   const { LocalServerHealth } = await vite.ssrLoadModule("/src/components/LocalServerHealth.tsx");
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -345,4 +358,54 @@ test("updating the floating meeting session cannot leave a previous calendar lin
   assert.doesNotMatch(host.textContent, /Previous calendar event/);
   assert.match(host.textContent, /Current calendar event/);
   assert.equal(host.querySelectorAll(".live-language").length, 1);
+});
+
+test("a recording that could not be transcribed can be tried again until its text is there", async () => {
+  mockWindows("main");
+  let kept = [4, 125_000], text = null, answer = () => { throw "The speech service could not transcribe this."; };
+  const calls = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "dictation_kept_recording") return kept;
+    if (cmd === "dictation_pending_paste") return text;
+    if (cmd === "dictation_retry") { calls.push(args); return answer(); }
+    return null;
+  }, { shouldMockEvents: true });
+  const { PendingPaste } = await vite.ssrLoadModule("/src/components/PendingPaste.tsx");
+  await mount(PendingPaste);
+  const button = (name) => [...host.querySelectorAll("button")].find(b => b.textContent === name);
+  assert.match(host.textContent, /Couldn't transcribe your dictation/);
+  assert.match(host.textContent, /2 min/);
+
+  await act(async () => button("Try again").click());
+  assert.deepEqual(calls, [{ id: 4 }]);
+  assert.match(host.querySelector('[role="alert"]').textContent, /could not transcribe this/);
+
+  answer = () => false;
+  await act(async () => button("Try again").click());
+  assert.match(host.querySelector('[role="alert"]').textContent, /No words were heard/);
+  assert.ok(button("Discard recording"), "nothing heard keeps the recording");
+
+  answer = () => { kept = null; text = [4, "what was said"]; return true; };
+  await act(async () => button("Try again").click());
+  assert.doesNotMatch(host.textContent, /Couldn't transcribe/);
+  assert.match(host.textContent, /what was said/);
+  assert.ok(button("Copy transcript"));
+});
+
+test("discarding a kept recording names it and shows the next one", async () => {
+  mockWindows("main");
+  const queue = [[4, 60_000], [7, 180_000]], discarded = [];
+  mockIPC((cmd, args) => {
+    if (cmd !== "dictation_kept_recording") return null;
+    if (args.discard !== null) { discarded.push(args.discard); queue.shift(); }
+    return queue[0] ?? null;
+  }, { shouldMockEvents: true });
+  const { PendingPaste } = await vite.ssrLoadModule("/src/components/PendingPaste.tsx");
+  await mount(PendingPaste);
+  const discard = () => [...host.querySelectorAll("button")].find(b => b.textContent === "Discard recording");
+  await act(async () => discard().click());
+  assert.match(host.textContent, /3 min/);
+  await act(async () => discard().click());
+  assert.deepEqual(discarded, [4, 7]);
+  assert.equal(discard(), undefined);
 });

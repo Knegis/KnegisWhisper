@@ -164,7 +164,7 @@ pub async fn prune_calendars(
     account_email: &str,
     keep_ids: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let removed = prune_calendars_on(&mut *tx, kind, account_email, keep_ids).await?;
     tx.commit().await?;
     Ok(removed)

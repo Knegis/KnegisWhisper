@@ -124,6 +124,7 @@ const DIAGNOSTICS: Diagnostics = {
   os: "windows",
   arch: "x86_64",
   webviewVersion: "121.0.2277.128",
+  dataFolderWarning: null,
   credentialStore: {
     state: "available",
     backend: "Windows Credential Manager",
@@ -659,6 +660,7 @@ let meetingStatus: MeetingStatus = {
   calendarChoices: [],
   elapsedSeconds: 0,
   sources: null,
+  lostSources: { microphone: null, systemAudio: null },
   systemAudio: DIAGNOSTICS.systemAudio,
   // What this machine reported on 2026-09-01, so the harness shows the state a
   // Windows user actually has rather than an invented one.
@@ -1088,13 +1090,14 @@ function fixtureEndpointStaysOnDevice(raw: string): boolean {
 function resolvedRoute(): RouteReport {
   const [only, ...more] = localLanguages;
   return dictationRoute.useLocal
-    ? { destination: "local model", isLocal: true, leavesDevice: false, problem: null, cloudLanguage: null }
+    ? { destination: "local model", isLocal: true, leavesDevice: false, problem: null, cloudLanguage: null, cloudModel: null }
     : {
         destination: dictationRoute.provider,
         isLocal: false,
         leavesDevice: true,
         problem: null,
         cloudLanguage: only !== undefined && more.length === 0 ? only : null,
+        cloudModel: dictationRoute.model,
       };
 }
 
@@ -2682,13 +2685,15 @@ const HANDLERS: FixtureHandlers = {
   dictation_state: () => "idle" satisfies SessionState,
   overlay_toggle: () => undefined,
   dictation_pending_paste: () => null,
+  dictation_kept_recording: () => null,
+  dictation_retry: () => true,
   dictation_toggle: () =>
     ({
       outcome: "inserted",
       text: "Dictated text from the dev fixtures.",
       clipboardRestored: true,
       historyId: 42,
-      keptMinutes: null,
+      cutShort: null,
     }) satisfies Outcome,
   dictation_cancel: () => ({ outcome: "cancelled" }) satisfies Outcome,
   input_devices: () => INPUT_DEVICES,
@@ -3348,7 +3353,7 @@ const devConsole = {
   setupReceipts() { return { downloads: [...setupDownloads], route: resolvedRoute(), languages: localLanguages, model: LOCAL_MODELS.runningModel }; },
   firstDictation() {
     windowMessage("dictation-outcome", {
-      outcome: "inserted", text: "My first sentence.", clipboardRestored: true, historyId: null, keptMinutes: null,
+      outcome: "inserted", text: "My first sentence.", clipboardRestored: true, historyId: null, cutShort: null,
     } satisfies Outcome);
   },
   dictationState(state: SessionState) {
@@ -3411,10 +3416,10 @@ const devConsole = {
       text: "Everything said in the first half hour of a long dictation.",
       clipboardRestored: true,
       historyId: id,
-      keptMinutes,
+      cutShort: { reason: "limit", minutes: keptMinutes },
     } satisfies Outcome);
-    // As `report` tells the floating microphone: the minutes, never the text.
-    windowMessage("overlay-dictation-notice", keptMinutes);
+    // As `report` tells the floating microphone: why, never the text.
+    windowMessage("overlay-dictation-notice", { reason: "limit", minutes: keptMinutes });
   },
   /**
    * A failed dictation, so `.microphone-error` -- the floating microphone's

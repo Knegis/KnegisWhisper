@@ -96,7 +96,7 @@ pub async fn update(
         .map(|w| validate_word(w))
         .collect::<Result<Vec<_>, _>>()?;
     let mut change = DictionaryChange::default();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let existing: Vec<String> = sqlx::query_scalar("SELECT word FROM custom_dictionary")
         .fetch_all(&mut *tx)
@@ -143,7 +143,7 @@ pub async fn update(
 
 /// Merge legacy meeting terms exactly once, in the same transaction as the marker.
 pub async fn migrate_vocabulary(pool: &SqlitePool) -> Result<(), StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let done: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vocabulary.migrated'")
             .fetch_optional(&mut *tx)
@@ -187,7 +187,7 @@ pub async fn migrate_vocabulary(pool: &SqlitePool) -> Result<(), StorageError> {
 /// Editing preserves identity and provenance; a duplicate is a visible error.
 pub async fn edit(pool: &SqlitePool, id: i64, word: &str) -> Result<(), StorageError> {
     let word = validate_word(word)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let others: Vec<String> =
         sqlx::query_scalar("SELECT word FROM custom_dictionary WHERE id != ?")
             .bind(id)
@@ -216,7 +216,7 @@ pub async fn edit(pool: &SqlitePool, id: i64, word: &str) -> Result<(), StorageE
 
 /// Delete by identity and return the original entry for a session-scoped undo.
 pub async fn delete(pool: &SqlitePool, id: i64) -> Result<DictionaryWord, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let word: DictionaryWord =
         sqlx::query_as("SELECT id, word, source, created_at FROM custom_dictionary WHERE id = ?")
             .bind(id)
@@ -248,7 +248,7 @@ pub async fn replace(pool: &SqlitePool, words: &[String]) -> Result<(), StorageE
         .iter()
         .map(|w| validate_word(w))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, word FROM custom_dictionary")
         .fetch_all(&mut *tx)
         .await?;
@@ -304,6 +304,43 @@ mod tests {
         restore(db.pool(), &removed).await.unwrap();
         assert_eq!(all(db.pool()).await.unwrap(), before);
         assert!(update(db.pool(), &[word], &[]).await.is_err());
+    }
+
+    /// KNEG-720: these read first, so a write that landed before their own
+    /// made SQLite refuse them at once with "database is locked".
+    #[tokio::test]
+    async fn an_edit_waits_for_another_write_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("words.db")).await.unwrap();
+        update(db.pool(), &owned(&["alpha", "beta", "gamma"]), &[])
+            .await
+            .unwrap();
+        let ids: Vec<i64> = all(db.pool()).await.unwrap().iter().map(|w| w.id).collect();
+
+        for write in 0..5 {
+            let mut other = db.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("UPDATE custom_dictionary SET source = source")
+                .execute(&mut *other)
+                .await
+                .unwrap();
+            let pool = db.pool().clone();
+            let ids = ids.clone();
+            let edit = tokio::spawn(async move {
+                match write {
+                    0 => update(&pool, &owned(&["delta"]), &[]).await.map(|_| ()),
+                    1 => edit(&pool, ids[0], "epsilon").await,
+                    2 => delete(&pool, ids[1]).await.map(|_| ()),
+                    3 => replace(&pool, &owned(&["zeta"])).await,
+                    _ => migrate_vocabulary(&pool).await,
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            other.commit().await.unwrap();
+            edit.await
+                .unwrap()
+                .unwrap_or_else(|error| panic!("write {write}: {error}"));
+        }
+        assert_eq!(words(db.pool()).await.unwrap(), ["zeta"]);
     }
 
     #[tokio::test]

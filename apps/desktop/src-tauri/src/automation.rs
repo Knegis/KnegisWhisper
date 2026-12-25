@@ -76,51 +76,68 @@ fn unavailable(_: String) -> ApiError {
         "operation unavailable; check the desktop provider and device settings",
     )
 }
-/// Only remove generated upload files, never recursively follow a supplied path.
-pub fn clean_uploads(directory: &Path) -> std::io::Result<()> {
-    if !directory.exists() {
-        return Ok(());
+/// What is in `directory`, or nothing when it can't be read.
+fn entries(directory: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
+    std::fs::read_dir(directory)
+        .inspect_err(|error| {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%error, "could not look for temporary files an earlier run left");
+            }
+        })
+        .into_iter()
+        .flatten()
+        .flatten()
+}
+
+/// Remove a file an earlier run left. Startup calls this, so a file another
+/// program holds is logged and left for the next start: it used to keep the
+/// application from opening at all (KNEG-713).
+fn remove_left(entry: &std::fs::DirEntry) {
+    if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        return;
     }
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file()
-            && entry
-                .path()
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+    if let Err(error) = std::fs::remove_file(entry.path()) {
+        tracing::warn!(%error, "could not remove a temporary file an earlier run left");
+    }
+}
+
+/// Only remove generated upload files, never recursively follow a supplied path.
+pub fn clean_uploads(directory: &Path) {
+    for entry in entries(directory) {
+        if entry
+            .path()
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
         {
-            std::fs::remove_file(entry.path())?;
+            remove_left(&entry);
         }
     }
-    Ok(())
 }
 
 /// Recover decoded scratch audio after a process crash, using durable job IDs
 /// as ownership evidence. Never recurse into an unknown directory or symlink.
-pub async fn clean_job_scratch(db: &kw_storage::Db, directory: &Path) -> anyhow::Result<()> {
-    if !directory.exists() {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        let id = entry.file_name().to_string_lossy().into_owned();
-        if !entry.file_type()?.is_dir()
+pub async fn clean_job_scratch(db: &kw_storage::Db, directory: &Path) {
+    for job in entries(directory) {
+        let id = job.file_name().to_string_lossy().into_owned();
+        if !job.file_type().is_ok_and(|kind| kind.is_dir())
             || uuid::Uuid::parse_str(&id).is_err()
-            || kw_storage::jobs::get(db.pool(), &id).await?.is_none()
+            || !matches!(kw_storage::jobs::get(db.pool(), &id).await, Ok(Some(_)))
         {
             continue;
         }
-        let audio = entry.path().join("converted.wav");
-        if let Ok(metadata) = std::fs::symlink_metadata(&audio) {
-            if metadata.file_type().is_file() {
-                std::fs::remove_file(&audio)?;
+        for file in entries(&job.path()) {
+            let name = file.file_name();
+            // The copy of a picked file keeps that file's extension.
+            if name == "converted.wav"
+                || Path::new(&name).file_stem() == Some(crate::picked_input::STAGED.as_ref())
+            {
+                remove_left(&file);
             }
         }
         // Empty-directory removal deliberately preserves unexpected contents.
-        let _ = std::fs::remove_dir(entry.path());
+        let _ = std::fs::remove_dir(job.path());
     }
-    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -276,6 +293,53 @@ mod tests {
         assert_eq!(super::meeting_status_for_api(idle.clone()), idle);
     }
 
+    /// KNEG-713: one file held by another program kept the app from starting.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[allow(clippy::indexing_slicing)]
+    async fn a_file_another_program_holds_is_left_and_the_rest_still_goes() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let hold = |path: &std::path::Path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let uploads = directory.path().join("api-uploads");
+        std::fs::create_dir(&uploads).unwrap();
+        let files: Vec<_> = (0..3)
+            .map(|_| uploads.join(format!("{}.wav", uuid::Uuid::new_v4())))
+            .collect();
+        for file in &files {
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        std::fs::write(uploads.join("theirs.wav"), b"keep").unwrap();
+        let held = hold(&files[1]);
+        super::clean_uploads(&uploads);
+        assert_eq!(files.iter().filter(|file| file.exists()).count(), 1);
+        drop(held);
+        super::clean_uploads(&uploads);
+        assert!(files.iter().all(|file| !file.exists()));
+        assert!(uploads.join("theirs.wav").exists());
+
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let import = directory.path().join("import");
+        let jobs: Vec<_> = (0..2).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        for id in &jobs {
+            kw_storage::jobs::create(db.pool(), id).await.unwrap();
+            std::fs::create_dir_all(import.join(id)).unwrap();
+            std::fs::write(import.join(id).join("converted.wav"), b"fixture").unwrap();
+        }
+        let held = hold(&import.join(&jobs[0]).join("converted.wav"));
+        super::clean_job_scratch(&db, &import).await;
+        assert!(import.join(&jobs[0]).exists() && !import.join(&jobs[1]).exists());
+        drop(held);
+        // A folder that isn't there is nothing to clean.
+        super::clean_uploads(&directory.path().join("none"));
+    }
+
     #[tokio::test]
     async fn crash_cleanup_removes_only_audio_owned_by_a_durable_job() {
         let directory = tempfile::tempdir().unwrap();
@@ -286,10 +350,13 @@ mod tests {
         for id in [&known, &unknown] {
             std::fs::create_dir(directory.path().join(id)).unwrap();
             std::fs::write(directory.path().join(id).join("converted.wav"), b"fixture").unwrap();
-        }
-        super::clean_job_scratch(&db, directory.path())
-            .await
+            std::fs::write(
+                directory.path().join(id).join("picked-input.m4a"),
+                b"fixture",
+            )
             .unwrap();
+        }
+        super::clean_job_scratch(&db, directory.path()).await;
         assert!(!directory.path().join(&known).exists());
         assert!(directory
             .path()

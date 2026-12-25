@@ -194,6 +194,7 @@ impl Recorder for MicRecorder {
             duration_ms: recording.duration_ms,
             gate: recording.gate,
             truncated: recording.truncated,
+            microphone_lost: recording.device_lost,
         })
     }
 

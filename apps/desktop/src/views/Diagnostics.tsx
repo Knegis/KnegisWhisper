@@ -210,7 +210,7 @@ export function DiagnosticsView({ diagnostics: initial }: { diagnostics: Diagnos
           {...(diagnostics.modelCache.fellBack
             ? {
                 detail:
-                  "the per-user location contains a space or a non-ASCII character, which the native speech binaries cannot read, so a machine-wide location is used instead",
+                  "the per-user location contains a letter such as å or é, which the native speech binaries cannot read, so a machine-wide location is used instead",
               }
             : {})}
         />

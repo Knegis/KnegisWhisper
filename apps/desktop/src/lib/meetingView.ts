@@ -477,6 +477,19 @@ export function recentPicture(id: number): "dusk" | "streak" | "orb" {
 }
 
 
+/**
+ * What a running meeting has stopped hearing, and what that means (KNEG-708), or null while every
+ * capture is there. Short: the floating panel shows it on one or two lines.
+ */
+export function lostSourcesLine(lost: import("../generated/ipc-types.js").LostSources | null | undefined): string | null {
+  const microphone = (lost?.microphone ?? null) !== null;
+  const system = (lost?.systemAudio ?? null) !== null;
+  if (microphone && system) return "The microphone and system audio stopped. Nothing is being recorded.";
+  if (microphone) return "The microphone stopped. What you say isn’t being recorded.";
+  if (system) return "System audio stopped. The other participants aren’t being recorded.";
+  return null;
+}
+
 /** Keep provider diagnostics and meeting content off the shareable indicator. */
 export function captionInterruption(kind: import("../generated/ipc-types.js").CaptionInterruption | null | undefined): string {
   switch (kind) {

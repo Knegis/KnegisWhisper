@@ -143,8 +143,8 @@ use notes::{
     can_label, select_transcript, transcribed_by, unlabelled, whisper_for_note, SavedTranscript,
     WholePass,
 };
-pub use recorder::Delivered;
 use recorder::{spawn_recorder, Finished, Recorder, RecorderCommand, RecorderEnd, Unwritten};
+pub use recorder::{Delivered, LostSources};
 pub use removal::RecordingRemoval;
 use watcher::{Transition, WatchState};
 
@@ -463,6 +463,8 @@ pub struct MeetingStatus {
     pub plan: Option<MeetingPlan>,
     pub elapsed_seconds: f64,
     pub sources: Option<Sources>,
+    /// Captures of the running meeting that have stopped.
+    pub lost_sources: LostSources,
     /// What this platform can do about system audio, whether or not a meeting is
     /// running.
     pub system_audio: SystemAudioSupport,
@@ -685,6 +687,7 @@ struct Live {
     /// recording is the artefact that cannot be recreated.
     recording_path: std::path::PathBuf,
     sources: Sources,
+    lost: tokio::sync::watch::Receiver<LostSources>,
     started: std::time::Instant,
     /// What the meeting is saved as, as chosen before Start (KNEG-365).
     plan: MeetingPlan,
@@ -1025,6 +1028,7 @@ impl MeetingRuntime {
                 calendar_choices: Vec::new(),
                 elapsed_seconds: 0.0,
                 sources: None,
+                lost_sources: LostSources::default(),
                 system_audio,
                 microphone,
                 detected,
@@ -1062,6 +1066,7 @@ impl MeetingRuntime {
                     calendar_choices: live.calendar_choices.clone(),
                     elapsed_seconds: live.started.elapsed().as_secs_f64(),
                     sources: Some(live.sources.clone()),
+                    lost_sources: *live.lost.borrow(),
                     system_audio,
                     microphone,
                     detected,
@@ -1083,6 +1088,7 @@ impl MeetingRuntime {
                     calendar_choices: Vec::new(),
                     elapsed_seconds: 0.0,
                     sources: None,
+                    lost_sources: LostSources::default(),
                     system_audio,
                     microphone,
                     detected,

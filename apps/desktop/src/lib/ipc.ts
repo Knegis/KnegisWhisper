@@ -163,6 +163,7 @@ import type {
   NoteRecordingState,
   NoteUpdateRequest,
   Offer,
+  CutShort,
   Outcome,
   OverlayStatus,
   ParticipantRequest,
@@ -555,7 +556,8 @@ export function onMeetingEditUnconfirmed(handler: () => void): UnlistenFn {
   return onWindowMessage("meeting-edit-unconfirmed", handler);
 }
 
-export function onMeetingIndicatorLost(handler: () => void): UnlistenFn {
+/** `slept`: the computer slept, so the recording sign could not be confirmed (KNEG-725). */
+export function onMeetingIndicatorLost(handler: (slept: boolean) => void): UnlistenFn {
   return onWindowMessage("meeting-indicator-lost", handler);
 }
 
@@ -1344,6 +1346,22 @@ export function pendingPaste(dismiss: number | null = null): Promise<[number, st
   return invoke("dictation_pending_paste", { dismiss });
 }
 
+/**
+ * The oldest recording that could not be transcribed, as its id and length in
+ * milliseconds. `discard` first throws that one away.
+ */
+export function keptRecording(discard: number | null = null): Promise<[number, number] | null> {
+  return invoke("dictation_kept_recording", { discard });
+}
+
+/**
+ * Transcribe a kept recording with the service chosen now. The text joins
+ * `pendingPaste`. False when no words were heard, and the recording stays.
+ */
+export function retryRecording(id: number): Promise<boolean> {
+  return invoke("dictation_retry", { id });
+}
+
 export async function getDictationState(): Promise<SessionState> {
   return invoke("dictation_state");
 }
@@ -1422,7 +1440,7 @@ export async function onOverlayDictationError(handler: (message: string) => void
 }
 
 /** A dictation was typed but cut short: the minutes kept, never its text (KNEG-602). */
-export async function onOverlayDictationNotice(handler: (keptMinutes: number) => void): Promise<UnlistenFn> {
+export async function onOverlayDictationNotice(handler: (why: CutShort) => void): Promise<UnlistenFn> {
   return onWindowMessage("overlay-dictation-notice", handler);
 }
 

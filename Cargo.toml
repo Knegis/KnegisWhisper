@@ -202,7 +202,10 @@ unimplemented = "warn"
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# Not "abort": a panic in one task must not end a recording in another. The
+# meeting recorder notices its own thread dying and saves what it had, which
+# only works when the thread unwinds (KNEG-717).
+panic = "unwind"
 strip = true
 
 [profile.dev]

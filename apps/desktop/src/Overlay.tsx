@@ -56,7 +56,7 @@ export function Overlay() {
       }),
       listener(onOverlayPreferences, value => { prefRevision++; setPrefs(value); }),
       listener(onOverlayDictationError, message => { setNotice(null); setError(message); }),
-      listener(onOverlayDictationNotice, minutes => { setError(null); setNotice(cutShortNote(minutes)); }),
+      listener(onOverlayDictationNotice, why => { setError(null); setNotice(cutShortNote(why)); }),
     ], failed, live => {
       const before = revision;
       const beforePrefs = prefRevision;
@@ -111,6 +111,10 @@ export function Overlay() {
     }
   };
   if (!prefs?.enabled) {
+    // Rust shows the box for a few seconds with why the last dictation failed or was cut
+    // short: with the floating microphone off nothing else on screen says so (KNEG-721).
+    const said = state === "idle" ? error ?? notice : null;
+    if (said !== null) return <div className="overlay overlay-said" role={error ? "alert" : "status"}><StatusDot tone={error ? "bad" : "off"} /><span className="overlay-message">{said}</span></div>;
     const label = state === null ? unavailable ? "State unknown" : "..." : state === "recording" ? "Recording" : state === "transcribing" ? "Transcribing" : state === "inserting" ? "Inserting" : "Ready";
     // The microphone's live level beside "Recording" (KNEG-371), mounted only while recording.
     return <div className={`overlay overlay-${state ?? "idle"}`}><span className={`indicator indicator-${state === "recording" ? "recording" : "idle"}`} aria-hidden="true"/><span className="overlay-text">{label}</span>{state === "recording" ? <LevelMeter session="dictation" source="microphone" segments={8} className="overlay-level"/> : null}{state === "transcribing" ? <span className="overlay-dots" aria-hidden="true"><span /><span /><span /></span> : null}</div>;

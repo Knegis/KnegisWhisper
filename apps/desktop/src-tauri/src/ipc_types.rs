@@ -201,6 +201,7 @@ fn render() -> String {
             crate::meeting::MeetingState,
             crate::meeting::Sources,
             crate::meeting::Delivered,
+            crate::meeting::LostSources,
             crate::meeting::MeetingPlan,
             crate::meeting::LinkedEvent,
             crate::meeting::CalendarLinkChoice,
@@ -266,6 +267,7 @@ fn render() -> String {
         "dictation" => [
             kw_app_core::dictation::SessionState,
             kw_audio_core::GateReason,
+            kw_app_core::dictation::CutShort,
             kw_app_core::dictation::Outcome,
             kw_audio_core::InputDevice,
             crate::dictation::RouteReport,

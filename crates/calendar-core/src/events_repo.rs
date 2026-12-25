@@ -193,7 +193,7 @@ pub async fn replace_window(
     rows: &[EventRow],
     keep_ids: &[String],
 ) -> Result<u64, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     for row in rows {
         upsert_on(&mut *tx, row).await?;
     }

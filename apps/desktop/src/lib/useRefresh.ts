@@ -8,9 +8,10 @@
  * the route the backend resolved rather than the one the click intended. A view
  * that keeps its own copy of backend state is a view that can disagree with it.
  *
- * `guard` is the other half: it clears the error, runs the mutation, re-reads,
- * and puts any failure on screen. Nothing here swallows an exception — a button
- * that silently does nothing is the defect this shape exists to prevent.
+ * `guard` is the other half: it clears the error, runs the mutation, re-reads
+ * whether or not it worked, and puts any failure on screen. Nothing here
+ * swallows an exception — a button that silently does nothing is the defect
+ * this shape exists to prevent.
  */
 
 import { refusalText } from "./refusal.js";
@@ -83,7 +84,10 @@ export function useRefresh<T>(
         await work();
         if (generation === mutationGeneration.current) await reload();
       } catch (e) {
-        if (generation === mutationGeneration.current) setFailure({ detail: message(e), refusal: refusalText(e) });
+        if (generation !== mutationGeneration.current) return;
+        setFailure({ detail: message(e), refusal: refusalText(e) });
+        // It may have failed half way, and it dropped any read under way.
+        await reload();
       }
     },
     [reload],

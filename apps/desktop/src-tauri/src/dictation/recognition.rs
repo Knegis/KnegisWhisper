@@ -240,7 +240,15 @@ pub struct ModelCleanup {
     /// cleanup running every minute keeps it alive and cleanup switched off
     /// lets it stop.
     local: crate::local_llm::LocalEndpoint,
+    starter: Arc<dyn crate::local_llm::StartText>,
 }
+
+/// How long a finished dictation waits for the local text model, which may be
+/// loading or busy with a summary. After that the text goes in as it was said.
+const LOCAL_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+
+type Lease = tokio::sync::OwnedMutexGuard<()>;
 
 impl std::fmt::Debug for ModelCleanup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -255,20 +263,68 @@ impl ModelCleanup {
         credentials: Arc<dyn CredentialStore>,
         configured: Arc<RwLock<Option<(kw_reasoning_core::ChatRoute, String)>>>,
         local: crate::local_llm::LocalEndpoint,
+        starter: Arc<dyn crate::local_llm::StartText>,
     ) -> Self {
         Self {
             policy,
             credentials,
             configured,
             local,
+            starter,
         }
+    }
+
+    fn configured(&self) -> Option<(kw_reasoning_core::ChatRoute, String)> {
+        self.configured.read().ok().and_then(|held| held.clone())
+    }
+
+    /// Bring the server up, on a task of its own: one that takes longer than a
+    /// dictation waits is then up for the next. The lease comes back with it,
+    /// and is held until then so nothing uses a server that is still loading.
+    fn bring_up(&self, lease: Lease, model: String) -> tokio::task::JoinHandle<Option<Lease>> {
+        let starter = Arc::clone(&self.starter);
+        tokio::spawn(async move {
+            match starter.start(&model).await {
+                Ok(()) => Some(lease),
+                Err(error) => {
+                    tracing::warn!(%error, "could not start the local text model for cleanup");
+                    None
+                }
+            }
+        })
+    }
+
+    /// The local server and the right to use it, or `None` when it can't be
+    /// had within [`LOCAL_WAIT`].
+    async fn local_server(&self, model: String) -> Option<(Lease, kw_reasoning_core::LocalServer)> {
+        let ready = async {
+            let lease = self.local.request_lease().await;
+            let lease = self.bring_up(lease, model).await.ok()??;
+            // The read is how a use is recorded.
+            Some((lease, self.local.server()?))
+        };
+        tokio::time::timeout(LOCAL_WAIT, ready).await.ok()?
     }
 }
 
 #[async_trait::async_trait]
 impl Cleanup for ModelCleanup {
+    /// Load the local model while the person speaks, so that it is there when
+    /// they finish.
+    fn prepare(&self) {
+        let Some((kw_reasoning_core::ChatRoute::Local, model)) = self.configured() else {
+            return;
+        };
+        // Held means that a server is up, or on its way.
+        if let Some(lease) = self.local.free_lease() {
+            // A use, so that it doesn't stop for idleness meanwhile.
+            let _ = self.local.server();
+            drop(self.bring_up(lease, model));
+        }
+    }
+
     async fn clean(&self, text: &str) -> String {
-        let Some((route, model)) = self.configured.read().ok().and_then(|held| held.clone()) else {
+        let Some((route, model)) = self.configured() else {
             // Off. The raw transcript is the answer, not a failure.
             return text.to_owned();
         };
@@ -277,16 +333,16 @@ impl Cleanup for ModelCleanup {
             return text.to_owned();
         };
 
-        let _local_lease = if matches!(route, kw_reasoning_core::ChatRoute::Local) {
-            Some(self.local.request_lease().await)
+        // Only the local route is handed the server and its key.
+        let (_lease, local) = if matches!(route, kw_reasoning_core::ChatRoute::Local) {
+            let Some((lease, server)) = self.local_server(model.clone()).await else {
+                tracing::warn!("cleanup skipped: the local text model was not ready in time");
+                return text.to_owned();
+            };
+            (Some(lease), Some(server))
         } else {
-            None
+            (None, None)
         };
-
-        // Read on every route, because the read is how a use is recorded, but
-        // only the local route is handed the server and its key.
-        let local = self.local.server();
-        let local = local.filter(|_| matches!(route, kw_reasoning_core::ChatRoute::Local));
 
         // `Chat::cleanup` is already infallible by contract: it returns the
         // original on any failure, because a cleanup that errors must not lose

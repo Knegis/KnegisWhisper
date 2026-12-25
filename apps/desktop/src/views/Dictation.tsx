@@ -290,7 +290,11 @@ export function DictationView({
 
   // Subscribed once each, and removed when the page closes even before
   // `listen` has resolved (`useTauriEvent`).
-  useTauriEvent(onDictationState, setSession);
+  useTauriEvent(onDictationState, (next) => {
+    setSession(next);
+    // A retried recording ends without an outcome, and its history row changed (KNEG-706).
+    if (next === "idle") void reload();
+  });
   useTauriEvent(onDictationOutcome, (outcome: DictationOutcome) => {
     const at = new Date();
     setLastOutcome({

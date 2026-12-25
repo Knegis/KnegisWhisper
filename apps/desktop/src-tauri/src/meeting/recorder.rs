@@ -27,7 +27,7 @@ use ts_rs::TS;
 
 use kw_audio_core::CapturePermit;
 use kw_meeting_core::feed;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::{Sources, DRAIN_INTERVAL};
 
@@ -121,6 +121,58 @@ impl Delivered {
     }
 }
 
+/// Captures that stopped during a meeting, and how many seconds into the
+/// recording (KNEG-708). An unplugged headset used to be written to the log
+/// and nowhere else, while the meeting went on recording silence for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LostSources {
+    pub microphone: Option<f64>,
+    pub system_audio: Option<f64>,
+}
+
+/// How many drains in a row a microphone may deliver nothing before it counts
+/// as gone. A working one delivers even when it is muted. Not asked of system
+/// audio: an idle output delivers nothing at all (KNEG-38).
+const MICROPHONE_PATIENCE: u32 = 5;
+
+/// Whether one capture is still there, from what each drain brought.
+#[derive(Debug, Default)]
+struct Presence {
+    /// How much had been recorded when it last delivered.
+    heard: f64,
+    empty: u32,
+    lost: Option<f64>,
+}
+
+impl Presence {
+    /// After a drain that left `recorded` seconds in the file. `gone` is the
+    /// capture's own word, and final; silence past `patience` is taken back
+    /// when audio arrives again.
+    fn drained(
+        &mut self,
+        block: &[f32],
+        gone: bool,
+        recorded: f64,
+        patience: Option<u32>,
+    ) -> Option<f64> {
+        if gone {
+            self.lost.get_or_insert(recorded);
+        } else if block.is_empty() {
+            self.empty = self.empty.saturating_add(1);
+            if patience.is_some_and(|drains| self.empty >= drains) {
+                self.lost.get_or_insert(self.heard);
+            }
+        } else {
+            *self = Self {
+                heard: recorded,
+                ..Self::default()
+            };
+        }
+        self.lost
+    }
+}
+
 /// What the recorder produced.
 #[derive(Debug)]
 pub(super) struct Finished {
@@ -136,6 +188,7 @@ pub(super) struct Finished {
     /// Audio that could not be written to the file; `None` when every block
     /// was (KNEG-603).
     pub(super) unwritten: Option<Unwritten>,
+    pub(super) lost: LostSources,
 }
 
 /// Audio a meeting recorded and could not write to its file: a failed disk
@@ -222,6 +275,8 @@ pub(super) struct Recorder {
     pub(super) ended: Arc<OnceLock<RecorderEnd>>,
     pub(super) levels: Levels,
     pub(super) released: Arc<OnceLock<()>>,
+    /// Changes when a capture stops. Closes with the thread.
+    pub(super) lost: watch::Receiver<LostSources>,
 }
 
 /// How loud each capture is, for the Meetings page's meters (KNEG-371).
@@ -246,6 +301,8 @@ pub(super) struct Levels {
 pub(super) trait Source {
     fn play(&self) -> Result<(), String>;
     fn drain(&self) -> Track;
+    /// The device has stopped for good.
+    fn lost(&self) -> bool;
     fn level(&self) -> LevelReader;
     fn device_name(&self) -> Option<&str>;
 }
@@ -256,6 +313,9 @@ impl Source for Capture {
     }
     fn drain(&self) -> Track {
         Self::drain(self)
+    }
+    fn lost(&self) -> bool {
+        self.device_lost()
     }
     fn level(&self) -> LevelReader {
         Self::level(self)
@@ -271,6 +331,9 @@ impl Source for SystemCapture {
     }
     fn drain(&self) -> Track {
         Self::drain(self)
+    }
+    fn lost(&self) -> bool {
+        self.device_lost()
     }
     fn level(&self) -> LevelReader {
         Self::level(self)
@@ -342,6 +405,7 @@ pub(super) struct PendingRecorder {
     commands: sync_mpsc::Sender<RecorderCommand>,
     ready: oneshot::Receiver<Result<(Sources, Levels), String>>,
     audio: feed::Receiver,
+    lost: watch::Receiver<LostSources>,
 }
 
 impl PendingRecorder {
@@ -360,6 +424,7 @@ impl PendingRecorder {
             commands: self.commands,
             ended: self.ended,
             released: self.released,
+            lost: self.lost,
             sources,
             levels,
         })
@@ -381,6 +446,7 @@ struct Startup {
     activate: sync_mpsc::Receiver<()>,
     ready: oneshot::Sender<Result<(Sources, Levels), String>>,
     released: Arc<OnceLock<()>>,
+    lost: watch::Sender<LostSources>,
 }
 
 pub(super) fn spawn_recorder(
@@ -408,12 +474,14 @@ pub(super) fn spawn_recorder_with<D: Devices>(
     let (activate, activation) = sync_mpsc::channel();
     let released = Arc::new(OnceLock::new());
     let ended = Arc::new(OnceLock::new());
+    let (lost_tx, lost) = watch::channel(LostSources::default());
     let startup = Startup {
         permit,
         prepared: prepared_tx,
         activate: activation,
         released: Arc::clone(&released),
         ready: ready_tx,
+        lost: lost_tx,
     };
     std::thread::Builder::new()
         .name("kw-meeting".to_owned())
@@ -434,6 +502,7 @@ pub(super) fn spawn_recorder_with<D: Devices>(
         commands,
         ended,
         released,
+        lost,
     })
 }
 
@@ -457,6 +526,7 @@ fn record<D: Devices>(
         activate,
         ready,
         released,
+        lost,
     } = startup;
     let released = DevicesReleased(released);
     if permit.cancelled() {
@@ -569,6 +639,10 @@ fn record<D: Devices>(
         Delivered::NotCaptured
     };
 
+    let mut mic_presence = Presence::default();
+    let mut system_presence = Presence::default();
+    let mut recorded = 0_usize;
+
     // The first failed write, for the note: the writer counts what was lost.
     let mut write_error: Option<String> = None;
 
@@ -607,6 +681,25 @@ fn record<D: Devices>(
         // An idle loopback delivers no blocks, so missing audio is silence for
         // this drain rather than a reason to hold the microphone (KNEG-586).
         let mixed = mixer.push_tick(&mic_mono, &system_mono);
+        recorded = recorded.saturating_add(mixed.len());
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = recorded as f64 / f64::from(wav::TARGET_SAMPLE_RATE);
+        let now = LostSources {
+            microphone: mic_presence.drained(
+                &mic_mono,
+                mic.lost(),
+                seconds,
+                Some(MICROPHONE_PATIENCE),
+            ),
+            system_audio: system.as_ref().and_then(|capture| {
+                system_presence.drained(&system_mono, capture.lost(), seconds, None)
+            }),
+        };
+        lost.send_if_modified(|held| {
+            let changed = *held != now;
+            *held = now;
+            changed
+        });
         if let Err(error) = writer.append(&mixed) {
             keep_first_error(&error, write_error);
             audio.write_failed();
@@ -624,6 +717,7 @@ fn record<D: Devices>(
                     &mut system_delivered,
                     &mut write_error,
                 );
+                let lost_at_stop = *lost.borrow();
                 // Release both devices before closing the WAV or acknowledging Stop.
                 drop(system);
                 drop(mic);
@@ -649,6 +743,7 @@ fn record<D: Devices>(
                         mic_delivered,
                         system_delivered,
                         unwritten,
+                        lost: lost_at_stop,
                     });
                 devices.before_reply();
                 let _ = reply.send(result);
@@ -720,6 +815,41 @@ mod tests {
         pump_result, MeetingState, PumpFailure, PumpResult,
     };
     use kw_meeting_core::{MeetingError, MeetingTranscript};
+
+    /* ------------------------------------------------- a capture that stops */
+
+    #[test]
+    fn a_microphone_that_reports_its_own_end_is_lost_from_then_on() {
+        let mut mic = Presence::default();
+        assert_eq!(mic.drained(&[0.1], false, 1.0, Some(5)), None);
+        assert_eq!(mic.drained(&[], true, 1.0, Some(5)), Some(1.0));
+        assert_eq!(mic.drained(&[], true, 9.0, Some(5)), Some(1.0));
+    }
+
+    #[test]
+    fn a_microphone_that_goes_quiet_without_a_word_is_lost_until_it_delivers() {
+        let mut mic = Presence::default();
+        mic.drained(&[0.0], false, 3.0, Some(5));
+        for _ in 0..4 {
+            assert_eq!(mic.drained(&[], false, 3.0, Some(5)), None);
+        }
+        assert_eq!(
+            mic.drained(&[], false, 8.0, Some(5)),
+            Some(3.0),
+            "since it was last heard, not since it was noticed"
+        );
+        assert_eq!(mic.drained(&[0.0], false, 9.0, Some(5)), None, "it is back");
+        assert_eq!(mic.drained(&[], false, 9.0, Some(5)), None);
+    }
+
+    #[test]
+    fn idle_system_audio_is_never_lost_for_being_quiet() {
+        let mut system = Presence::default();
+        for _ in 0..1_000 {
+            assert_eq!(system.drained(&[], false, 0.0, None), None);
+        }
+        assert_eq!(system.drained(&[], true, 7.0, None), Some(7.0));
+    }
 
     /* ----------------------------------------------------------- the meters */
 

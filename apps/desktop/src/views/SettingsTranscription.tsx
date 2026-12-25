@@ -180,8 +180,14 @@ export function SettingsTranscription({
   /** The local list's language filter: a dictation language's code, or `null` for any (KNEG-330). */
   const [language, setLanguage] = useState<string | null>(null);
 
+  /** The model picked on a card, else the one in use there, else the first. */
+  const modelFor = (p: ProviderSummary): string | undefined => {
+    const used = data?.route.destination === p.id ? data.route.cloudModel : null;
+    return selected[p.id] ?? (used !== null && p.models.includes(used) ? used : p.models[0]);
+  };
+
   const choose = async (p: ProviderSummary) => {
-    const model = selected[p.id] ?? p.models[0];
+    const model = modelFor(p);
     if (!model || p.id === "corti") return;
     try {
       await setCloudProvider(p.id, model);
@@ -371,7 +377,7 @@ export function SettingsTranscription({
               <span className="controls">
                 <select
                   aria-label={`model for ${p.name}`}
-                  value={selected[p.id] ?? p.models[0] ?? ""}
+                  value={modelFor(p) ?? ""}
                   onChange={(e) =>
                     setSelected((prev) => ({ ...prev, [p.id]: e.target.value }))
                   }

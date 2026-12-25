@@ -19,6 +19,7 @@
 pub mod capture;
 pub mod gate;
 pub mod level;
+mod lost;
 pub mod meeting;
 pub mod mix;
 mod permit;

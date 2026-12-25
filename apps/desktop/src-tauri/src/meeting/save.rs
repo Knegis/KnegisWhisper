@@ -155,6 +155,7 @@ pub(super) fn compose_provisional(
         details.push_str(&languages);
     }
     append_unwritten(&mut details, finished.unwritten.as_ref(), false);
+    append_lost_sources(&mut details, finished.lost);
     append_delivery_facts(
         &mut details,
         finished.mic_delivered,
@@ -328,6 +329,7 @@ pub(super) fn compose_stopped(
         finished.unwritten.as_ref(),
         !segments.is_empty() && !from_partials,
     );
+    append_lost_sources(&mut recording_details, finished.lost);
     append_delivery_facts(
         &mut recording_details,
         finished.mic_delivered,
@@ -743,6 +745,24 @@ pub(super) fn append_unwritten(
         " The first failed write said: {})",
         unwritten.first_error
     ));
+}
+
+/// Say in the note which capture stopped before the meeting did (KNEG-708).
+/// The mix holds silence for it from then on, which reads as a quiet room.
+pub(super) fn append_lost_sources(content: &mut String, lost: LostSources) {
+    for (name, at) in [
+        ("The microphone", lost.microphone),
+        ("System audio", lost.system_audio),
+    ] {
+        let Some(at) = at else { continue };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let at = at.max(0.0) as u64;
+        content.push_str(&format!(
+            "\n\n({name} stopped {}:{:02} into the recording, as it does when its device is disconnected. What it would have heard after that is missing.)",
+            at / 60,
+            at % 60,
+        ));
+    }
 }
 
 /// Preserve what each capture delivered in the note that outlives the session.

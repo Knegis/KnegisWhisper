@@ -541,6 +541,7 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> Result<(), StorageError> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    kw_storage::erase::finish(pool).await;
     Ok(())
 }
 

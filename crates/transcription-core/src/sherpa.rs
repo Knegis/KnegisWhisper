@@ -45,11 +45,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::local::{Inference, LocalTranscriber, TimedSegment};
-use crate::scratch::{unique_wav_path, ScratchWav};
+use crate::scratch::{unique_wav_path, ScratchWav, SHERPA};
+use crate::speech::{stitch, Pcm, Span};
 
 /// The four files sherpa-onnx-offline's transducer model type needs, resolved
 /// to real paths inside one extracted model directory.
@@ -470,6 +472,72 @@ impl SherpaOffline {
     }
 }
 
+/// The most audio one run is given. The program holds the whole of it at once
+/// and crashed at 15 and at 45 minutes (`docs/PARAKEET_BENCHMARK.md`). Five
+/// minutes is what re-transcription has always sent it.
+const PIECE_SECONDS: u64 = 5 * 60;
+
+/// When a run is given up. Three times as long as the audio itself takes, on
+/// the longest piece: no computer that can use this model is that slow, and
+/// without a limit a program that hung was waited for until the app closed.
+const RUN_LIMIT: Duration = Duration::from_secs(3 * PIECE_SECONDS);
+
+/// The pieces of a recording too long for one run, cut in its pauses, or
+/// `None` for one that goes whole.
+fn pieces(wav: &[u8]) -> Option<(Pcm<'_>, Vec<Span>)> {
+    const HEADER: u64 = 44;
+    const BYTES_PER_SECOND: u64 = 16_000 * 2;
+    let pcm = Pcm::parse(wav)?;
+    let spans = pcm.split_to_fit(HEADER + PIECE_SECONDS * BYTES_PER_SECOND)?;
+    (spans.len() > 1).then_some((pcm, spans))
+}
+
+impl SherpaOffline {
+    /// One run of the program over `wav`.
+    async fn run(&self, wav: &[u8]) -> Result<Inference, String> {
+        tokio::fs::create_dir_all(&self.temp_dir)
+            .await
+            .map_err(|err| err.to_string())?;
+        // `sherpa-onnx-offline` takes a file path, not stdin. Removed when
+        // this returns or is cancelled; a failure to is not the caller's.
+        let wav_path = unique_wav_path(&self.temp_dir, SHERPA);
+        let _scratch = ScratchWav::write(wav_path.clone(), wav).await?;
+
+        let mut command = tokio::process::Command::new(&self.executable);
+        command.args(build_args(&self.files, &wav_path, self.num_threads));
+        let output = run_to_end(command, RUN_LIMIT).await?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Ok(interpret(output.status.code(), &output.stdout, &stderr))
+    }
+}
+
+/// Run `command` without a window, for at most `limit`, and never past the end
+/// of this application. Dropping the future ends the program too.
+async fn run_to_end(
+    mut command: tokio::process::Command,
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let child = command.spawn().map_err(|err| err.to_string())?;
+    // `kill_on_drop` does nothing for an application that is itself ended.
+    if let Err(error) = kw_sidecar::job::assign(&child) {
+        tracing::warn!(%error, "the speech program may outlive the application");
+    }
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(output) => output.map_err(|err| err.to_string()),
+        Err(_) => Err(format!(
+            "the speech program did not finish in {} minutes and was stopped",
+            limit.as_secs().div_ceil(60)
+        )),
+    }
+}
+
 #[async_trait::async_trait]
 impl LocalTranscriber for SherpaOffline {
     async fn transcribe(
@@ -484,28 +552,23 @@ impl LocalTranscriber for SherpaOffline {
         _language: Option<&str>,
         _prompt: Option<&str>,
     ) -> Result<Inference, String> {
-        tokio::fs::create_dir_all(&self.temp_dir)
-            .await
-            .map_err(|err| err.to_string())?;
-        // `sherpa-onnx-offline` takes a file path, not stdin.
-        let wav_path = unique_wav_path(&self.temp_dir, "sherpa-input");
-        let _scratch = ScratchWav::write(wav_path.clone(), &wav).await?;
-
-        let args = build_args(&self.files, &wav_path, self.num_threads);
-        let output = tokio::process::Command::new(&self.executable)
-            .args(&args)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await;
-
-        // Best-effort: the temp file is scratch, and a failed cleanup must
-        // not hide the real result of the transcription attempt.
-        // ScratchWav also covers cancellation while awaiting the child.
-
-        let output = output.map_err(|err| err.to_string())?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Ok(interpret(output.status.code(), &output.stdout, &stderr))
+        let Some((pcm, pieces)) = pieces(&wav) else {
+            return self.run(&wav).await;
+        };
+        tracing::info!(
+            pieces = pieces.len(),
+            "a long recording, transcribing it in pieces"
+        );
+        let mut heard = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            let answer = self.run(&pcm.slice(piece)).await?;
+            // The rest can't make up for a piece that is missing.
+            if matches!(answer, Inference::Rejected { .. }) {
+                return Ok(answer);
+            }
+            heard.push((piece, answer));
+        }
+        Ok(stitch(heard))
     }
 
     fn model_name(&self) -> Option<String> {
@@ -533,6 +596,42 @@ mod tests {
         assert!(body.contains("0xC0000409"));
         assert!(body.ends_with("final native failure"));
         assert!(body.len() < 600);
+    }
+
+    /// KNEG-723: the whole recording went to one run, which crashed.
+    #[test]
+    fn a_long_recording_goes_in_pieces_and_a_short_one_whole() {
+        let minutes = |minutes: usize| {
+            kw_audio_core::wav::wrap_pcm(&vec![0; minutes * 60 * 32_000], 16_000, 1)
+        };
+        assert!(pieces(&minutes(5)).is_none());
+        let long = minutes(16);
+        let (pcm, spans) = pieces(&long).unwrap();
+        assert_eq!(spans.len(), 4, "{spans:?}");
+        assert!(spans
+            .iter()
+            .all(|span| span.end - span.start <= PIECE_SECONDS as f64));
+        let sent: usize = spans.iter().map(|span| pcm.slice(*span).len() - 44).sum();
+        assert_eq!(sent, 16 * 60 * 32_000);
+        assert!(pieces(b"not a recording").is_none(), "goes as it is");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_that_never_ends_is_stopped() {
+        let mut command = tokio::process::Command::new("ping");
+        command.args(["-n", "30", "127.0.0.1"]);
+        let started = std::time::Instant::now();
+        let error = run_to_end(command, Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert!(error.contains("was stopped"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let mut command = tokio::process::Command::new("cmd");
+        command.args(["/C", "echo done"]);
+        let output = run_to_end(command, Duration::from_secs(30)).await.unwrap();
+        assert_eq!(output.stdout.trim_ascii(), b"done");
     }
 
     #[tokio::test]
