@@ -9,7 +9,8 @@
 //!
 //! **The upload cap is checked before the request, not after.** A 30 MB file
 //! sent to a 25 MiB endpoint wastes the upload and returns an error that reads
-//! like a server problem. Checking first produces an error that says what to do.
+//! like a server problem. A recording over the cap is cut at pauses and sent in
+//! parts; anything that cannot be cut gets an error that says what to do.
 //!
 //! **A 2xx is not a success.** As in `kw_provider_probe`, a 200 with no `text`
 //! field means the route worked and the model did not. Reporting that as an
@@ -25,6 +26,7 @@ use serde::Serialize;
 
 use crate::local::{Inference, LocalTranscriber};
 use crate::route::{Auth, AuthScheme, Transport};
+use crate::speech::{Pcm, Span};
 
 /// A finished transcription.
 // No `Eq`: a segment's timings are `f64`. Nothing compares two transcripts for
@@ -187,6 +189,53 @@ impl<'a> Executor<'a> {
             .processing()
             .enter_when_ready(transport.on_device())
             .await?;
+
+        // A recording over the limit goes in parts rather than being refused
+        // after it was spoken (KNEG-706).
+        let pcm = Pcm::parse(&wav);
+        let parts = transport
+            .max_upload_bytes()
+            .filter(|limit| wav.len() as u64 > *limit)
+            .and_then(|limit| pcm?.split_to_fit(limit));
+        if let (Some(pcm), Some(parts)) = (pcm, parts) {
+            return self.send_parts(transport, pcm, parts).await;
+        }
+        self.send(transport, wav).await
+    }
+
+    /// Send each part and join the answers. A part that fails fails the whole:
+    /// a transcript with a hole in it must not look complete.
+    async fn send_parts(
+        &self,
+        transport: &Transport,
+        pcm: Pcm<'_>,
+        parts: Vec<Span>,
+    ) -> Result<Transcript, TranscriptionError> {
+        tracing::info!(parts = parts.len(), "over the upload limit, sending parts");
+        let mut whole = Transcript {
+            text: String::new(),
+            provider: String::new(),
+            model: None,
+            // Any timings would be from a part's start, not the recording's.
+            segments: Vec::new(),
+        };
+        for part in parts {
+            let heard = self.send(transport, pcm.slice(part)).await?;
+            if !whole.text.is_empty() && !heard.text.is_empty() {
+                whole.text.push(' ');
+            }
+            whole.text.push_str(&heard.text);
+            whole.provider = heard.provider;
+            whole.model = heard.model;
+        }
+        Ok(whole)
+    }
+
+    async fn send(
+        &self,
+        transport: &Transport,
+        wav: Vec<u8>,
+    ) -> Result<Transcript, TranscriptionError> {
         match transport {
             Transport::Local { languages } => self.transcribe_locally(wav, languages).await,
 
@@ -793,6 +842,98 @@ mod tests {
             }
             other => panic!("expected TooLarge, got {other:?}"),
         }
+    }
+
+    /// Answer one request per entry of `replies`, and return each body's size.
+    fn replying(replies: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<usize>>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let mut sizes = Vec::new();
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut seen = Vec::new();
+                let mut chunk = [0_u8; 65_536];
+                let size = loop {
+                    let read = stream.read(&mut chunk).unwrap();
+                    assert_ne!(read, 0, "the request ended early");
+                    seen.extend_from_slice(&chunk[..read]);
+                    let Some(head) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let size: usize = String::from_utf8_lossy(&seen[..head])
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                        .unwrap();
+                    if seen.len() >= head + 4 + size {
+                        break size;
+                    }
+                };
+                sizes.push(size);
+                let (status, body) = reply.split_once(' ').unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            sizes
+        });
+        (endpoint, served)
+    }
+
+    fn capped(endpoint: String) -> Transport {
+        Transport::HttpBatch {
+            provider: "self-hosted".into(),
+            endpoint,
+            model: "m".into(),
+            auth: Auth::none(),
+            max_upload_bytes: Some(64_044),
+            language: None,
+        }
+    }
+
+    /// KNEG-706: 14 minutes of dictation was refused after it had been spoken.
+    #[tokio::test]
+    async fn a_recording_over_the_limit_is_sent_in_parts_and_joined() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let (endpoint, served) = replying(vec![
+            r#"200 {"text":"the first part"}"#,
+            r#"200 {"text":""}"#,
+            r#"200 {"text":"and the last"}"#,
+        ]);
+        // Five seconds, against a limit of two.
+        let wav = kw_audio_core::wav::wrap_pcm(&vec![0_u8; 5 * 32_000], 16_000, 1);
+        let heard = Executor::new(&policy, &creds)
+            .transcribe(&capped(endpoint), wav)
+            .await
+            .unwrap();
+        assert_eq!(heard.text, "the first part and the last");
+        let sizes = served.join().unwrap();
+        assert_eq!(sizes.len(), 3);
+        // The form around the audio is well under a kilobyte.
+        assert!(sizes.iter().all(|size| *size < 65_068), "{sizes:?}");
+        assert!(sizes.iter().sum::<usize>() > 5 * 32_000, "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_part_that_fails_fails_the_whole_recording() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let (endpoint, served) = replying(vec![r#"200 {"text":"the first part"}"#, "500 {}"]);
+        let wav = kw_audio_core::wav::wrap_pcm(&vec![0_u8; 5 * 32_000], 16_000, 1);
+        let result = Executor::new(&policy, &creds)
+            .transcribe(&capped(endpoint), wav)
+            .await;
+        served.join().unwrap();
+        assert!(result.is_err(), "{result:?}");
     }
 
     #[tokio::test]
