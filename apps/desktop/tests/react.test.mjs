@@ -49,6 +49,19 @@ test("a successful retry clears the read error without erasing a failed mutation
   assert.equal(host.textContent, "write failed");
 });
 
+test("a change that failed half way is read again (KNEG-726)", async () => {
+  const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
+  let api, stored = "off";
+  const load = async () => stored;
+  function Probe() {
+    api = useRefresh(load);
+    return h("div", null, `${api.data} ${api.error ?? ""}`);
+  }
+  await mount(Probe);
+  await act(() => api.guard(async () => { stored = "half"; throw Error("write failed"); }));
+  assert.equal(host.textContent, "half write failed");
+});
+
 test("health polling uses the lightweight command and clears the timer on unmount", async t => {
   const { LocalServerHealth } = await vite.ssrLoadModule("/src/components/LocalServerHealth.tsx");
   t.mock.timers.enable({ apis: ["setTimeout"] });

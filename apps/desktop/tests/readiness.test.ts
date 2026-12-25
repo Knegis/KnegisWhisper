@@ -34,6 +34,7 @@ const route = (over: Partial<RouteReport> = {}): RouteReport => ({
   leavesDevice: false,
   problem: null,
   cloudLanguage: null,
+  cloudModel: null,
   ...over,
 });
 

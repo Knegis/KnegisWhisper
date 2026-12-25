@@ -1736,7 +1736,12 @@ problem: string | null,
  * the languages on its own, and on a route with a problem (KNEG-370).
  * Read rather than re-derived, so a screen never repeats those rules.
  */
-cloudLanguage: string | null, };
+cloudLanguage: string | null,
+/**
+ * The model a cloud route asks for. `None` on the local route and on one
+ * with a problem.
+ */
+cloudModel: string | null, };
 
 /* ----------------------------------------------------------- sound levels */
 /**

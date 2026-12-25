@@ -57,6 +57,7 @@ const cloudRoute = (destination: string): RouteReport => ({
   leavesDevice: true,
   problem: null,
   cloudLanguage: null,
+  cloudModel: null,
 });
 const LOCAL_ROUTE: RouteReport = {
   destination: "local model",
@@ -64,6 +65,7 @@ const LOCAL_ROUTE: RouteReport = {
   leavesDevice: false,
   problem: null,
   cloudLanguage: null,
+  cloudModel: null,
 };
 const BROKEN_ROUTE: RouteReport = {
   destination: "nowhere",
@@ -71,6 +73,7 @@ const BROKEN_ROUTE: RouteReport = {
   leavesDevice: false,
   problem: "no provider",
   cloudLanguage: null,
+  cloudModel: null,
 };
 
 const WHISPER = [

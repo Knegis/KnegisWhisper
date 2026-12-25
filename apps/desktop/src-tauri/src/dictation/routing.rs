@@ -32,6 +32,9 @@ pub struct RouteReport {
     /// the languages on its own, and on a route with a problem (KNEG-370).
     /// Read rather than re-derived, so a screen never repeats those rules.
     pub cloud_language: Option<String>,
+    /// The model a cloud route asks for. `None` on the local route and on one
+    /// with a problem.
+    pub cloud_model: Option<String>,
 }
 
 /// Describe a resolved route for the screen.
@@ -45,20 +48,26 @@ pub(super) fn route_report(
             leaves_device: false,
             problem: None,
             cloud_language: None,
+            cloud_model: None,
         },
         Ok(Transport::ProviderClient {
-            provider, language, ..
+            provider,
+            language,
+            model,
+            ..
         }) => RouteReport {
             destination: format!("{provider:?}").to_lowercase(),
             is_local: false,
             leaves_device: true,
             problem: None,
             cloud_language: language,
+            cloud_model: model,
         },
         Ok(Transport::HttpBatch {
             provider,
             endpoint,
             language,
+            model,
             ..
         }) => RouteReport {
             // The endpoint matters: a self-hosted route on the user's own
@@ -69,6 +78,7 @@ pub(super) fn route_report(
             is_local: false,
             problem: None,
             cloud_language: language,
+            cloud_model: Some(model),
         },
         Err(err) => RouteReport {
             destination: "nowhere".to_owned(),
@@ -76,6 +86,7 @@ pub(super) fn route_report(
             leaves_device: false,
             problem: Some(err.to_string()),
             cloud_language: None,
+            cloud_model: None,
         },
     }
 }

@@ -8,9 +8,11 @@ pub struct Document {
     pub content: String,
     pub segment_count: usize,
 }
+/// A file name made of the letters and digits of `title`, in any language. A
+/// combining mark is part of the letter before it.
 pub fn filename(title: &str, extension: &str) -> String {
     let stem = title
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\u{300}'..='\u{36f}'))
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-");
@@ -54,4 +56,18 @@ pub fn render(
         ),
         segment_count: segments.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_name_keeps_its_letters() {
+        assert_eq!(filename("Årsmöte på Åre", "md"), "Årsmöte-på-Åre.md");
+        // The same letters written as a letter and a mark, as macOS does.
+        assert_eq!(filename("A\u{30a}re 2/3", "md"), "A\u{30a}re-2-3.md");
+        assert_eq!(filename("..\\a:b*?", "txt"), "a-b.txt");
+        assert_eq!(filename("--", "md"), "transcript.md");
+    }
 }

@@ -1090,13 +1090,14 @@ function fixtureEndpointStaysOnDevice(raw: string): boolean {
 function resolvedRoute(): RouteReport {
   const [only, ...more] = localLanguages;
   return dictationRoute.useLocal
-    ? { destination: "local model", isLocal: true, leavesDevice: false, problem: null, cloudLanguage: null }
+    ? { destination: "local model", isLocal: true, leavesDevice: false, problem: null, cloudLanguage: null, cloudModel: null }
     : {
         destination: dictationRoute.provider,
         isLocal: false,
         leavesDevice: true,
         problem: null,
         cloudLanguage: only !== undefined && more.length === 0 ? only : null,
+        cloudModel: dictationRoute.model,
       };
 }
 

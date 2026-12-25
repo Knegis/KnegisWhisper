@@ -99,9 +99,9 @@ function sherpa(selected: string | null, selectedStream: string | null, over: Pa
   };
 }
 
-const LOCAL_ROUTE: RouteReport = { destination: "local model", isLocal: true, leavesDevice: false, problem: null, cloudLanguage: null };
-const OPENAI_ROUTE: RouteReport = { destination: "openai", isLocal: false, leavesDevice: true, problem: null, cloudLanguage: "sv" };
-const BROKEN_ROUTE: RouteReport = { destination: "nowhere", isLocal: false, leavesDevice: false, problem: "no provider", cloudLanguage: null };
+const LOCAL_ROUTE: RouteReport = { destination: "local model", isLocal: true, leavesDevice: false, problem: null, cloudLanguage: null, cloudModel: null };
+const OPENAI_ROUTE: RouteReport = { destination: "openai", isLocal: false, leavesDevice: true, problem: null, cloudLanguage: "sv", cloudModel: null };
+const BROKEN_ROUTE: RouteReport = { destination: "nowhere", isLocal: false, leavesDevice: false, problem: "no provider", cloudLanguage: null, cloudModel: null };
 
 const NOT_PUBLISHED = { state: "not-published", reason: "no build for this platform", tracking: "KNEG-0" } as const;
 

@@ -114,6 +114,8 @@ fn the_route_report_names_the_language_sent_only_on_a_cloud_route() {
     }));
     assert_eq!(batch.destination, "openai");
     assert_eq!(batch.cloud_language.as_deref(), Some("sv"));
+    assert_eq!(batch.cloud_model.as_deref(), Some("whisper-1"));
+    assert_eq!(local.cloud_model, None);
 
     let detecting = route_report(Ok(Transport::HttpBatch {
         provider: "openai".into(),
