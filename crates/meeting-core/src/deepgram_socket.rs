@@ -18,6 +18,14 @@
 //! never *which* stream, so it adds information on top of `source` rather than
 //! replacing the need for two connections.
 //!
+//! # Keeping a quiet connection open
+//!
+//! Windows delivers no system audio while nothing plays, and a paused meeting
+//! sends none at all. Deepgram closes a connection it has heard nothing on for
+//! about 12 seconds, which ended the live captions of both sides (KNEG-716).
+//! [`keep_alive`] therefore speaks on each socket whenever [`KEEP_ALIVE`] has
+//! passed without audio.
+//!
 //! # No reconnect clock, and no rotation clock either
 //!
 //! `deepgram-realtime` declares `session_limit: None`, so there is nothing here
@@ -35,11 +43,11 @@
 //! checks that this struct's own description of itself does not mention one.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, StreamExt as _};
 use kw_security::CredentialStore;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -82,10 +90,53 @@ pub struct DeepgramRealtime {
     paused: bool,
 }
 
-/// One open socket and the task reading it.
+/// How long a socket goes without audio before [`keep_alive`] speaks on it.
+const KEEP_ALIVE: Duration = Duration::from_secs(4);
+
+/// The sending half of a socket, and when it was last used.
+struct Outgoing<S> {
+    sink: S,
+    spoke: tokio::time::Instant,
+}
+
+impl<S: futures::Sink<Message> + Unpin> Outgoing<S> {
+    fn new(sink: S) -> Self {
+        Self {
+            sink,
+            spoke: tokio::time::Instant::now(),
+        }
+    }
+
+    async fn send(&mut self, message: Message) -> Result<(), S::Error> {
+        self.sink.send(message).await?;
+        self.spoke = tokio::time::Instant::now();
+        Ok(())
+    }
+}
+
+/// Say something whenever nothing has been sent for [`KEEP_ALIVE`], until the
+/// socket fails. The reader reports why it did.
+async fn keep_alive<S: futures::Sink<Message> + Unpin>(outgoing: Arc<Mutex<Outgoing<S>>>) {
+    loop {
+        let due = {
+            let mut outgoing = outgoing.lock().await;
+            if outgoing.spoke.elapsed() >= KEEP_ALIVE {
+                let message = Message::Text(deepgram::keep_alive().to_string());
+                if outgoing.send(message).await.is_err() {
+                    return;
+                }
+            }
+            outgoing.spoke + KEEP_ALIVE
+        };
+        tokio::time::sleep_until(due).await;
+    }
+}
+
+/// One open socket, the task reading it and the one keeping it open.
 struct Connection {
-    sink: Sink,
+    outgoing: Arc<Mutex<Outgoing<Sink>>>,
     reader: tokio::task::JoinHandle<()>,
+    keeper: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Connection {
@@ -93,21 +144,23 @@ impl Drop for Connection {
         // A dropped JoinHandle detaches its task, which still owns the socket's
         // read half. This also covers aborted connects and timed-out cleanup.
         self.reader.abort();
+        self.keeper.abort();
     }
 }
 
 impl Connection {
     /// Close the socket and stop its reader.
-    async fn close(mut self) {
+    async fn close(self) {
+        self.keeper.abort();
+        let mut outgoing = self.outgoing.lock().await;
         // The graceful termination message first, then the close frame -- see
         // `deepgram::terminate`'s doc comment on why sending it costs nothing
         // even if the server does not recognise it.
-        let _ = self
-            .sink
+        let _ = outgoing
             .send(Message::Text(deepgram::terminate().to_string()))
             .await;
-        let _ = self.sink.send(Message::Close(None)).await;
-        let _ = self.sink.close().await;
+        let _ = outgoing.send(Message::Close(None)).await;
+        let _ = outgoing.sink.close().await;
         self.reader.abort();
     }
 }
@@ -217,9 +270,9 @@ impl DeepgramRealtime {
 
         let (sink, stream) = socket.split();
 
-        // Nothing is sent after the handshake: every piece of session
-        // configuration travelled in the query string. See
-        // `deepgram::endpoint`'s doc comment.
+        // No configuration is sent after the handshake: every piece of it
+        // travelled in the query string. See `deepgram::endpoint`'s doc
+        // comment.
         let reader = tokio::spawn(read(
             stream,
             Reader {
@@ -233,7 +286,13 @@ impl DeepgramRealtime {
             self.fault.clone(),
         ));
 
-        Ok(Connection { sink, reader })
+        let outgoing = Arc::new(Mutex::new(Outgoing::new(sink)));
+        let keeper = tokio::spawn(keep_alive(Arc::clone(&outgoing)));
+        Ok(Connection {
+            outgoing,
+            reader,
+            keeper,
+        })
     }
 
     fn connection(&mut self, source: AudioSource) -> Option<&mut Connection> {
@@ -396,7 +455,9 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
         // Raw bytes as a binary frame, not JSON-plus-base64 -- see
         // `deepgram::frame_bytes`'s doc comment.
         connection
-            .sink
+            .outgoing
+            .lock()
+            .await
             .send(Message::Binary(chunk.pcm))
             .await
             .map_err(|err| MeetingError::Disconnected {
@@ -603,6 +664,45 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// KNEG-716: nothing was sent while nothing played, and Deepgram closed
+    /// the connection after about 12 seconds.
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_socket_is_kept_open_and_a_busy_one_is_left_alone() {
+        let (sink, mut sent) = futures::channel::mpsc::unbounded::<Message>();
+        let outgoing = Arc::new(Mutex::new(Outgoing::new(sink)));
+        let keeper = tokio::spawn(keep_alive(Arc::clone(&outgoing)));
+        let mut heard = move || {
+            let mut heard = Vec::new();
+            while let Ok(message) = sent.try_recv() {
+                heard.push(message);
+            }
+            heard
+        };
+
+        // Audio every second: nothing to add.
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let audio = Message::Binary(vec![0; 4]);
+            outgoing.lock().await.send(audio).await.unwrap();
+        }
+        assert!(heard().iter().all(Message::is_binary));
+
+        // A minute of nothing: a text frame at least every five seconds.
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let said = heard();
+            assert!(!said.is_empty());
+            assert!(said
+                .iter()
+                .all(|m| *m == Message::Text(r#"{"type":"KeepAlive"}"#.to_owned())));
+        }
+
+        // A socket that is gone ends the task.
+        drop(heard);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(keeper.is_finished());
     }
 
     #[test]

@@ -403,6 +403,16 @@ pub fn terminate() -> Value {
     json!({ "type": "CloseStream" })
 }
 
+/// What keeps a connection open while there is no audio to send.
+///
+/// Deepgram closes one after about 12 seconds without a frame, and asks for
+/// this every three to five, as text and not as binary
+/// (<https://developers.deepgram.com/docs/audio-keep-alive>, read 2026-12-25).
+#[must_use]
+pub fn keep_alive() -> Value {
+    json!({ "type": "KeepAlive" })
+}
+
 /// Resolve the credential for this provider.
 ///
 /// Returns the secret only at the moment of use, from the store, so no part of
