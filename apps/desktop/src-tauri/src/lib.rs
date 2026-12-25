@@ -541,8 +541,17 @@ pub fn run() -> anyhow::Result<()> {
         &kw_storage::paths::data_dir(),
         kw_storage::paths::debug_profile().is_none(),
     )?;
+    // Before anything is written there. It can fail without ending the start
+    // (KNEG-709); `diagnostics` reads the state again and says so on screen.
+    #[cfg(windows)]
+    let data_folder =
+        kw_security::private_directory::restrict_profile(&kw_storage::paths::data_dir());
     kw_storage::paths::prepare_model_cache()?;
     logging::init();
+    #[cfg(windows)]
+    if !data_folder.is_confirmed() {
+        tracing::warn!(state = %data_folder.explain(), "the data folder is not limited to this account");
+    }
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),

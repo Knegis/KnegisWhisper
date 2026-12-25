@@ -250,6 +250,69 @@ pub(crate) fn open_acl_directory(path: &Path) -> std::io::Result<std::fs::File> 
         .open(path)
 }
 
+/// Limit the application's data folder to this user, the system and this
+/// computer's administrators, and say what it reads back as (KNEG-709).
+///
+/// A profile folder normally grants nobody else, and that is not a promise:
+/// other software adds its own accounts to it, and everything created inside
+/// inherits them. They could then read the database and the recordings, and
+/// replace the helper programs this application starts.
+///
+/// Windows hands the new list on to everything already inside that has no list
+/// of its own, so a folder from an earlier version is covered too. A folder
+/// that is already limited is only read.
+///
+/// The verdict is for the caller to show, not a reason to stop: on a drive
+/// without access lists nothing here can succeed, and the notes are still the
+/// user's. An account that may change the folder *above* can still move this
+/// one aside. It can't read it, and a folder put in its place belongs to that
+/// account, which reads back as an extra trustee.
+#[cfg(windows)]
+pub fn restrict_profile(path: &Path) -> crate::Permissions {
+    use crate::file_acl::{apply, create_private_directory};
+    use crate::{PathKind, Permissions};
+
+    let created = || -> Result<(), String> {
+        if path.is_dir() {
+            return Ok(());
+        }
+        let parent = path.parent().ok_or("the data folder has no parent")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        create_private_directory(path)
+    };
+    if let Err(reason) = created() {
+        return Permissions::Unknown { reason };
+    }
+    let before = profile_access(path);
+    if before.is_confirmed() {
+        return before;
+    }
+    let applied = path
+        .canonicalize()
+        .map_err(|error| error.to_string())
+        .and_then(|folder| apply(&folder, PathKind::Directory));
+    if let Err(reason) = applied {
+        tracing::warn!(%reason, "could not limit who may open the data folder");
+        // What it grants now says more than the call that failed.
+        return before;
+    }
+    profile_access(path)
+}
+
+/// Who may open the data folder now.
+///
+/// Of the folder itself. The path can be a link to another drive, and a link
+/// has a list of its own that says nothing about what it leads to.
+#[cfg(windows)]
+pub fn profile_access(path: &Path) -> crate::Permissions {
+    match path.canonicalize() {
+        Ok(folder) => crate::file_acl::verify(&folder, crate::PathKind::Directory),
+        Err(error) => crate::Permissions::Unknown {
+            reason: error.to_string(),
+        },
+    }
+}
+
 #[cfg(unix)]
 pub fn prepare_profile(path: &Path, migrate_existing: bool) -> std::io::Result<()> {
     use std::fs::{DirBuilder, OpenOptions, Permissions};
@@ -644,6 +707,88 @@ mod tests {
         let alias = root.path().join("alias");
         std::os::unix::fs::symlink(&profile, &alias).unwrap();
         assert!(prepare_profile(&alias, true).is_err());
+    }
+
+    /// KNEG-709: the data folder inherited whatever its parent granted.
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_another_account_could_open_is_limited_with_everything_in_it() {
+        use crate::file_acl::{read_back, verify};
+        use crate::PathKind;
+
+        const EVERYONE: &str = "S-1-1-0";
+        let icacls = |path: &Path, arguments: &[&str]| {
+            assert!(std::process::Command::new("icacls")
+                .arg(path)
+                .args(arguments)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        let others = |path: &Path| {
+            read_back(path)
+                .unwrap()
+                .dacl
+                .unwrap()
+                .iter()
+                .any(|entry| entry.sid == EVERYONE)
+        };
+        let parent = tempfile::tempdir().unwrap();
+        icacls(parent.path(), &["/grant", "*S-1-1-0:(OI)(CI)M"]);
+        let profile = parent.path().join("KnegisWhisper");
+        let meetings = profile.join("meetings");
+        std::fs::create_dir_all(&meetings).unwrap();
+        let recording = meetings.join("a.wav");
+        std::fs::write(&recording, b"synthetic audio").unwrap();
+        // The database is open in this process when a later version starts.
+        let database = profile.join("knegiswhisper.db");
+        std::fs::write(&database, b"synthetic text").unwrap();
+        let open = std::fs::File::open(&database).unwrap();
+        for path in [&profile, &meetings, &recording, &database] {
+            assert!(others(path), "the fixture grants everyone: {path:?}");
+        }
+
+        assert!(restrict_profile(&profile).is_confirmed());
+        for path in [&profile, &meetings, &recording, &database] {
+            assert!(!others(path), "still open to everyone: {path:?}");
+        }
+        drop(open);
+        assert_eq!(std::fs::read(&recording).unwrap(), b"synthetic audio");
+        // Something created later starts limited, and a second start only reads.
+        let later = profile.join("later.txt");
+        std::fs::write(&later, b"later").unwrap();
+        assert!(!others(&later));
+        assert!(restrict_profile(&profile).is_confirmed());
+        assert!(
+            others(parent.path()),
+            "the folder above is not ours to change"
+        );
+
+        // A first start makes the folder limited from its first moment.
+        let fresh = parent.path().join("new").join("KnegisWhisper");
+        assert!(restrict_profile(&fresh).is_confirmed());
+        assert!(verify(&fresh, PathKind::Directory).is_confirmed());
+        // A folder moved to another place with a link left behind.
+        let moved = parent.path().join("moved");
+        std::fs::create_dir(&moved).unwrap();
+        let link = parent.path().join("link");
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&moved)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(!profile_access(&link).is_confirmed());
+        assert!(restrict_profile(&link).is_confirmed());
+        assert!(verify(&moved, PathKind::Directory).is_confirmed());
+        // A file in the folder's place is reported, not a crash.
+        let file = parent.path().join("file");
+        std::fs::write(&file, b"keep").unwrap();
+        assert!(!restrict_profile(&file).is_confirmed());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
     }
 
     #[test]

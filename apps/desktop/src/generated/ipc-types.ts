@@ -165,6 +165,11 @@ modelCache: ModelCacheStatus,
  */
 logFile: string,
 /**
+ * Who else may open the data folder, when that is more than this account,
+ * the system and the administrators (KNEG-709). Read now, not remembered.
+ */
+dataFolderWarning: string | null,
+/**
  * Whether a modifier-only shortcut can work here.
  *
  * Reported rather than assumed by the UI. The hotkey editor has to say

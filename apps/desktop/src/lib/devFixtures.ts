@@ -124,6 +124,7 @@ const DIAGNOSTICS: Diagnostics = {
   os: "windows",
   arch: "x86_64",
   webviewVersion: "121.0.2277.128",
+  dataFolderWarning: null,
   credentialStore: {
     state: "available",
     backend: "Windows Credential Manager",
