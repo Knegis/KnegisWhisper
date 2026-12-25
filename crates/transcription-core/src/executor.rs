@@ -446,18 +446,7 @@ impl<'a> Executor<'a> {
                 slot: shaped.provider.to_owned(),
             })?;
 
-        let part = reqwest::multipart::Part::bytes(wav)
-            .file_name("audio.wav")
-            .mime_str("audio/wav")
-            .map_err(|e| TranscriptionError::Transport {
-                provider: shaped.provider.to_owned(),
-                detail: e.to_string(),
-            })?;
-
-        let mut form = reqwest::multipart::Form::new().part("file", part);
-        for (name, value) in &shaped.fields {
-            form = form.text(name.clone(), value.clone());
-        }
+        let form = client_form(shaped, wav)?;
 
         let mut request = self.policy.post(shaped.purpose, &shaped.endpoint)?;
         for (name, value) in &shaped.headers {
@@ -580,6 +569,26 @@ pub fn purpose_for(provider: &str) -> RequestPurpose {
         "custom" => RequestPurpose::ExplicitlyConfiguredSelfHostedEndpoint,
         _ => RequestPurpose::UserConfiguredTranscriptionProvider,
     }
+}
+
+/// The form a provider client posts, with the recording last. xAI asks for
+/// that and may ignore a field that comes after it.
+fn client_form(
+    shaped: &crate::clients::ShapedRequest,
+    wav: Vec<u8>,
+) -> Result<reqwest::multipart::Form, TranscriptionError> {
+    let part = reqwest::multipart::Part::bytes(wav)
+        .file_name("audio.wav")
+        .mime_str("audio/wav")
+        .map_err(|e| TranscriptionError::Transport {
+            provider: shaped.provider.to_owned(),
+            detail: e.to_string(),
+        })?;
+    let mut form = reqwest::multipart::Form::new();
+    for (name, value) in &shaped.fields {
+        form = form.text(name.clone(), value.clone());
+    }
+    Ok(form.part("file", part))
 }
 
 /// Turn a provider's response into a transcript or an error.
@@ -739,6 +748,23 @@ mod tests {
     }
 
     /* -------------------------------------------- a 2xx is not automatically ok */
+
+    /// KNEG-715: the language came after the recording, where xAI may not
+    /// read it.
+    #[test]
+    fn a_provider_client_sends_the_recording_last() {
+        let shaped = crate::clients::shape(
+            crate::route::ProviderClientKind::Xai,
+            None,
+            Some("sv"),
+            None,
+        )
+        .unwrap();
+        let form = format!("{:?}", client_form(&shaped, vec![0; 4]).unwrap());
+        let at = |name: &str| form.find(&format!("(\"{name}\"")).unwrap();
+        assert!(at("language") < at("file"), "{form}");
+        assert!(at("format") < at("file"), "{form}");
+    }
 
     #[test]
     fn a_response_with_a_transcript_succeeds() {
