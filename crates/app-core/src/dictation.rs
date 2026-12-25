@@ -218,6 +218,10 @@ pub trait Cleanup: Send + Sync {
     /// Deliberately infallible: a cleanup that errors must not lose the
     /// transcript. Returning the raw text is always an acceptable answer.
     async fn clean(&self, text: &str) -> String;
+
+    /// A recording has started, so there will soon be text to clean. For what
+    /// takes longer than anybody wants to wait afterwards. Must not block.
+    fn prepare(&self) {}
 }
 
 /// Puts text at the cursor.
@@ -552,6 +556,7 @@ impl Dictation {
             state.generation
         };
         self.sink.state_changed(SessionState::Recording);
+        self.cleanup.prepare();
         Ok(generation)
     }
 
@@ -988,6 +993,7 @@ mod tests {
     #[derive(Default)]
     struct FakeCleanup {
         uppercase: bool,
+        prepared: Arc<AtomicUsize>,
     }
 
     #[async_trait::async_trait]
@@ -998,6 +1004,10 @@ mod tests {
             } else {
                 text.to_owned()
             }
+        }
+
+        fn prepare(&self) {
+            self.prepared.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -1147,6 +1157,30 @@ mod tests {
         }
     }
 
+    /// KNEG-724: a local cleanup model has the length of the recording to load.
+    #[tokio::test]
+    async fn cleanup_is_told_when_a_recording_starts_and_only_then() {
+        for (start_fails, expected) in [(false, 1), (true, 0)] {
+            let prepared = Arc::new(AtomicUsize::new(0));
+            let h = harness(
+                FakeRecorder {
+                    start_fails,
+                    ..FakeRecorder::with(speech())
+                },
+                FakeTranscriber::default(),
+                FakeInserter::default(),
+                FakeHistory::enabled(),
+                FakeCleanup {
+                    prepared: Arc::clone(&prepared),
+                    ..Default::default()
+                },
+                false,
+            );
+            assert_eq!(h.dictation.start().await.is_err(), start_fails);
+            assert_eq!(prepared.load(Ordering::SeqCst), expected);
+        }
+    }
+
     /// KNEG-706: a provider that was down used to take the words with it.
     #[tokio::test]
     async fn a_recording_that_failed_is_kept_until_a_retry_transcribes_it() {
@@ -1155,7 +1189,10 @@ mod tests {
             FakeTranscriber::failing(),
             FakeInserter::default(),
             FakeHistory::enabled(),
-            FakeCleanup { uppercase: true },
+            FakeCleanup {
+                uppercase: true,
+                ..Default::default()
+            },
             false,
         );
         h.dictation.start().await.unwrap();
@@ -1670,7 +1707,10 @@ mod tests {
                     ..Default::default()
                 },
                 history,
-                FakeCleanup { uppercase: true },
+                FakeCleanup {
+                    uppercase: true,
+                    ..Default::default()
+                },
                 true,
             );
             h.dictation.start().await.unwrap();
@@ -1732,7 +1772,10 @@ mod tests {
             FakeTranscriber::saying("hello"),
             FakeInserter::default(),
             FakeHistory::enabled(),
-            FakeCleanup { uppercase: true },
+            FakeCleanup {
+                uppercase: true,
+                ..Default::default()
+            },
             true,
         );
         h.dictation.start().await.unwrap();
@@ -1761,7 +1804,10 @@ mod tests {
             FakeTranscriber::saying("hello"),
             FakeInserter::default(),
             FakeHistory::enabled(),
-            FakeCleanup { uppercase: true },
+            FakeCleanup {
+                uppercase: true,
+                ..Default::default()
+            },
             false,
         );
         h.dictation.start().await.unwrap();
@@ -1778,7 +1824,10 @@ mod tests {
             FakeTranscriber::saying("hello there"),
             FakeInserter::default(),
             FakeHistory::enabled(),
-            FakeCleanup { uppercase: true },
+            FakeCleanup {
+                uppercase: true,
+                ..Default::default()
+            },
             false,
         );
 

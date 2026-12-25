@@ -149,6 +149,8 @@ pub struct LocalTargets {
     pub transcription_users: crate::local_model::ServerUsers,
     /// Where the llama server is listening, if it is.
     pub generation: crate::local_llm::LocalEndpoint,
+    /// How cleanup starts that server when it isn't running.
+    pub generation_start: Arc<dyn crate::local_llm::StartText>,
 }
 
 /// What a press of the dictation key did (KNEG-388).
@@ -257,6 +259,7 @@ impl DictationRuntime {
             transcription_switching: switching,
             transcription_users: local_users,
             generation: local_llm,
+            generation_start,
         } = local;
 
         // Each recording's level goes to the Dictation page and the overlay
@@ -296,6 +299,7 @@ impl DictationRuntime {
                 credentials,
                 Arc::clone(&cleanup),
                 local_llm,
+                generation_start,
             )),
             Arc::new(ClipboardInserter::new()),
             Arc::new(DbHistory::new(db.clone())),

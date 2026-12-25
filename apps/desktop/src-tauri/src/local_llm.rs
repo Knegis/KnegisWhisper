@@ -103,6 +103,12 @@ impl LocalEndpoint {
         }
     }
 
+    /// The lease, if nothing holds it. Unlike [`Self::request_lease`] this
+    /// doesn't ask a running summary to yield.
+    pub(crate) fn free_lease(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Arc::clone(&self.requests).try_lock_owned().ok()
+    }
+
     fn yield_requested(&self) -> bool {
         self.waiting.try_lock().is_err()
     }
@@ -206,6 +212,15 @@ impl LocalLlm {
         let mut running = self.running.lock().await;
         match running.as_mut() {
             Some(child) => child.is_running().await,
+            None => false,
+        }
+    }
+
+    /// Whether a server is up, whatever its model.
+    async fn is_up(&self) -> bool {
+        let mut running = self.running.lock().await;
+        match running.as_mut() {
+            Some(child) => self.running_port().is_some() && child.is_running().await,
             None => false,
         }
     }
@@ -528,6 +543,48 @@ pub(crate) async fn start_and_watch(
     let port = llm.start_model(model_id).await?;
     watch_for_idle(Arc::clone(llm), app);
     Ok(port)
+}
+
+/// Brings the local text server up for a dictation's cleanup.
+///
+/// A trait so the rules around it can be tested without a model, as
+/// `local_model::Revive` is for speech.
+#[async_trait::async_trait]
+pub trait StartText: Send + Sync + std::fmt::Debug {
+    /// Return once a server is up. One that is up already is left alone,
+    /// whatever its model.
+    async fn start(&self, model: &str) -> Result<(), String>;
+}
+
+/// The real [`StartText`]. Until KNEG-724 only the Start button and summaries
+/// started the server, so cleanup ended with the first idle stop.
+pub struct StartForCleanup {
+    llm: Arc<LocalLlm>,
+    app: AppHandle,
+}
+
+impl StartForCleanup {
+    pub const fn new(llm: Arc<LocalLlm>, app: AppHandle) -> Self {
+        Self { llm, app }
+    }
+}
+
+impl std::fmt::Debug for StartForCleanup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartForCleanup").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl StartText for StartForCleanup {
+    async fn start(&self, model: &str) -> Result<(), String> {
+        if self.llm.is_up().await {
+            return Ok(());
+        }
+        start_and_watch(&self.llm, self.app.clone(), model)
+            .await
+            .map(|_| ())
+    }
 }
 
 /// Whether a finished refresh has left a server that needs an idle watcher.
@@ -1723,6 +1780,7 @@ mod tests {
                 MODEL.to_owned(),
             )))),
             endpoint.clone(),
+            Arc::new(FakeStart::default()),
         );
         let raw = "um please bring apples oranges and bananas to the meeting tomorrow";
         let began = std::time::Instant::now();
@@ -1983,12 +2041,86 @@ mod tests {
         assert!(!plain.contains(&"--model-draft".to_owned()), "{plain:?}");
     }
 
-    /// A key the local server refuses would be silent in cleanup: the person just
-    /// gets their raw transcript and a warning in the log. So the wiring from the
-    /// endpoint to the request is checked here, through the real adapter.
+    /// A [`StartText`] that publishes a server on `port` instead of starting one.
+    #[derive(Debug, Default)]
+    struct FakeStart {
+        endpoint: LocalEndpoint,
+        port: Option<u16>,
+        started: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl StartText for FakeStart {
+        async fn start(&self, model: &str) -> Result<(), String> {
+            self.started.lock().unwrap().push(model.to_owned());
+            if let Some(port) = self.port {
+                self.endpoint.set(Some(a_server(port)));
+            }
+            Ok(())
+        }
+    }
+
+    fn cleanup_with(
+        endpoint: &LocalEndpoint,
+        starter: Arc<FakeStart>,
+    ) -> crate::dictation::ModelCleanup {
+        crate::dictation::ModelCleanup::new(
+            NetworkPolicy::new().unwrap(),
+            Arc::new(kw_security::MemoryCredentialStore::new()),
+            Arc::new(RwLock::new(Some((
+                kw_reasoning_core::ChatRoute::Local,
+                "qwen2.5-1.5b-instruct-q5_k_m".to_owned(),
+            )))),
+            endpoint.clone(),
+            starter,
+        )
+    }
+
+    /// KNEG-724: after five idle minutes every dictation went in uncleaned.
     #[tokio::test]
-    async fn dictation_cleanup_sends_the_running_servers_key() {
+    async fn cleanup_starts_the_model_when_nothing_is_running() {
         use kw_app_core::dictation::Cleanup as _;
+
+        let (port, request) = one_tidy_reply();
+        let endpoint = LocalEndpoint::default();
+        let starter = Arc::new(FakeStart {
+            endpoint: endpoint.clone(),
+            port: Some(port),
+            ..Default::default()
+        });
+        let cleanup = cleanup_with(&endpoint, Arc::clone(&starter));
+        assert_eq!(cleanup.clean("um tidy this").await, "Tidied text.");
+        request.join().unwrap();
+        assert_eq!(
+            *starter.started.lock().unwrap(),
+            ["qwen2.5-1.5b-instruct-q5_k_m"]
+        );
+    }
+
+    /// The other half of KNEG-724: a dictation waited for a summary without a
+    /// limit, and its text was not inserted until the summary let go.
+    #[tokio::test]
+    async fn a_dictation_does_not_wait_for_a_busy_model_for_ever() {
+        use kw_app_core::dictation::Cleanup as _;
+
+        let endpoint = LocalEndpoint::default();
+        let starter = Arc::new(FakeStart::default());
+        let cleanup = cleanup_with(&endpoint, Arc::clone(&starter));
+        let summary = endpoint.request_lease().await;
+        cleanup.prepare();
+        assert_eq!(cleanup.clean("um tidy this").await, "um tidy this");
+        assert!(starter.started.lock().unwrap().is_empty());
+        assert!(!endpoint.yield_requested(), "nothing is left waiting");
+
+        // Once it is free, a recording that starts brings the model up.
+        drop(summary);
+        cleanup.prepare();
+        let _loaded = endpoint.request_lease().await;
+        assert_eq!(starter.started.lock().unwrap().len(), 1);
+    }
+
+    /// Answer one chat request with "Tidied text.", and hand back the request.
+    fn one_tidy_reply() -> (u16, std::thread::JoinHandle<String>) {
         use std::io::{Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2029,18 +2161,20 @@ mod tests {
             .unwrap();
             String::from_utf8_lossy(&seen).into_owned()
         });
+        (port, request)
+    }
 
+    /// A key the local server refuses would be silent in cleanup: the person just
+    /// gets their raw transcript and a warning in the log. So the wiring from the
+    /// endpoint to the request is checked here, through the real adapter.
+    #[tokio::test]
+    async fn dictation_cleanup_sends_the_running_servers_key() {
+        use kw_app_core::dictation::Cleanup as _;
+
+        let (port, request) = one_tidy_reply();
         let endpoint = LocalEndpoint::default();
         endpoint.set(Some(a_server(port)));
-        let cleanup = crate::dictation::ModelCleanup::new(
-            NetworkPolicy::new().unwrap(),
-            Arc::new(kw_security::MemoryCredentialStore::new()),
-            Arc::new(RwLock::new(Some((
-                kw_reasoning_core::ChatRoute::Local,
-                "qwen2.5-1.5b-instruct-q5_k_m".to_owned(),
-            )))),
-            endpoint,
-        );
+        let cleanup = cleanup_with(&endpoint, Arc::new(FakeStart::default()));
 
         assert_eq!(cleanup.clean("um tidy this").await, "Tidied text.");
         let seen = request.join().unwrap().to_ascii_lowercase();

@@ -336,6 +336,10 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
             transcription_switching: shared.switching,
             transcription_users: shared.users,
             generation: llm_endpoint,
+            generation_start: std::sync::Arc::new(local_llm::StartForCleanup::new(
+                llm,
+                handle.clone(),
+            )),
         },
         // Off until `reasoning::apply_at_startup` fills it, and off
         // for good if the user has never switched cleanup on. The raw

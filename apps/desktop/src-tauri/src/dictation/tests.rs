@@ -647,6 +647,16 @@ async fn an_unsupported_platform_refuses_insertion_without_promising_a_history_r
     assert!(!err.to_string().contains("history"));
 }
 
+#[derive(Debug)]
+struct NothingToStart;
+
+#[async_trait::async_trait]
+impl crate::local_llm::StartText for NothingToStart {
+    async fn start(&self, _: &str) -> Result<(), String> {
+        panic!("cleanup is off, so nothing is started");
+    }
+}
+
 #[tokio::test]
 async fn cleanup_returns_the_transcript_unchanged_when_it_is_switched_off() {
     // Off is the default, and the raw transcript is the right answer rather
@@ -658,6 +668,7 @@ async fn cleanup_returns_the_transcript_unchanged_when_it_is_switched_off() {
         credentials,
         Arc::new(RwLock::new(None)),
         crate::local_llm::LocalEndpoint::default(),
+        Arc::new(NothingToStart),
     );
 
     assert_eq!(cleanup.clean("um, hello there").await, "um, hello there");
