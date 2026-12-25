@@ -1,8 +1,7 @@
 /**
  * The repository contracts: every check that needs neither a toolchain nor
- * installed packages. Pull requests, the frontend's pretest and the release all
- * run this one list. CI used to keep its own copy, and two checks were missing
- * from it (KNEG-704).
+ * installed packages. Pull requests and the release both run this one list. CI
+ * used to keep its own copy, and two checks were missing from it (KNEG-704).
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";

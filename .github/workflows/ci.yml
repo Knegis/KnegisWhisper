@@ -60,8 +60,8 @@ jobs:
           python tools/uninstall/generate.py --check
           python -m unittest discover -s tools/uninstall -p "test_*.py"
 
-      # One list, shared with the release and with `npm test`. A second copy here
-      # drifted from it and let two checks go unrun on pull requests (KNEG-704).
+      # One list, shared with the release. A second copy here drifted from it and
+      # let two checks go unrun on pull requests (KNEG-704).
       - name: Contract checks and tool tests
         run: node tools/release/contracts.mjs
 
