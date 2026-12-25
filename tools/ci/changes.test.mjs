@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { classifyChanges, selectedChecks, checkSummary } from "./changes.mjs";
+import { AUDITS, toolTests } from "../release/contracts.mjs";
 
 test("documentation only runs contracts", () => {
   assert.deepEqual(classifyChanges(["README.md", "docs/SECURITY.md"]), { frontend: false, windows: false, notices: false });
@@ -75,7 +76,7 @@ test("selected rules explain how to reproduce a coverage failure from the root",
 // Exercise the actual workflow so a green classifier cannot hide a removed step.
 function missingRules(yaml) {
   const commands = [
-    ["contracts", "node tools/integration-audit/verify-parity.mjs", "IPC parity"],
+    ["contracts", "node tools/release/contracts.mjs", "Repository contracts"],
     ["frontend", "npm run lint:hooks", "React hooks"],
     ["frontend", "npm run typecheck", "TypeScript"],
     ["frontend", "npm test", "Frontend tests"],
@@ -109,4 +110,17 @@ test("actual jobs enforce the selected rules and explain a deliberately deleted 
   assert.match(yaml, /needs\.changes\.outputs\.frontend == 'true'/);
   assert.match(yaml, /needs\.changes\.outputs\.windows == 'true'/);
   assert.match(yaml, /workflow_dispatch' && '\["windows-latest","macos-latest","ubuntu-latest"\]' \|\| '\["windows-latest"\]'/);
+});
+
+// KNEG-704: two audits were in the release's list and missing from CI's.
+test("the shared contract list holds every audit and every tool test", () => {
+  const audits = AUDITS.map(args => args.join(" "));
+  for (const audit of ["tools/command-audit/generate.mjs --check", "tools/command-audit/network.mjs",
+    "tools/integration-audit/verify-parity.mjs", "tools/settings-audit/scan.mjs"]) {
+    assert.ok(audits.includes(audit), audit);
+  }
+  const tests = toolTests();
+  for (const file of ["tools/ci/changes.test.mjs", "tools/visual-check/cdp.test.mjs", "tools/licenses/frontend.test.mjs"]) {
+    assert.ok(tests.includes(file), file);
+  }
 });
