@@ -48,7 +48,7 @@ impl Issue {
             Self::Destination => ("KW-ASR-01","Dictation could not use the selected speech service. Recording did not start.",
                 "Check the speech selection in Settings. For local dictation, finish installing and starting a speech model. Then try again."),
             Self::Provider => ("KW-ASR-02","The speech service could not transcribe this dictation. There is no transcript to paste.",
-                "Check the speech service in Settings. For cloud processing, check connectivity and credentials, or select an installed local model. Dictate again when ready."),
+                "Check the speech service in Settings. For cloud processing, check connectivity and credentials, or select an installed local model. Then choose Try again in the main window. The recording is kept until you do, discard it or quit."),
             Self::InsertHistory => ("KW-INS-01","Automatic insertion failed. The transcript was saved in Dictation history.",
                 "Check the destination for partial text. Open Dictation history to copy the missing text."),
             Self::InsertMemory => ("KW-INS-02","Automatic insertion failed. The transcript was kept in this session until dismissal.",
@@ -198,7 +198,7 @@ mod tests {
         assert!(!err.contains("SENTINEL"));
         for (at, id, expected, action) in [
             (SessionState::Recording, None, "KW-MIC-02", "Reconnect"),
-            (SessionState::Transcribing, None, "KW-ASR-02", "local model"),
+            (SessionState::Transcribing, None, "KW-ASR-02", "Try again"),
             (
                 SessionState::Inserting,
                 None,

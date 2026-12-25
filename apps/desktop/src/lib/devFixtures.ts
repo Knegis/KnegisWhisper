@@ -2682,6 +2682,8 @@ const HANDLERS: FixtureHandlers = {
   dictation_state: () => "idle" satisfies SessionState,
   overlay_toggle: () => undefined,
   dictation_pending_paste: () => null,
+  dictation_kept_recording: () => null,
+  dictation_retry: () => true,
   dictation_toggle: () =>
     ({
       outcome: "inserted",

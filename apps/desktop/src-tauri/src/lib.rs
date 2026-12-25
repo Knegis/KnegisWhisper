@@ -720,6 +720,8 @@ fn desktop(
             dictation::dictation_set_cloud_provider,
             dictation::dictation_toggle,
             dictation::dictation_pending_paste,
+            dictation::dictation_kept_recording,
+            dictation::dictation_retry,
             dictation::overlay_toggle,
             persistent_overlay::overlay_preferences,
             persistent_overlay::overlay_preferences_set,

@@ -244,6 +244,14 @@ pub trait History: Send + Sync {
         Some(id)
     }
 
+    /// Put a retried recording's text on the row its failure wrote.
+    ///
+    /// `None` when that row is gone or history is off now: clearing history
+    /// must not be undone by a later retry.
+    async fn recover(&self, _id: i64, _entry: HistoryEntry) -> Option<i64> {
+        None
+    }
+
     /// Write a row and return its id.
     async fn record(&self, entry: HistoryEntry) -> Option<i64>;
 }
@@ -290,6 +298,34 @@ struct RecordingState {
     // Kept only until acknowledged or process exit. Never include these in events,
     // diagnostics or settings, and never replace an earlier failure with a later one.
     pending: std::collections::VecDeque<(u64, String)>,
+    kept: std::collections::VecDeque<KeptRecording>,
+}
+
+/// A recording whose transcription failed, so that it can be tried again
+/// (KNEG-706).
+///
+/// In memory only, like `pending`: nothing said is written to disk because a
+/// provider was down. Same rules otherwise, and it leaves in one of three ways:
+/// transcribed, discarded, or with the process.
+#[derive(Clone)]
+struct KeptRecording {
+    id: u64,
+    capture: Arc<Capture>,
+    /// The row that says it failed, when history was on.
+    history_id: Option<i64>,
+}
+
+/// The most audio kept for another try: over two hours. Past it the oldest go,
+/// so a provider that stays down cannot fill the memory.
+const MAX_KEPT_BYTES: usize = 256 * 1024 * 1024;
+
+/// How trying a kept recording again ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retried {
+    /// The text is waiting in [`Dictation::pending_paste`].
+    Transcribed,
+    /// The service answered and heard no words. The recording is still kept.
+    NothingHeard,
 }
 
 impl std::fmt::Debug for Dictation {
@@ -321,6 +357,7 @@ impl Dictation {
                 generation: 0,
                 started_route: None,
                 pending: Default::default(),
+                kept: Default::default(),
             }),
             operation: tokio::sync::Mutex::new(()),
         }
@@ -344,6 +381,101 @@ impl Dictation {
             state.pending.pop_front();
         }
         state.pending.front().cloned()
+    }
+
+    /// The oldest recording that could not be transcribed, as its id and length
+    /// in milliseconds, after throwing `discard` away.
+    #[must_use]
+    pub fn kept_recording(&self, discard: Option<u64>) -> Option<(u64, u64)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if discard.is_some() {
+            state.kept.retain(|kept| Some(kept.id) != discard);
+        }
+        state
+            .kept
+            .front()
+            .map(|kept| (kept.id, kept.capture.duration_ms))
+    }
+
+    fn keep_recording(&self, capture: Arc<Capture>, history_id: Option<i64>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = state.generation;
+        state.kept.push_back(KeptRecording {
+            id,
+            capture,
+            history_id,
+        });
+        while state.kept.len() > 1
+            && state
+                .kept
+                .iter()
+                .map(|k| k.capture.wav.len())
+                .sum::<usize>()
+                > MAX_KEPT_BYTES
+        {
+            tracing::warn!("dropping the oldest recording kept for another try");
+            state.kept.pop_front();
+        }
+    }
+
+    /// Transcribe a kept recording on `route`.
+    ///
+    /// The text goes to [`Self::pending_paste`] and not to the cursor: whoever
+    /// pressed the button has this application in front of them, not the place
+    /// they were dictating into.
+    pub async fn retry(&self, id: u64, route: &Transport) -> Result<Retried, DictationError> {
+        let _operation = self
+            .operation
+            .try_lock()
+            .map_err(|_| DictationError::Busy)?;
+        if self.state().is_busy() {
+            return Err(DictationError::Busy);
+        }
+        let kept = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.kept.iter().find(|kept| kept.id == id).cloned()
+        }
+        .ok_or(DictationError::NotRecording)?;
+
+        self.set_state(SessionState::Transcribing);
+        let result = self.retry_kept(kept, route).await;
+        self.set_state(SessionState::Idle);
+        result
+    }
+
+    async fn retry_kept(
+        &self,
+        kept: KeptRecording,
+        route: &Transport,
+    ) -> Result<Retried, DictationError> {
+        let transcribed = self
+            .transcriber
+            .transcribe(route, kept.capture.wav.clone())
+            .await?;
+        if transcribed.text.trim().is_empty() {
+            return Ok(Retried::NothingHeard);
+        }
+        let text = self.cleanup.clean(&transcribed.text).await;
+        #[allow(clippy::cast_possible_wrap)]
+        let entry = HistoryEntry {
+            text: text.clone(),
+            raw_text: self.raw_for_history(&transcribed.text, &text).await,
+            provider: Some(transcribed.provider),
+            model: transcribed.model,
+            duration_ms: Some(kept.capture.duration_ms as i64),
+            error: None,
+            failed: false,
+            kept_minutes: kept.capture.kept_minutes(),
+        };
+        match kept.history_id {
+            Some(row) => self.history.recover(row, entry).await,
+            None => self.write_history(entry).await,
+        };
+
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.kept.retain(|other| other.id != kept.id);
+        state.pending.push_back((kept.id, text));
+        Ok(Retried::Transcribed)
     }
 
     /// A control taking action after an await must still refer to this recording.
@@ -508,12 +640,21 @@ impl Dictation {
 
         self.set_state(SessionState::Transcribing);
 
-        let transcribed = match self.transcriber.transcribe(route, capture.wav).await {
+        let capture = Arc::new(capture);
+        let transcribed = match self
+            .transcriber
+            .transcribe(route, capture.wav.clone())
+            .await
+        {
             Ok(t) => t,
             Err(err) => {
                 #[allow(clippy::cast_possible_wrap)]
                 let duration = capture.duration_ms as i64;
-                return self.fail(err.to_string(), Some(duration), None).await;
+                let outcome = self.fail(err.to_string(), Some(duration), None).await;
+                if let Outcome::Failed { history_id, .. } = &outcome {
+                    self.keep_recording(capture, *history_id);
+                }
+                return outcome;
             }
         };
 
@@ -759,10 +900,23 @@ mod tests {
         routes: Mutex<Vec<Transport>>,
         calls: AtomicUsize,
         text: Mutex<String>,
-        fails: bool,
+        fails: AtomicBool,
+        wavs: Mutex<Vec<Vec<u8>>>,
     }
 
     impl FakeTranscriber {
+        fn failing() -> Self {
+            Self {
+                fails: AtomicBool::new(true),
+                ..Default::default()
+            }
+        }
+
+        fn recovers_saying(&self, text: &str) {
+            *self.text.lock().unwrap() = text.to_owned();
+            self.fails.store(false, Ordering::SeqCst);
+        }
+
         fn saying(text: &str) -> Self {
             Self {
                 text: Mutex::new(text.to_owned()),
@@ -776,11 +930,12 @@ mod tests {
         async fn transcribe(
             &self,
             transport: &Transport,
-            _wav: Vec<u8>,
+            wav: Vec<u8>,
         ) -> Result<Transcribed, DictationError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.routes.lock().unwrap().push(transport.clone());
-            if self.fails {
+            self.wavs.lock().unwrap().push(wav);
+            if self.fails.load(Ordering::SeqCst) {
                 return Err(DictationError::Transcription(
                     "provider returned 500".to_owned(),
                 ));
@@ -854,6 +1009,13 @@ mod tests {
 
         async fn keep_raw_text(&self) -> bool {
             self.keep_raw.load(Ordering::SeqCst)
+        }
+
+        async fn recover(&self, id: i64, entry: HistoryEntry) -> Option<i64> {
+            let mut rows = self.rows.lock().unwrap();
+            let row = rows.get_mut(usize::try_from(id - 1).unwrap())?;
+            *row = entry;
+            Some(id)
         }
 
         async fn record(&self, entry: HistoryEntry) -> Option<i64> {
@@ -946,6 +1108,131 @@ mod tests {
             rows.push(entry);
             Some(rows.len() as i64)
         }
+    }
+
+    /// KNEG-706: a provider that was down used to take the words with it.
+    #[tokio::test]
+    async fn a_recording_that_failed_is_kept_until_a_retry_transcribes_it() {
+        let h = harness(
+            FakeRecorder::with(speech()),
+            FakeTranscriber::failing(),
+            FakeInserter::default(),
+            FakeHistory::enabled(),
+            FakeCleanup { uppercase: true },
+            false,
+        );
+        h.dictation.start().await.unwrap();
+        let failed = h.dictation.finish(&route()).await;
+        assert!(matches!(failed, Outcome::Failed { .. }), "{failed:?}");
+        let (id, length) = h.dictation.kept_recording(None).expect("kept");
+        assert_eq!(length, 1_500);
+
+        // Still down: still kept, and the session is usable again.
+        assert!(h.dictation.retry(id, &route()).await.is_err());
+        assert_eq!(h.dictation.kept_recording(None), Some((id, 1_500)));
+        assert_eq!(h.dictation.state(), SessionState::Idle);
+
+        // An empty answer is not a transcript, so it does not use it up.
+        h.transcriber.recovers_saying("  ");
+        assert_eq!(
+            h.dictation.retry(id, &route()).await.unwrap(),
+            Retried::NothingHeard
+        );
+        assert_eq!(h.dictation.kept_recording(None), Some((id, 1_500)));
+
+        h.transcriber.recovers_saying("what was said");
+        assert_eq!(
+            h.dictation.retry(id, &route()).await.unwrap(),
+            Retried::Transcribed
+        );
+        assert_eq!(h.dictation.kept_recording(None), None, "used up");
+        assert_eq!(
+            h.dictation.pending_paste(None),
+            Some((id, "WHAT WAS SAID".to_owned())),
+            "cleaned up, and offered for copying"
+        );
+        assert!(
+            h.inserter.inserted.lock().unwrap().is_empty(),
+            "a retry never pastes into whatever has focus"
+        );
+        assert!(
+            h.transcriber
+                .wavs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|wav| *wav == [1, 2, 3]),
+            "every try had the whole recording"
+        );
+        let rows = h.history.rows.lock().unwrap();
+        assert_eq!(rows.len(), 1, "the failed row became the text's own");
+        assert!(!rows[0].failed);
+        assert_eq!(rows[0].text, "WHAT WAS SAID");
+    }
+
+    #[tokio::test]
+    async fn kept_recordings_are_offered_oldest_first_and_discarded_by_name() {
+        let h = harness(
+            FakeRecorder::with(speech()),
+            FakeTranscriber::failing(),
+            FakeInserter::default(),
+            FakeHistory::default(),
+            FakeCleanup::default(),
+            false,
+        );
+        for _ in 0..2 {
+            h.dictation.start().await.unwrap();
+            h.dictation.finish(&route()).await;
+        }
+        let (first, _) = h.dictation.kept_recording(None).unwrap();
+        let (second, _) = h.dictation.kept_recording(Some(first)).unwrap();
+        assert_ne!(first, second);
+        // A stale window naming the first again cannot throw the second away.
+        assert_eq!(
+            h.dictation.kept_recording(Some(first)).map(|(id, _)| id),
+            Some(second)
+        );
+        assert_eq!(h.dictation.kept_recording(Some(second)), None);
+        assert!(matches!(
+            h.dictation.retry(second, &route()).await,
+            Err(DictationError::NotRecording)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_retry_waits_for_the_recording_in_progress() {
+        let h = harness(
+            FakeRecorder::with(speech()),
+            FakeTranscriber::failing(),
+            FakeInserter::default(),
+            FakeHistory::default(),
+            FakeCleanup::default(),
+            false,
+        );
+        h.dictation.start().await.unwrap();
+        h.dictation.finish(&route()).await;
+        let (id, _) = h.dictation.kept_recording(None).unwrap();
+        h.dictation.start().await.unwrap();
+        assert!(matches!(
+            h.dictation.retry(id, &route()).await,
+            Err(DictationError::Busy)
+        ));
+        assert_eq!(h.dictation.state(), SessionState::Recording);
+    }
+
+    #[tokio::test]
+    async fn a_dictation_that_worked_keeps_no_audio() {
+        let h = harness(
+            FakeRecorder::with(speech()),
+            FakeTranscriber::saying("hello"),
+            FakeInserter::default(),
+            FakeHistory::enabled(),
+            FakeCleanup::default(),
+            false,
+        );
+        h.dictation.start().await.unwrap();
+        h.dictation.finish(&route()).await;
+        assert_eq!(h.dictation.kept_recording(None), None);
     }
 
     #[tokio::test]
@@ -1231,10 +1518,7 @@ mod tests {
     async fn a_failure_is_still_recorded_so_the_user_can_see_why() {
         let h = harness(
             FakeRecorder::with(speech()),
-            FakeTranscriber {
-                fails: true,
-                ..Default::default()
-            },
+            FakeTranscriber::failing(),
             FakeInserter::default(),
             FakeHistory::enabled(),
             FakeCleanup::default(),
@@ -1458,10 +1742,7 @@ mod tests {
             ),
             (
                 FakeRecorder::with(speech()),
-                FakeTranscriber {
-                    fails: true,
-                    ..Default::default()
-                },
+                FakeTranscriber::failing(),
                 FakeInserter::default(),
             ),
             (

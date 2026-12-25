@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onDictationOutcome, pendingPaste, onMeetingState, onMeetingProgress, pendingMeetingDraft } from "../lib/ipc";
+import { onDictationOutcome, pendingPaste, keptRecording, retryRecording, onMeetingState, onMeetingProgress, pendingMeetingDraft } from "../lib/ipc";
+import { recordingLength } from "../lib/trash";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
 /** Recovery belongs to the window, including hotkey finishes on other pages. */
@@ -30,7 +31,7 @@ export function PendingPaste() {
     return () => { request.current += 1; window.removeEventListener("focus", read); };
   }, [refresh]);
 
-  return <div className="unsaved-notices"><PendingMeetingDraft />{(item || failed) && <DictationRecovery key={item?.[0]} item={item} failed={failed} copy={copy} setCopy={setCopy} refresh={refresh} />}</div>;
+  return <div className="unsaved-notices"><PendingMeetingDraft /><KeptRecording onTranscribed={() => { void refresh(); }} />{(item || failed) && <DictationRecovery key={item?.[0]} item={item} failed={failed} copy={copy} setCopy={setCopy} refresh={refresh} />}</div>;
 }
 
 function DictationRecovery({ item, failed, copy, setCopy, refresh }: {
@@ -43,7 +44,7 @@ function DictationRecovery({ item, failed, copy, setCopy, refresh }: {
   return (
     <aside className="interrupted-notice paste-recovery" aria-label="Dictation recovery">
       {item && <>
-        <strong role="status">Couldn't paste your dictation</strong>
+        <strong role="status">Your dictation wasn't pasted</strong>
         <p>Kept in memory until you dismiss it or quit. Copy replaces your clipboard.</p>
         <details><summary>Show transcript</summary><p>{item[1]}</p></details>
         <div className="interrupted-notice-actions">
@@ -62,6 +63,61 @@ function DictationRecovery({ item, failed, copy, setCopy, refresh }: {
       {failed && <p role="alert">Couldn't check unsaved dictations. <button type="button" onClick={() => { void refresh(); }}>Retry</button></p>}
     </aside>
   );
+}
+
+/** A dictation whose transcription failed. Its audio is in memory and nowhere else. */
+function KeptRecording({ onTranscribed }: { onTranscribed: () => void }) {
+  const [item, setItem] = useState<[number, number] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const request = useRef(0);
+  const read = useCallback(async (discard: number | null = null) => {
+    const current = ++request.current;
+    try {
+      const result = await keptRecording(discard);
+      if (current !== request.current) return;
+      setItem(result);
+      setProblem(null);
+    } catch {
+      if (current === request.current) setProblem("Couldn't check for kept recordings.");
+    }
+  }, []);
+  useTauriEvent(onDictationOutcome, (outcome) => {
+    if (outcome.outcome === "failed") void read();
+  });
+  useEffect(() => {
+    void read();
+    return () => { request.current += 1; };
+  }, [read]);
+  if (!item) return null;
+  const [id, milliseconds] = item;
+
+  const retry = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      if (await retryRecording(id)) {
+        onTranscribed();
+        await read();
+      } else {
+        setProblem("No words were heard. Try another speech model, or discard the recording.");
+      }
+    } catch (error) {
+      setProblem(typeof error === "string" ? error : "Couldn't transcribe the recording.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <aside className="interrupted-notice paste-recovery" aria-label="Recording recovery">
+    <strong role="status">Couldn't transcribe your dictation</strong>
+    <p>The recording ({recordingLength(milliseconds / 1000)}) is kept in memory until you transcribe it, discard it or quit. Try again uses the speech service chosen in Settings.</p>
+    <div className="interrupted-notice-actions">
+      <button type="button" className="secondary" disabled={busy} onClick={() => { void retry(); }}>{busy ? "Transcribing…" : "Try again"}</button>
+      <button type="button" disabled={busy} onClick={() => { void read(id); }}>Discard recording</button>
+    </div>
+    {problem && <p role="alert">{problem}</p>}
+  </aside>;
 }
 
 function PendingMeetingDraft() {

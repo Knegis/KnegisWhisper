@@ -1344,6 +1344,22 @@ export function pendingPaste(dismiss: number | null = null): Promise<[number, st
   return invoke("dictation_pending_paste", { dismiss });
 }
 
+/**
+ * The oldest recording that could not be transcribed, as its id and length in
+ * milliseconds. `discard` first throws that one away.
+ */
+export function keptRecording(discard: number | null = null): Promise<[number, number] | null> {
+  return invoke("dictation_kept_recording", { discard });
+}
+
+/**
+ * Transcribe a kept recording with the service chosen now. The text joins
+ * `pendingPaste`. False when no words were heard, and the recording stays.
+ */
+export function retryRecording(id: number): Promise<boolean> {
+  return invoke("dictation_retry", { id });
+}
+
 export async function getDictationState(): Promise<SessionState> {
   return invoke("dictation_state");
 }

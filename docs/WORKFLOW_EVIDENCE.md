@@ -145,6 +145,8 @@ Windows upgrade still need separate testing.
 
 Failed paste without a committed history entry and typed notes without a
 durable sidecar or note are copyable in memory until dismissal or process exit.
+A dictation whose transcription failed keeps its recording in memory the same
+way, for another try, until it is transcribed, discarded or the process exits.
 Changes still in a renderer when it terminates cannot be recovered from SQLite.
 No recovery path pastes, restarts a failed provider call or re-enables retention
 on its own.

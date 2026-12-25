@@ -337,6 +337,49 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
     assert_eq!(rows.first().unwrap().text, "Fiktiv text åäö");
 }
 
+/// KNEG-706: the row that said a dictation failed becomes the row that holds it.
+#[tokio::test]
+async fn a_retried_recording_replaces_its_failed_row() {
+    let db = Db::open_in_memory().await.unwrap();
+    let history = DbHistory::new(db.clone());
+    let entry = |text: &str, error: Option<&str>| HistoryEntry {
+        text: text.to_owned(),
+        raw_text: None,
+        provider: None,
+        model: None,
+        duration_ms: Some(1_800_000),
+        error: error.map(str::to_owned),
+        failed: error.is_some(),
+        kept_minutes: Some(30),
+    };
+    let id = history.record(entry("", Some("offline"))).await.unwrap();
+    assert_eq!(
+        history.recover(id, entry("what was said", None)).await,
+        Some(id)
+    );
+    let rows = transcriptions::recent(db.pool(), 10, None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = rows.first().unwrap();
+    assert_eq!(
+        (row.text.as_str(), row.status.as_str()),
+        ("what was said", "completed")
+    );
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(transcriptions::CUT_SHORT),
+        "the reason for the failure is gone; that it was cut short is not"
+    );
+
+    // Cleared history stays cleared.
+    let id = history.record(entry("", Some("offline"))).await.unwrap();
+    transcriptions::clear(db.pool()).await.unwrap();
+    assert_eq!(history.recover(id, entry("later", None)).await, None);
+    assert!(transcriptions::recent(db.pool(), 10, None)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn history_is_on_unless_switched_off() {
     // A user who has never opened settings expects to find what they just

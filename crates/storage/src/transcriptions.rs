@@ -204,6 +204,42 @@ pub async fn finish_delivery(
     Ok(result.rows_affected() == 1)
 }
 
+/// Put a retried dictation's text on the row that says it failed.
+///
+/// `false` when there is nothing to put it on: the row was deleted, or history
+/// is off now. Neither may be undone by a retry (KNEG-706).
+pub async fn recover_dictation(
+    pool: &SqlitePool,
+    id: i64,
+    entry: &NewTranscription,
+    history_key: &str,
+    raw_key: &str,
+) -> Result<bool, StorageError> {
+    let result = sqlx::query(
+        "UPDATE transcriptions
+            SET text=?, provider=?, model=?, status=?, error_message=?, error_code=?,
+                raw_text=CASE WHEN EXISTS(
+                    SELECT 1 FROM settings WHERE key=? AND trim(value)='true'
+                ) THEN ? END
+          WHERE id=? AND status=? AND text='' AND route_kind='dictation'
+            AND NOT EXISTS(SELECT 1 FROM settings WHERE key=? AND trim(value) IS NOT 'true')",
+    )
+    .bind(&entry.text)
+    .bind(&entry.provider)
+    .bind(&entry.model)
+    .bind(Status::Completed.as_str())
+    .bind(&entry.error_message)
+    .bind(&entry.error_code)
+    .bind(raw_key)
+    .bind(&entry.raw_text)
+    .bind(id)
+    .bind(Status::Failed.as_str())
+    .bind(history_key)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// The most recent entries, newest first.
 ///
 /// `after` is a cursor: rows with an id below it. Ids are monotonic and
@@ -397,6 +433,42 @@ mod tests {
             vec!["third", "second", "first"]
         );
         assert_eq!(count(p).await.unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_retried_dictation_takes_over_its_failed_row_and_no_other() {
+        let db = db().await;
+        let p = db.pool();
+        let dictation = |text: &str| NewTranscription {
+            route_kind: Some("dictation".to_owned()),
+            raw_text: Some("raw".to_owned()),
+            ..entry(text)
+        };
+        let failed = record(p, &dictation(""), Status::Failed).await.unwrap();
+        let other = record(p, &dictation("kept"), Status::Failed).await.unwrap();
+        let retry = |id| {
+            let row = dictation("what was said");
+            async move { recover_dictation(p, id, &row, "h", "r").await.unwrap() }
+        };
+
+        // Off now means nothing new is written down.
+        crate::settings::set(p, "h", &false).await.unwrap();
+        assert!(!retry(failed).await);
+        crate::settings::set(p, "h", &true).await.unwrap();
+
+        assert!(!retry(other).await, "a row that has text is left alone");
+        assert!(retry(failed).await);
+        let row = get(p, failed).await.unwrap().unwrap();
+        assert_eq!(
+            (row.text.as_str(), row.status.as_str()),
+            ("what was said", "completed")
+        );
+        assert_eq!(row.raw_text, None, "keeping the raw text is off");
+        assert!(!retry(failed).await, "once");
+
+        delete(p, failed).await.unwrap();
+        assert!(!retry(failed).await, "a deleted row stays deleted");
+        assert_eq!(count(p).await.unwrap(), 1);
     }
 
     #[tokio::test]
