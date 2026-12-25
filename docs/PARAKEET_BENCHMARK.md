@@ -84,6 +84,22 @@ same binary and machine successfully handled all three shorter pieces. These
 sources describe the upstream configuration; inspecting an export script alone
 does not establish every property of the installed ONNX graph.
 
+### What was built (2026-12-25, KNEG-723)
+
+Every Parakeet transcription is now sent in pieces of at most five minutes, cut
+at the quietest moment of the last half minute, with the timings moved to the
+recording's clock (`crates/transcription-core/src/sherpa.rs`). A piece that
+fails fails the whole. Measured with the same model, on the fixture sentence
+repeated with a second of silence between:
+
+| Audio | Sentences spoken | Sentences heard | Timings in order | Time |
+| --- | --- | --- | --- | --- |
+| 6 minutes | 50 | 50 | yes | 83 s |
+| 16 minutes | 131 | 131 | yes | 223 s |
+
+Not measured: 45 minutes, natural speech, and a cut where nobody pauses. The
+rest of this section is the proposal as it was written before.
+
 ### Proposed next implementation
 
 Prototype bounded, sequential chunks only for Parakeet imports, using five minutes
