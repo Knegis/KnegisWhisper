@@ -791,11 +791,36 @@ impl ChordWatcher {
         activated.map_or(Fired::Nothing, Fired::Activated)
     }
 
+    /// Forget held keys that `is_down` says are up, and report a press that ended.
+    ///
+    /// Releases go missing. The lock screen, an administrator prompt and a
+    /// window running as administrator all take the keyboard without telling the
+    /// hook, and a key believed held for ever disqualifies every chord: Win+L
+    /// stopped the default shortcut until somebody typed an `l` (KNEG-705).
+    ///
+    /// Call it *before* [`Self::key_down`], with the state from before that
+    /// press. A key pressed again after a lost release is then a new press and
+    /// not a repeat.
+    ///
+    /// Never reports [`Fired::Activated`]: that means the gesture ended cleanly,
+    /// and its end is the part nobody saw.
+    pub fn forget_released(&mut self, is_down: impl Fn(Key) -> bool) -> Fired {
+        let lost: Vec<Key> = self.held.iter().copied().filter(|k| !is_down(*k)).collect();
+        let mut ended = Fired::Nothing;
+        for key in lost {
+            if let released @ Fired::Released(_) = self.key_up(key) {
+                ended = released;
+            }
+        }
+        ended
+    }
+
     /// Forget everything held.
     ///
-    /// Called when the hook is reinstalled or the session unlocks: a key-up that
-    /// arrives while no hook is installed is a key this watcher believes is
-    /// still down for ever.
+    /// Called when macOS disabled the event tap: a key-up that arrives while
+    /// nothing is listening is a key this watcher believes is still down for
+    /// ever. Where the system can be asked which keys are down,
+    /// [`Self::forget_released`] is the better answer.
     ///
     /// Deliberately silent about the press it forgets. A caller that reset
     /// because it lost track of the keyboard cannot also claim to know the key
@@ -969,6 +994,21 @@ impl HookWatcher {
             .iter()
             .find(|(_, watched)| *watched == button)
             .map_or(Fired::Nothing, |(index, _)| Fired::Released(*index))
+    }
+
+    /// See [`ChordWatcher::forget_released`].
+    pub fn forget_released(&mut self, is_down: impl Fn(Key) -> bool) -> Fired {
+        let ended = self.chords.forget_released(is_down);
+        self.outward(ended)
+    }
+
+    /// The same for one mouse button, before [`Self::button_down`].
+    pub fn forget_released_button(&mut self, button: MouseButton, is_down: bool) -> Fired {
+        if is_down {
+            Fired::Nothing
+        } else {
+            self.button_up(button)
+        }
     }
 
     /// Forget everything held, keyboard and mouse alike.
@@ -1246,6 +1286,90 @@ mod tests {
         // And the chord works immediately afterwards.
         w.key_down(Key::LeftControl);
         assert_eq!(w.key_down(Key::LeftSuper), Fired::Pressed(0));
+    }
+
+    /// Win+L: both presses are seen, and both releases go to the lock screen.
+    ///
+    /// KNEG-705. The dictation shortcut then did nothing until an `l` happened
+    /// to be typed.
+    #[test]
+    fn the_chord_works_again_after_the_screen_was_locked() {
+        let mut w = watcher(&["Control+Super"]);
+        w.key_down(Key::LeftSuper);
+        w.key_down(Key::Other(0x4C));
+
+        let nothing_is_down = |_| false;
+        assert_eq!(w.forget_released(nothing_is_down), Fired::Nothing);
+        w.key_down(Key::LeftControl);
+        let control_is_down = |key| key == Key::LeftControl;
+        assert_eq!(w.forget_released(control_is_down), Fired::Nothing);
+        assert_eq!(w.key_down(Key::LeftSuper), Fired::Pressed(0));
+        // Toggle mode acts on the clean release, so that has to work as well.
+        w.key_up(Key::LeftSuper);
+        assert_eq!(w.key_up(Key::LeftControl), Fired::Activated(0));
+    }
+
+    /// A key whose release was lost is pressed again: a new press, not a repeat.
+    #[test]
+    fn a_key_pressed_again_after_a_lost_release_is_a_new_press() {
+        let mut w = watcher(&["Control+Super"]);
+        w.key_down(Key::LeftSuper);
+        w.key_down(Key::LeftControl);
+
+        assert_eq!(w.forget_released(|_| false), Fired::Released(0));
+        w.key_down(Key::LeftSuper);
+        assert_eq!(w.key_down(Key::LeftControl), Fired::Pressed(0));
+    }
+
+    /// Push-to-talk held into the lock screen is over once Windows says so.
+    ///
+    /// Unlike `reset`, this *knows* the key came up. It reports the release, or
+    /// the microphone would stay open with nothing left to close it. It never
+    /// reports an activation: the end of that gesture was not seen.
+    #[test]
+    fn a_held_chord_whose_release_was_lost_is_reported_released_once() {
+        let mut w = watcher(&["Control+Super"]);
+        w.key_down(Key::LeftControl);
+        assert_eq!(w.key_down(Key::LeftSuper), Fired::Pressed(0));
+
+        assert_eq!(w.forget_released(|_| false), Fired::Released(0));
+        assert_eq!(w.held_count(), 0);
+        assert_eq!(w.forget_released(|_| false), Fired::Nothing);
+    }
+
+    /// Keys that really are down stay held, and the chord is not fired again.
+    #[test]
+    fn keys_that_are_still_down_are_not_forgotten() {
+        let mut w = watcher(&["Control+Super"]);
+        w.key_down(Key::LeftControl);
+        w.key_down(Key::LeftSuper);
+
+        assert_eq!(w.forget_released(|_| true), Fired::Nothing);
+        assert_eq!(w.held_count(), 2);
+        assert_eq!(w.key_down(Key::LeftSuper), Fired::Nothing);
+    }
+
+    /// The combined watcher passes the caller's index on, and covers buttons.
+    #[test]
+    fn a_lost_release_is_reported_with_the_callers_index() {
+        let mut w = HookWatcher::new(vec![
+            Watched::Button(MouseButton::Four),
+            Watched::Chord(Chord::parse("Control+Super").unwrap()),
+        ]);
+        w.key_down(Key::LeftControl);
+        assert_eq!(w.key_down(Key::LeftSuper), Fired::Pressed(1));
+        assert_eq!(w.forget_released(|_| false), Fired::Released(1));
+
+        assert_eq!(w.button_down(MouseButton::Four), Fired::Pressed(0));
+        assert_eq!(
+            w.forget_released_button(MouseButton::Four, false),
+            Fired::Released(0)
+        );
+        assert_eq!(w.button_down(MouseButton::Four), Fired::Pressed(0));
+        assert_eq!(
+            w.forget_released_button(MouseButton::Four, true),
+            Fired::Nothing
+        );
     }
 
     /// A watcher with nothing to watch says so.
