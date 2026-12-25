@@ -1091,6 +1091,35 @@ impl Harness {
         }
     }
 
+    /// A runtime whose final transcript is made by the real code, with
+    /// `revive` in place of starting a model server.
+    fn with_local_engine(&self, revive: Arc<dyn crate::local_model::Revive>) -> MeetingRuntime {
+        let policy = kw_network_policy::NetworkPolicy::new().unwrap();
+        let local = Arc::new(
+            crate::local_model::LocalTranscription::in_directory(
+                policy.clone(),
+                &self.dir.path().join("local"),
+            )
+            .unwrap(),
+        );
+        MeetingRuntime::assemble(
+            Arc::new(FakeShell(Arc::clone(&self.rig))),
+            Seams {
+                recording_root: Some(self.root.clone()),
+                ..Seams::default()
+            },
+            self.db.clone(),
+            policy,
+            Arc::new(kw_security::MemoryCredentialStore::default()),
+            local.shared(),
+            revive,
+            crate::local_model::MeetingServer::new(&local, &self.db),
+            Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(crate::sherpa_stream::SherpaStream::new().unwrap()),
+            Arc::clone(&self.notes),
+        )
+    }
+
     async fn start(&self, system_audio: bool) -> Result<Sources, String> {
         self.runtime
             .start_authorized(
@@ -1952,6 +1981,67 @@ async fn a_delayed_language_change_cannot_affect_another_session_or_interrupt_ca
         .change_language(&session, requested.revision, "en")
         .await
         .is_err());
+}
+
+/// Starts "the server" by answering on a port that was already listening.
+#[derive(Debug)]
+struct StartsAt(u16);
+
+#[async_trait::async_trait]
+impl crate::local_model::Revive for StartsAt {
+    async fn revive(&self) -> Result<u16, String> {
+        Ok(self.0)
+    }
+}
+
+/// KNEG-722: after cloud captions nothing had started the local model, and
+/// the final transcript was given up instead of starting it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_final_transcript_starts_the_local_model_when_none_is_running() {
+    use std::io::{Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Audio only goes to a server whose process is known, as a started one is.
+    let _peer =
+        kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        // The form ends with its boundary and two dashes.
+        while !request.ends_with(b"--\r\n") {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "the request ended early");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        let body = r#"{"text":"from the recording"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+
+    let h = Harness::new().await;
+    let path = h.root.join("meeting.wav");
+    std::fs::write(&path, kw_audio_core::wav::wrap_pcm(&[0; 32_000], 16_000, 1)).unwrap();
+    let runtime = h.with_local_engine(Arc::new(StartsAt(port)));
+    let pass = within(runtime.transcribe_whole(&path, None, &[]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pass.text, "from the recording");
+    server.join().unwrap();
+
+    // One that can't be started says why.
+    let runtime = h.with_local_engine(Arc::new(crate::local_model::RefusesToRevive));
+    let error = within(runtime.transcribe_whole(&path, None, &[]))
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(error.contains("could not be started"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

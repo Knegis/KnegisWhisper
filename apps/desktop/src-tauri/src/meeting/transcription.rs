@@ -280,9 +280,11 @@ impl MeetingRuntime {
         // for nothing. A chosen model is loaded again if somebody changed the
         // model in the moment since the live windows ended, and a refusal then
         // keeps the partials, as any failure of this pass does.
+        let whisper_answers =
+            chosen_model.is_some() || crate::local_asr::resolve(&self.sherpa).is_none();
         let _using = match chosen_model {
             Some(model) => Some(self.meeting_server.begin_on(model).await?),
-            None if crate::local_asr::resolve(&self.sherpa).is_none() => Some(
+            None if whisper_answers => Some(
                 self.local
                     .users
                     .begin(crate::local_model::ServerUser::Meeting)
@@ -299,28 +301,38 @@ impl MeetingRuntime {
         // failing for anybody who had chosen Parakeet, and every meeting note
         // silently became the live partials. Found by a person reading a saved
         // note, not by a test.
-        let whisper = {
-            let port = *self
+        let whisper = if whisper_answers {
+            let recorded = *self
                 .local
                 .port
                 .read()
                 .map_err(|_| "the local model server's state could not be read".to_owned())?;
+            // Captions from a cloud service need no local server, so often none
+            // is running when the meeting ends, and none is after a restart
+            // when Recover asks. This only looked for one until KNEG-722.
+            let port = crate::local_model::ensure_whisper(
+                &self.policy,
+                recorded,
+                self.local_revive.as_ref(),
+            )
+            .await
+            .map_err(|err| format!("the local model server could not be started: {err}"))?;
             let model = self
                 .local
                 .model
                 .read()
                 .map_err(|_| "the local model could not be read".to_owned())?
                 .clone();
-            port.map(|port| {
-                whisper_for_note(
-                    self.policy.clone(),
-                    port,
-                    model,
-                    self.local
-                        .speech
-                        .finder(kw_audio_core::vad::Context::Meeting),
-                )
-            })
+            Some(whisper_for_note(
+                self.policy.clone(),
+                port,
+                model,
+                self.local
+                    .speech
+                    .finder(kw_audio_core::vad::Context::Meeting),
+            ))
+        } else {
+            None
         };
 
         let engine =
