@@ -111,6 +111,7 @@ pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
     if unsafe { libc::fstatvfs(fd.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // SAFETY: fstatvfs returned success, so it has filled in stats.
     let stats = unsafe { stats.assume_init() };
     let available = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
     Ok(u64::try_from(available).unwrap_or(u64::MAX))
