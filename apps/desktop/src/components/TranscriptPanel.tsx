@@ -272,7 +272,7 @@ export function TranscriptPanel({
     reveal(sourceRequest.index, "nearest", onSourceShown);
   }, [sourceRequest, rows, visible, onSourceShown, reveal]);
 
-  const find = useTranscriptFind({ rows, visible, playing, follow, onReleaseFollow, asideRef, rowRefs, reveal });
+  const find = useTranscriptFind({ rows, page, visible, playing, follow, onReleaseFollow, asideRef, rowRefs, reveal });
   const findPlace = find.currentRow === null ? undefined : places.rowsAt.get(find.currentRow);
 
   useFollow({

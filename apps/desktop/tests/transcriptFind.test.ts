@@ -5,6 +5,7 @@ import {
   findStatus,
   firstMatchWhere,
   matchFrom,
+  matchFromPage,
   matchesByRow,
   normaliseQuery,
   regroupMatches,
@@ -237,4 +238,37 @@ test("matchFrom goes to the first match at or after a place, in the rows' order,
   // A row the order does not know, and no matches at all.
   assert.equal(matchFrom(matches, order, { row: 99, start: 0 }), 0);
   assert.equal(matchFrom([], order, { row: 7, start: 0 }), null);
+});
+
+test("matchFromPage goes to the next match from the page drawn, asking only about lines on it", () => {
+  // 600 rows drawn 128 at a time, with a match in every seventh, read from every row in turn.
+  const long = Array.from({ length: 600 }, (_, index) => ({ index, text: index % 7 === 0 ? "möte" : "annat" }));
+  const matches = findMatches(long, "möte");
+  for (let top = 0; top < long.length; top += 1) {
+    const first = top - (top % 128);
+    const page = { first, last: Math.min(first + 127, long.length - 1) };
+    const found = matchFromPage(matches, page, (match) => {
+      assert.ok(match.row >= page.first && match.row <= page.last, `row ${match.row} is not drawn`);
+      return match.row >= top;
+    });
+    // The next match from there, found one by one; the first when there is none.
+    const next = matches.findIndex((match) => match.row >= top);
+    assert.equal(found, Math.max(next, 0), `from row ${top}`);
+  }
+});
+
+test("matchFromPage goes on to a later page, and round to the first match when nothing is further on", () => {
+  const matches = findMatches(rows("möte", "annat", "möte", "annat", "annat", "möte"), "möte");
+  assert.deepEqual(matches.map((match) => match.row), [0, 2, 5]);
+  const none = () => false;
+  // Read past the page's only match, and a page without one: on to row 5.
+  assert.equal(matchFromPage(matches, { first: 2, last: 3 }, none), 2);
+  assert.equal(matchFromPage(matches, { first: 3, last: 4 }, none), 2);
+  // Past the last match: round to the first.
+  assert.equal(matchFromPage(matches, { first: 4, last: 5 }, none), 0);
+  // The whole page still ahead: its own first match, not an earlier page's.
+  assert.equal(matchFromPage(matches, { first: 2, last: 3 }, () => true), 1);
+  // No page drawn, and no matches.
+  assert.equal(matchFromPage(matches, undefined, none), 0);
+  assert.equal(matchFromPage([], { first: 0, last: 5 }, none), null);
 });

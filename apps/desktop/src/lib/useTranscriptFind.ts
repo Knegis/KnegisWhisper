@@ -1,7 +1,8 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import type { TranscriptRow } from "./ipc";
-import { findMatches, findStatus, firstMatchWhere, matchFrom, normaliseQuery, regroupMatches, rowOrder, sameMatches, stepMatch, type FindMatch } from "./transcriptFind";
+import { findMatches, findStatus, matchFrom, matchFromPage, normaliseQuery, regroupMatches, rowOrder, sameMatches, stepMatch, type FindMatch } from "./transcriptFind";
+import type { TranscriptWindow } from "./transcriptWindows";
 import { useLatest } from "./useLatest";
 import { visibleBand, type RevealLine } from "./useReveal";
 
@@ -14,6 +15,8 @@ type FindPosition = { matches: readonly FindMatch[]; ordinal: number };
 
 type TranscriptFindOptions = {
   rows: TranscriptRow[];
+  /** The page drawn (`transcriptWindows`): `rowRefs` has only its lines. Undefined only without rows. */
+  page: TranscriptWindow | undefined;
   visible: boolean;
   playing: boolean;
   follow: boolean;
@@ -31,7 +34,7 @@ type TranscriptFindOptions = {
  * brings its line to the middle of the band, its section opened first; nothing is selected or
  * played, and focus stays in the field.
  */
-export function useTranscriptFind({ rows, visible, playing, follow, onReleaseFollow, asideRef, rowRefs, reveal }: TranscriptFindOptions) {
+export function useTranscriptFind({ rows, page, visible, playing, follow, onReleaseFollow, asideRef, rowRefs, reveal }: TranscriptFindOptions) {
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
   const searched = useDeferredValue(query);
@@ -95,17 +98,20 @@ export function useTranscriptFind({ rows, visible, playing, follow, onReleaseFol
     } else {
       const aside = asideRef.current;
       const band = aside === null ? null : visibleBand(aside);
-      start = band === null ? 0 : firstMatchWhere(matches, (match) => {
+      // Only the drawn page has lines to measure: a match on another page goes by its row.
+      start = matchFromPage(matches, page, (match) => {
+        // With nothing that scrolls, the whole page is in view.
+        if (band === null) return true;
         const line = rowRefs.current.get(match.row);
         const box = line === undefined ? null : line.getClientRects().length > 0 ? line : line.closest(".transcript-section");
         return box !== null && box.getBoundingClientRect().bottom > band.top;
-      }) ?? 0;
+      });
     }
     const next = start === null ? undefined : matches[start];
     if (start === null || next === undefined) return;
     if (was !== undefined && next.row === was.row && next.start === was.start) setPosition({ matches, ordinal: start });
     else goToMatch(matches, start, "instant");
-  }, [matches, goToMatch, position, was, current, asideRef, rowRefs]);
+  }, [matches, page, goToMatch, position, was, current, asideRef, rowRefs]);
 
   // Enter, Shift+Enter, Previous and Next: the next or the previous match, round from the last to the first.
   const step = (direction: 1 | -1) => {

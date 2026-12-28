@@ -12,7 +12,7 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
-## 2026-12-28 — The faults the full review ranked highest (KNEG-731 to KNEG-747)
+## 2026-12-28 — The faults the full review ranked highest (KNEG-731 to KNEG-751)
 
 - **A download ended after five minutes in total.** The limit meant for ordinary requests also ran
   while a file was still arriving, so a 6.2 GB model needed 165 Mbit/s and every new try was cut off
@@ -69,6 +69,9 @@ maintained in place rather than appended to, because its purpose is to be curren
     rejected: it would miss dated versions and the same model at another address. OpenAI's own
     `chunking_strategy` was too, because its page doesn't say that the limit then counts per piece.
   - *Rests on* OpenAI's pages and other people's reports. *Not tried* with a key.
+  - OpenAI shuts down both models and Whisper on 26 February 2027, according to its page of
+    [deprecations](https://developers.openai.com/api/docs/deprecations). Nothing here replaces them
+    yet (KNEG-749).
 - **Local models that reason first left cleanup without an answer.** `llama-server` lets a model
   reason whenever its chat template can, and the reasoning counts against the reply's limit. Cleanup
   and summaries ask for no reasoning, but the local route dropped that. It affects 18 of the 35
@@ -263,6 +266,15 @@ maintained in place rather than appended to, because its purpose is to be curren
     message may be 1 MiB. Letting every final through a full channel, because a service that sends
     only finals then has no limit. A notice at 10,000, because it announces the fault and keeps it.
   - *Rests on* tests with invented messages. No meeting of that length was run against a service.
+- **Find in a long transcript often went back to its first match.** Where a new query starts is
+  found by halving the matches, which needs every match after the right one to answer yes. Since
+  `f34f231` a long transcript is drawn a page at a time, and a match on a later page has no line to
+  measure, so it answered no. The search ran off the end and fell back to the first match. A match on
+  another page now goes by its row, and only lines on the drawn page are measured. Asking the matches
+  one by one was rejected: it still finds nothing when the next one is on a later page. Not in v0.2.0,
+  which has no pages. *Not changed:* once Find has gone to a match, a new query starts from that
+  match, also after the reader has turned the page (KNEG-448). *Not covered:* a recording stored as
+  one long line, where Find has always started at the first match. *Not tried* in the window.
 - **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
   only when something else was wrong too, such as captions that had stopped. Only the function that
   writes the sentence had a test. The page itself has one now.

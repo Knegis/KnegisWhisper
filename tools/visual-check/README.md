@@ -759,18 +759,19 @@ which line the arrow keys go to, the tab stop's choice and Shift's range are
 which keys let go of Follow, reveal ownership and its 150 ms inactivity fallback, the
 band, the one waiting reveal (`RevealQueue`) and when a glide counts as stopped (`GlideWatch`)
 are `tests/followScroll.test.ts`'s; what a query finds (case folded,
-accents kept), where a new query starts from the match that was current, and
-which rows keep their matches' arrays across a new query (`regroupMatches`)
-are `tests/transcriptFind.test.ts`'s. Not measured: the Previous and Next
+accents kept), where a new query starts from the match that was current or
+from the page being read (`matchFromPage`), and which rows keep their
+matches' arrays across a new query (`regroupMatches`) are
+`tests/transcriptFind.test.ts`'s. Not measured: the Previous and Next
 buttons by pointer (Enter and Shift+Enter are), Find's first match when the
-column is scrolled into the transcript rather than at its top, Shift+Arrow,
-Home and End between lines, the arrow keys over a collapsed section, what a
-screen reader announces for a turn's list or the find count, a touchpad's
-real inertia, and a drag of the scrollbar, which this Edge draws none of
-(`--hide-scrollbars`): those two are for the real window. Claim 15 is Vite's
-development build, where React's StrictMode renders every component twice, in
-headless Edge: it says nothing of CPU, or of a production build in WebView2 or
-WKWebView.
+column is scrolled into the transcript rather than at its top or shows a
+later page, Shift+Arrow, Home and End between lines, the arrow keys over a
+collapsed section, what a screen reader announces for a turn's list or the
+find count, a touchpad's real inertia, and a drag of the scrollbar, which this
+Edge draws none of (`--hide-scrollbars`): those two are for the real window.
+Claim 15 is Vite's development build, where React's StrictMode renders every
+component twice, in headless Edge: it says nothing of CPU, or of a production
+build in WebView2 or WKWebView.
 
 Run on 2026-10-12 against the `transcript-m6` branch (its Vite on 5197):
 17/17 in both schemes. In that run claim 15 played lines 61 to 63, and Follow

@@ -619,3 +619,42 @@ test("closing the window forgets a chosen file, but not one that is being import
   assert.match(host.textContent, /the conversion failed/);
   assert.equal(button("Import and transcribe").disabled, false, "the same file can be tried again");
 });
+
+test("a new Find query goes to the next match from the page being read, and turning to it starts nothing over", async t => {
+  const { useTranscriptFind } = await vite.ssrLoadModule("/src/lib/useTranscriptFind.ts");
+  const { transcriptWindows } = await vite.ssrLoadModule("/src/lib/transcriptWindows.ts");
+  // 600 lines drawn 128 at a time, with "möte" in every seventh.
+  const rows = Array.from({ length: 600 }, (_, index) => ({ index, text: index % 7 === 0 ? "möte" : "annat", words: [] }));
+  const pages = transcriptWindows(rows);
+  // jsdom lays nothing out, so this stands in for it: the scroller's top is at 0, and of the drawn
+  // page's 20px lines `top` is the first below it. A line on another page has no element, as in the panel.
+  globalThis.getComputedStyle = () => ({ overflowY: "auto" });
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const scroller = { parentElement: null, clientTop: 0, clientHeight: 400, classList: { contains: () => true },
+    getBoundingClientRect: () => ({ top: 0 }) };
+  const asideRef = { current: { parentElement: scroller, querySelector: () => null } };
+  const reading = (page, top) => {
+    const drawn = new Map();
+    for (let row = page.first; row <= page.last; row += 1) {
+      drawn.set(row, { getClientRects: () => [{}], getBoundingClientRect: () => ({ bottom: (row - top + 1) * 20 }) });
+    }
+    return { page, rowRefs: { current: drawn } };
+  };
+  let find, shown;
+  const options = { rows, visible: false, playing: false, follow: false, onReleaseFollow: () => {}, asideRef,
+    reveal: row => { shown.push(row); } };
+  function Probe(props) { find = useTranscriptFind({ ...options, ...props }); return null; }
+  for (const [at, top, expected] of [[0, 0, 0], [0, 100, 105], [1, 128, 133], [1, 255, 259], [4, 590, 595], [4, 599, 0]]) {
+    shown = [];
+    await mount(Probe, reading(pages[at], top));
+    await act(async () => find.open());
+    await act(async () => find.setQuery("möte"));
+    assert.deepEqual(shown, [expected], `from line ${top}`);
+    // The panel then draws the page the match is on.
+    await act(async () => root.render(h(Probe, reading(pages.find(page => expected <= page.last), expected))));
+    assert.deepEqual(shown, [expected], `once line ${expected} is drawn`);
+    assert.equal(find.currentRow, expected);
+    await act(async () => root.unmount());
+    root = undefined;
+  }
+});

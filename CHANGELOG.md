@@ -75,6 +75,8 @@ No installer release is claimed by this entry. See
   imported, when you choose another, or when you leave the page or close the window. Before, it
   stayed open until you quit, so a USB stick couldn't be ejected and a deleted recording kept its
   space. This hasn't been tried with a real USB stick (KNEG-742).
+- A long transcript is shown a page at a time, with **Previous** and **Next** above it. **Find**
+  still searches all of it, and turns to the page the match is on (KNEG-744).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).
