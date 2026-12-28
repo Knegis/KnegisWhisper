@@ -46,6 +46,14 @@ impl DownloadsLock {
             .create(true)
             .truncate(false)
             .open(&path)
+            // Two accounts can share the models through a link, and only the
+            // one that made the file may write it. Reading is enough to lock it.
+            .or_else(|error| match error.kind() {
+                std::io::ErrorKind::PermissionDenied => {
+                    std::fs::File::open(&path).map_err(|_| error)
+                }
+                _ => Err(error),
+            })
             .map(Self)
             .map_err(|error| {
                 std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
@@ -825,6 +833,22 @@ mod tests {
         let left = abandoned_model_staging(parent.path());
         assert_eq!(left.len(), 1);
         assert!(left.iter().all(|folder| folder.join("model").is_file()));
+    }
+
+    #[test]
+    fn a_lock_file_only_another_account_may_write_stops_no_download() {
+        let parent = tempfile::tempdir().unwrap();
+        drop(model_staging(parent.path()).unwrap());
+        let file = parent.path().join("model-downloads.lock");
+        let mut permissions = file.metadata().unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+
+        std::fs::create_dir(parent.path().join(".model-download-left")).unwrap();
+        let running = model_staging(parent.path()).unwrap();
+        assert!(abandoned_model_staging(parent.path()).is_empty());
+        drop(running);
+        assert_eq!(abandoned_model_staging(parent.path()).len(), 1);
     }
 
     #[test]

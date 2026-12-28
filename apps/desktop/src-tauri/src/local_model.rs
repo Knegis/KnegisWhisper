@@ -264,6 +264,15 @@ impl ServerUsers {
         }
     }
 
+    /// [`Self::begin`], or `None` when a change is still running after `limit`.
+    pub async fn begin_within(
+        &self,
+        user: ServerUser,
+        limit: std::time::Duration,
+    ) -> Option<ServerUse> {
+        tokio::time::timeout(limit, self.begin(user)).await.ok()
+    }
+
     fn counted(&self, user: ServerUser) -> Counted {
         if let Some(count) = self.counts.get(user.index()) {
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2645,6 +2654,22 @@ mod tests {
         assert_eq!(counted(&users, ServerUser::Meeting), 0);
         drop(change);
         assert!(users.try_change().is_ok());
+    }
+
+    /// KNEG-731: replacing the speech engine takes as long as its download.
+    #[tokio::test]
+    async fn a_dictation_does_not_wait_for_a_change_without_end() {
+        let users = ServerUsers::default();
+        let limit = std::time::Duration::from_millis(20);
+        let change = users.try_change().unwrap();
+        let waiting = users.begin_within(ServerUser::Dictation, limit);
+        let waited = tokio::time::timeout(limit * 250, waiting).await;
+        assert!(waited.expect("the wait ends by itself").is_none());
+        assert_eq!(counted(&users, ServerUser::Dictation), 0);
+        drop(change);
+        let using = users.begin_within(ServerUser::Dictation, limit).await;
+        assert!(using.is_some());
+        assert!(users.try_change().is_err());
     }
 
     /// Starting the model that is already running stops nothing, so it is

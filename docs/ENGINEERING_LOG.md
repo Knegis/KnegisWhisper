@@ -21,8 +21,13 @@ maintained in place rather than appended to, because its purpose is to be curren
   not remove it, so a download asks for the longest there is. A second client with a read limit was
   rejected, because it would repeat the rules for proxy, redirects and this computer's own address.
   Two minutes rather than one, because nothing is resumed: a download that is given up starts over.
-  Sleep can still end one. *Checked* with a server on this computer that sends slowly and one that
-  stops half way. *Not tried* with a real model on a slow line.
+  Sleep can still end one, and on macOS and Linux a lost connection ends it after about 60 and 30
+  seconds, because reqwest's keepalive settings apply there (*read* in its source). *Checked* with a
+  server on this computer that sends slowly and one that stops half way. *Not tried* with a real
+  model on a slow line.
+  - The old limit also ended the wait of a dictation while the speech engine is replaced, which
+    takes as long as its download. That wait now has its own five minutes. The recording is then
+    kept for another try.
 - **Uninstalling from Windows removed the application and then failed.** An NSIS program keeps its own
   file open until it ends. The helper started the installed `uninstall.exe` in place, so it could not
   move itself, and stopped after the application was gone but before the entry and the shortcuts
@@ -251,13 +256,16 @@ maintained in place rather than appended to, because its purpose is to be curren
   background.
   - That lock covers one profile, and a test profile often borrows the installed application's
     models through a link. So a download also holds a lock in the folder it downloads into,
-    `model-downloads.lock`, and nothing is removed there while one does. Going by age was rejected,
+    `model-downloads.lock`, and nothing is removed there while one does. Another account that uses
+    the folder may only read that file, which is enough for the lock. Going by age was rejected,
     because a download may now take hours.
-  - Files called `.partial`, which 0.2.0 wrote, go too. On Windows, the only system it was released
-    for, one that a program has open stays. What an unfinished installation of Known voices left
-    goes as well.
+  - Files called `.partial`, which 0.2.0 wrote, go too, if they are in the folder where the models
+    are now. On Windows, the only system it was released for, one that a program has open stays. An
+    account with å, ä or ö in its folder name had its files in the shared folder, where they stay,
+    like its models. What an unfinished installation of Known voices left goes as well.
   - Parakeet, Nemotron and Pyannote Segmentation keep their unfinished folder until the same model
     is installed again, as before: its name is fixed, so a late removal could hit a new download.
+    The same goes for tools such as ffmpeg.
   - *Checked* with small files, one test ending a real process. *Not tried* with a real download, or
     with 20 GB on a slow disk.
 - **Live captions stopped after 10,000 messages.** The live limit counted every message a cloud

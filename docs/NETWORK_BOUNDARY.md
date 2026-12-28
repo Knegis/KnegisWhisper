@@ -277,8 +277,10 @@ either scheme, since the fix described under "Plaintext HTTP, and HTTPS to a pri
 or to a scheme the purpose does not allow is an error naming both ends.
 
 A download has no limit on its total time, because that depends on the connection. It ends when
-nothing has arrived for two minutes, also before the answer has begun. Other HTTP requests through
-the policy end after five minutes in total, unless the caller sets its own limit.
+nothing has arrived for two minutes, also before the answer has begun. On macOS a lost connection
+ends it after about a minute and on Linux after half a minute, because reqwest's keepalive settings
+apply there. Other HTTP requests through the policy end after five minutes in total, unless the
+caller sets its own limit.
 
 ## What `user-triggered-model-download` covers
 

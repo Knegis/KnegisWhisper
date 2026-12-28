@@ -116,7 +116,10 @@ then stops with an error and leaves the entry and the shortcuts.
 - A model download that breaks off starts from the beginning the next time. That can also happen
   when the computer goes to sleep, so keep it awake during a large download. A download that is
   running can only be stopped by quitting. The next start then frees the disk space, except for
-  Parakeet, Nemotron and Pyannote Segmentation, where installing the same model again does.
+  Parakeet, Nemotron, Pyannote Segmentation and tools such as ffmpeg, where installing the same
+  one again does.
+- Installing the speech engine again stops it until the new one has been downloaded. A dictation
+  with a Whisper model waits for that, at most five minutes, and is then kept for another try.
 
 ## Platforms and privacy
 

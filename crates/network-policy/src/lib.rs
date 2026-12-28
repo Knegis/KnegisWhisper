@@ -612,7 +612,8 @@ pub const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 /// time has no limit: a model can be 20 GB, and the person's connection decides
 /// how long that takes. Two minutes, because a download that is given up starts
 /// over, and after a break in the connection the server can wait about as long
-/// again before it sends more.
+/// again before it sends more. On macOS and Linux reqwest's keepalive settings
+/// end a lost connection sooner, after about 60 and 30 seconds.
 const DOWNLOAD_SILENCE: Duration = Duration::from_secs(120);
 
 /// Read a successful response without trusting the server's declared size.
@@ -902,7 +903,7 @@ impl NetworkPolicy {
     ///
     /// There is no limit on the total time, because that depends on the
     /// person's connection. What ends a download is two minutes without a byte,
-    /// also before the answer has begun.
+    /// also before the answer has begun, or a connection the system gives up.
     pub async fn download_to_file(
         &self,
         purpose: RequestPurpose,
@@ -1702,29 +1703,29 @@ mod tests {
 
     #[tokio::test]
     async fn a_download_that_keeps_arriving_is_never_cut_off() {
-        // 22 pieces 50 ms apart take longer than both limits, but no single
-        // wait comes near the second one.
-        let policy = impatient_policy(Duration::from_secs(1));
+        // 35 pieces 100 ms apart take longer than both limits, but no single
+        // wait comes near the second one, also when the computer is busy.
+        let policy = impatient_policy(Duration::from_secs(3));
         let dir = tempfile::tempdir().unwrap();
         let destination = dir.path().join("model");
 
-        let addr = serve_steadily(22, Duration::from_millis(50)).await;
+        let addr = serve_steadily(35, Duration::from_millis(100)).await;
         let download = policy
             .download_to_file_bounded(
                 SELF_HOSTED,
                 &format!("http://{addr}/model"),
                 &destination,
-                22 * 1024,
+                35 * 1024,
                 &mut |_, _| {},
             )
             .await
             .unwrap();
-        assert_eq!(download.bytes, 22 * 1024);
-        assert_eq!(destination.metadata().unwrap().len(), 22 * 1024);
+        assert_eq!(download.bytes, 35 * 1024);
+        assert_eq!(destination.metadata().unwrap().len(), 35 * 1024);
 
         // Positive control: an ordinary request for the same body still ends at
         // its total limit.
-        let addr = serve_steadily(22, Duration::from_millis(50)).await;
+        let addr = serve_steadily(35, Duration::from_millis(100)).await;
         let error = policy
             .get_text(SELF_HOSTED, &format!("http://{addr}/model"))
             .await
