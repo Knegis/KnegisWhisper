@@ -61,7 +61,7 @@ No installer release is claimed by this entry. See
 - Clear history, deleting a dictation, Delete forever and Forget voice remove the text from the
   database file too, and remove the copies made before an upgrade. Those copies are otherwise
   removed after 14 days. The first start rewrites the database once, which can take a moment with
-  a large one. The database moves to version 30, which older builds cannot open
+  a large one. The database moves to version 31, which older builds cannot open
   (KNEG-710, KNEG-711).
 - Audio left on the disk by a crash is removed at the next start (KNEG-712). A temporary file or
   an unfinished folder import that can't be removed no longer keeps the application from opening

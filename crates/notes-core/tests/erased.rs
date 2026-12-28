@@ -69,3 +69,38 @@ async fn a_note_deleted_forever_and_a_forgotten_voice_leave_nothing_behind() {
     assert_eq!(holding(dir.path(), "quagmire"), Vec::<String>::new());
     db.close().await;
 }
+
+/// A meeting says its common words hundreds of times, and renaming it writes
+/// its note to the index again. Once it was deleted, every search for such a
+/// word failed.
+#[tokio::test]
+async fn search_works_after_a_long_meeting_was_renamed_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("notes.db")).await.unwrap();
+    let line = serde_json::json!({"text": "Then we moved the date"});
+    let transcript = serde_json::to_string(&vec![line; 150]).unwrap();
+    let insert = |title: &'static str| {
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO notes(title,content,transcript) VALUES (?,'',?) RETURNING id",
+        )
+        .bind(title)
+        .bind(&transcript)
+        .fetch_one(db.pool())
+    };
+    let deleted = insert("Meeting").await.unwrap();
+    let kept = insert("Planning").await.unwrap();
+    sqlx::query("UPDATE notes SET title='Budget' WHERE id=?")
+        .bind(deleted)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(trash::trash(db.pool(), deleted).await.unwrap());
+    assert!(recordings::delete_forever(db.pool(), deleted, dir.path())
+        .await
+        .unwrap());
+
+    let hits = notes::search(db.pool(), "the", 10).await.unwrap();
+    let found: Vec<_> = hits.iter().map(|hit| hit.id).collect();
+    assert_eq!(found, [kept]);
+    db.close().await;
+}

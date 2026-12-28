@@ -89,6 +89,30 @@ maintained in place rather than appended to, because its purpose is to be curren
     leaves `updated_at` alone.
   - A note that comes back from Trash between the read and the delete can lose its vectors. The pass
     that follows makes them again.
+- **Naming a speaker was slow, and a search could stop working: one cause.** Migration 0030, which
+  is in no release, turned on the option `secure-delete` in the search indexes, so that deleted
+  words leave them at once. Every later change to a note then cost many times more, and the bundled
+  SQLite, 3.46.0, misreads the option for a word that one row says 128 times or more: when the row
+  is written again, the old entry stays. After a generated meeting of an hour was renamed and then
+  deleted, every search for "the" failed with "database disk image is malformed" (KNEG-750). SQLite's
+  check also calls a sound index damaged with this option. The copy made before an upgrade must pass
+  that check, so one deleted dictation was enough for the next upgrade to refuse to open the
+  database. Migration 0031 turns the option off and makes the indexes again. A permanent deletion
+  now merges the indexes, which drops what they had only marked, and an index no longer stops an
+  upgrade.
+  - *Measured* with generated meetings of 9,000 words and the bundled SQLite, schema 30 against 31,
+    in a library of 60 hours: naming a speaker 84 and 8 ms, saving a note 33 and 3 ms, 24 names at
+    once 3.1 and 0.2 s, Delete forever 66 and 78 ms. With 200 hours, Delete forever took 101 and
+    192 ms.
+  - *Checked* also with random edits and deletions, comparing each search with an index made anew.
+    With the option, both runs on a small library gave wrong answers. Without it none did.
+  - Keeping the option and writing the old and the new row in separate steps was rejected. It passed
+    the same test, but every trigger would need it, the cost would stay, and SQLite has corrected
+    more faults in the option since.
+  - Text that an edit replaces now stays in the index, marked, until something is deleted for good or
+    SQLite merges that part itself.
+  - *Found* on the way, and older than this change: SQLite can leave a copy of a deleted line in the
+    unused part of a page (KNEG-751).
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

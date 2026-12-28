@@ -103,10 +103,11 @@ application is installed in, the webview's own folder, or an account that may ch
 
 **What is deleted.** Clearing dictation history, deleting one dictation, Delete forever and Forget
 voice remove the text from the database file and the search indexes, empty the write-ahead log, and
-remove the copies made before an upgrade (`crates/storage/src/erase.rs`, KNEG-710). A database from
-an earlier version is rewritten once, at its first start. Until then, text deleted earlier is still
-in it. The drive itself is not overwritten: only disk encryption protects against somebody reading
-the raw drive.
+remove the copies made before an upgrade (`crates/storage/src/erase.rs`, KNEG-710). Words that you
+only edit away can stay in a search index until the next such deletion. SQLite can also leave a copy
+of a deleted line in an unused part of the file (KNEG-751). A database from an earlier version is
+rewritten once, at its first start. Until then, text deleted earlier is still in it. The drive
+itself is not overwritten: only disk encryption protects against somebody reading the raw drive.
 
 **Temporary audio.** Recordings prepared for a speech model are removed when the work ends. If the
 application crashed first, the next start removes them, in today's folder and in the `audio` folder

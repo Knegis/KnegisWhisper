@@ -6,14 +6,19 @@
 //! make a deletion one:
 //!
 //! - every connection overwrites what it frees ([`connection`]);
-//! - the search indexes remove an entry instead of marking it (migration 0030);
-//! - [`finish`] empties the write-ahead log, which holds earlier versions of
-//!   the pages, and removes the copies made before an upgrade;
+//! - [`finish`] merges the search indexes, which drops what they had marked;
+//! - it then empties the write-ahead log, which holds earlier versions of the
+//!   pages, and removes the copies made before an upgrade;
 //! - [`rewrite_once`] rewrites a file from before all this, one time.
 //!
-//! What this does not reach is the drive itself. A file that is shortened or
-//! removed frees its space without overwriting it, and an SSD moves data on
-//! its own. Disk encryption is the answer to somebody reading the raw drive.
+//! Text that an edit replaced is only marked in the index. It goes with the
+//! next permanent deletion, or when SQLite merges that part itself.
+//!
+//! Two things are not reached. SQLite can leave a copy of a row in the unused
+//! part of a page that it reorganized (KNEG-751). And there is the drive
+//! itself: a file that is shortened or removed frees its space without
+//! overwriting it, and an SSD moves data on its own. Disk encryption is the
+//! answer to somebody reading the raw drive.
 
 use std::path::{Path, PathBuf};
 
@@ -37,9 +42,14 @@ pub(crate) fn connection(options: SqliteConnectOptions) -> SqliteConnectOptions 
 /// Finish a permanent deletion. Call it after the deletion is committed, with
 /// no transaction open.
 ///
-/// The row is already gone, so a failure here is logged and not returned: the
-/// log is emptied again at the next deletion and when the application closes.
+/// The row is already gone, so a failure here is logged and not returned. The
+/// next deletion does all of it again, and the log is also emptied when the
+/// application closes.
 pub async fn finish(pool: &SqlitePool) {
+    if let Err(error) = merge_indexes(pool).await {
+        tracing::warn!(error = %crate::database_diagnostic(&error),
+            "words of deleted text may stay in the search index until the next deletion");
+    }
     if let Err(error) = empty_log(pool).await {
         tracing::warn!(error = %crate::database_diagnostic(&error),
             "deleted text may stay in the write-ahead log until the application closes");
@@ -47,6 +57,25 @@ pub async fn finish(pool: &SqlitePool) {
     if let Some(database) = file(pool) {
         backup::remove_all(&database);
     }
+}
+
+/// Merge each search index into one part. Only then are entries that were
+/// marked as deleted left out, and [`connection`] overwrites the old parts.
+///
+/// FTS5 can also do this at every write (`secure-delete`). In the bundled
+/// SQLite, 3.46.0, that damages the index (migration 0031).
+async fn merge_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE '%USING fts5%'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for index in indexes {
+        sqlx::query(&format!("INSERT INTO {index}({index}) VALUES ('optimize')"))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn empty_log(pool: &SqlitePool) -> Result<(), sqlx::Error> {
@@ -79,7 +108,7 @@ fn file(pool: &SqlitePool) -> Option<PathBuf> {
 }
 
 /// Remove what earlier versions left behind in a file: text in unused pages,
-/// from before [`connection`] overwrote it. Migration 0030 rebuilds the search
+/// from before [`connection`] overwrote it. Migration 0031 rebuilds the search
 /// indexes; this rewrites the file so their old pages go too.
 ///
 /// Once per file. It needs room for a second copy while it runs, and a failure
@@ -150,6 +179,13 @@ mod tests {
             .collect()
     }
 
+    async fn check(pool: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
     async fn dictate(db: &Db, text: &str) {
         sqlx::query("INSERT INTO transcriptions(text) VALUES (?)")
             .bind(text)
@@ -187,6 +223,11 @@ mod tests {
         }
         note(db.pool(), 1, "quagmire").await;
         note(db.pool(), 2, "keepsake").await;
+        // An edit writes the note to the index a second time.
+        sqlx::query("UPDATE notes SET title='renamed' WHERE id=1")
+            .execute(db.pool())
+            .await
+            .unwrap();
         assert!(!holding(dir.path(), "zebrafish").is_empty());
         assert!(!holding(dir.path(), "quagmire").is_empty());
 
@@ -209,6 +250,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(found, 1);
+        assert_eq!(check(db.pool()).await, ["ok"]);
         db.close().await;
     }
 
@@ -323,25 +365,45 @@ mod tests {
         futures::future::join_all((0..60).map(first)).await;
     }
 
-    /// A later migration that makes a search index again has to say this again.
+    /// With `secure-delete`, which 0030 turned on, the index forgot to remove a
+    /// word that a note says often. Such a database upgrades and is put right.
     #[tokio::test]
-    async fn every_search_index_removes_what_is_deleted_from_it() {
-        let db = Db::open_in_memory().await.unwrap();
-        let indexes: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE '%USING fts5%'",
-        )
-        .fetch_all(db.pool())
+    async fn an_index_that_kept_words_of_a_deleted_note_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        let pool = SqlitePool::connect_with(connection(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        ))
         .await
         .unwrap();
-        assert!(indexes.len() >= 3, "{indexes:?}");
-        for index in indexes {
-            let on: Option<i64> = sqlx::query_scalar(&format!(
-                "SELECT v FROM {index}_config WHERE k='secure-delete'"
-            ))
-            .fetch_optional(db.pool())
-            .await
-            .unwrap();
-            assert_eq!(on, Some(1), "{index}");
+        let mut old = sqlx::migrate!("./migrations");
+        old.migrations = old
+            .iter()
+            .filter(|m| m.version < 31)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        old.run(&pool).await.unwrap();
+        note(&pool, 1, "quagmire").await;
+        note(&pool, 2, "keepsake").await;
+        for change in [
+            "UPDATE notes SET title='renamed' WHERE id=1",
+            "DELETE FROM notes WHERE id=1",
+            "PRAGMA user_version = 1",
+        ] {
+            sqlx::query(change).execute(&pool).await.unwrap();
         }
+        assert_ne!(check(&pool).await, ["ok"], "the fixture");
+        pool.close().await;
+        assert!(!holding(dir.path(), "quagmire").is_empty(), "the fixture");
+
+        let db = Db::open(&path).await.unwrap();
+        assert_eq!(check(db.pool()).await, ["ok"]);
+        finish(db.pool()).await;
+        assert_eq!(holding(dir.path(), "quagmire"), Vec::<String>::new());
+        assert!(!holding(dir.path(), "keepsake").is_empty());
+        db.close().await;
     }
 }

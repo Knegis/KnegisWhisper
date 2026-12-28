@@ -13,6 +13,12 @@ use std::time::{Duration, SystemTime};
 /// How long a copy is kept after the upgrade it was made for.
 const KEEP: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
+/// How SQLite's check names a search index that does not match its rows. An
+/// index is made again from the rows, so it is no reason to keep somebody out
+/// of their notes. The bundled SQLite, 3.46.0, also says it of a sound index
+/// with schema 30, once a note was edited or a dictation deleted.
+const INDEX_MISMATCH: &str = "malformed inverted index for FTS5 table ";
+
 async fn applied(connection: &mut sqlx::SqliteConnection) -> Result<Vec<i64>, sqlx::Error> {
     let ledger: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='_sqlx_migrations')",
@@ -85,12 +91,16 @@ pub(super) async fn before_upgrade(path: &Path, pool: &SqlitePool) -> Result<boo
         .read_only(true)
         .connect()
         .await?;
-    let integrity: String = sqlx::query_scalar("PRAGMA quick_check")
-        .fetch_one(&mut check)
+    let found: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_all(&mut check)
         .await?;
     let copied = applied(&mut check).await?;
     check.close().await?;
-    if integrity != "ok" || copied != versions {
+    let sound = !found.is_empty()
+        && found
+            .iter()
+            .all(|row| row == "ok" || row.starts_with(INDEX_MISMATCH));
+    if !sound || copied != versions {
         return Err(io(std::io::Error::other(
             "pre-upgrade backup verification failed",
         )));

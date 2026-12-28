@@ -46,6 +46,8 @@ and local administrators. Unix permits only the owner. SQLite's VACUUM INTO
 includes committed changes in the write-ahead log. The app checks the
 snapshot's schema version and integrity, syncs it to disk, then publishes it
 without replacing an existing file. If this fails, migrations do not start.
+A search index that does not match its rows is no failure, because it can be
+made again from them.
 
 On Windows the desktop keeps the profile directory open while it uses
 temporary audio files. The directory handle permits renaming the verified
@@ -77,9 +79,9 @@ will be absent. A file ending in `.partial` is incomplete.
 
 ## One rewrite after 0030
 
-Migration 0030 makes the search indexes remove deleted text instead of marking
-it. The first start after it also rewrites the whole file once, because text
-deleted earlier is still in unused parts of it. The rewrite needs free space
+Migrations 0030 and 0031 make the search indexes again, without text that was
+deleted earlier. The first start after 0030 also rewrites the whole file once,
+because that text is still in unused parts of it. The rewrite needs free space
 for a second copy. `PRAGMA user_version` is 1 when it is done. If it fails, the
 database is unchanged and the next start tries again.
 

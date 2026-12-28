@@ -7,7 +7,7 @@ use kw_notes_core::{
         self,
         ownership::{self, Owner},
     },
-    speaker_labels, summary, trash,
+    speaker_labels, speakers, summary, trash,
 };
 use kw_storage::{jobs, settings, Db};
 use sqlx::{migrate::Migrator, sqlite::SqliteConnectOptions, SqlitePool};
@@ -443,12 +443,13 @@ async fn long_transcript_timings() {
         .map(|i| {
             serde_json::json!({
                 "timestamp": i * 2,
-                "text": "meeting discussion example words and minutes"
+                "text": "meeting discussion example words and minutes",
+                "speaker": format!("speaker_{}", i % 4)
             })
         })
         .collect::<Vec<_>>();
     let transcript = serde_json::to_string(&segments).unwrap();
-    for version in [28, 29] {
+    for version in 28..=31 {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("bench.db");
         historical(&path, version).await;
@@ -458,7 +459,7 @@ async fn long_transcript_timings() {
             .execute(&pool)
             .await
             .unwrap();
-        for action in ["autosave", "search"] {
+        for action in ["autosave", "search", "name"] {
             let mut samples = Vec::new();
             for i in 0..15 {
                 let started = std::time::Instant::now();
@@ -468,11 +469,16 @@ async fn long_transcript_timings() {
                         .execute(&pool)
                         .await
                         .unwrap();
-                } else {
+                } else if action == "search" {
                     assert_eq!(
                         notes::search(&pool, "discussion", 200).await.unwrap().len(),
                         1
                     );
+                } else {
+                    let name = format!("Person {i}");
+                    assert!(speakers::rename(&pool, 201, "speaker_0", &name)
+                        .await
+                        .unwrap());
                 }
                 samples.push(started.elapsed().as_micros());
             }
