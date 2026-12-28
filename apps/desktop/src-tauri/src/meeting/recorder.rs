@@ -21,7 +21,9 @@ use std::sync::mpsc as sync_mpsc;
 use std::sync::{Arc, OnceLock};
 
 use kw_audio_core::meeting::MixFeed;
-use kw_audio_core::{wav, Capture, LevelMeter, LevelReader, SystemCapture, Track, WavWriter};
+use kw_audio_core::{
+    wav, Capture, LevelMeter, LevelReader, SystemCapture, SystemOutputs, Track, WavWriter,
+};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -237,6 +239,9 @@ pub(super) struct Finished {
     /// was (KNEG-603).
     pub(super) unwritten: Option<Unwritten>,
     pub(super) lost: LostSources,
+    /// When system audio was lost and came back, in seconds into the recording.
+    /// The screen takes that back, and the note keeps it.
+    pub(super) system_gaps: Vec<(f64, f64)>,
 }
 
 /// Audio a meeting recorded and could not write to its file: a failed disk
@@ -360,8 +365,10 @@ pub(super) trait Source {
     fn level(&self) -> LevelReader;
     fn device_name(&self) -> Option<&str>;
     /// Whether the computer still plays on the output this captures. Asked of
-    /// system audio only.
+    /// system audio only, like the next one.
     fn on_default_output(&self) -> bool;
+    /// Whether both capture one output, even if it was away in between.
+    fn same_output(&self, other: &Self) -> bool;
 }
 
 impl Source for Capture {
@@ -382,6 +389,9 @@ impl Source for Capture {
     }
     fn on_default_output(&self) -> bool {
         true
+    }
+    fn same_output(&self, _other: &Self) -> bool {
+        false
     }
 }
 
@@ -404,6 +414,9 @@ impl Source for SystemCapture {
     fn on_default_output(&self) -> bool {
         Self::on_default_output(self)
     }
+    fn same_output(&self, other: &Self) -> bool {
+        Self::same_output(self, other)
+    }
 }
 
 /// What the recorder thread opens, and how it waits between drains.
@@ -424,6 +437,13 @@ pub(super) trait Devices: Send + 'static {
     /// Open system audio: the output the computer plays on now. A meeting can
     /// open several one after another, and shows them all on one `meter`.
     fn system(&mut self, permit: CapturePermit, meter: LevelMeter) -> Result<Self::System, String>;
+    /// Open the output of a capture that has ended once more.
+    fn system_again(
+        &mut self,
+        ended: &Self::System,
+        permit: CapturePermit,
+        meter: LevelMeter,
+    ) -> Result<Self::System, String>;
     /// The next command, or a timeout when it is time to drain.
     fn next(
         &mut self,
@@ -452,9 +472,27 @@ pub(super) trait Devices: Send + 'static {
     fn before_reply(&mut self) {}
 }
 
+/// How long to wait for a sound output's driver before the recording starts,
+/// when there is nothing to miss yet. Start gives up after ten seconds.
+const PATIENCE_AT_START: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// And while it runs. The microphone's audio waits in memory meanwhile, and so
+/// does Stop.
+const PATIENCE_WHILE_RECORDING: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn patience(permit: &CapturePermit) -> std::time::Duration {
+    if permit.accepting() {
+        PATIENCE_WHILE_RECORDING
+    } else {
+        PATIENCE_AT_START
+    }
+}
+
 /// The real captures.
-#[derive(Debug)]
-pub(super) struct Cpal;
+#[derive(Debug, Default)]
+pub(super) struct Cpal {
+    outputs: SystemOutputs,
+}
 
 impl Devices for Cpal {
     type Microphone = Capture;
@@ -467,14 +505,29 @@ impl Devices for Cpal {
         permit: CapturePermit,
         meter: LevelMeter,
     ) -> Result<SystemCapture, String> {
-        SystemCapture::prepare(Some(permit), meter).map_err(|err| err.to_string())
+        let limit = patience(&permit);
+        self.outputs
+            .open_default(Some(permit), meter, limit)
+            .map_err(|err| err.to_string())
+    }
+    fn system_again(
+        &mut self,
+        ended: &SystemCapture,
+        permit: CapturePermit,
+        meter: LevelMeter,
+    ) -> Result<SystemCapture, String> {
+        let limit = patience(&permit);
+        self.outputs
+            .open_again(ended, Some(permit), meter, limit)
+            .map_err(|err| err.to_string())
     }
 }
 
 /// Start the capture thread.
 ///
-/// Returns the audio channel and the command channel. Both captures are started
-/// here, on the thread, because `cpal::Stream` is not `Send`.
+/// Returns the audio channel and the command channel. The microphone is started
+/// here, on the thread, because `cpal::Stream` is not `Send`. A sound output's
+/// stream has a thread of its own ([`SystemOutputs`]).
 ///
 /// `microphone` is the saved choice ([`crate::dictation::load_device`]), or
 /// `None` for the system default; a choice that is not connected falls back to
@@ -516,7 +569,9 @@ impl PendingRecorder {
 }
 
 /// Set only after every capture's destructor has run. The writer may still be
-/// patching the WAV header or waiting for the filesystem.
+/// patching the WAV header or waiting for the filesystem. An output whose driver
+/// hasn't answered yet isn't one of them: the closed permit keeps it silent, and
+/// its thread closes it.
 struct DevicesReleased(Arc<OnceLock<()>>);
 impl Drop for DevicesReleased {
     fn drop(&mut self) {
@@ -541,7 +596,7 @@ pub(super) fn spawn_recorder(
     permit: CapturePermit,
     resumable: bool,
 ) -> Result<PendingRecorder, String> {
-    spawn_recorder_with(Cpal, path, system, microphone, permit, resumable)
+    spawn_recorder_with(Cpal::default(), path, system, microphone, permit, resumable)
 }
 
 pub(super) fn spawn_recorder_with<D: Devices>(
@@ -742,6 +797,7 @@ fn record<D: Devices>(
 
     let mut mic_presence = Presence::default();
     let mut system_presence = Presence::default();
+    let mut system_gaps: Vec<(f64, f64)> = Vec::new();
     let mut recorded = 0_usize;
     // Drains until the free space is looked at again.
     let mut look_in = 0_u32;
@@ -808,6 +864,9 @@ fn record<D: Devices>(
             }),
         };
         lost.send_if_modified(|held| {
+            if let (Some(from), None) = (held.system_audio, now.system_audio) {
+                system_gaps.push((from, seconds));
+            }
             let changed = *held != now;
             *held = now;
             changed
@@ -895,6 +954,7 @@ fn record<D: Devices>(
                         system_delivered,
                         unwritten,
                         lost: lost_at_stop,
+                        system_gaps,
                     });
                 devices.before_reply();
                 let _ = reply.send(result);
@@ -1029,7 +1089,7 @@ mod tests {
     fn the_room_on_a_disk_is_known_before_the_folder_exists() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("not-made-yet").join("meetings");
-        assert!(Cpal.minutes_of_room(&folder).is_some());
+        assert!(Cpal::default().minutes_of_room(&folder).is_some());
     }
 
     /* ----------------------------------------------------------- the meters */

@@ -479,7 +479,7 @@ test("Meetings says that the audio isn't being saved, and never beside \"Recordi
   assert.match(host.querySelector(".notice").textContent, /Not saving/);
   assert.equal(host.querySelector(".tile-label").textContent, "not saving");
   assert.equal(host.querySelector(".live-stage").textContent, "not saving");
-  assert.match(host.querySelector(".live-caveats").textContent, /isn’t being saved.*System audio stopped/);
+  assert.match(host.querySelector(".live-caveats").textContent, /isn’t being saved.*sound output isn’t being recorded/);
   // Nothing may say that something is still kept.
   assert.doesNotMatch(host.textContent, /Recording continues|still being recorded|keep the available captions/);
 

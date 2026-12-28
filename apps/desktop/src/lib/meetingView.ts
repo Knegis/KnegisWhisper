@@ -484,9 +484,10 @@ export function recentPicture(id: number): "dusk" | "streak" | "orb" {
 export function lostSourcesLine(lost: import("../generated/ipc-types.js").LostSources | null | undefined): string | null {
   const microphone = (lost?.microphone ?? null) !== null;
   const system = (lost?.systemAudio ?? null) !== null;
-  if (microphone && system) return "The microphone and system audio stopped. The recording may be silent now.";
+  if (microphone && system) return "The microphone and the current sound output aren’t recorded. The recording may be silent.";
   if (microphone) return "The microphone stopped. What you say isn’t being recorded.";
-  if (system) return "System audio stopped. The other participants may be missing from the recording.";
+  // An output that was the default earlier may still be recorded, so system audio as such hasn't stopped.
+  if (system) return "The current sound output isn’t being recorded. The other participants may be missing.";
   return null;
 }
 
@@ -495,7 +496,7 @@ export function lostSourcesAdvice(lost: import("../generated/ipc-types.js").Lost
   if ((lost?.microphone ?? null) !== null) {
     return "The device may have been disconnected. Stop to keep what was recorded, then start a new recording once it is back.";
   }
-  return "The sound output may have been disconnected. The app keeps trying to record the others again.";
+  return "The output may have been disconnected, or another program may be using it alone. The app keeps trying.";
 }
 
 /**

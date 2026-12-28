@@ -278,6 +278,17 @@ unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
 impl Device {
+    /// The endpoint's ID, which outlives this object: it stays the same when the output is
+    /// disconnected and connected again. `None` only when Windows is out of memory.
+    pub fn id(&self) -> Option<String> {
+        unsafe {
+            let id = self.device.GetId().ok()?;
+            let text = id.to_string().ok();
+            Com::CoTaskMemFree(Some(id.0 as *const _));
+            text
+        }
+    }
+
     pub fn name(&self) -> Result<String, DeviceNameError> {
         unsafe {
             // Open the device's property store.

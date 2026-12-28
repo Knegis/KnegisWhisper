@@ -33,7 +33,7 @@
 //! brief rules out by name, and the mechanism here would be perfectly capable of
 //! it.
 
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use cpal::traits::HostTrait as _;
@@ -41,8 +41,11 @@ use cpal::traits::{DeviceTrait as _, StreamTrait as _};
 
 use crate::capture::CaptureError;
 use crate::level::{rms_peak, LevelMeter, LevelReader};
-use crate::lost::DeviceLost;
 use crate::mix::Track;
+
+mod hosted;
+
+use hosted::{Hosted, Kept, Opener, Shared};
 
 /// Whether this platform can capture system audio, and how.
 ///
@@ -168,20 +171,50 @@ fn find_device() -> Option<(cpal::Device, String)> {
     None
 }
 
-/// Whether `device` is the output the computer plays on now.
-///
-/// Compared by endpoint ID, as `cpal` does it: two look-ups of one output give
-/// two objects. Without any default output, nothing has moved elsewhere.
+/// Find the output with this [`output_id`] again, if it is connected.
 #[cfg(target_os = "windows")]
-fn is_default_output(device: &cpal::Device) -> bool {
-    use cpal::platform::DeviceInner;
+fn find_again(id: &str) -> Option<(cpal::Device, String)> {
+    let device = cpal::default_host()
+        .devices()
+        .ok()?
+        .find(|device| output_id(device).as_deref() == Some(id))?;
+    let name = device.name().unwrap_or_else(|_| "<unnamed>".to_owned());
+    Some((device, name))
+}
 
-    let Some(default) = cpal::default_host().default_output_device() else {
-        return true;
-    };
-    let (DeviceInner::Wasapi(default), DeviceInner::Wasapi(device)) =
-        (default.as_inner(), device.as_inner());
-    default == device
+/// There is one monitor source to find elsewhere, and [`find_device`] finds it
+/// again.
+#[cfg(not(target_os = "windows"))]
+fn find_again(_id: &str) -> Option<(cpal::Device, String)> {
+    None
+}
+
+/// What tells one output from another. On Windows the endpoint's ID, which it
+/// keeps when it is disconnected and connected again. Two monitors of the same
+/// make can have one name.
+#[cfg(target_os = "windows")]
+fn output_id(device: &cpal::Device) -> Option<String> {
+    let cpal::platform::DeviceInner::Wasapi(device) = device.as_inner();
+    device.id()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn output_id(device: &cpal::Device) -> Option<String> {
+    device.name().ok()
+}
+
+/// Whether the computer plays on the output with this [`output_id`] now.
+/// Without any default output, nothing has moved elsewhere.
+#[cfg(target_os = "windows")]
+fn is_default_output(id: &str) -> bool {
+    cpal::default_host()
+        .default_output_device()
+        .is_none_or(|default| output_id(&default).as_deref() == Some(id))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_default_output(_id: &str) -> bool {
+    true
 }
 
 /// What this machine can do, checked rather than assumed.
@@ -217,35 +250,135 @@ pub fn support() -> SystemAudioSupport {
     }
 }
 
-/// A running system-audio capture.
-///
-/// Dropping it stops the stream. Deliberately the same shape as
-/// [`crate::capture::Capture`] so the two can be started and finished together
-/// without the caller keeping track of which is which.
-pub struct SystemCapture {
+/// A loopback stream, on the thread that keeps it.
+struct Loopback {
     stream: cpal::Stream,
+    id: String,
+}
+
+impl Kept for Loopback {
+    fn play(&self) -> Result<(), CaptureError> {
+        self.stream
+            .play()
+            .map_err(|e| CaptureError::Stream(e.to_string()))
+    }
+
+    fn is_default(&self) -> bool {
+        is_default_output(&self.id)
+    }
+}
+
+/// An open output, and what its capture was given.
+#[derive(Debug)]
+struct Output {
+    id: String,
+    name: String,
+    sample_rate: u32,
+    channels: u16,
     permit: Option<crate::CapturePermit>,
-    samples: Arc<Mutex<Vec<f32>>>,
     /// Reads the caller's meter, which the callback writes. Answers `None` once
     /// nobody holds the meter any more.
     level: LevelReader,
-    lost: DeviceLost,
-    sample_rate: u32,
-    channels: u16,
-    device: String,
-    /// The output itself, to compare with the computer's default.
-    #[cfg(target_os = "windows")]
-    output: cpal::Device,
 }
 
-impl std::fmt::Debug for SystemCapture {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SystemCapture")
-            .field("device", &self.device)
-            .field("sample_rate", &self.sample_rate)
-            .field("channels", &self.channels)
-            .finish_non_exhaustive()
+/// Opens this computer's outputs for one recording, one at a time.
+///
+/// Neither call waits for a driver longer than its `limit`. After
+/// [`CaptureError::NoAnswer`] later calls only look whether that output has
+/// answered since, and start nothing beside it. So a late answer can bring an
+/// output that is captured already, or no longer the default.
+#[derive(Debug, Default)]
+pub struct SystemOutputs(Opener<Output>);
+
+impl SystemOutputs {
+    /// Open what the computer plays on now, without starting it. If the driver
+    /// supplies early samples, the callback ignores them until the permit is
+    /// granted.
+    ///
+    /// The callback writes how loud it is to `meter`. A meeting that opens
+    /// several outputs passes the same one each time.
+    pub fn open_default(
+        &mut self,
+        permit: Option<crate::CapturePermit>,
+        meter: LevelMeter,
+        limit: Duration,
+    ) -> Result<SystemCapture, CaptureError> {
+        self.open(None, permit, meter, limit)
     }
+
+    /// Open the output of `ended` once more, after a reset or once it is
+    /// connected again.
+    pub fn open_again(
+        &mut self,
+        ended: &SystemCapture,
+        permit: Option<crate::CapturePermit>,
+        meter: LevelMeter,
+        limit: Duration,
+    ) -> Result<SystemCapture, CaptureError> {
+        self.open(Some(ended.output.id.clone()), permit, meter, limit)
+    }
+
+    fn open(
+        &mut self,
+        id: Option<String>,
+        permit: Option<crate::CapturePermit>,
+        meter: LevelMeter,
+        limit: Duration,
+    ) -> Result<SystemCapture, CaptureError> {
+        if mechanism().is_none() {
+            return Err(CaptureError::NoConfig(MACOS_REASON.to_owned()));
+        }
+        self.0
+            .open(limit, move |shared| {
+                open_loopback(id.as_deref(), permit, meter, shared)
+            })
+            .map(|(hosted, output)| SystemCapture { hosted, output })
+    }
+}
+
+/// Open the output with this ID, or the default one, for a thread to keep.
+fn open_loopback(
+    id: Option<&str>,
+    permit: Option<crate::CapturePermit>,
+    meter: LevelMeter,
+    shared: &Shared,
+) -> Result<(Loopback, Output), CaptureError> {
+    let (device, name) = id
+        .map_or_else(find_device, find_again)
+        .ok_or(CaptureError::NoOutputDevice)?;
+    let id = output_id(&device).ok_or(CaptureError::NoOutputDevice)?;
+    let config = default_config(&device)?;
+    let output = Output {
+        id: id.clone(),
+        name,
+        sample_rate: config.sample_rate().0,
+        channels: config.channels(),
+        permit: permit.clone(),
+        level: meter.reader(),
+    };
+
+    tracing::info!(
+        device = output.name,
+        sample_rate = output.sample_rate,
+        channels = output.channels,
+        format = ?config.sample_format(),
+        "starting system audio capture"
+    );
+
+    let stream = build_stream(&device, &config, shared, meter, permit)?;
+    Ok((Loopback { stream, id }, output))
+}
+
+/// A running system-audio capture.
+///
+/// Dropping it stops the stream. Much the same shape as
+/// [`crate::capture::Capture`], so the two can be started and finished together
+/// without the caller keeping track of which is which. The stream itself is on
+/// a thread of its own (see [`SystemOutputs`]), so nothing here asks the driver.
+#[derive(Debug)]
+pub struct SystemCapture {
+    hosted: Hosted,
+    output: Output,
 }
 
 impl SystemCapture {
@@ -255,72 +388,24 @@ impl SystemCapture {
     /// it: a caller that gets a `SystemCapture` back must be able to rely on it
     /// having recorded something, or the meeting screen will report system audio
     /// was included when it was not.
-    pub fn play(&self) -> Result<(), CaptureError> {
-        if self.permit.as_ref().is_some_and(|p| !p.accepting()) {
-            return Err(CaptureError::Stream("Recording permission expired".into()));
-        }
-        self.stream
-            .play()
-            .map_err(|e| CaptureError::Stream(e.to_string()))
-    }
-
     pub fn start() -> Result<Self, CaptureError> {
-        let capture = Self::prepare(None, LevelMeter::new())?;
+        let capture = SystemOutputs::default().open_default(
+            None,
+            LevelMeter::new(),
+            Duration::from_secs(10),
+        )?;
         capture.play()?;
         Ok(capture)
     }
 
-    /// Build the stream without starting it. If the driver supplies early
-    /// samples, the callback ignores them until the permit is granted.
-    ///
-    /// The callback writes how loud it is to `meter`. A meeting that opens
-    /// several outputs passes the same one each time.
-    pub fn prepare(
-        permit: Option<crate::CapturePermit>,
-        meter: LevelMeter,
-    ) -> Result<Self, CaptureError> {
-        if mechanism().is_none() {
-            return Err(CaptureError::NoConfig(MACOS_REASON.to_owned()));
+    /// Start the stream. Its thread does that, so a driver that refuses is seen
+    /// in [`Self::device_lost`].
+    pub fn play(&self) -> Result<(), CaptureError> {
+        let permit = self.output.permit.as_ref();
+        if permit.is_some_and(|p| !p.accepting()) {
+            return Err(CaptureError::Stream("Recording permission expired".into()));
         }
-
-        let (device, name) = find_device().ok_or(CaptureError::NoInputDevice)?;
-
-        let config = default_config(&device)?;
-
-        let sample_rate = config.sample_rate().0;
-        let channels = config.channels();
-        let samples = Arc::new(Mutex::new(Vec::new()));
-        let level = meter.reader();
-
-        tracing::info!(
-            device = name,
-            sample_rate,
-            channels,
-            format = ?config.sample_format(),
-            "starting system audio capture"
-        );
-
-        let lost = DeviceLost::default();
-        let stream = build_stream(
-            &device,
-            &config,
-            Arc::clone(&samples),
-            meter,
-            permit.clone(),
-            lost.clone(),
-        )?;
-        Ok(Self {
-            stream,
-            permit,
-            samples,
-            level,
-            lost,
-            sample_rate,
-            channels,
-            device: name,
-            #[cfg(target_os = "windows")]
-            output: device,
-        })
+        self.hosted.play()
     }
 
     /// Take what has been captured so far without stopping the stream.
@@ -333,16 +418,21 @@ impl SystemCapture {
     /// frame at a time.
     #[must_use]
     pub fn drain(&self) -> Track {
-        let mut guard = self.samples.lock().unwrap_or_else(|e| e.into_inner());
-        let channels = usize::from(self.channels.max(1));
+        let mut guard = self
+            .hosted
+            .shared
+            .samples
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let channels = usize::from(self.output.channels.max(1));
         let whole = (guard.len() / channels) * channels;
         let remainder = guard.split_off(whole);
         let taken = std::mem::replace(&mut *guard, remainder);
 
         Track {
             samples: taken,
-            channels: self.channels,
-            sample_rate: self.sample_rate,
+            channels: self.output.channels,
+            sample_rate: self.output.sample_rate,
         }
     }
 
@@ -352,30 +442,22 @@ impl SystemCapture {
     /// before encoding and the caller holds the other track. Returns what is
     /// *held*, so after a [`SystemCapture::drain`] that is only the tail.
     #[must_use]
-    pub fn finish(self) -> Track {
-        if let Err(err) = self.stream.pause() {
-            tracing::debug!(error = %err, "could not pause the system audio stream");
-        }
-
-        let guard = self.samples.lock().unwrap_or_else(|e| e.into_inner());
-        Track {
-            samples: guard.clone(),
-            channels: self.channels,
-            sample_rate: self.sample_rate,
-        }
+    pub fn finish(mut self) -> Track {
+        self.hosted.close();
+        self.drain()
     }
 
     /// The device being captured, for a status line.
     #[must_use]
     pub fn device(&self) -> &str {
-        &self.device
+        &self.output.name
     }
 
     /// Whether the output being captured has gone. The same contract as
     /// [`crate::capture::Capture::device_lost`].
     #[must_use]
     pub fn device_lost(&self) -> bool {
-        self.lost.get()
+        self.hosted.shared.lost.get()
     }
 
     /// Whether the computer still plays on the output this captures.
@@ -384,27 +466,27 @@ impl SystemCapture {
     /// default moves to another, and an idle output delivers nothing, so the
     /// stream itself never says that the sound has gone elsewhere. On Linux the
     /// monitor source is found by name and which output is the default isn't
-    /// known, so this is always true there.
+    /// known, so this is always true there. The capture's thread looks a few
+    /// times a second.
     #[must_use]
     pub fn on_default_output(&self) -> bool {
-        #[cfg(target_os = "windows")]
-        {
-            is_default_output(&self.output)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            true
-        }
+        self.hosted.shared.is_default()
+    }
+
+    /// Whether both capture one output, even if it was away in between.
+    #[must_use]
+    pub fn same_output(&self, other: &Self) -> bool {
+        self.output.id == other.output.id
     }
 
     /// How loud what the speakers play is, for a meter (KNEG-371). `None` from
-    /// the reader once nobody holds the meter given to [`Self::prepare`].
+    /// the reader once nobody holds the meter given to [`SystemOutputs`].
     ///
     /// An idle loopback delivers no callback at all (KNEG-38), so this reads
     /// silence then rather than going stale.
     #[must_use]
     pub fn level(&self) -> LevelReader {
-        self.level.clone()
+        self.output.level.clone()
     }
 }
 
@@ -442,20 +524,20 @@ fn capacity(sample_rate: u32, channels: u16) -> usize {
 fn build_stream(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
-    samples: Arc<Mutex<Vec<f32>>>,
+    shared: &Shared,
     meter: LevelMeter,
     permit: Option<crate::CapturePermit>,
-    lost: DeviceLost,
 ) -> Result<cpal::Stream, CaptureError> {
     let cap = capacity(config.sample_rate().0, config.channels());
 
+    let lost = shared.lost.clone();
     let on_error = move |err: cpal::StreamError| lost.report("system audio", &err);
 
     let stream_config = config.config();
 
     macro_rules! build {
         ($sample:ty, $convert:expr) => {{
-            let samples = Arc::clone(&samples);
+            let samples = std::sync::Arc::clone(&shared.samples);
             let permit = permit.clone();
             let meter = meter.clone();
             device.build_input_stream(
@@ -641,7 +723,30 @@ mod tests {
     #[cfg(target_os = "windows")]
     fn two_look_ups_of_the_default_output_are_the_same_output() {
         if let Some((device, _)) = find_device() {
-            assert!(is_default_output(&device));
+            let id = output_id(&device).unwrap();
+            assert!(is_default_output(&id));
+            assert!(find_again(&id).is_some());
+            assert!(find_again("another output").is_none());
         }
+    }
+
+    /// Opens the real output twice, where there is one. Neither capture may
+    /// start, because the permit is never granted.
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn an_output_that_is_opened_again_is_the_same_output() {
+        let permit = crate::CapturePermit::default();
+        let limit = Duration::from_secs(20);
+        let mut outputs = SystemOutputs::default();
+        let first = outputs.open_default(Some(permit.clone()), LevelMeter::new(), limit);
+        let Ok(first) = first else { return };
+        assert!(first.play().is_err());
+        assert!(first.on_default_output());
+        let again = outputs
+            .open_again(&first, Some(permit), LevelMeter::new(), limit)
+            .unwrap();
+        assert!(again.same_output(&first));
+        assert!(!again.device_lost());
+        assert!(again.drain().samples.is_empty());
     }
 }

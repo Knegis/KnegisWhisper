@@ -487,8 +487,9 @@ test("a capture that stopped is named with what is no longer recorded (KNEG-708)
   assert.equal(lostSourcesLine({ microphone: null, systemAudio: null }), null);
   // Zero is a time: it stopped before anything was recorded.
   assert.match(lostSourcesLine({ microphone: 0, systemAudio: null }) ?? "", /microphone stopped.*What you say/);
-  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /System audio stopped.*other participants/);
-  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /may be silent/);
+  // An earlier output can still be recorded, so nothing may say that system audio stopped (KNEG-733).
+  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /^The current sound output isn’t being recorded\..*other participants may be missing/);
+  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /^The microphone and the current sound output aren’t recorded\..*may be silent/);
 });
 
 test("only a lost microphone needs a new recording", () => {

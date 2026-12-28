@@ -18,6 +18,12 @@ const PATIENCE: u32 = 3;
 /// After that, it is tried again once in this many drains.
 const RETRY: u32 = 5;
 
+/// Whether an output that has gone without a capture for so many drains is
+/// opened now.
+fn is_a_try(drains: u32) -> bool {
+    drains <= PATIENCE || drains.is_multiple_of(RETRY)
+}
+
 /// Every output captured so far, handed on as one track.
 #[derive(Debug)]
 pub(super) struct Outputs<S> {
@@ -38,6 +44,8 @@ struct Output<S> {
     held: Vec<f32>,
     /// Whether its last drain brought anything.
     playing: bool,
+    /// Looks at it since its capture ended.
+    ended: u32,
 }
 
 impl<S: Source> Outputs<S> {
@@ -51,10 +59,8 @@ impl<S: Source> Outputs<S> {
         }
     }
 
-    /// Capture the default output as well, unless one of these is it.
-    ///
-    /// Asked after every drain, which is cheap. An output whose own capture
-    /// has ended, after a reset for instance, is opened again the same way.
+    /// Capture the default output as well, unless one of these is it, and open
+    /// again what has ended. Asked after every drain, which is cheap.
     pub(super) fn follow<D: Devices<System = S>>(
         &mut self,
         devices: &mut D,
@@ -64,27 +70,62 @@ impl<S: Source> Outputs<S> {
         if !permit.accepting() {
             return;
         }
-        self.open.retain(|output| !output.finished());
+        self.open_default(devices, permit);
+        self.open_ended_again(devices, permit);
+    }
+
+    fn open_default<D: Devices<System = S>>(&mut self, devices: &mut D, permit: &CapturePermit) {
         if self.captures_default() {
             self.missing = 0;
             return;
         }
         self.missing = self.missing.saturating_add(1);
-        if self.missing > PATIENCE && !self.missing.is_multiple_of(RETRY) {
-            return;
-        }
-        let opened = devices
-            .system(permit.clone(), self.meter.clone())
-            .and_then(|capture| capture.play().map(|()| capture));
-        match opened {
-            // The default moved back meanwhile. No output is captured twice.
-            Ok(_) if self.captures_default() => {}
-            Ok(capture) => {
-                self.open.push(Output::new(capture));
-                self.changed = true;
+        if is_a_try(self.missing) {
+            let opened = devices.system(permit.clone(), self.meter.clone());
+            if let Err(error) = opened.and_then(|capture| self.add(capture)) {
+                tracing::warn!(%error, "could not capture the default output");
             }
-            Err(error) => tracing::warn!(%error, "could not capture the default output"),
         }
+    }
+
+    /// A call can have stayed on an output that is no longer the default. So
+    /// that one is opened again too when its capture has ended, after a reset
+    /// for instance, or once it is connected again.
+    fn open_ended_again<D: Devices<System = S>>(
+        &mut self,
+        devices: &mut D,
+        permit: &CapturePermit,
+    ) {
+        let (ended, open) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(Output::finished);
+        self.open = open;
+        for mut output in ended {
+            output.ended = output.ended.saturating_add(1);
+            let settled = output.capture.on_default_output() || self.captures(&output.capture);
+            if !settled && is_a_try(output.ended) {
+                let opened =
+                    devices.system_again(&output.capture, permit.clone(), self.meter.clone());
+                if let Err(error) = opened.and_then(|capture| self.add(capture)) {
+                    // Ordinary: headphones that were put away stay away.
+                    tracing::debug!(%error, "could not capture an earlier output again");
+                }
+            }
+            if !self.captures(&output.capture) {
+                self.open.push(output);
+            }
+        }
+    }
+
+    /// Start `capture`, unless its output is captured already: a driver that
+    /// was slow can answer when the default has moved back.
+    fn add(&mut self, capture: S) -> Result<(), String> {
+        if !self.captures(&capture) {
+            capture.play()?;
+            self.open.push(Output::new(capture));
+            self.changed = true;
+        }
+        Ok(())
     }
 
     /// The default output is not captured now, for however short a time.
@@ -146,6 +187,12 @@ impl<S: Source> Outputs<S> {
             .iter()
             .any(|output| !output.capture.lost() && output.capture.on_default_output())
     }
+
+    fn captures(&self, wanted: &S) -> bool {
+        self.open
+            .iter()
+            .any(|output| !output.capture.lost() && output.capture.same_output(wanted))
+    }
 }
 
 impl<S: Source> Output<S> {
@@ -154,6 +201,7 @@ impl<S: Source> Output<S> {
             capture,
             held: Vec::new(),
             playing: false,
+            ended: 0,
         }
     }
 
@@ -214,6 +262,10 @@ mod tests {
         played: Vec<(&'static str, f32, usize)>,
         /// No output can be opened.
         broken: bool,
+        /// The next opening brings this output, asked for a while ago.
+        late: Option<&'static str>,
+        /// Not connected.
+        away: &'static str,
         tries: usize,
         /// The captures whose device has gone, by their number.
         gone: Vec<usize>,
@@ -222,6 +274,21 @@ mod tests {
     impl Computer {
         fn state(&self) -> MutexGuard<'_, State> {
             self.0.lock().unwrap()
+        }
+
+        fn open(&self, output: &'static str, meter: LevelMeter) -> Result<Loopback, String> {
+            let mut state = self.state();
+            state.tries += 1;
+            let output = state.late.take().unwrap_or(output);
+            if state.broken || state.away == output {
+                return Err("in use by another program".to_owned());
+            }
+            Ok(Loopback {
+                computer: self.clone(),
+                output,
+                number: state.tries,
+                meter,
+            })
         }
     }
 
@@ -263,6 +330,10 @@ mod tests {
         fn on_default_output(&self) -> bool {
             self.computer.state().default == self.output
         }
+
+        fn same_output(&self, other: &Self) -> bool {
+            self.output == other.output
+        }
     }
 
     impl Devices for Computer {
@@ -282,17 +353,17 @@ mod tests {
             _permit: CapturePermit,
             meter: LevelMeter,
         ) -> Result<Loopback, String> {
-            let mut state = self.state();
-            state.tries += 1;
-            if state.broken {
-                return Err("in use by another program".to_owned());
-            }
-            Ok(Loopback {
-                computer: self.clone(),
-                output: state.default,
-                number: state.tries,
-                meter,
-            })
+            let output = self.state().default;
+            self.open(output, meter)
+        }
+
+        fn system_again(
+            &mut self,
+            ended: &Loopback,
+            _permit: CapturePermit,
+            meter: LevelMeter,
+        ) -> Result<Loopback, String> {
+            self.open(ended.output, meter)
         }
     }
 
@@ -476,6 +547,8 @@ mod tests {
     }
 
     /// What it still delivers is kept, and doesn't hold up the new capture.
+    /// Nor is the output opened once more when that has been handed on: two
+    /// captures of one output would make the others twice as loud.
     #[test]
     fn an_output_whose_capture_ends_while_it_plays_is_opened_again_at_once() {
         let mut meeting = Meeting::on("speakers");
@@ -483,6 +556,74 @@ mod tests {
         meeting.drain(&[("speakers", 0.1, SECOND)]);
         assert_eq!(meeting.computer.state().tries, 2);
         assert_eq!(runs(&meeting.recording), [(0.1, SECOND)]);
+        for _ in 0..6 {
+            meeting.drain(&[]);
+        }
+        assert_eq!(meeting.outputs.open.len(), 1);
+        assert_eq!(meeting.computer.state().tries, 2);
+    }
+
+    /// The call stays on the headset that was chosen in the call app while the
+    /// computer plays on the screen, and the headset is reset.
+    #[test]
+    fn an_earlier_output_whose_capture_ended_is_opened_again() {
+        let mut meeting = Meeting::on("headset");
+        meeting.computer.state().default = "screen";
+        meeting.drain(&[("headset", 0.1, SECOND)]);
+        assert_eq!(meeting.computer.state().tries, 2, "the screen as well");
+        meeting.computer.state().gone.push(1);
+        meeting.drain(&[]);
+        meeting.drain(&[("headset", 0.1, SECOND)]);
+        assert_eq!(
+            runs(&meeting.recording),
+            [(0.1, SECOND), (0.0, SECOND), (0.1, SECOND)]
+        );
+        assert_eq!(meeting.computer.state().tries, 3);
+        assert_eq!(meeting.outputs.open.len(), 2);
+    }
+
+    /// An output that is put away for good is no loss to report, because the
+    /// computer plays on another one that is recorded.
+    #[test]
+    fn an_earlier_output_that_is_away_is_opened_once_it_is_back() {
+        let mut meeting = Meeting::on("headset");
+        meeting.computer.state().default = "screen";
+        meeting.drain(&[]);
+        meeting.computer.state().gone.push(1);
+        meeting.computer.state().away = "headset";
+        let mut tried = Vec::new();
+        for drain in 1..=12 {
+            let before = meeting.computer.state().tries;
+            meeting.drain(&[]);
+            if meeting.computer.state().tries > before {
+                tried.push(drain);
+            }
+            assert!(!meeting.outputs.missing(), "after drain {drain}");
+        }
+        assert_eq!(tried, [1, 2, 3, 5, 10]);
+
+        meeting.computer.state().away = "";
+        for _ in 0..3 {
+            meeting.drain(&[]);
+        }
+        meeting.recording.clear();
+        meeting.drain(&[("headset", 0.1, SECOND)]);
+        assert_eq!(runs(&meeting.recording), [(0.1, SECOND)]);
+        assert_eq!(meeting.outputs.open.len(), 2);
+    }
+
+    /// A driver that was slow can answer when the default has moved back.
+    #[test]
+    fn no_output_is_captured_twice_when_a_driver_answers_late() {
+        let mut meeting = Meeting::on("speakers");
+        meeting.computer.state().default = "headphones";
+        meeting.computer.state().late = Some("speakers");
+        meeting.drain(&[]);
+        assert_eq!(meeting.outputs.open.len(), 1);
+        meeting.drain(&[]);
+        assert_eq!(meeting.outputs.open.len(), 2, "the headphones");
+        meeting.drain(&[("speakers", 0.1, SECOND)]);
+        assert_eq!(runs(&meeting.recording), [(0.0, 2 * SECOND), (0.1, SECOND)]);
     }
 
     #[test]

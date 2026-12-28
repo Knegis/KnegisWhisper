@@ -15,8 +15,12 @@ impl DeviceLost {
     pub(crate) fn report(&self, source: &'static str, error: &cpal::StreamError) {
         tracing::error!(source, %error, "audio stream error");
         if ends_stream(error) {
-            self.0.store(true, Ordering::Release);
+            self.set();
         }
+    }
+
+    pub(crate) fn set(&self) {
+        self.0.store(true, Ordering::Release);
     }
 
     pub(crate) fn get(&self) -> bool {

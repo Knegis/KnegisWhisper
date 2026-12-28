@@ -45,21 +45,24 @@ then stops with an error and leaves the entry and the shortcuts.
   in the answer shows that, so such a text is saved as complete. None of this
   has been tried with a real key (KNEG-734).
 - A microphone that disappears while recording is reported, but not opened
-  again. Start a new recording to use it (KNEG-708). System audio that
-  disappears from a meeting is reported too, and opened again as soon as that
-  works.
+  again. Start a new recording to use it (KNEG-708). On macOS and Linux a
+  dictation may not notice it. A meeting does, once nothing has come from it for
+  about five seconds. On Windows, a default sound output that a meeting can't
+  record is reported too, and opened again as soon as that works. The note says
+  at about what times it was missing.
 - On Windows, a meeting records the sound output that is the default in Windows,
   and goes on with the new one when the default changes (KNEG-733). About a
   second of the others can be missing at the change, more if the new device is
   slow to open. The earlier output goes on being recorded as well, until the
-  meeting ends. A call that plays on any other output isn't recorded: one chosen
+  meeting ends. If it is reset or disconnected, it is opened again once it is
+  back. A call that plays on any other output isn't recorded: one chosen
   in the call app, or the default communications device when that is another one,
   as it can be after you connect a headset. You can tell by the level called
   "others" on Meetings: it doesn't move while they talk. Make that output the
   default in Windows, also during the meeting, and it is recorded from then on. A
   meeting that starts without any sound output records only the microphone, also
-  after one is connected. On Linux, a changed default isn't noticed. None of this
-  has been tried with real devices.
+  after one is connected. On Linux, neither a changed default nor an output that
+  disappears is noticed. None of this has been tried with real devices.
 - When the disk fills during a meeting, saving resumes once there is room. What
   was said in between is lost, and the captions don't come back for that meeting
   (KNEG-736).

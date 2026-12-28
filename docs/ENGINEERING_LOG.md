@@ -46,22 +46,34 @@ maintained in place rather than appended to, because its purpose is to be curren
     lines of the script with a stand-in for the check. The old program stays in its folder.
 - **The other participants went missing when the sound output changed.** A meeting listened to the
   output that was the default at Start. Windows leaves it there when the default moves, and an idle
-  output delivers nothing, so nothing reported an error. After each drain the recorder now asks which
-  output is the default, and opens it as well if it isn't recorded yet.
+  output delivers nothing, so nothing reported an error. After each drain the recorder now looks
+  whether it records the output that is the default, and opens that one as well if it doesn't.
   - Added, not swapped: a call can stay on the output that was chosen in the call app. The cost is
-    that sound on two recorded outputs at once is in the recording twice.
+    that sound on two recorded outputs at once is in the recording twice. For the same reason an
+    earlier output is opened again when its capture has ended, after a reset for instance. It is
+    known by its ID, which the vendored cpal now gives. Its name won't do: two monitors of the same
+    make can share one.
+  - Each output has a thread of its own that opens it, keeps it and looks a few times a second which
+    output is the default. The first version asked the sound system from the recorder's thread, which
+    also writes the file and answers Stop. A driver that never answers would have stopped all of it,
+    the microphone included, while the screen still said that it was recording. The recorder now
+    waits two seconds for an output, or eight at Start, and then goes on without it. It asks for no
+    second one meanwhile, so that a driver that hangs doesn't collect threads.
   - Sound on a new output is placed where the microphone is (`MixFeed::due`). The mixer alone does
     that only after a whole silent second.
   - An output that can't be opened is tried again after each of the first three drains, then after
-    every fifth, and reported as lost from the third on.
+    every fifth, and reported as lost from the third on. The screens say that the current output
+    isn't being recorded, not that system audio stopped, since an earlier one may still be. They
+    take it back when it works again, and the note keeps the times.
   - An idle capture gets no signal, so it might never learn that its device has gone. The vendored
     cpal now asks once a second.
   - Rejected: Windows' own notifications about devices. They need new unsafe code, and the recorder
     thread would still have to act on them.
   - *Not done:* an output that was never the default. Windows can capture everything the computer
     plays, whichever output it is on (process loopback), which needs new unsafe code. *Checked* with
-    simulated outputs through the recorder's own thread. *Not tried* with real devices, nor what
-    cpal now does when a real one goes.
+    simulated outputs through the recorder's own thread, and by opening this computer's real output
+    twice without starting it. *Not tried* with devices that come and go, nor with a driver that
+    really hangs.
 - **OpenAI's answers stopped before the recording did.** OpenAI gives GPT-4o Transcribe and GPT-4o
   Mini Transcribe 2,000 output tokens per answer, and people report that the text just ends there,
   after 8 to 10 minutes of speech, in an ordinary 200. Recordings were only cut at 25 MiB, which is

@@ -155,7 +155,7 @@ pub(super) fn compose_provisional(
     }
     // The captions ended at the first failed write, so their times are right.
     append_unwritten(&mut details, finished.unwritten.as_ref(), false);
-    append_lost_sources(&mut details, finished.lost);
+    append_lost_sources(&mut details, finished);
     append_delivery_facts(
         &mut details,
         finished.mic_delivered,
@@ -331,7 +331,7 @@ pub(super) fn compose_stopped(
         finished.unwritten.as_ref(),
         !segments.is_empty() && !from_partials,
     );
-    append_lost_sources(&mut recording_details, finished.lost);
+    append_lost_sources(&mut recording_details, finished);
     append_delivery_facts(
         &mut recording_details,
         finished.mic_delivered,
@@ -749,22 +749,44 @@ pub(super) fn append_unwritten(
     ));
 }
 
-/// Say in the note which capture stopped before the meeting did (KNEG-708).
-/// The mix holds silence for it from then on, which reads as a quiet room.
-pub(super) fn append_lost_sources(content: &mut String, lost: LostSources) {
-    for (name, at) in [
-        ("The microphone", lost.microphone),
-        ("System audio", lost.system_audio),
-    ] {
-        let Some(at) = at else { continue };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let at = at.max(0.0) as u64;
+/// Say in the note when the microphone stopped before the meeting did
+/// (KNEG-708), and when the sound output could not be recorded (KNEG-733).
+/// Silence in the recording would otherwise read as a quiet room.
+pub(super) fn append_lost_sources(content: &mut String, finished: &Finished) {
+    if let Some(at) = finished.lost.microphone {
         content.push_str(&format!(
-            "\n\n({name} stopped {}:{:02} into the recording, as it does when its device is disconnected. What it would have heard after that may be missing.)",
-            at / 60,
-            at % 60,
+            "\n\n(The microphone stopped {} into the recording, as it does when its device is disconnected. What it would have heard after that may be missing.)",
+            clock(at)
         ));
     }
+    let mut stretches: Vec<String> = finished
+        .system_gaps
+        .iter()
+        .map(|&(from, to)| (clock(from), clock(to)))
+        .map(|(from, to)| {
+            if from == to {
+                format!("at about {from}")
+            } else {
+                format!("from about {from} to {to}")
+            }
+        })
+        .collect();
+    if let Some(from) = finished.lost.system_audio {
+        stretches.push(format!("from about {} to the end", clock(from)));
+    }
+    if !stretches.is_empty() {
+        content.push_str(&format!(
+            "\n\n(The computer's sound output could not be recorded {}. Anything played on it then, such as the other participants, is missing.)",
+            stretches.join(" and ")
+        ));
+    }
+}
+
+/// A place in the recording, in minutes and seconds.
+fn clock(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let seconds = seconds.max(0.0) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// Preserve what each capture delivered in the note that outlives the session.

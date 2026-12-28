@@ -478,7 +478,8 @@ async fn a_new_output_that_cannot_be_opened_is_said_until_it_is_recorded() {
         .await
         .unwrap();
     let details = details.unwrap();
-    assert!(!details.contains("System audio stopped"), "{details}");
+    let gap = "sound output could not be recorded from about 0:04 to 0:09.";
+    assert!(details.contains(gap), "{details}");
 }
 
 /// The default can move to a docked screen while the call stays on the output
@@ -1040,6 +1041,10 @@ impl Source for FakeCapture {
     fn on_default_output(&self) -> bool {
         self.output == self.rig.script().output
     }
+
+    fn same_output(&self, other: &Self) -> bool {
+        self.output == other.output
+    }
 }
 
 impl Drop for FakeCapture {
@@ -1091,6 +1096,16 @@ impl Devices for FakeDevices {
             output: script.output,
             meter,
         })
+    }
+
+    /// No output of this harness ever ends.
+    fn system_again(
+        &mut self,
+        ended: &FakeCapture,
+        _permit: kw_audio_core::CapturePermit,
+        _meter: LevelMeter,
+    ) -> Result<FakeCapture, String> {
+        Err(format!("{} never ended", ended.output))
     }
 
     fn next(

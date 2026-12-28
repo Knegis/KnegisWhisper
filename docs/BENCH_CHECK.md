@@ -1009,11 +1009,14 @@ says "seen to match". Everything else about chunk E is green tests.
     through them instead, and go on for a minute. Disconnect them, go on for another minute, then
     stop. The recording and the note must have the others in all three parts, with at most a second
     or two missing at each change and everything after it in its right place, and the level for the
-    others on Meetings must move again soon after each change. Then a second meeting, with the
-    speakers chosen in the call app and another output made the default in Windows: the call must
-    still be recorded. In a third, take the headphones out and put them back while nobody talks, and
-    change the output's sample rate in Windows while nothing plays: the others must be recorded
-    after each. Tested with simulated devices only.
+    others on Meetings must move again soon after each change. Then a second meeting, started while
+    the speakers are the default in Windows and chosen by name in the call app. While it records,
+    make another output the default: the call must still be recorded, also after you change the
+    sample rate of the speakers in Windows. In a third, take the headphones out and put them back
+    while nobody talks, and change the output's sample rate in Windows while nothing plays: the
+    others must be recorded after each. In a fourth, disconnect the only output for a minute while
+    it records: the meeting window must say that the sound output isn't being recorded, take it back
+    afterwards, and the note must give the time. Tested with simulated devices only.
 16. **A full disk during a meeting (KNEG-736).** With a test profile on a small virtual disk, fill it
     while a meeting records. The meeting window (also when it was minimised), Meetings and Home must
     say that the audio isn't being saved. Free some space: the meeting window and Meetings must say
