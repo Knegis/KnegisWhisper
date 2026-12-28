@@ -84,12 +84,13 @@ then stops with an error and leaves the entry and the shortcuts.
   it (KNEG-735).
 - Replay seeks use available segment timings. Recordings without those timings
   can have only a whole-recording playback cue.
-- A meeting's note is saved once its whole recording is transcribed. If the application ends
-  before that, there is no note: the recording and typed notes stay in the `meetings` folder,
-  the window says so on its next launch, and Meetings offers **Recover**. Speaker labels are
-  added after the note is saved, so a failure there costs only the labels. Quit from the tray
-  asks before ending a meeting that is being recorded or saved. None of this has been tried by
-  ending the real application mid-meeting; see
+- A meeting's note is saved at Stop with the captions from during the meeting, and gets its
+  final transcript once the whole recording is transcribed. If the application ends before Stop,
+  there is no note: the recording and typed notes stay in the `meetings` folder, the window says
+  so on its next launch, and Meetings offers **Recover**. If it ends after Stop, the note says
+  that **Recover** gives it the final transcript. Speaker labels are added last, so a failure
+  there costs only the labels. Quit from the tray asks before ending a meeting that is being
+  recorded or saved. None of this has been tried by ending the real application mid-meeting; see
   [interrupted meeting recovery](KNEG_316_MEETING_RECOVERY.md).
 - With system audio on, a meeting's recording counts a second in which the speakers delivered
   nothing as silence, and places sound that starts later where it started (KNEG-586). If
@@ -143,6 +144,11 @@ and connect it to another computer, it may open only for an administrator there.
 drive formatted as FAT32 or exFAT, as most USB sticks are, and a network share get
 no such limit: the file has the access of the folder it is in. None of this has
 been tried with a real drive, or a share on another computer (KNEG-741).
+
+Deleting something for good removes its text from the database file, but SQLite can
+leave a copy of a deleted line in an unused part of it (KNEG-751). The drive itself
+isn't overwritten, so only disk encryption protects against somebody who reads the
+raw drive.
 
 Translation, standalone chat/voice agents and Apple Calendar are not available. Search by
 meaning is available, off by default, and needs a 635 MB model installed under Settings > Local

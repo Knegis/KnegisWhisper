@@ -396,11 +396,11 @@ No time limit ends it, because the review step can legitimately sit open across 
 tens of megabytes. At most one recording and one database are held, so a renderer calling the picker
 in a loop cannot grow the set.
 
-**What is asserted and what is not.** Unit tests in `apps/desktop/src-tauri/src/media.rs` cover the
-refusal, the retry, the end of a grant when another recording is chosen, and an ungranted
-credential-file path. Only a real call against the running application proves the policy is
-consulted on this path; that check is still open as item 1 under `docs/BENCH_CHECK.md`'s Task 12
-heading.
+**What is asserted and what is not.** Tests in `apps/desktop/src-tauri/src/media/tests.rs` and
+`apps/desktop/src-tauri/src/commands/import_dialog.rs` cover the refusal, the retry, when a grant
+ends, and an ungranted credential-file path. One of them calls all three import commands through a
+mock window and checks that each refuses a path nobody chose. The same call in the running
+application hasn't been tried. It is item 1 under `docs/BENCH_CHECK.md`'s Task 12 heading.
 
 ## Sidecars and downloaded models
 

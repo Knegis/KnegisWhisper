@@ -66,8 +66,8 @@ No installer release is claimed by this entry. See
   unfinished download, and can go when nobody is downloading. If the private folder can't be used,
   the application still opens, and says why when a local model is needed. Speaker labels, which
   always failed on such an account, now work there too (KNEG-737).
-- Live captions from a cloud service no longer stop after 10,000 messages. In a long meeting they
-  could end for good, and nothing on screen said so (KNEG-745).
+- Live captions from Deepgram no longer stop after 10,000 messages. In a long meeting they could
+  end for good, and nothing on screen said so (KNEG-745).
 - After you copy a file in Explorer, dictation types the text directly and leaves the file on the
   clipboard. The same goes for other content that is neither text nor a picture. In v0.2.0 the
   dictated text took the file's place there. Text with line breaks can't be typed this way, so it
@@ -101,9 +101,9 @@ No installer release is claimed by this entry. See
   (KNEG-709).
 - Clear history, deleting a dictation, Delete forever and Forget voice remove the text from the
   database file too, and remove the copies made before an upgrade. Those copies are otherwise
-  removed after 14 days. The first start rewrites the database once, which can take a moment with
-  a large one. The database moves to version 31, which older builds cannot open
-  (KNEG-710, KNEG-711).
+  removed after 14 days. SQLite can still leave a copy of a deleted line in an unused part of the
+  file (KNEG-751). The first start rewrites the database once, which can take a moment with a large
+  one. The database moves to version 31, which older builds cannot open (KNEG-710, KNEG-711).
 - Audio left on the disk by a crash is removed at the next start (KNEG-712). A temporary file or
   an unfinished folder import that can't be removed no longer keeps the application from opening
   (KNEG-713, KNEG-714).
@@ -158,8 +158,7 @@ No installer release is claimed by this entry. See
   stopped, and **Recover** finishes that same note (KNEG-599). That now also holds for a meeting
   with nothing to save before its whole recording is transcribed. Until **Recover** is pressed,
   such a note has no summary or speaker labels (KNEG-625).
-- Importing a database works while the application it belongs to is writing to it. Before, a busy
-  one could stop the import with "The selected file changed during import" (KNEG-703).
+- Importing a database works while the application it belongs to is writing to it (KNEG-703).
 - Renaming a speaker marks the note's summary out of date, as changing its people does. A summary
   could keep the old name and read as current. The database moves to version 23, which older
   builds cannot open (KNEG-605).

@@ -1177,9 +1177,9 @@ checks below remain.
 1. **Confirm the restriction with a real compromised-renderer simulation** — from the running
    application's devtools console, call the command directly (bypassing the picker) with a path
    never returned by `pick_import_file`, e.g. a credential file or another user's document, and
-   confirm it is refused rather than read. A unit test can assert the policy; only a real call
-   against the running application proves the policy is actually consulted on this path. Four unit
-   tests in `apps/desktop/src-tauri/src/media.rs` assert it, and that is all they assert.
+   confirm it is refused rather than read. A test in `apps/desktop/src-tauri/src/media/tests.rs`
+   makes this call for all three import commands through a mock window. It hasn't been made in the
+   real one.
 2. **Confirm the picker still works end to end, and that retry does.** Pick an audio file, let the
    import run, and — separately — pick a file, cause the import to fail (an ffmpeg not yet
    installed will do), and press Import again on the same path. The second attempt must be

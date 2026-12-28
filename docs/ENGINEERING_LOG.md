@@ -311,7 +311,8 @@ maintained in place rather than appended to, because its purpose is to be curren
 - **Live captions stopped after 10,000 messages.** The live limit counted every message a cloud
   service had sent, previews included, and gave nothing back, while the page still said that the
   captions were running. *Estimated* at about one message a word: an hour of talk with OpenAI, hours
-  with Deepgram. The recording and the saved note don't go through that limit.
+  with Deepgram. The recording and the saved note don't go through that limit. In v0.2.0 only
+  Deepgram had it. The others got it with `f34f231`.
   - The limit is now on what waits. `kw_meeting_core::live` charges an event when it is sent and
     gives the charge back when it is taken, so neither a client nor the pump can forget to. The
     numbers are the same, 10,000 events and 16 MiB, and the local clients now have them too.
@@ -4979,9 +4980,10 @@ not evidence of a native dialog or playback check.
 > rather than assumed — refuse anything else. A failed import keeps it because retry-after-failure
 > exists today, no time limit ends it for `meeting::Watcher::offered`'s reason, and it is keyed on
 > `canonicalize` because `display()` is lossy — the cost being that a path whose name does not
-> survive `display()` is refused outright. Four unit tests assert the policy; **only a real call
-> against the running application proves it is consulted**, which is still open as item 1 under
-> `BENCH_CHECK.md`'s Task 12 heading. See "a path the renderer could invent" below.
+> survive `display()` is refused outright. Tests assert the policy, and one of them calls all three
+> commands through a mock window (KNEG-108). **The same call in the running application** is still
+> open as item 1 under `BENCH_CHECK.md`'s Task 12 heading. See "a path the renderer could invent"
+> below.
 >
 > **Task 19 audited every manifest entry whose `status` asserts a working implementation exists**
 > (`verify-parity.mjs`'s `ACTIVE` set) and found three more instances of the same overclaim
