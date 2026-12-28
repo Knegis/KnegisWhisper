@@ -1,4 +1,4 @@
-//! Running a meeting: two captures, one recording on disk, live transcript.
+//! Running a meeting: microphone and system audio, one recording on disk, live transcript.
 //!
 //! The same shape as [`crate::dictation`] and for the same reasons — the state
 //! lives in Rust because the window can be closed to the tray mid-meeting, and
@@ -18,7 +18,7 @@
 //! What moved is what has no session state, so each piece is testable on its
 //! own terms:
 //!
-//! - [`recorder`] — the thread that owns both captures, and everything about
+//! - [`recorder`] — the thread that owns the captures, and everything about
 //!   what it delivered and how it ended.
 //! - [`watcher`] — noticing a meeting and offering to record it. Detection
 //!   suggests; it never records.
@@ -35,7 +35,7 @@
 //!
 //! # Three moving parts
 //!
-//! **A recorder thread** owns both captures, because `cpal::Stream` is not
+//! **A recorder thread** owns the captures, because `cpal::Stream` is not
 //! `Send` — the same reason `dictation::MicRecorder` is a thread rather than a
 //! task. It drains on a tick, converts each source to mono at 16 kHz, appends the
 //! mix to a [`kw_audio_core::WavWriter`], and forwards the two streams. Nothing
@@ -109,6 +109,7 @@ mod finish;
 pub mod indicator;
 pub mod language;
 mod notes;
+mod outputs;
 mod plan;
 mod providers;
 mod recorder;

@@ -43,6 +43,7 @@ import {
   privacyProvider,
   speakerLabelsChip,
   speakerLabelsNote,
+  lostSourcesAdvice,
   lostSourcesLine,
 } from "../lib/meetingView";
 import { earlierRecordingsNotice, interruptedNotice } from "../lib/interruptedNotice";
@@ -302,8 +303,7 @@ export function Meetings({
       {lost ? (
         <p className="caveat warn">
           <strong>{lost}</strong>{" "}
-          The device may have been disconnected. Stop to keep what was recorded, then start a new
-          recording once it is back.
+          {lostSourcesAdvice(status.lostSources)}
         </p>
       ) : null}
       {transcriptEnded ? (

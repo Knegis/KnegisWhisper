@@ -44,8 +44,22 @@ then stops with an error and leaves the entry and the shortcuts.
   models can also stop at a pause, or invent words where nobody speaks. Nothing
   in the answer shows that, so such a text is saved as complete. None of this
   has been tried with a real key (KNEG-734).
-- A microphone or system audio that disappears while recording is reported, but
-  not opened again. Start a new recording to use it (KNEG-708).
+- A microphone that disappears while recording is reported, but not opened
+  again. Start a new recording to use it (KNEG-708). System audio that
+  disappears from a meeting is reported too, and opened again as soon as that
+  works.
+- On Windows, a meeting records the sound output that is the default in Windows,
+  and goes on with the new one when the default changes (KNEG-733). About a
+  second of the others can be missing at the change, more if the new device is
+  slow to open. The earlier output goes on being recorded as well, until the
+  meeting ends. A call that plays on any other output isn't recorded: one chosen
+  in the call app, or the default communications device when that is another one,
+  as it can be after you connect a headset. You can tell by the level called
+  "others" on Meetings: it doesn't move while they talk. Make that output the
+  default in Windows, also during the meeting, and it is recorded from then on. A
+  meeting that starts without any sound output records only the microphone, also
+  after one is connected. On Linux, a changed default isn't noticed. None of this
+  has been tried with real devices.
 - A dictation that failed to transcribe is kept in memory for another try, so
   quitting loses it (KNEG-706).
 - GPT-OSS 20B and LFM2.5 8B MoE always reason before they answer, so cleanup and

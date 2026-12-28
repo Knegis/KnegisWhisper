@@ -758,7 +758,7 @@ pub(super) fn append_lost_sources(content: &mut String, lost: LostSources) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let at = at.max(0.0) as u64;
         content.push_str(&format!(
-            "\n\n({name} stopped {}:{:02} into the recording, as it does when its device is disconnected. What it would have heard after that is missing.)",
+            "\n\n({name} stopped {}:{:02} into the recording, as it does when its device is disconnected. What it would have heard after that may be missing.)",
             at / 60,
             at % 60,
         ));

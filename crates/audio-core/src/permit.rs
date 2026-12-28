@@ -1,4 +1,4 @@
-//! A recording owns one permit shared by both device callbacks. The watchdog
+//! A recording owns one permit shared by every device callback. The watchdog
 //! can stop admission even when the recorder thread is busy inside a driver.
 //! Expiry is irreversible. Neither a late Ready nor a late heartbeat can
 //! restart a recording after a gap.

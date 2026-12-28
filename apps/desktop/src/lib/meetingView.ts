@@ -484,10 +484,18 @@ export function recentPicture(id: number): "dusk" | "streak" | "orb" {
 export function lostSourcesLine(lost: import("../generated/ipc-types.js").LostSources | null | undefined): string | null {
   const microphone = (lost?.microphone ?? null) !== null;
   const system = (lost?.systemAudio ?? null) !== null;
-  if (microphone && system) return "The microphone and system audio stopped. Nothing is being recorded.";
+  if (microphone && system) return "The microphone and system audio stopped. The recording may be silent now.";
   if (microphone) return "The microphone stopped. What you say isn’t being recorded.";
-  if (system) return "System audio stopped. The other participants aren’t being recorded.";
+  if (system) return "System audio stopped. The other participants may be missing from the recording.";
   return null;
+}
+
+/** What to do about it. The app opens a lost sound output again by itself, never a microphone. */
+export function lostSourcesAdvice(lost: import("../generated/ipc-types.js").LostSources | null | undefined): string {
+  if ((lost?.microphone ?? null) !== null) {
+    return "The device may have been disconnected. Stop to keep what was recorded, then start a new recording once it is back.";
+  }
+  return "The sound output may have been disconnected. The app keeps trying to record the others again.";
 }
 
 /** Keep provider diagnostics and meeting content off the shareable indicator. */

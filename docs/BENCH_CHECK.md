@@ -1005,6 +1005,16 @@ says "seen to match". Everything else about chunk E is green tests.
     about a second; before, it was placed at the beginning. Both are tested on synthetic
     blocks only (`crates/audio-core/src/meeting.rs`). A real idle loopback, and a real stall
     of a playing one, have not been recorded.
+15. **Another sound output during a meeting (KNEG-733).** Start a meeting with system audio on
+    while a call or a video plays through the speakers. Connect headphones, so that Windows plays
+    through them instead, and go on for a minute. Disconnect them, go on for another minute, then
+    stop. The recording and the note must have the others in all three parts, with at most a second
+    or two missing at each change and everything after it in its right place, and the level for the
+    others on Meetings must move again soon after each change. Then a second meeting, with the
+    speakers chosen in the call app and another output made the default in Windows: the call must
+    still be recorded. In a third, take the headphones out and put them back while nobody talks, and
+    change the output's sample rate in Windows while nothing plays: the others must be recorded
+    after each. Tested with simulated devices only.
 
 ### Still unchecked, and needs a person at the machine
 

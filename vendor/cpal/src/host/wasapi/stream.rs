@@ -224,22 +224,31 @@ fn process_commands(run_context: &mut RunContext) -> Result<bool, StreamError> {
 
     Ok(true)
 }
+
+/// How long a running capture may go without a signal before it is asked whether its device is
+/// still there. A loopback of an output that plays nothing gets no signal at all, so it might
+/// never hear that the output was unplugged or given another format (KNEG-733).
+const CAPTURE_CHECK_MS: u32 = 1_000;
+
 // Wait for any of the given handles to be signalled.
 //
-// Returns the index of the `handle` that was signalled, or an `Err` if
-// `WaitForMultipleObjectsEx` fails.
+// Returns the index of the `handle` that was signalled, `None` after `timeout_ms` without a
+// signal, or an `Err` if `WaitForMultipleObjectsEx` fails.
 //
 // This is called when the `run` thread is ready to wait for the next event. The
 // next event might be some command submitted by the user (the first handle) or
 // might indicate that one of the streams is ready to deliver or receive audio.
-fn wait_for_handle_signal(handles: &[Foundation::HANDLE]) -> Result<usize, BackendSpecificError> {
+fn wait_for_handle_signal(
+    handles: &[Foundation::HANDLE],
+    timeout_ms: u32,
+) -> Result<Option<usize>, BackendSpecificError> {
     debug_assert!(handles.len() <= SystemServices::MAXIMUM_WAIT_OBJECTS as usize);
     let result = unsafe {
         Threading::WaitForMultipleObjectsEx(
             handles,
-            false,               // Don't wait for all, just wait for the first
-            Threading::INFINITE, // TODO: allow setting a timeout
-            false,               // irrelevant parameter here
+            false, // Don't wait for all, just wait for the first
+            timeout_ms,
+            false, // irrelevant parameter here
         )
     };
     if result == Foundation::WAIT_FAILED {
@@ -248,9 +257,12 @@ fn wait_for_handle_signal(handles: &[Foundation::HANDLE]) -> Result<usize, Backe
         let err = BackendSpecificError { description };
         return Err(err);
     }
+    if result == Foundation::WAIT_TIMEOUT {
+        return Ok(None);
+    }
     // Notifying the corresponding task handler.
     let handle_idx = (result.0 - WAIT_OBJECT_0.0) as usize;
-    Ok(handle_idx)
+    Ok(Some(handle_idx))
 }
 
 // Get the number of available frames that are available for writing/reading.
@@ -352,9 +364,17 @@ fn process_commands_and_await_signal(
         }
     };
 
+    // A capture that has gone quiet is asked for its next packet now and then, which fails once
+    // its device has gone.
+    let timeout_ms = match run_context.stream.client_flow {
+        AudioClientFlow::Capture { .. } if run_context.stream.playing => CAPTURE_CHECK_MS,
+        _ => Threading::INFINITE,
+    };
+
     // Wait for any of the handles to be signalled.
-    let handle_idx = match wait_for_handle_signal(&run_context.handles) {
-        Ok(idx) => idx,
+    let handle_idx = match wait_for_handle_signal(&run_context.handles, timeout_ms) {
+        Ok(Some(idx)) => idx,
+        Ok(None) => return None,
         Err(err) => {
             error_callback(err.into());
             return Some(ControlFlow::Break);

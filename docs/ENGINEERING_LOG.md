@@ -34,6 +34,24 @@ maintained in place rather than appended to, because its purpose is to be curren
   uninstallers built from the generated script, in temporary folders: the old script fails there in
   the way people met. The tests before used a dummy file, which nothing holds open. *Not tried* on
   an installed copy, or with the administrator prompt.
+- **The other participants went missing when the sound output changed.** A meeting listened to the
+  output that was the default at Start. Windows leaves it there when the default moves, and an idle
+  output delivers nothing, so nothing reported an error. After each drain the recorder now asks which
+  output is the default, and opens it as well if it isn't recorded yet.
+  - Added, not swapped: a call can stay on the output that was chosen in the call app. The cost is
+    that sound on two recorded outputs at once is in the recording twice.
+  - Sound on a new output is placed where the microphone is (`MixFeed::due`). The mixer alone does
+    that only after a whole silent second.
+  - An output that can't be opened is tried again after each of the first three drains, then after
+    every fifth, and reported as lost from the third on.
+  - An idle capture gets no signal, so it might never learn that its device has gone. The vendored
+    cpal now asks once a second.
+  - Rejected: Windows' own notifications about devices. They need new unsafe code, and the recorder
+    thread would still have to act on them.
+  - *Not done:* an output that was never the default. Windows can capture everything the computer
+    plays, whichever output it is on (process loopback), which needs new unsafe code. *Checked* with
+    simulated outputs through the recorder's own thread. *Not tried* with real devices, nor what
+    cpal now does when a real one goes.
 - **OpenAI's answers stopped before the recording did.** OpenAI gives GPT-4o Transcribe and GPT-4o
   Mini Transcribe 2,000 output tokens per answer, and people report that the text just ends there,
   after 8 to 10 minutes of speech, in an ordinary 200. Recordings were only cut at 25 MiB, which is

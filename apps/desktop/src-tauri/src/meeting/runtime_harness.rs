@@ -105,6 +105,120 @@ async fn a_microphone_lost_mid_meeting_is_said_while_recording_and_in_the_note()
     assert!(details.contains("(The microphone stopped 0:0"), "{details}");
 }
 
+/// The loopback stayed on the output that was the default at Start, so whoever
+/// talked after the headphones were connected was missing from the recording.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_default_output_is_recorded_from_where_it_took_over() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+
+    // Headphones are connected a quarter into this second.
+    h.rig.edit(|script| {
+        script.output = "headphones";
+        script.earlier_per_drain = SECOND / 4;
+    });
+    h.drain(1).await;
+    // Somebody talks from the middle of the next one, and goes on.
+    h.rig.edit(|script| {
+        script.earlier_per_drain = 0;
+        script.system_per_drain = SECOND / 2;
+    });
+    h.drain(1).await;
+    h.rig.edit(|script| script.system_per_drain = SECOND);
+    h.drain(1).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+
+    // Stop drains one second more.
+    within(h.runtime.stop()).await.unwrap();
+    let (speakers, neither, headphones) = (pcm(0.25 + 0.1), pcm(0.25), pcm(0.25 + 0.2));
+    assert_eq!(
+        h.runs(),
+        [
+            (speakers, 2 * SECOND + SECOND / 4),
+            (neither, SECOND + SECOND / 4),
+            (headphones, 2 * SECOND + SECOND / 2),
+        ]
+    );
+    assert_eq!(h.rig.count(|step| *step == Step::SystemOpened), 2);
+    assert_eq!(h.rig.count(|step| *step == Step::SystemReleased), 2);
+    assert_eq!(h.rig.count(|step| *step == Step::PlanChanged), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_output_that_cannot_be_opened_is_said_until_it_is_recorded() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.output = "headphones";
+        script.system_error = Some("in use by another program");
+    });
+    h.drain(4).await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.state, MeetingState::Recording, "the rest goes on");
+    assert_eq!(status.lost_sources.microphone, None);
+    // First missing at the fourth drain, said from the sixth on.
+    assert_eq!(status.lost_sources.system_audio, Some(4.0));
+    let told = |steps: &[Step]| {
+        steps
+            .iter()
+            .filter(|step| matches!(step, Step::PlanChanged))
+            .count()
+    };
+    h.rig
+        .until("the windows to be told", |steps| told(steps) == 1)
+        .await;
+
+    // Opened after the first of these three, heard from the second on.
+    h.rig.edit(|script| script.system_error = None);
+    h.drain(3).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    h.rig
+        .until("the windows to be told again", |steps| told(steps) == 2)
+        .await;
+
+    within(h.runtime.stop()).await.unwrap();
+    assert_eq!(
+        h.runs(),
+        [
+            (pcm(0.25 + 0.1), 2 * SECOND),
+            (pcm(0.25), 5 * SECOND),
+            (pcm(0.25 + 0.2), 3 * SECOND),
+        ]
+    );
+    let details: Option<String> = sqlx::query_scalar("SELECT recording_details FROM notes")
+        .fetch_one(h.db.pool())
+        .await
+        .unwrap();
+    let details = details.unwrap();
+    assert!(!details.contains("System audio stopped"), "{details}");
+}
+
+/// The default can move to a docked screen while the call stays on the output
+/// that was chosen in the call app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_that_stays_on_the_first_output_is_still_recorded() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.output = "screen";
+        script.system_per_drain = 0;
+        script.earlier_per_drain = SECOND;
+    });
+    h.drain(3).await;
+    within(h.runtime.stop()).await.unwrap();
+    assert_eq!(h.rig.count(|step| *step == Step::SystemOpened), 2);
+    assert_eq!(h.runs(), [(pcm(0.25 + 0.1), 6 * SECOND)]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quit_before_stop_and_overlapping_recovery_never_duplicate_audio_or_text() {
     let h = Harness::new().await;
@@ -172,6 +286,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// One second of audio at the recorder's rate, which is what each scripted
 /// capture delivers per drain unless a test says otherwise.
 const SECOND: usize = 16_000;
+
+/// The computer's default output, unless a test moves it.
+const SPEAKERS: &str = "speakers";
 
 /// Bytes the recorder allocates for one drain's two blocks of `f32` samples,
 /// at one second from each capture.
@@ -405,7 +522,14 @@ struct Script {
     mic_level: f32,
     /// The microphone's stream has ended.
     mic_lost: bool,
+    /// What the default output delivers per drain, once captured.
     system_per_drain: usize,
+    /// The computer's default output.
+    output: &'static str,
+    /// What an output delivers per drain once it is no longer the default.
+    earlier_per_drain: usize,
+    /// System audio fails to open, with these words.
+    system_error: Option<&'static str>,
     /// The provider accepts these words as a final after its nth send
     /// (counted from 1, across both captures).
     finals: Vec<(usize, &'static str)>,
@@ -430,6 +554,9 @@ impl Default for Script {
             mic_level: 0.25,
             mic_lost: false,
             system_per_drain: SECOND,
+            output: SPEAKERS,
+            earlier_per_drain: 0,
+            system_error: None,
             finals: Vec::new(),
             fail_on_send: None,
             live_switch: false,
@@ -575,6 +702,8 @@ struct FakeDevices {
 struct FakeCapture {
     rig: Arc<Rig>,
     source: AudioSource,
+    /// The output it records; empty for the microphone.
+    output: &'static str,
     meter: LevelMeter,
 }
 
@@ -597,7 +726,15 @@ impl Source for FakeCapture {
         let script = self.rig.script();
         let (samples, level) = match self.source {
             AudioSource::Mic => (script.mic_per_drain, script.mic_level),
-            AudioSource::System => (script.system_per_drain, 0.1),
+            AudioSource::System => {
+                let samples = if self.output == script.output {
+                    script.system_per_drain
+                } else {
+                    script.earlier_per_drain
+                };
+                let level = if self.output == SPEAKERS { 0.1 } else { 0.2 };
+                (samples, level)
+            }
         };
         Track::mono(vec![level; samples])
     }
@@ -612,6 +749,10 @@ impl Source for FakeCapture {
 
     fn device_name(&self) -> Option<&str> {
         matches!(self.source, AudioSource::Mic).then_some("Harness microphone")
+    }
+
+    fn on_default_output(&self) -> bool {
+        self.output == self.rig.script().output
     }
 }
 
@@ -642,17 +783,27 @@ impl Devices for FakeDevices {
         Ok(FakeCapture {
             rig: Arc::clone(&self.rig),
             source: AudioSource::Mic,
+            output: "",
             meter: LevelMeter::new(),
         })
     }
 
-    fn system(&mut self, _permit: kw_audio_core::CapturePermit) -> Result<FakeCapture, String> {
+    fn system(
+        &mut self,
+        _permit: kw_audio_core::CapturePermit,
+        meter: LevelMeter,
+    ) -> Result<FakeCapture, String> {
         self.rig.gates.system_open.pass();
         self.rig.note(Step::SystemOpened);
+        let script = self.rig.script();
+        if let Some(error) = script.system_error {
+            return Err(error.to_owned());
+        }
         Ok(FakeCapture {
             rig: Arc::clone(&self.rig),
             source: AudioSource::System,
-            meter: LevelMeter::new(),
+            output: script.output,
+            meter,
         })
     }
 
@@ -1189,6 +1340,16 @@ impl Harness {
         wavs[0].clone()
     }
 
+    /// The recording, as how long each level lasts.
+    fn runs(&self) -> Vec<(i16, usize)> {
+        let reader = hound::WavReader::open(self.root.join(self.recording())).unwrap();
+        let samples: Vec<i16> = reader.into_samples::<i16>().map(Result::unwrap).collect();
+        samples
+            .chunk_by(|a, b| a == b)
+            .map(|run| (run[0], run.len()))
+            .collect()
+    }
+
     fn stats(&self) -> kw_meeting_core::feed::Stats {
         self.rig.feed.lock().unwrap().as_ref().unwrap().clone()
     }
@@ -1198,6 +1359,12 @@ impl Drop for Harness {
     fn drop(&mut self) {
         self.rig.abandon();
     }
+}
+
+/// `level` as the recording holds it.
+fn pcm(level: f32) -> i16 {
+    let bytes = kw_audio_core::wav::encode_pcm(&[level]);
+    i16::from_le_bytes([bytes[0], bytes[1]])
 }
 
 fn outcome_of(value: &serde_json::Value) -> &str {

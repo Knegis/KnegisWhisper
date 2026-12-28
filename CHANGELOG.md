@@ -33,6 +33,10 @@ No installer release is claimed by this entry. See
   `uninstall.exe` in the folder where KnegisWhisper was installed, normally
   `C:\Program Files\KnegisWhisper`. If you want to keep using KnegisWhisper, install this version
   over it instead (KNEG-732).
+- On Windows, a meeting goes on recording the other participants when Windows changes its default
+  sound output, for instance to headphones you connect. Before, it only recorded the output that was
+  the default at the start, and nothing said so. A call app that plays on another output than the
+  default is still not followed (KNEG-733).
 - A long dictation or import sent to OpenAI's GPT-4o Transcribe or GPT-4o Mini Transcribe is no
   longer cut off at the model's limit. These models stop writing after about 8 to 10 minutes of
   speech without saying so, and the text was saved as complete. They now get about four minutes at

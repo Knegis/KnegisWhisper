@@ -12,6 +12,7 @@ import {
   meetingLanguageMenu,
   meetingIntro,
   meetingMicrophone,
+  lostSourcesAdvice,
   lostSourcesLine,
   MICROPHONE_CHECK_LISTENING,
   microphoneCheckLine,
@@ -486,5 +487,13 @@ test("a capture that stopped is named with what is no longer recorded (KNEG-708)
   // Zero is a time: it stopped before anything was recorded.
   assert.match(lostSourcesLine({ microphone: 0, systemAudio: null }) ?? "", /microphone stopped.*What you say/);
   assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /System audio stopped.*other participants/);
-  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /Nothing is being recorded/);
+  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /may be silent/);
+});
+
+test("only a lost microphone needs a new recording", () => {
+  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: null }), /start a new recording/);
+  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: 61 }), /start a new recording/);
+  const others = lostSourcesAdvice({ microphone: null, systemAudio: 61 });
+  assert.match(others, /keeps trying/);
+  assert.doesNotMatch(others, /new recording/);
 });

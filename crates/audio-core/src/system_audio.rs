@@ -168,6 +168,22 @@ fn find_device() -> Option<(cpal::Device, String)> {
     None
 }
 
+/// Whether `device` is the output the computer plays on now.
+///
+/// Compared by endpoint ID, as `cpal` does it: two look-ups of one output give
+/// two objects. Without any default output, nothing has moved elsewhere.
+#[cfg(target_os = "windows")]
+fn is_default_output(device: &cpal::Device) -> bool {
+    use cpal::platform::DeviceInner;
+
+    let Some(default) = cpal::default_host().default_output_device() else {
+        return true;
+    };
+    let (DeviceInner::Wasapi(default), DeviceInner::Wasapi(device)) =
+        (default.as_inner(), device.as_inner());
+    default == device
+}
+
 /// What this machine can do, checked rather than assumed.
 ///
 /// Enumerates devices, so it is a real answer about this machine rather than a
@@ -210,13 +226,16 @@ pub struct SystemCapture {
     stream: cpal::Stream,
     permit: Option<crate::CapturePermit>,
     samples: Arc<Mutex<Vec<f32>>>,
-    /// The callback holds the meter itself; this only reads it, and answers
-    /// `None` once the stream, and with it the callback, is gone.
+    /// Reads the caller's meter, which the callback writes. Answers `None` once
+    /// nobody holds the meter any more.
     level: LevelReader,
     lost: DeviceLost,
     sample_rate: u32,
     channels: u16,
     device: String,
+    /// The output itself, to compare with the computer's default.
+    #[cfg(target_os = "windows")]
+    output: cpal::Device,
 }
 
 impl std::fmt::Debug for SystemCapture {
@@ -246,14 +265,20 @@ impl SystemCapture {
     }
 
     pub fn start() -> Result<Self, CaptureError> {
-        let capture = Self::prepare(None)?;
+        let capture = Self::prepare(None, LevelMeter::new())?;
         capture.play()?;
         Ok(capture)
     }
 
     /// Build the stream without starting it. If the driver supplies early
     /// samples, the callback ignores them until the permit is granted.
-    pub fn prepare(permit: Option<crate::CapturePermit>) -> Result<Self, CaptureError> {
+    ///
+    /// The callback writes how loud it is to `meter`. A meeting that opens
+    /// several outputs passes the same one each time.
+    pub fn prepare(
+        permit: Option<crate::CapturePermit>,
+        meter: LevelMeter,
+    ) -> Result<Self, CaptureError> {
         if mechanism().is_none() {
             return Err(CaptureError::NoConfig(MACOS_REASON.to_owned()));
         }
@@ -265,7 +290,6 @@ impl SystemCapture {
         let sample_rate = config.sample_rate().0;
         let channels = config.channels();
         let samples = Arc::new(Mutex::new(Vec::new()));
-        let meter = LevelMeter::new();
         let level = meter.reader();
 
         tracing::info!(
@@ -276,8 +300,6 @@ impl SystemCapture {
             "starting system audio capture"
         );
 
-        // The meter is moved into the callback: the stream is its only owner,
-        // so dropping the stream is what ends the reader.
         let lost = DeviceLost::default();
         let stream = build_stream(
             &device,
@@ -296,6 +318,8 @@ impl SystemCapture {
             sample_rate,
             channels,
             device: name,
+            #[cfg(target_os = "windows")]
+            output: device,
         })
     }
 
@@ -354,9 +378,27 @@ impl SystemCapture {
         self.lost.get()
     }
 
-    /// How loud what the speakers play is, for a meter (KNEG-371). The same
-    /// contract as [`crate::capture::Capture::level`]: `None` from the reader
-    /// once this capture is gone.
+    /// Whether the computer still plays on the output this captures.
+    ///
+    /// Windows leaves a loopback stream on the output it was opened on when the
+    /// default moves to another, and an idle output delivers nothing, so the
+    /// stream itself never says that the sound has gone elsewhere. On Linux the
+    /// monitor source is found by name and which output is the default isn't
+    /// known, so this is always true there.
+    #[must_use]
+    pub fn on_default_output(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            is_default_output(&self.output)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
+        }
+    }
+
+    /// How loud what the speakers play is, for a meter (KNEG-371). `None` from
+    /// the reader once nobody holds the meter given to [`Self::prepare`].
     ///
     /// An idle loopback delivers no callback at all (KNEG-38), so this reads
     /// silence then rather than going stale.
@@ -590,6 +632,16 @@ mod tests {
         match SystemCapture::start() {
             Err(CaptureError::NoConfig(reason)) => assert!(reason.contains("ProcessTap")),
             other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A meeting asks this every second. If two look-ups of one output didn't
+    /// compare as equal, it would open another capture each time.
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn two_look_ups_of_the_default_output_are_the_same_output() {
+        if let Some((device, _)) = find_device() {
+            assert!(is_default_output(&device));
         }
     }
 }

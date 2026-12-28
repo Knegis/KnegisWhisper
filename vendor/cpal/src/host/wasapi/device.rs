@@ -281,10 +281,10 @@ impl Device {
     pub fn name(&self) -> Result<String, DeviceNameError> {
         unsafe {
             // Open the device's property store.
-            let property_store = self
-                .device
-                .OpenPropertyStore(STGM_READ)
-                .expect("could not open property store");
+            let property_store = self.device.OpenPropertyStore(STGM_READ).map_err(|err| {
+                let description = format!("failed to open the property store: {}", err);
+                DeviceNameError::from(BackendSpecificError { description })
+            })?;
 
             // Get the endpoint's friendly-name property.
             let mut property_value = property_store
