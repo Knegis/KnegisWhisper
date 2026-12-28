@@ -611,7 +611,11 @@ export type ReasoningModelSummary = { id: string, name: string,
  * `max_tokens` or `max_completion_tokens`. Shown because getting it wrong
  * is a 400 that reads as a broken integration rather than a wrong field.
  */
-tokenParam: string, supportsThinking: boolean, supportsVision: boolean, };
+tokenParam: string,
+/**
+ * For a model on this computer: it reasons even when told not to.
+ */
+supportsThinking: boolean, supportsVision: boolean, };
 
 /**
  * One reasoning provider, and whether it could be used.

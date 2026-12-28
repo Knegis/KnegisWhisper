@@ -50,14 +50,14 @@ export function cleanupFields(
   const selfHosted = url.trim() !== "";
   const chosen = providers.find((p) => p.id === provider);
   const offered = chosen?.models ?? [];
-  // What the menu shows. It can't show a stored model the provider doesn't have, such as the old
-  // provider's after a change, and shows the first one instead. A provider without a list keeps
-  // the stored one: Azure goes by its deployment, and Rust refuses an empty model.
-  const stored =
-    selfHosted || offered.length === 0 || offered.some((m) => m.id === settings.model)
-      ? settings.model
-      : null;
-  const model = drafts.model ?? stored ?? (selfHosted ? "" : (offered[0]?.id ?? ""));
+  // What the menu shows. It can't show a model the provider doesn't have, such as the old
+  // provider's after a change or one typed for a server whose address is gone, and shows the first
+  // one instead. A provider without a list keeps the stored one: Azure goes by its deployment, and
+  // Rust refuses an empty model.
+  const known = (id: string | null | undefined) =>
+    selfHosted || offered.length === 0 || offered.some((m) => m.id === id) ? id : null;
+  const model =
+    known(drafts.model) ?? known(settings.model) ?? (selfHosted ? "" : (offered[0]?.id ?? ""));
   return { provider, url, selfHosted, chosen, model };
 }
 
@@ -99,8 +99,9 @@ const UNTIL_FIXED = "until then dictations are typed as transcribed";
  * Those are the mechanism, so they go to `more`; `value` names the place,
  * `detail` says whether the text leaves this computer or, when there is a
  * caveat, what to do. The caveat's fix is read from the kind of route, not
- * parsed out of Rust's sentence: no key for a provider, a model or engine that
- * isn't installed for the local route, no configuration for a company account.
+ * parsed out of Rust's sentence: no key for a provider, a model on this
+ * computer that can't be started, mostly because it isn't installed, no
+ * configuration for a company account.
  * `modelName` names the model as the page's model menu does; without it, the
  * id is shown.
  */
@@ -128,7 +129,7 @@ export function cleanupRouteLine(route: CleanupRoute, modelName: (id: string) =>
       const address = selfHosted ? `The server is at ${route.destination.replace(/^self-hosted at\s*/, "")}.` : null;
       if (route.caveat !== null) {
         const fix = local
-          ? "The model or the text engine isn't installed. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed."
+          ? "This model can't be used now. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed."
           : selfHosted
             ? `Your server can't be used yet; ${UNTIL_FIXED}.`
             : COMPANY_ACCOUNTS.has(route.destination)

@@ -121,8 +121,9 @@ No installer release is claimed by this entry. See
   installed models come first in the list. Before, the choice was greyed out, and Dictation said
   that Tidy up needed setup, whenever the model wasn't running (KNEG-747).
 - Cleanup saves the model its menu shows. Before, a change of provider kept the old provider's
-  model, and cleanup could quietly do nothing. If you changed provider in an earlier version,
-  press **Turn cleanup on** once to save the model that is shown (KNEG-747).
+  model, and cleanup could quietly do nothing. If you use cleanup, check the model in the menu once
+  and press **Turn cleanup on**. With **This computer**, choose one that is installed: 0.2.0 could
+  save one that isn't (KNEG-747).
 - When the computer sleeps during a meeting, the message says so. The meeting still ends there, and
   what was recorded before is kept (KNEG-725).
 - Search finds words that begin with what you type, so "budget" finds "budgeten". Exported files

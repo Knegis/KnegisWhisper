@@ -137,6 +137,7 @@ pub struct ReasoningModelSummary {
     /// `max_tokens` or `max_completion_tokens`. Shown because getting it wrong
     /// is a 400 that reads as a broken integration rather than a wrong field.
     pub token_param: String,
+    /// For a model on this computer: it reasons even when told not to.
     pub supports_thinking: bool,
     pub supports_vision: bool,
 }
@@ -493,7 +494,8 @@ fn local_route_summary(
                     // `max_tokens`; there is no second spelling to worry
                     // about on a server we run ourselves.
                     token_param: "max_tokens".to_owned(),
-                    supports_thinking: m.supports_thinking,
+                    // Cleanup asks for no reasoning, and only these ignore it.
+                    supports_thinking: kw_reasoning_core::params::always_reasons(&m.id),
                     supports_vision: false,
                 })
             })
@@ -1281,6 +1283,21 @@ mod tests {
         assert_ne!(before[0].id, installed[0], "or this test proves nothing");
         assert_eq!(after[0].id, installed[0]);
         assert_eq!(after.len(), before.len(), "the others are still offered");
+    }
+
+    /// Cleanup asks for no reasoning, so the menu says only of these that they
+    /// reason before answering.
+    #[test]
+    fn only_a_local_model_that_cannot_stop_is_said_to_reason_first() {
+        let store = kw_security::MemoryCredentialStore::default();
+        let models = local_route_summary(reg(), None, &[], &store).models;
+        let mut slow: Vec<_> = models
+            .iter()
+            .filter(|m| m.supports_thinking)
+            .map(|m| m.name.as_str())
+            .collect();
+        slow.sort_unstable();
+        assert_eq!(slow, ["GPT-OSS 20B", "LFM2.5 8B MoE"]);
     }
 
     #[test]

@@ -162,6 +162,12 @@ pub fn build_body(
 /// The registry's `supports_thinking` doesn't say which models can stop.
 const ALWAYS_REASON: [&str; 2] = ["gpt-oss-", "lfm2.5-8b-"];
 
+/// Whether a local model reasons before it answers although it is told not to.
+#[must_use]
+pub fn always_reasons(model: &str) -> bool {
+    ALWAYS_REASON.iter().any(|&start| model.starts_with(start))
+}
+
 /// What those may spend on reasoning, on top of what the answer needs. A
 /// judgement, not a measurement.
 const REASONING_ROOM: u32 = 1_024;
@@ -188,7 +194,7 @@ pub fn build_local_body(
     let mut options = options.clone();
     // One word for each kind. Liquid asks to leave `enable_thinking` out for
     // its models that always think.
-    let word = if ALWAYS_REASON.iter().any(|&start| model.starts_with(start)) {
+    let word = if always_reasons(model) {
         options.max_tokens = options.max_tokens.saturating_add(REASONING_ROOM);
         json!({"reasoning_effort": "low"})
     } else {

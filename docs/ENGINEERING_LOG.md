@@ -91,7 +91,8 @@ maintained in place rather than appended to, because its purpose is to be curren
     the two models that can't stop, `enable_thinking: false` for all others, so Qwen gets exactly
     the request that was measured. The registry's `supportsThinking` isn't used: it misses nine of
     the 18. The two that can't stop also get 1,024 tokens more, which is a judgement. It goes by the
-    model the server has loaded, since cleanup uses a server that is already up.
+    model the server has loaded, since cleanup uses a server that is already up. The cleanup menu
+    says of those two only that they reason before answering.
   - It is said in the request and not when the server starts. A later `llama-server` that doesn't
     know the option wouldn't start. The price is that a field a later one ignores fails silently.
     `thinking_budget_tokens` was rejected: it does nothing for GPT-OSS, and unfinished thoughts could
@@ -311,7 +312,9 @@ maintained in place rather than appended to, because its purpose is to be curren
 - **The cleanup menu could show one model and save another**, the old provider's after a change. The
   shown one is now saved, also for pairs that v0.2.0 stored. It matters more than before, because the
   stored model is now the one a dictation starts. A provider without a list keeps the stored name:
-  Azure goes by its deployment, and Rust refuses a setting without a model.
+  Azure goes by its deployment, and Rust refuses a setting without a model. A name typed for the
+  person's own server goes when the address does. What isn't repaired is a local model that v0.2.0
+  stored because it was first in the list, installed or not: the CHANGELOG asks people to check.
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

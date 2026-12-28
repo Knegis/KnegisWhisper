@@ -79,6 +79,11 @@ test("a model the provider doesn't have gives way to its first, which is what th
 test("a draft model wins over the stored one", () => {
   const stored = { ...none, provider: "openai", model: "gpt-4o" };
   assert.equal(effectiveCleanup(stored, providers, true, { model: "gpt-4o-mini" }).model, "gpt-4o-mini");
+  // One typed for the person's own server goes with its address: the menu is
+  // back, and it can't show that name.
+  const typed = { url: "http://127.0.0.1:8080", model: "llama3.1" };
+  assert.equal(effectiveCleanup(stored, providers, true, typed).model, "llama3.1");
+  assert.equal(effectiveCleanup(stored, providers, true, { ...typed, url: "" }).model, stored.model);
 });
 
 test("nothing stored sends nothing but the switch", () => {
@@ -158,10 +163,14 @@ test("a caveat says what to do for its kind of route, with Rust's sentence under
     problem: true,
     more: noKey,
   });
-  assert.equal(
-    cleanupRouteLine(ready("local model", false, "Qwen3.5 9B is not installed. Install it under Local text models, or choose another.")).detail,
-    "The model or the text engine isn't installed. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed.",
-  );
+  // Several things can keep a model on this computer from running, so this may not say that it isn't installed.
+  const noModel = "Qwen3.5 9B is not installed. Install it under Local text models, or choose another.";
+  assert.deepEqual(cleanupRouteLine(ready("local model", false, noModel)), {
+    value: "This computer · m-1",
+    detail: "This model can't be used now. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed.",
+    problem: true,
+    more: noModel,
+  });
   assert.equal(
     cleanupRouteLine(ready("bedrock", true, "bedrock has no configuration stored, so …")).detail,
     "AWS Bedrock isn't set up yet. Set it up under Company accounts below; until then dictations are typed as transcribed.",
