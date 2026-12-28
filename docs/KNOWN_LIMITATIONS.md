@@ -60,9 +60,10 @@ then stops with an error and leaves the entry and the shortcuts.
   as it can be after you connect a headset. You can tell by the level called
   "others" on Meetings: it doesn't move while they talk. Make that output the
   default in Windows, also during the meeting, and it is recorded from then on. A
-  meeting that starts without any sound output records only the microphone, also
-  after one is connected. On Linux, neither a changed default nor an output that
-  disappears is noticed. None of this has been tried with real devices.
+  meeting that starts without a sound output, or with one that doesn't answer
+  within about eight seconds, records only the microphone until it ends. On Linux,
+  neither a changed default nor an output that disappears is noticed. None of
+  this has been tried with real devices.
 - When the disk fills during a meeting, saving resumes once there is room. What
   was said in between is lost, and the captions don't come back for that meeting
   (KNEG-736).

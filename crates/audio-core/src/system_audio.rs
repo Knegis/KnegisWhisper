@@ -281,12 +281,13 @@ struct Output {
     level: LevelReader,
 }
 
-/// Opens this computer's outputs for one recording, one at a time.
+/// Opens this computer's outputs for one recording.
 ///
 /// Neither call waits for a driver longer than its `limit`. After
-/// [`CaptureError::NoAnswer`] later calls only look whether that output has
-/// answered since, and start nothing beside it. So a late answer can bring an
-/// output that is captured already, or no longer the default.
+/// [`CaptureError::NoAnswer`] that output isn't asked again, but others are.
+/// Once it answers, the next call hands it on, whichever output that one asks
+/// for. So a call can bring an output that is captured already, or no longer
+/// the default.
 #[derive(Debug, Default)]
 pub struct SystemOutputs(Opener<Output>);
 
@@ -347,6 +348,7 @@ fn open_loopback(
         .map_or_else(find_device, find_again)
         .ok_or(CaptureError::NoOutputDevice)?;
     let id = output_id(&device).ok_or(CaptureError::NoOutputDevice)?;
+    shared.ask_for(&id)?;
     let config = default_config(&device)?;
     let output = Output {
         id: id.clone(),

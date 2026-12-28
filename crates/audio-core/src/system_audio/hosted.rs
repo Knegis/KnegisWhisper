@@ -1,21 +1,25 @@
 //! A stream that is opened and kept by a thread of its own.
 //!
-//! A driver can take seconds to open an output, and might never answer. The
-//! thread that records a meeting also writes the file and answers Stop, so it
-//! waits here for a limited time only, and reads the rest from shared memory.
-//! The stream stays on the thread that opened it: `cpal::Stream` is not `Send`.
+//! A driver can take seconds to open or close an output, and might never
+//! answer. The thread that records a meeting also writes the file and answers
+//! Stop, so it waits here for a limited time only, and reads the rest from
+//! shared memory. The stream stays on the thread that opened it: `cpal::Stream`
+//! is not `Send`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::capture::CaptureError;
 use crate::lost::DeviceLost;
 
 /// How often a thread looks whether its output is still the default.
 const LOOK: Duration = Duration::from_millis(250);
+
+/// How long closing a stream waits for its driver. Stop waits for it.
+const CLOSING: Duration = Duration::from_secs(1);
 
 /// What the thread keeps. In the application, a loopback stream.
 pub(super) trait Kept {
@@ -30,6 +34,10 @@ pub(super) struct Shared {
     pub(super) samples: Arc<Mutex<Vec<f32>>>,
     pub(super) lost: DeviceLost,
     is_default: Arc<AtomicBool>,
+    /// The output it is on, once the sound system has said which one that is.
+    output: Arc<OnceLock<String>>,
+    /// Outputs whose drivers haven't answered an earlier request.
+    unanswered: Vec<String>,
 }
 
 impl Shared {
@@ -37,12 +45,22 @@ impl Shared {
         self.is_default.load(Ordering::Acquire)
     }
 
+    /// Say which output is opened next, before its driver is asked anything.
+    pub(super) fn ask_for(&self, output: &str) -> Result<(), CaptureError> {
+        if self.unanswered.iter().any(|earlier| earlier == output) {
+            return Err(CaptureError::NoAnswer);
+        }
+        let _ = self.output.set(output.to_owned());
+        Ok(())
+    }
+
     fn look_at(&self, kept: &impl Kept) {
         self.is_default.store(kept.is_default(), Ordering::Release);
     }
 }
 
-/// An open stream. Dropping this closes it, and waits until it is closed.
+/// An open stream. Dropping this closes it, and waits until it is closed, for
+/// [`CLOSING`] at most. Its thread goes on closing it after that.
 #[derive(Debug)]
 pub(super) struct Hosted {
     pub(super) shared: Shared,
@@ -61,8 +79,16 @@ impl Hosted {
 
     pub(super) fn close(&mut self) {
         self.start = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let end = Instant::now() + CLOSING;
+        while !thread.is_finished() {
+            if Instant::now() >= end {
+                tracing::warn!("a sound output's driver is slow to close it");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -87,9 +113,13 @@ struct Opening<T> {
 
 impl<T: Send + 'static> Opening<T> {
     fn begin<K: Kept>(
+        unanswered: Vec<String>,
         open: impl FnOnce(&Shared) -> Result<(K, T), CaptureError> + Send + 'static,
     ) -> Result<Self, CaptureError> {
-        let shared = Shared::default();
+        let shared = Shared {
+            unanswered,
+            ..Shared::default()
+        };
         let (start, started) = mpsc::channel();
         let (tell, answer) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -153,37 +183,56 @@ fn keep(kept: &impl Kept, started: &mpsc::Receiver<()>, shared: &Shared) {
     }
 }
 
-/// Opens one stream at a time.
+/// Opens streams, and keeps those whose drivers haven't answered yet.
 #[derive(Debug)]
 pub(super) struct Opener<T> {
-    /// A driver that hasn't answered yet.
-    opening: Option<Opening<T>>,
+    unanswered: Vec<Opening<T>>,
 }
 
 impl<T> Default for Opener<T> {
     fn default() -> Self {
-        Self { opening: None }
+        Self {
+            unanswered: Vec::new(),
+        }
     }
 }
 
 impl<T: Send + 'static> Opener<T> {
     /// Run `open` on a thread of its own and wait for it, for `limit` at most.
+    /// `open` calls [`Shared::ask_for`] before it asks a driver anything.
     ///
-    /// After [`CaptureError::NoAnswer`] the next calls only look whether that
-    /// one has answered. Nothing is started beside a driver that hangs.
+    /// An output that hasn't answered by then isn't asked again. What it
+    /// answers later comes with the next call, whatever that one asks for.
     pub(super) fn open<K: Kept>(
         &mut self,
         limit: Duration,
         open: impl FnOnce(&Shared) -> Result<(K, T), CaptureError> + Send + 'static,
     ) -> Result<(Hosted, T), CaptureError> {
-        let (opening, limit) = match self.opening.take() {
-            Some(opening) => (opening, Duration::ZERO),
-            None => (Opening::begin(open)?, limit),
-        };
-        opening.wait(limit).unwrap_or_else(|opening| {
-            self.opening = Some(opening);
-            Err(CaptureError::NoAnswer)
-        })
+        let mut earlier = std::mem::take(&mut self.unanswered).into_iter();
+        while let Some(opening) = earlier.next() {
+            match opening.wait(Duration::ZERO) {
+                Ok(Ok(opened)) => {
+                    self.unanswered.extend(earlier);
+                    return Ok(opened);
+                }
+                // Refused, but nobody waits for that one any more.
+                Ok(Err(_)) => {}
+                Err(opening) => self.unanswered.push(opening),
+            }
+        }
+        // One without an output waits for the sound system itself, and so would
+        // the next.
+        let outputs: Option<Vec<_>> = self
+            .unanswered
+            .iter()
+            .map(|opening| opening.shared.output.get().cloned())
+            .collect();
+        Opening::begin(outputs.ok_or(CaptureError::NoAnswer)?, open)?
+            .wait(limit)
+            .unwrap_or_else(|opening| {
+                self.unanswered.push(opening);
+                Err(CaptureError::NoAnswer)
+            })
     }
 }
 
@@ -201,6 +250,20 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(20);
 
+    /// Something the driver does only once the other end is gone.
+    type Hangs = Arc<Mutex<Option<mpsc::Receiver<()>>>>;
+
+    fn hangs() -> (mpsc::Sender<()>, Hangs) {
+        let (let_go, held) = mpsc::channel();
+        (let_go, Arc::new(Mutex::new(Some(held))))
+    }
+
+    fn wait_for(hangs: &Hangs) {
+        if let Some(held) = hangs.lock().unwrap().take() {
+            let _ = held.recv_timeout(LONG);
+        }
+    }
+
     /// What a test sees and steers of its stream.
     #[derive(Debug, Clone, Default)]
     struct Fake {
@@ -208,6 +271,8 @@ mod tests {
         closed: Arc<AtomicBool>,
         is_default: Arc<AtomicBool>,
         refuses: bool,
+        opening: Hangs,
+        closing: Hangs,
     }
 
     struct Stream(Fake);
@@ -229,6 +294,7 @@ mod tests {
     impl Drop for Stream {
         fn drop(&mut self) {
             std::thread::sleep(Duration::from_millis(50));
+            wait_for(&self.0.closing);
             self.0.closed.store(true, Ordering::Release);
         }
     }
@@ -240,7 +306,11 @@ mod tests {
         ) -> impl FnOnce(&Shared) -> Result<(Stream, &'static str), CaptureError> + Send + 'static
         {
             let fake = self.clone();
-            move |_| Ok((Stream(fake), name))
+            move |shared| {
+                shared.ask_for(name)?;
+                wait_for(&fake.opening);
+                Ok((Stream(fake), name))
+            }
         }
     }
 
@@ -252,39 +322,80 @@ mod tests {
         }
     }
 
+    fn unanswered<T: std::fmt::Debug>(opened: Result<T, CaptureError>) -> bool {
+        matches!(opened, Err(CaptureError::NoAnswer))
+    }
+
     /// KNEG-733: the recorder stood still until the driver answered, and
     /// nothing was saved meanwhile, not even the microphone.
     #[test]
-    fn a_driver_that_does_not_answer_is_not_waited_for_and_not_asked_twice() {
+    fn a_driver_that_hangs_is_asked_once_and_keeps_out_no_other_output() {
         let mut opener = Opener::default();
-        let (answer, driver) = mpsc::channel::<()>();
-        let opened = Fake::default().open("speakers");
-        let slow = move |shared: &Shared| {
-            let _ = driver.recv();
-            opened(shared)
+        let (_answer, opening) = hangs();
+        let hanging = Fake {
+            opening,
+            ..Fake::default()
         };
-        let refused = opener.open(Duration::from_millis(20), slow).unwrap_err();
-        assert!(matches!(refused, CaptureError::NoAnswer), "{refused}");
+        let asked = opener.open(Duration::from_millis(200), hanging.open("speakers"));
+        assert!(unanswered(asked));
 
-        let begun = Instant::now();
         let other = Fake::default();
-        let refused = opener.open(LONG, other.open("headphones")).unwrap_err();
-        assert!(matches!(refused, CaptureError::NoAnswer), "{refused}");
-        assert!(begun.elapsed() < LONG / 2, "only looked");
-
-        answer.send(()).unwrap();
-        let end = Instant::now() + LONG;
-        let (_hosted, name) = loop {
-            match opener.open(LONG, other.open("headphones")) {
-                Ok(opened) => break opened,
-                Err(error) => assert!(Instant::now() < end, "{error}"),
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(name, "speakers", "the one that was asked for first");
-
+        assert!(unanswered(opener.open(LONG, other.open("speakers"))));
+        assert!(!other.closed.load(Ordering::Acquire), "never opened");
         let (_hosted, name) = opener.open(LONG, other.open("headphones")).unwrap();
         assert_eq!(name, "headphones");
+    }
+
+    /// Each comes with a later call, whatever that one asks for.
+    #[test]
+    fn every_output_that_opens_late_is_handed_on() {
+        let mut opener = Opener::default();
+        let slow = ["speakers", "screen"].map(|name| {
+            let (answer, opening) = hangs();
+            let fake = Fake {
+                opening,
+                ..Fake::default()
+            };
+            let asked = opener.open(Duration::from_millis(200), fake.open(name));
+            assert!(unanswered(asked));
+            (answer, fake)
+        });
+        let slow = slow.map(|(_answer, fake)| fake);
+
+        let refused = |_: &Shared| Err::<(Stream, _), _>(CaptureError::NoOutputDevice);
+        let end = Instant::now() + LONG;
+        let mut late = Vec::new();
+        while late.len() < slow.len() {
+            assert!(Instant::now() < end, "{late:?}");
+            late.extend(opener.open(LONG, refused));
+        }
+        let mut names: Vec<_> = late.iter().map(|(_, name)| *name).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["screen", "speakers"]);
+        assert!(!slow.iter().any(|fake| fake.closed.load(Ordering::Acquire)));
+    }
+
+    /// Then it can't even say which output is meant, and asking again would
+    /// only leave one more thread behind.
+    #[test]
+    fn a_sound_system_that_hangs_is_not_asked_again() {
+        let mut opener = Opener::default();
+        let (answer, driver) = mpsc::channel::<()>();
+        let silent = move |_: &Shared| -> Result<(Stream, &'static str), _> {
+            let _ = driver.recv();
+            Err(CaptureError::NoOutputDevice)
+        };
+        assert!(unanswered(opener.open(Duration::from_millis(20), silent)));
+        let other = Fake::default();
+        assert!(unanswered(opener.open(LONG, other.open("speakers"))));
+
+        drop(answer);
+        let end = Instant::now() + LONG;
+        while unanswered(opener.open(LONG, other.open("speakers"))) {
+            assert!(Instant::now() < end);
+        }
+        let (_hosted, name) = opener.open(LONG, other.open("speakers")).unwrap();
+        assert_eq!(name, "speakers");
     }
 
     /// Stop says that the devices are released once the captures are dropped.
@@ -300,20 +411,37 @@ mod tests {
         assert!(fake.closed.load(Ordering::Acquire));
     }
 
+    /// The sound system can hang later in the meeting too. The recorder closes
+    /// its outputs before it saves the end of the recording and answers Stop.
+    #[test]
+    fn a_driver_that_does_not_close_its_stream_is_left_to_its_thread() {
+        let (let_go, closing) = hangs();
+        let fake = Fake {
+            closing,
+            ..Fake::default()
+        };
+        let (hosted, _) = Opener::default().open(LONG, fake.open("speakers")).unwrap();
+        hosted.play().unwrap();
+        drop(hosted);
+        assert!(!fake.closed.load(Ordering::Acquire), "waited until the end");
+        drop(let_go);
+        eventually("the end", || fake.closed.load(Ordering::Acquire));
+    }
+
     #[test]
     fn an_opening_that_is_given_up_closes_its_stream_when_the_driver_answers() {
-        let fake = Fake::default();
-        let mut opener = Opener::default();
-        let (answer, driver) = mpsc::channel::<()>();
-        let opened = fake.open("speakers");
-        let slow = move |shared: &Shared| {
-            let _ = driver.recv();
-            opened(shared)
+        let (answer, opening) = hangs();
+        let fake = Fake {
+            opening,
+            ..Fake::default()
         };
-        assert!(opener.open(Duration::ZERO, slow).is_err());
+        let mut opener = Opener::default();
+        assert!(unanswered(
+            opener.open(Duration::ZERO, fake.open("speakers"))
+        ));
         drop(opener);
         assert!(!fake.closed.load(Ordering::Acquire));
-        answer.send(()).unwrap();
+        drop(answer);
         eventually("the end", || fake.closed.load(Ordering::Acquire));
         assert!(!fake.playing.load(Ordering::Acquire));
     }

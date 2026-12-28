@@ -38,7 +38,7 @@ pub enum CaptureError {
     #[error("no sound output that can be recorded is connected")]
     NoOutputDevice,
 
-    #[error("the sound output hasn't answered yet")]
+    #[error("the sound output didn't answer in time")]
     NoAnswer,
 
     #[error("the input device reported no usable configuration: {0}")]

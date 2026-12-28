@@ -100,11 +100,7 @@ async fn a_microphone_lost_mid_meeting_is_said_while_recording_and_in_the_note()
         h.runtime.status().await.lost_sources,
         LostSources::default()
     );
-    let details: Option<String> = sqlx::query_scalar("SELECT recording_details FROM notes")
-        .fetch_one(h.db.pool())
-        .await
-        .unwrap();
-    let details = details.unwrap();
+    let details = h.recording_details().await;
     assert!(details.contains("(The microphone stopped 0:0"), "{details}");
 }
 
@@ -283,10 +279,7 @@ async fn a_microphone_lost_after_a_failed_write_is_placed_where_the_file_has_it(
     let at = status.lost_sources.microphone.expect("lost");
     assert!((1.0..=3.0).contains(&at), "{at}");
     within(h.runtime.stop()).await.unwrap();
-    let details: String = sqlx::query_scalar("SELECT recording_details FROM notes")
-        .fetch_one(h.db.pool())
-        .await
-        .unwrap();
+    let details = h.recording_details().await;
     // The captions ended with the first failed write, and the transcript was
     // then made from a recording that lacks six seconds.
     assert!(details.contains("About 6 seconds"), "{details}");
@@ -441,8 +434,8 @@ async fn a_new_output_that_cannot_be_opened_is_said_until_it_is_recorded() {
     let status = h.runtime.status().await;
     assert_eq!(status.state, MeetingState::Recording, "the rest goes on");
     assert_eq!(status.lost_sources.microphone, None);
-    // First missing at the fourth drain, said from the sixth on.
-    assert_eq!(status.lost_sources.system_audio, Some(4.0));
+    // Missing after the second drain, said from the sixth on.
+    assert_eq!(status.lost_sources.system_audio, Some(2.0));
     let told = |steps: &[Step]| {
         steps
             .iter()
@@ -473,12 +466,37 @@ async fn a_new_output_that_cannot_be_opened_is_said_until_it_is_recorded() {
             (pcm(0.25 + 0.2), 3 * SECOND),
         ]
     );
-    let details: Option<String> = sqlx::query_scalar("SELECT recording_details FROM notes")
-        .fetch_one(h.db.pool())
-        .await
-        .unwrap();
-    let details = details.unwrap();
-    let gap = "sound output could not be recorded from about 0:04 to 0:09.";
+    let details = h.recording_details().await;
+    let gap = "sound output could not be recorded from about 0:02 to 0:07.";
+    assert!(details.contains(gap), "{details}");
+}
+
+/// While nothing can be written the place in the file stands still, however much
+/// each drain brings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_missing_while_the_disk_is_full_is_placed_where_the_file_stands() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.write_error = Some(ErrorKind::StorageFull);
+        script.mic_per_drain = 4 * SECOND;
+        script.system_per_drain = 4 * SECOND;
+    });
+    h.drain(1).await;
+    h.rig.edit(|script| {
+        script.mic_per_drain = SECOND;
+        script.system_per_drain = SECOND;
+        script.output = "headphones";
+        script.system_error = Some("in use by another program");
+    });
+    h.drain(4).await;
+    h.rig.edit(|script| script.system_error = None);
+    h.drain(3).await;
+    h.rig.edit(|script| script.write_error = None);
+    within(h.runtime.stop()).await.unwrap();
+    let details = h.recording_details().await;
+    let gap = "sound output could not be recorded at about 0:02.";
     assert!(details.contains(gap), "{details}");
 }
 
@@ -1629,6 +1647,14 @@ impl Harness {
         .into_iter()
         .map(|(id, content, transcript, trashed)| (id, content, transcript, trashed.is_some()))
         .collect()
+    }
+
+    /// What the one note says about its recording.
+    async fn recording_details(&self) -> String {
+        sqlx::query_scalar("SELECT recording_details FROM notes")
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
     }
 
     /// What is in the recordings directory, by name.

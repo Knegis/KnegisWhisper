@@ -57,8 +57,11 @@ maintained in place rather than appended to, because its purpose is to be curren
     output is the default. The first version asked the sound system from the recorder's thread, which
     also writes the file and answers Stop. A driver that never answers would have stopped all of it,
     the microphone included, while the screen still said that it was recording. The recorder now
-    waits two seconds for an output, or eight at Start, and then goes on without it. It asks for no
-    second one meanwhile, so that a driver that hangs doesn't collect threads.
+    waits two seconds for an output to open, and one for it to close. At Start both devices get eight
+    seconds together, and the output at least one of them. Then it goes on, and the thread does the
+    rest when the driver answers. Nothing is recorded from an output after Stop, open or not.
+  - An output whose driver hasn't answered isn't asked again, so that threads don't pile up. Other
+    outputs are still opened: a first version waited for that one driver before it tried any other.
   - Sound on a new output is placed where the microphone is (`MixFeed::due`). The mixer alone does
     that only after a whole silent second.
   - An output that can't be opened is tried again after each of the first three drains, then after

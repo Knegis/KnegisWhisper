@@ -116,8 +116,9 @@ revision 2 and the exact new Markdown after flushing.
 The recorder receives Finish before any sidecar, window or provider wait.
 The panel stages edits against the recording identity and sends its last edit
 on Stop. Main-window Stop and Quit use the latest staged revision. Recorder
-confirmation follows both device drops. If the reply is late the UI warns
-that capture may still be active and keeps ownership until release.
+confirmation follows both device drops. A sound output that doesn't close
+within a second is left to its own thread, silent. If the reply is late the UI
+warns that capture may still be active and keeps ownership until release.
 
 The runtime harness holds the notes writer past a successful SQLite save,
 races redundant Stop and exit, loses the recorder reply after a provider

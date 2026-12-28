@@ -103,7 +103,8 @@ impl<S: Source> Outputs<S> {
         for mut output in ended {
             output.ended = output.ended.saturating_add(1);
             let settled = output.capture.on_default_output() || self.captures(&output.capture);
-            if !settled && is_a_try(output.ended) {
+            // Stop can have come while another output was opened.
+            if !settled && permit.accepting() && is_a_try(output.ended) {
                 let opened =
                     devices.system_again(&output.capture, permit.clone(), self.meter.clone());
                 if let Err(error) = opened.and_then(|capture| self.add(capture)) {
@@ -269,6 +270,8 @@ mod tests {
         tries: usize,
         /// The captures whose device has gone, by their number.
         gone: Vec<usize>,
+        /// Stop comes while the next output is opened.
+        stop: Option<CapturePermit>,
     }
 
     impl Computer {
@@ -279,6 +282,9 @@ mod tests {
         fn open(&self, output: &'static str, meter: LevelMeter) -> Result<Loopback, String> {
             let mut state = self.state();
             state.tries += 1;
+            if let Some(permit) = state.stop.take() {
+                permit.close();
+            }
             let output = state.late.take().unwrap_or(output);
             if state.broken || state.away == output {
                 return Err("in use by another program".to_owned());
@@ -633,5 +639,16 @@ mod tests {
         meeting.computer.state().default = "headphones";
         meeting.drain(&[]);
         assert_eq!(meeting.computer.state().tries, 1);
+    }
+
+    /// Opening an output can take a while, and Stop waits for it.
+    #[test]
+    fn a_stop_while_an_output_is_opened_leaves_the_earlier_one_closed() {
+        let mut meeting = Meeting::on("headset");
+        meeting.computer.state().gone.push(1);
+        meeting.computer.state().default = "screen";
+        meeting.computer.state().stop = Some(meeting.permit.clone());
+        meeting.drain(&[]);
+        assert_eq!(meeting.computer.state().tries, 2, "the screen alone");
     }
 }
