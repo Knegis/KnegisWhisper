@@ -389,7 +389,7 @@ pub(super) fn import_pick_dialog(
 /// person-facing flow; see `docs/BENCH_CHECK.md`'s Task 12 entry.
 #[tauri::command]
 pub async fn pick_import_file(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     grants: State<'_, DialogGrants>,
     kind: ImportPickKind,
 ) -> CmdResult<Option<String>> {
@@ -398,8 +398,10 @@ pub async fn pick_import_file(
     let (title, filter_name, extensions) = import_pick_dialog(kind);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
+    window
+        .dialog()
         .file()
+        .set_parent(&window)
         .set_title(title)
         .add_filter(filter_name, extensions)
         .pick_file(move |chosen| {
@@ -418,6 +420,12 @@ pub async fn pick_import_file(
     let path = chosen
         .into_path()
         .map_err(|e| fail("could not resolve the chosen path", e))?;
+
+    // On Linux the dialog doesn't keep its window from being closed. Nobody
+    // would see the choice then, and the file would stay open behind it.
+    if !window.is_visible().unwrap_or(true) {
+        return Ok(None);
+    }
 
     // Granted before the path is handed over, so the renderer never holds a
     // string no import command will accept.

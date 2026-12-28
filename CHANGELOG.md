@@ -73,10 +73,10 @@ No installer release is claimed by this entry. See
   transcript or summary. A USB stick formatted as FAT32 or exFAT can't store that limit, and a
   network share may not know your account. A file saved there gets the access of the folder you
   choose. This hasn't been tried with a real stick, or a share on another computer (KNEG-741).
-- A recording, video or OpenWhispr database you choose for import is closed when it has been
-  imported, when you choose another, or when you leave the page or close the window. Before, it
-  stayed open until you quit, so a USB stick couldn't be ejected and a deleted recording kept its
-  space. This hasn't been tried with a real USB stick (KNEG-742).
+- A recording, video or OpenWhispr database you choose for import is kept open, so that the file
+  imported is the one you chose. It is closed when it has been imported, when you choose another,
+  when you leave the page, or when you close the window while nothing is being imported. Until then
+  a USB stick it is on can't be ejected. This hasn't been tried with a real one (KNEG-742).
 - A long transcript is shown a page at a time, with **Previous** and **Next** above it. **Find**
   still searches all of it, and turns to the page the match is on (KNEG-744).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the

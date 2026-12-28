@@ -663,6 +663,22 @@ test("closing the window forgets a chosen file, but not one that is being import
   assert.equal(button("Import and transcribe").disabled, false, "the same file can be tried again");
 });
 
+test("a file chosen while another is imported is still chosen when that one is done", async t => {
+  const { bridge, button } = await mountImport(t);
+  const answer = bridge.invoke;
+  const [chosen, running] = [Promise.withResolvers(), Promise.withResolvers()];
+  await act(async () => button("Choose an audio file").click());
+  bridge.invoke = (command, ...args) => command === "pick_import_file" ? chosen.promise
+    : command === "media_import_audio" ? running.promise : answer(command, ...args);
+  // The dialog is open when the import of the first file starts.
+  await act(async () => button("Choose a video file").click());
+  await act(async () => button("Import and transcribe").click());
+  await act(async () => { chosen.resolve("C:\\fixture\\second.mp4"); });
+  await act(async () => { running.resolve({ noteId: 1 }); });
+  assert.match(host.textContent, /second\.mp4/);
+  assert.equal(button("Import and transcribe").disabled, false);
+});
+
 test("a new Find query goes to the next match from the page being read, and turning to it starts nothing over", async t => {
   const { useTranscriptFind } = await vite.ssrLoadModule("/src/lib/useTranscriptFind.ts");
   const { transcriptWindows } = await vite.ssrLoadModule("/src/lib/transcriptWindows.ts");

@@ -163,7 +163,8 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
       const saved = localPick.kind === "audio" ? await importAudioFile(localPick.path, retryOf)
         : await importVideoFile(localPick.path, retryOf);
       if (mounted.current) {
-        setLocalPick(null);
+        // Not a file that was chosen in the meantime.
+        setLocalPick((current) => (current === localPick ? null : current));
         if (retryOf) setRetryResultId(saved.noteId);
       }
     } catch (e) {

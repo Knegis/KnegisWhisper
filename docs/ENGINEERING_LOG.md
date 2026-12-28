@@ -227,12 +227,14 @@ maintained in place rather than appended to, because its purpose is to be curren
   path also holds the file open, so that the file imported is the one that was chosen. Only a 33rd
   choice ever ended that, so a USB stick couldn't be ejected and a deleted recording kept its space.
   It now ends when the import has succeeded, when another file is chosen in its place, or when the
-  page or the window closes. A failed import keeps it for the next try.
+  page or the window closes. A failed import keeps it for the next try. Not in v0.2.0: the open file
+  came with `f34f231`.
   - Nothing told Rust that the page had closed, so there is one new command, `release_import_files`.
     An import that is running has its own hold until it has made its private copy, so leaving the
     page doesn't disturb it.
   - Closing the window only hides it, and its page goes on. So the page now forgets a file that was
-    chosen and not imported. While an import runs the file stays chosen, for another try.
+    chosen and not imported. While an import runs the file stays chosen, for another try. The dialog
+    now belongs to the window, which on Windows can't be closed or used while a file is being chosen.
   - Remembering the file's identity and opening it again was rejected. An identity is only certain
     while the file is open, as the notes in the `same-file` crate say, so another file could pass as
     the chosen one. A time limit was rejected in the KNEG-80 entry, for reasons that still hold.
