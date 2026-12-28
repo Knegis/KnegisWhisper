@@ -28,6 +28,10 @@ matrix is pending ([KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-5
 before uninstalling. Published-installer verification remains pending under KNEG-534;
 fixture tests and a new installer build do not establish that result.
 
+Uninstalling v0.2.0 from Windows' list of installed apps removes the application,
+then stops with an error and leaves the entry and the shortcuts.
+[How to finish it](GETTING_STARTED.md#uninstall-on-windows).
+
 ## Audio and models
 
 - Parakeet gets a long recording five minutes at a time, because one run

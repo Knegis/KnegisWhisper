@@ -144,6 +144,13 @@ Upgrades, the helper's `--quiet` mode and direct NSIS `/S` or `/P` uninstall
 retain all personal and shared data. These are local deletions, not secure erasure
 or revocation of access at a remote provider.
 
+In v0.2.0, uninstalling from Windows removes the application, then stops with
+`Application removal failed with exit code: 2`. KnegisWhisper stays in the list of
+installed apps, and trying again ends the same way. To finish, open the installation
+folder, normally `C:\Program Files\KnegisWhisper`, and start `uninstall.exe`. If you
+want to keep using KnegisWhisper, install a newer version over it instead. Notes and
+recordings are kept unless you chose to delete them.
+
 This flow has build and fixture-test evidence. The full disposable-machine
 acceptance matrix, including alternate-administrator elevation, is still pending
 under [KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-545).

@@ -52,9 +52,9 @@ class WindowsEntryPointRecovery(unittest.TestCase):
         launches = [line for line in webview.splitlines() if "ExecWait " in line]
         self.assertEqual(len(launches), 2)
         script = ('Unicode true\nName "Compile-only machine staging"\nOutFile "stage.exe"\n'
-                  'RequestExecutionLevel user\n!include "LogicLib.nsh"\n' + macro + '\n' + stage
-                  + '\n!define WEBVIEW2INSTALLERARGS "/silent"\nSection\n  Call CreateMachineStage\n'
-                  + '  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"\n'
+                  'RequestExecutionLevel user\n!include "LogicLib.nsh"\nVar PassiveMode\n' + macro + '\n' + stage
+                  + '\n!define WEBVIEW2INSTALLERARGS "/silent"\nSection\n  StrCpy $PassiveMode 0\n  Call CreateMachineStage\n'
+                  + '  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Next step."\n'
                   + '\n'.join(launches) + '\nSectionEnd\n')
         with tempfile.TemporaryDirectory(dir=self.root) as scratch:
             fixture = Path(scratch) / "stage.nsi"
@@ -92,11 +92,50 @@ Section
   SetErrorLevel 0
 SectionEnd
 '''
-        (cls.root / "fixture.nsi").write_text(script, encoding="utf-8")
-        result = subprocess.run([str(compiler), "/V2", "fixture.nsi"], cwd=cls.root,
-                                capture_output=True, text=True, timeout=60)
-        if result.returncode:
-            raise RuntimeError(result.stdout + result.stderr)
+        # A real uninstaller, from the start of the generated section to the main program's removal
+        # and then the same fragment, and the installer's own lines that start it before an upgrade.
+        # Unlike the dummy file, it holds its own image open.
+        section = text.split("Section Uninstall", 1)[1]
+        section = section[:section.index("  ; Delete resources")]
+        leave = text.split("Function PageLeaveReinstall", 1)[1].split("FunctionEnd", 1)[0]
+        begin = leave.index("\n", leave.index('"--check-installed-root"')) + 1
+        upgrade = leave[begin:leave.index("    ${EndIf}", begin)]
+        completion = text[text.index("Function un.onUninstSuccess"):]
+        setup = r'''Unicode true
+Name "Knegis disposable uninstaller regression"
+OutFile "setup.exe"
+RequestExecutionLevel user
+SilentInstall silent
+SilentUnInstall silent
+!include "LogicLib.nsh"
+!define MAINBINARYNAME "knegiswhisper-desktop"
+Var MachineStage
+Var PassiveMode
+Var UpdateMode
+Section
+  StrCpy $4 "$EXEDIR\payload"
+  StrCpy $MachineStage "$EXEDIR\stage"
+  ${IfNot} ${FileExists} "$4\uninstall.exe"
+    WriteUninstaller "$4\uninstall.exe"
+    SetErrorLevel 0
+    Quit
+  ${EndIf}
+  ClearErrors
+''' + upgrade + r'''
+  ${IfThen} ${Errors} ${|} StrCpy $0 99 ${|}
+  SetErrorLevel $0
+  Quit
+SectionEnd
+Section Uninstall
+''' + section + fragment + r'''
+SectionEnd
+''' + completion
+        for name, source in (("fixture.nsi", script), ("setup.nsi", setup)):
+            (cls.root / name).write_text(source, encoding="utf-8")
+            result = subprocess.run([str(compiler), "/V2", name], cwd=cls.root,
+                                    capture_output=True, text=True, timeout=60)
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
 
     def setUp(self):
         self.temporary_case = tempfile.TemporaryDirectory(dir=self.root)
@@ -118,6 +157,27 @@ SectionEnd
 
     def run_fragment(self):
         return subprocess.run([str(self.runner), "/S"], cwd=self.case, timeout=30).returncode
+
+    def install_real_uninstaller(self):
+        self.installer = self.case / "setup.exe"
+        shutil.copy2(self.root / "setup.exe", self.installer)
+        self.stage = self.case / "stage"
+        self.stage.mkdir()
+        self.uninstaller.unlink()
+        self.assertEqual(self.run_installer(), 0)
+        (self.payload / "knegiswhisper-desktop.exe").write_bytes(b"fictional application")
+        self.originals = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in self.payload.iterdir()}
+        self.assertEqual(set(self.originals), {"uninstall.exe", "knegiswhisper-uninstall.exe",
+                                               "knegiswhisper-desktop.exe"})
+
+    def run_installer(self):
+        return subprocess.run([str(self.installer), "/S"], cwd=self.case, timeout=30).returncode
+
+    def run_uninstaller(self, image):
+        # NSIS takes everything after _?= as the folder, so it comes last and unquoted.
+        return subprocess.run(f'"{image}" /S _?={self.payload}', cwd=self.case,
+                              timeout=30).returncode
 
     def assert_retryable(self):
         self.assertEqual({p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -150,6 +210,33 @@ SectionEnd
 
     def test_success_removes_both_images_and_keeps_sibling(self):
         self.assertEqual(self.run_fragment(), 0)
+        self.assert_completed()
+
+    def test_an_uninstaller_started_in_place_deletes_nothing(self):
+        # It can't move itself at the end. The v0.2.0 installer starts it like this to go back.
+        self.install_real_uninstaller()
+        self.assertEqual(self.run_uninstaller(self.uninstaller), 2)
+        self.assert_retryable()
+
+    def test_a_copy_finishes_what_v0_2_0_left_half_done(self):
+        self.install_real_uninstaller()
+        (self.payload / "knegiswhisper-desktop.exe").unlink()
+        copy = self.stage / "uninstall.exe"
+        shutil.copy2(self.uninstaller, copy)
+        self.assertEqual(self.run_uninstaller(copy), 0)
+        self.assert_completed()
+
+    def test_a_copy_beside_the_installed_uninstaller_removes_everything_but_itself(self):
+        self.install_real_uninstaller()
+        copy = self.payload / "uninstall-copy.exe"
+        shutil.copy2(self.uninstaller, copy)
+        self.assertEqual(self.run_uninstaller(copy), 0)
+        copy.unlink()
+        self.assert_completed()
+
+    def test_the_upgrade_lines_remove_a_real_uninstaller(self):
+        self.install_real_uninstaller()
+        self.assertEqual(self.run_installer(), 0)
         self.assert_completed()
 
 

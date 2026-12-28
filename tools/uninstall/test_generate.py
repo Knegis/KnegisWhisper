@@ -32,6 +32,39 @@ class TemplateContracts(unittest.TestCase):
         self.assertIn('${AndIf} $0 <> 3010', text)
         self.assertIn('WriteRegDWORD SHCTX "${UNINSTKEY}" "NoElevateOnModify" 1', text)
 
+    def assert_in_order(self, text, steps):
+        place = 0
+        for step in steps:
+            found = text.find(step, place)
+            self.assertNotEqual(found, -1, f"{step!r} is missing or comes too early")
+            place = found + len(step)
+
+    def test_the_previous_uninstaller_runs_from_a_protected_copy(self):
+        # NSIS keeps the file it runs from open until it ends. Started in place with _?=, the
+        # installed uninstaller could not move itself and stopped after the app was deleted.
+        text = generate.generate()
+        leave = text.split("Function PageLeaveReinstall", 1)[1].split("FunctionEnd", 1)[0]
+        self.assert_in_order(leave, [
+            '!insertmacro CheckMachineRoot "$4" "--check-installed-root"',
+            'Delete "$MachineStage\\uninstall.exe"',
+            'CopyFiles /SILENT "$4\\uninstall.exe" "$MachineStage"',
+            'StrCpy $R1 \'"$MachineStage\\uninstall.exe"\'',
+            'StrCpy $R1 "$R1 _?=$4"',
+            "ExecWait '$R1' $0"])
+        self.assertNotIn('\'"$4\\uninstall.exe"\'', leave)
+        cleanup = text.split("Function CleanupMachineStage", 1)[1].split("FunctionEnd", 1)[0]
+        self.assert_in_order(cleanup, ['Delete "$MachineStage\\uninstall.exe"', 'RMDir "$MachineStage"'])
+
+    def test_nothing_is_deleted_before_the_uninstaller_is_known_to_be_movable(self):
+        uninstall = generate.generate().split("Section Uninstall", 1)[1]
+        self.assert_in_order(uninstall, [
+            'CreateFileW(w "$INSTDIR\\uninstall.exe", i 0x00010000',
+            'Delete "$INSTDIR\\${MAINBINARYNAME}.exe"'])
+
+    def test_a_refused_folder_is_explained_in_a_visible_window(self):
+        macro = generate.generate().split("!macro CheckMachineRoot", 1)[1].split("!macroend", 1)[0]
+        self.assert_in_order(macro, ["BringToFront", "MessageBox MB_OK", "${PATH}", "${NEXT}", "/SD IDOK", 'Abort "'])
+
     def test_prerequisite_runs_from_fresh_protected_staging(self):
         text = generate.generate()
         section = text.split("Section WebView2", 1)[1].split("SectionEnd", 1)[0]

@@ -28,6 +28,11 @@ No installer release is claimed by this entry. See
 - A model or tool can take as long to download as your connection needs. Before, every download was
   cut off after five minutes, so the larger models could not be installed on an ordinary connection.
   A download that receives nothing for two minutes stops and says so (KNEG-731).
+- Uninstalling from Windows' list of installed apps finishes. In v0.2.0 it removed the application,
+  then stopped with an error and left the entry and the shortcuts. If that happened to you, start
+  `uninstall.exe` in the folder where KnegisWhisper was installed, normally
+  `C:\Program Files\KnegisWhisper`. If you want to keep using KnegisWhisper, install this version
+  over it instead (KNEG-732).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

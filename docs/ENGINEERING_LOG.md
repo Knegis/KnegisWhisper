@@ -23,6 +23,17 @@ maintained in place rather than appended to, because its purpose is to be curren
   Two minutes rather than one, because nothing is resumed: a download that is given up starts over.
   Sleep can still end one. *Checked* with a server on this computer that sends slowly and one that
   stops half way. *Not tried* with a real model on a slow line.
+- **Uninstalling from Windows removed the application and then failed.** An NSIS program keeps its own
+  file open until it ends. The helper started the installed `uninstall.exe` in place, so it could not
+  move itself, and stopped after the application was gone but before the entry and the shortcuts
+  were. The helper now runs a copy, beside the original in the folder that only administrators can
+  change. A new folder under Program Files was rejected: it adds ways to fail after the person's
+  data has been deleted. The installer does the same with an older version's uninstaller, from its
+  protected staging folder. Going back to v0.2.0 with its own installer still starts ours in place,
+  so the script now checks that it can move before it deletes anything. *Checked* with real
+  uninstallers built from the generated script, in temporary folders: the old script fails there in
+  the way people met. The tests before used a dummy file, which nothing holds open. *Not tried* on
+  an installed copy, or with the administrator prompt.
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

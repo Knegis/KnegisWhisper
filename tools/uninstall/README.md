@@ -33,7 +33,10 @@ uninstall or personal/shared cleanup entry points against the developer's profil
 removal fragment and executes it against disposable files. It covers a locked
 uninstaller, a locked helper requiring rollback, and successful removal. Each
 failure must leave both images intact and the helper launchable; retry must work
-after unlocking. It uses Tauri's cached NSIS compiler, or `NSIS_MAKENSIS` when set.
+after unlocking. It also builds a real uninstaller from the generated section.
+Started in place, it must stop with exit code 2 and delete nothing. Started as a
+copy, or by the installer's own upgrade lines, it must remove everything. It uses
+Tauri's cached NSIS compiler, or `NSIS_MAKENSIS` when set.
 The release workflow runs it after building the installer. It changes no registry
 entries or personal data and does not test ARP/UAC or restart-delayed deletion.
 
