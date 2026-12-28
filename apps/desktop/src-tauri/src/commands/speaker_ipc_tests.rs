@@ -55,6 +55,72 @@ async fn picked_database_ipc_imports_committed_wal_rows_and_reports_the_selected
     writer.close().await;
 }
 
+/// The grant holds the chosen file open, so an import that worked must end it
+/// and one that failed must not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_database_is_kept_for_another_try_and_let_go_once_imported() {
+    use kw_storage::transcriptions::{record, NewTranscription, Status};
+    use sqlx::sqlite::SqliteConnectOptions;
+    use tauri::Manager as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.db");
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
+    let source = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query("CREATE TABLE spaces (title TEXT)")
+        .execute(&source)
+        .await
+        .unwrap();
+    source.close().await;
+
+    let state = AppState::in_memory().await.unwrap();
+    let db = state.db().clone();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .manage(DialogGrants::default())
+        .invoke_handler(crate::window_ipc::authorize(tauri::generate_handler![
+            import_openwhispr,
+            release_import_files
+        ]))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let main = WebviewWindow::builder(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let grants = app.state::<DialogGrants>();
+    let pick = || {
+        grants.grant_selection(&path, true).unwrap();
+        std::sync::Arc::downgrade(&grants.authorise(path.to_str().unwrap()).unwrap())
+    };
+    let import = || invoke(&main, "import_openwhispr", json!({"request":{"path":path}}));
+
+    // An import needs an empty library, so the first try fails.
+    let entry = NewTranscription {
+        text: "hello".to_owned(),
+        ..Default::default()
+    };
+    record(db.pool(), &entry, Status::Completed).await.unwrap();
+    let picked = pick();
+    let refused = import().unwrap_err();
+    assert!(refused.as_str().unwrap().contains("already has 1 row"));
+    assert!(picked.upgrade().is_some(), "a retry needs the same pick");
+
+    sqlx::query("DELETE FROM transcriptions")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    import().unwrap();
+    assert!(picked.upgrade().is_none(), "the file is still open");
+    let refused = import().unwrap_err();
+    assert!(refused.as_str().unwrap().contains("not chosen through"));
+
+    // Chosen again, and then the page closes without an import.
+    let picked = pick();
+    invoke(&main, "release_import_files", json!({})).unwrap();
+    assert!(picked.upgrade().is_none(), "the file is still open");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_first_try_keeps_the_setup_guide_and_one_that_worked_ends_it() {
     use kw_storage::transcriptions::{record, NewTranscription, Status};

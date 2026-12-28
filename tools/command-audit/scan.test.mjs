@@ -119,6 +119,19 @@ test("rule B: the list does not get to claim a command it has not checked", () =
   assert.deepEqual(rules(unchecked), ["B. declared command does not check the grant"]);
   assert.equal(unchecked[0].subject, "media_import_audio");
 
+  // Declared, checks the grant, and never lets go of the file it holds open.
+  const holding = violations({
+    ...state,
+    all: state.all.map((c) =>
+      c.name === "media_import_video"
+        ? { ...c, body: "{ let granted = grants.authorise(&path)?; runtime.import(granted).await }" }
+        : c
+    ),
+    sources,
+  });
+  assert.deepEqual(rules(holding), ["B. declared command never lets go of the picked file"]);
+  assert.equal(holding[0].subject, "media_import_video");
+
   // Declared and not registered.
   const gone = violations({
     ...state,

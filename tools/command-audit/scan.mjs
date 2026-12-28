@@ -33,11 +33,14 @@
  *   B. Every command in `PATH_TAKING_COMMANDS` is really registered, is really
  *      a `#[tauri::command]`, and really calls `authorise` in its body. A list
  *      naming a command that does not check the grant would be a second place
- *      claiming the surface is closed while it is open.
+ *      claiming the surface is closed while it is open. It must call `release`
+ *      too: a grant holds its file open, so an import that never let go would
+ *      keep the file's drive from being ejected.
  *
  * **What it does not check.** That `authorise` is called *before* the path is
  * used — it reads for the call, not for its position; the four pure policy
- * tests in `media.rs` and the IPC boundary test cover the behaviour. That a
+ * tests in `media.rs` and the IPC boundary test cover the behaviour. That
+ * `release` comes only after an import that worked, for the same reason. That a
  * path arrives under a name this scanner recognises: a command taking
  * `name: String` and treating it as a filename is missed, and that is the
  * honest limit of reading signatures as text. And it says nothing about
@@ -308,6 +311,14 @@ export function violations({ registered, declared, all, sources }) {
         detail:
           `${command.file} declares it and its body never calls authorise(). ` +
           `The list claims this command's path is grant-checked and it is not.`,
+      });
+    } else if (!/\brelease\s*\(/.test(command.body)) {
+      found.push({
+        rule: "B. declared command never lets go of the picked file",
+        subject: name,
+        detail:
+          `${command.file} declares it and its body never calls release(). ` +
+          `A grant holds its file open, so a finished import has to let go of it.`,
       });
     }
   }

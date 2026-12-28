@@ -979,15 +979,18 @@ pub async fn media_import_audio<R: Runtime>(
     retry_of: Option<String>,
 ) -> Result<MediaImportResult, String> {
     let granted = grants.authorise(&path)?;
+    let picked = Arc::downgrade(&granted);
     let runtime = Arc::clone(runtime.inner());
-    tokio::spawn(async move {
+    let imported = tokio::spawn(async move {
         runtime
             .import_picked(&app, granted, MediaImportSource::Audio, retry_of.as_deref())
             .await
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+    grants.release(&picked);
+    Ok(imported)
 }
 
 /// Import a local video file. Only the label differs from audio import --
@@ -1002,15 +1005,18 @@ pub async fn media_import_video<R: Runtime>(
     retry_of: Option<String>,
 ) -> Result<MediaImportResult, String> {
     let granted = grants.authorise(&path)?;
+    let picked = Arc::downgrade(&granted);
     let runtime = Arc::clone(runtime.inner());
-    tokio::spawn(async move {
+    let imported = tokio::spawn(async move {
         runtime
             .import_picked(&app, granted, MediaImportSource::Video, retry_of.as_deref())
             .await
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+    grants.release(&picked);
+    Ok(imported)
 }
 
 enum ImportInput<'a> {

@@ -530,3 +530,92 @@ test("Diagnostics says why the folder for models can't be used, and shows no pat
   assert.match(row().textContent, /Unavailable.*local models can't be installed or used.*Ask this computer's administrator\./);
   assert.doesNotMatch(row().textContent, /letter such as/);
 });
+
+/** The import page over the fixtures, and the calls that choose and let go of files. */
+async function mountImport(t) {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { NotesUpload } = await vite.ssrLoadModule("/src/views/NotesUpload.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const answer = bridge.invoke;
+  const calls = [];
+  bridge.invoke = (command, ...args) => {
+    if (/^(pick|release)_import_file/.test(command)) calls.push(command);
+    return answer(command, ...args);
+  };
+  await mount(NotesUpload, { onOpenNote: () => {}, retryOf: null, onActivity: () => {} });
+  const button = label => [...host.querySelectorAll("button")].find(b => b.textContent.trim().startsWith(label));
+  return { bridge, calls, button };
+}
+
+test("a file chosen for import is let go when the page closes", async t => {
+  const { calls, button } = await mountImport(t);
+  await act(async () => button("Choose an audio file").click());
+  assert.match(host.textContent, /interview\.m4a/);
+  assert.deepEqual(calls, ["pick_import_file"]);
+  await act(async () => root.unmount());
+  root = undefined;
+  assert.deepEqual(calls, ["pick_import_file", "release_import_files"]);
+});
+
+test("a file chosen after the import page has closed is let go at once", async t => {
+  const { bridge, calls, button } = await mountImport(t);
+  const chosen = Promise.withResolvers();
+  const recorded = bridge.invoke;
+  bridge.invoke = (command, ...args) =>
+    command === "pick_import_file" ? chosen.promise : recorded(command, ...args);
+  await act(async () => button("Choose a video file").click());
+  await act(async () => root.unmount());
+  root = undefined;
+  calls.length = 0;
+  await act(async () => { chosen.resolve("C:\\fixture.mp4"); });
+  assert.deepEqual(calls, ["release_import_files"]);
+});
+
+test("a database stays chosen when its import fails and not once it is imported", async t => {
+  const { bridge, button } = await mountImport(t);
+  const answer = bridge.invoke;
+  let refuse = true;
+  bridge.invoke = async (command, ...args) => {
+    if (command === "import_openwhispr" && refuse) throw "the import stopped";
+    return answer(command, ...args);
+  };
+  const run = () => [...host.querySelectorAll("button")].find(b => b.textContent.trim() === "Import");
+  await act(async () => button("Choose transcriptions.db").click());
+  await act(async () => run().click());
+  assert.match(host.textContent, /the import stopped/);
+  assert.equal(run().disabled, false);
+  refuse = false;
+  await act(async () => run().click());
+  assert.match(host.textContent, /Per-table detail/);
+  assert.equal(run().disabled, true);
+});
+
+test("closing the window forgets a chosen file, but not one that is being imported", async t => {
+  const { emit } = await import("@tauri-apps/api/event");
+  const { bridge, calls, button } = await mountImport(t);
+  const closeWindow = () => act(async () => { await emit("tauri://close-requested"); });
+  await act(async () => button("Choose an audio file").click());
+  assert.match(host.textContent, /interview\.m4a/);
+  await closeWindow();
+  assert.doesNotMatch(host.textContent, /interview\.m4a/);
+  assert.deepEqual(calls, ["pick_import_file", "release_import_files"]);
+
+  const running = Promise.withResolvers();
+  const recorded = bridge.invoke;
+  bridge.invoke = (command, ...args) =>
+    command === "media_import_audio" ? running.promise : recorded(command, ...args);
+  await act(async () => button("Choose an audio file").click());
+  await act(async () => button("Import and transcribe").click());
+  calls.length = 0;
+  await closeWindow();
+  assert.deepEqual(calls, []);
+  await act(async () => { running.reject("the conversion failed"); });
+  assert.match(host.textContent, /the conversion failed/);
+  assert.equal(button("Import and transcribe").disabled, false, "the same file can be tried again");
+});

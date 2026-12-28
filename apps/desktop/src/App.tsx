@@ -70,7 +70,7 @@ import { PageHeader } from "./components/PageHeader";
 import { BackToSettings, SettingsSheet } from "./components/SettingsSheet";
 import { ConfirmHost } from "./components/ConfirmDialog";
 import { PanelCollapsed } from "./components/SplitView";
-import { getDiagnostics, getRecoverableRecordings, onMeetingEditUnconfirmed, onMeetingIndicatorLost, type Diagnostics } from "./lib/ipc";
+import { getDiagnostics, getRecoverableRecordings, onMeetingEditUnconfirmed, onMeetingIndicatorLost, releaseImportFiles, type Diagnostics } from "./lib/ipc";
 import { useMeetingSession } from "./lib/useMeetingSession";
 import { interruptedNotice } from "./lib/interruptedNotice";
 import { eyebrowOf, railOf, type ViewId } from "./lib/navigation";
@@ -450,6 +450,8 @@ const NARROW = "(max-width: 900px)";
 function MainWindow() {
   useEffect(installIdleScrollbars, []);
   useEffect(installWindowActivity, []);
+  // A reload ends the import page without its clean-up, and this new page has no chosen file.
+  useEffect(() => { void releaseImportFiles().catch(() => {}); }, []);
   // Collapsed from the start at 900px and below, and collapsed again whenever
   // the window narrows past that -- the rule Notes' own library followed
   // before it became this panel. At the 720x520 minimum the panel would take a large share of the

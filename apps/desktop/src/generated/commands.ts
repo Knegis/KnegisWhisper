@@ -188,6 +188,7 @@ export type Commands = {
   providers: { args: {  }; result: Array<Wire.ProviderSummary> };
   reasoning_set_cleanup: { args: { settings: Wire.CleanupSettings }; result: Wire.CleanupRoute };
   reasoning_status: { args: {  }; result: Wire.ReasoningStatus };
+  release_import_files: { args: {  }; result: void };
   semantic_install: { args: {  }; result: void };
   semantic_remove: { args: {  }; result: void };
   semantic_search: { args: { query: string; limit?: number | null }; result: Array<Wire.MeaningHit> };

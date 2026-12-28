@@ -28,9 +28,9 @@ windows-uninstall = []
 # It applies to `tests/` targets and this test is a `--lib` unit test.
 # Moving it to `tests/` would mean making `commands`, `state` and `media`
 # public modules -- every module in lib.rs is private by design -- plus
-# widening `MAX_DIALOG_GRANTS` and `DialogGrants::grant`, and rebuilding a
-# `runtime()` helper that only exists under cfg(test). Opening the crate up
-# to place one test is a worse trade than keeping the flag.
+# widening `DialogGrants::grant`, and rebuilding a `runtime()` helper that
+# only exists under cfg(test). Opening the crate up to place one test is a
+# worse trade than keeping the flag.
 #
 # The cost of a feature is that an invocation can forget it, and for a while
 # every invocation did (KNEG-147). `tools/feature-audit/scan.mjs` is the

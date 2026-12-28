@@ -705,6 +705,7 @@ fn desktop(
             reasoning::enterprise_config_clear,
             commands::import_openwhispr,
             commands::pick_import_file,
+            commands::release_import_files,
             commands::notes_list,
             commands::notes_list_summaries,
             commands::notes_counts,

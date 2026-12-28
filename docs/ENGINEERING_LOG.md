@@ -208,6 +208,25 @@ maintained in place rather than appended to, because its purpose is to be curren
     a drive without access lists and for a number that no longer matches, and on WSL's share with new
     and replaced files, from the dialog and from the command line. *Not tried* with a real stick, or
     a share on another computer. The ignored test in `kw-security` does that, see `DEVELOPMENT.md`.
+- **A file chosen for import stayed open until the application quit.** What lets an import read a
+  path also holds the file open, so that the file imported is the one that was chosen. Only a 33rd
+  choice ever ended that, so a USB stick couldn't be ejected and a deleted recording kept its space.
+  It now ends when the import has succeeded, when another file is chosen in its place, or when the
+  page or the window closes. A failed import keeps it for the next try.
+  - Nothing told Rust that the page had closed, so there is one new command, `release_import_files`.
+    An import that is running has its own hold until it has made its private copy, so leaving the
+    page doesn't disturb it.
+  - Closing the window only hides it, and its page goes on. So the page now forgets a file that was
+    chosen and not imported. While an import runs the file stays chosen, for another try.
+  - Remembering the file's identity and opening it again was rejected. An identity is only certain
+    while the file is open, as the notes in the `same-file` crate say, so another file could pass as
+    the chosen one. A time limit was rejected in the KNEG-80 entry, for reasons that still hold.
+  - A reload of the page runs no clean-up, and the installed application reloads with F5. So the main
+    window also lets go when it starts.
+  - *Not done:* a shared folder with recordings. Its file stays open from the preview until the
+    person imports or cancels, also while the window is closed, because the recordings are copied
+    only after the confirmation.
+  - The tests look at the hold itself. *Not tried* with a real USB stick.
 - **Quitting during a download left its file for good.** Each download has a folder of its own and
   removes it when it ends, but Quit and a crash end the process first. A folder can hold 19.8 GB,
   each new try made another, and nothing looked for them. The start now finds them while it holds
@@ -4879,10 +4898,10 @@ not evidence of a native dialog or playback check.
 > not *obtain* a path (`capabilities/default.json` is `["core:default"]` and nothing else) but
 > nothing *checked* that, so a compromised renderer could name any readable file and, with a cloud
 > transcription provider configured, watch it leave the machine. `commands::DialogGrants` now
-> records the canonical form of every dialog-returned path for the life of the process and those
-> three commands — **the only three in the application that accept a path**, enumerated rather than
-> assumed — refuse anything else. Session-lifetime because retry-after-failure exists today,
-> count-bounded rather than timed for `meeting::Watcher::offered`'s reason, and keyed on
+> records the canonical form of every dialog-returned path for as long as the screen can import it,
+> and those three commands — **the only three in the application that accept a path**, enumerated
+> rather than assumed — refuse anything else. A failed import keeps it because retry-after-failure
+> exists today, no time limit ends it for `meeting::Watcher::offered`'s reason, and it is keyed on
 > `canonicalize` because `display()` is lossy — the cost being that a path whose name does not
 > survive `display()` is refused outright. Four unit tests assert the policy; **only a real call
 > against the running application proves it is consulted**, which is still open as item 1 under
@@ -9648,6 +9667,12 @@ Three implementation choices, each of which had a plausible alternative that is 
   that had already lost information. Both the insert and the check go through `std::fs::canonicalize`
   — which on Windows returns the verbatim `\\?\C:\...` form, so both sides must canonicalise or a
   canonical path gets compared against a raw one and never matches.
+
+> **Superseded 2026-12-28.** The first two points describe a grant that lasted until the
+> application quit. It has since come to hold the chosen file open, which kept a USB stick from
+> being ejected. It now ends when the import has succeeded, when another file is chosen in its
+> place, or when the page or the window closes, and the bound of 32 is gone. The arguments against
+> single-use and against a time limit still hold. See the 2026-12-28 entry.
 
 ### What the lossy path costs, stated rather than buried
 

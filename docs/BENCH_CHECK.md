@@ -1167,9 +1167,9 @@ canonical form of every path `pick_import_file` returns and those three commands
 it; a path no dialog produced is refused before anything opens the file. Fusing pick and import
 into one atomic command the way `note_export_to_file` fuses pick and write was the other direction
 and was not taken: it fights this screen's pick-then-review-then-confirm flow, which a single-click
-save does not need. The grant is session-lifetime and bounded by count rather than by time, for
-reasons `docs/SECURITY.md`'s Webview section and `docs/ENGINEERING_LOG.md`'s entry both give. This
-item is therefore no longer a decision to make; only the check below remains.
+save does not need. The grant lasts as long as the screen can use the file, for the reasons in
+`docs/SECURITY.md`'s Webview section. This item is therefore no longer a decision to make; only the
+checks below remain.
 
 1. **Confirm the restriction with a real compromised-renderer simulation** — from the running
    application's devtools console, call the command directly (bypassing the picker) with a path
@@ -1181,6 +1181,13 @@ item is therefore no longer a decision to make; only the check below remains.
    import run, and — separately — pick a file, cause the import to fail (an ffmpeg not yet
    installed will do), and press Import again on the same path. The second attempt must be
    accepted; a grant that did not survive a retry would break a flow that works today.
+3. **Eject a USB stick after choosing a file on it**, with the application still running: after the
+   import has finished, after choosing a file and leaving the page, after choosing a file and pressing
+   F5, after choosing a file and then closing the window, and after choosing a file on this computer in
+   its place. Windows must let the stick go each time. While its file is still selected on the page, a
+   refusal is expected. Then import a large recording, delete it for good in Explorer and check that
+   the drive's free space goes up. The tests show that the application drops its hold on the file, not
+   that a drive lets go.
 
 ### Added by chunk H (MCP and CLI screens)
 

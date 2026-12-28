@@ -31,6 +31,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { TauriEvent } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { importActive, importProgressText, importStages, pollImport } from "../lib/importProgress";
 import { ProcessingDisclosure } from "../components/ProcessingDisclosure";
@@ -51,6 +53,8 @@ import {
   installMediaImportSidecar,
   onMediaImportProgress,
   pickImportFile,
+  releaseImportFiles,
+  type ImportPickKind,
   type ImportReport,
   type SidecarStatus,
 } from "../lib/ipc";
@@ -67,6 +71,13 @@ import {
 import { message, useRefresh } from "../lib/useRefresh";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
+/** Rust keeps a chosen file open until it has been imported or the page says it won't be. */
+const letGoOfFiles = () => { void releaseImportFiles().catch(() => {}); };
+
+/** The person closes the window. It is only hidden: this page goes on behind it. */
+const onWindowClosing = (handler: () => void) =>
+  getCurrentWindow().listen(TauriEvent.WINDOW_CLOSE_REQUESTED, () => handler());
+
 export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   onOpenNote: (id: number) => void;
   retryOf: string | null;
@@ -78,7 +89,7 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   const importPending = useRef(false);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => { mounted.current = false; letGoOfFiles(); };
   }, []);
   const load = useCallback(async () => {
     const [sidecars, route, processing] = await Promise.all([
@@ -118,8 +129,24 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   const [importError, setImportError] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
 
-  const chooseLocalFile = async (kind: "audio" | "video") => {
+  // Closing the window only hides it, and the file chosen here would stay open behind it. Forget the
+  // file, unless an import is running: if that fails, the same file can be tried again.
+  useTauriEvent<void>(onWindowClosing, () => {
+    if (mediaBusy || importBusy) return;
+    setLocalPick(null);
+    setDbPath(null);
+    letGoOfFiles();
+  });
+
+  const pick = async (kind: ImportPickKind) => {
     const path = await pickImportFile(kind);
+    if (path === null || mounted.current) return path;
+    letGoOfFiles(); // The page closed while the dialog was open.
+    return null;
+  };
+
+  const chooseLocalFile = async (kind: "audio" | "video") => {
+    const path = await pick(kind);
     if (path !== null) {
       setLocalPick({ kind, path });
       setMediaError(null);
@@ -148,7 +175,7 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   };
 
   const chooseDatabaseFile = async () => {
-    const path = await pickImportFile("open-whispr-database");
+    const path = await pick("open-whispr-database");
     if (path !== null) {
       setDbPath(path);
       setImportReport(null);
@@ -163,6 +190,7 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
     setImportReport(null);
     try {
       setImportReport(await importOpenWhispr(dbPath));
+      setDbPath((current) => (current === dbPath ? null : current));
     } catch (e) {
       setImportError(message(e));
     } finally {

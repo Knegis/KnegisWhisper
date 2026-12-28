@@ -352,9 +352,9 @@ except `GET` and `HEAD`.
 rather than folding into the paragraph above.** `pick_import_file` opens a real OS dialog and
 returns the chosen path *to the renderer*, which holds it in React state and passes it as a plain
 string to a separate command — `media_import_audio`, `media_import_video`, or `import_openwhispr` —
-on a later click. **`commands::DialogGrants` records every exact picker-returned
-string and retains the opened regular file, and those three commands — the only three in the application that
-accept a path at all — refuse anything that set does not hold.** A compromised renderer calling
+on a later click. **`commands::DialogGrants` records the exact string the picker returned and keeps
+the chosen file open, and those three commands — the only three in the application that accept a path
+at all — refuse anything that set does not hold.** A compromised renderer calling
 `media_import_audio` directly with an arbitrary local path is refused before the file is opened,
 which is what stops that file's contents from reaching a configured cloud transcription provider.
 
@@ -384,16 +384,20 @@ the profile lock holder removes private database snapshots left by an interrupte
 Four properties of that set, each a deliberate choice. Unknown strings are refused by exact
 in-memory lookup before any canonicalization or metadata access, including remote filesystem
 access. Known strings are resolved again and must still name the recorded canonical target.
-Non-UTF-8 picker names are refused before returning a lossy string. Each explicitly picked alias
-has its own bounded grant. It lasts until the application exits, because single-use would break
-retry-after-failure, which the screen relies on today. It is not time-bounded, because the review
-step can legitimately sit open across a sidecar install of tens of megabytes. And it is bounded by
-count (32) so a renderer calling the picker in a loop cannot grow it without limit.
+Non-UTF-8 picker names are refused before returning a lossy string. And a grant lasts as long as the
+screen can use the pick. It ends when the import has succeeded, when another file is chosen in its
+place, when the page closes, or when the window closes while nothing is being imported. It has to
+end, because the file is held open: until then its drive can't be ejected, and a deleted file keeps
+its space. A failed import keeps the grant, because the screen offers the same file for another try.
+No time limit ends it, because the review step can legitimately sit open across a sidecar install of
+tens of megabytes. At most one recording and one database are held, so a renderer calling the picker
+in a loop cannot grow the set.
 
 **What is asserted and what is not.** Unit tests in `apps/desktop/src-tauri/src/media.rs` cover the
-refusal, the retry, eviction past the bound, and an ungranted credential-file path. Only a real
-call against the running application proves the policy is consulted on this path; that check is
-still open as item 1 under `docs/BENCH_CHECK.md`'s Task 12 heading.
+refusal, the retry, the end of a grant when another recording is chosen, and an ungranted
+credential-file path. Only a real call against the running application proves the policy is
+consulted on this path; that check is still open as item 1 under `docs/BENCH_CHECK.md`'s Task 12
+heading.
 
 ## Sidecars and downloaded models
 

@@ -3233,6 +3233,7 @@ A fixture summary of "${note.title}", written without a model.
   media_import_snapshot: () => latestImportSnapshot,
   media_import_install_sidecar: () => null,
   pick_import_file: () => "C:\\Users\\dev\\Music\\interview.m4a",
+  release_import_files: () => null,
   media_import_audio: () =>
     fixtureImport({
       text: "So the localisation pass is the blocker, and Anna owns it.",

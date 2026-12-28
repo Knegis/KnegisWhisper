@@ -436,7 +436,7 @@ fn a_granted_path_survives_two_imports() {
     // Retry-after-failure exists today: `NotesUpload.tsx`'s `catch` leaves
     // the picked path in state, so the same file can be tried again any
     // number of times after a failed conversion. A single-use grant would
-    // break that, which is why the grant lasts the session.
+    // break that, which is why a failed import does not end the grant.
     let dir = tempfile::tempdir().unwrap();
     let file = touch(dir.path(), "retry.mp3");
 
@@ -528,28 +528,18 @@ async fn every_import_command_enforces_the_dialog_grant_at_the_ipc_boundary() {
 }
 
 #[test]
-fn the_oldest_grant_is_evicted_past_the_bound() {
+fn only_the_latest_recording_chosen_can_be_imported() {
+    // The screen holds one recording at a time, and a grant keeps its file open.
     let dir = tempfile::tempdir().unwrap();
+    let earlier = touch(dir.path(), "earlier.mp3");
+    let latest = touch(dir.path(), "latest.mp3");
+
     let grants = DialogGrants::default();
+    grants.grant(&earlier).unwrap();
+    grants.grant(&latest).unwrap();
 
-    let oldest = touch(dir.path(), "oldest.mp3");
-    grants.grant(&oldest).unwrap();
-
-    // One more than the bound allows, counting the one above.
-    for n in 0..crate::commands::MAX_DIALOG_GRANTS {
-        let path = touch(dir.path(), &format!("later-{n}.mp3"));
-        grants.grant(&path).unwrap();
-    }
-
-    assert!(
-        grants.authorised_path(oldest.to_str().unwrap()).is_err(),
-        "the oldest grant should have been evicted"
-    );
-    let newest = dir.path().join(format!(
-        "later-{}.mp3",
-        crate::commands::MAX_DIALOG_GRANTS - 1
-    ));
-    assert!(grants.authorised_path(newest.to_str().unwrap()).is_ok());
+    assert!(grants.authorised_path(earlier.to_str().unwrap()).is_err());
+    assert!(grants.authorised_path(latest.to_str().unwrap()).is_ok());
 }
 
 #[test]
