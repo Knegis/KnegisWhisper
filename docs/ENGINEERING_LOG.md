@@ -113,6 +113,9 @@ maintained in place rather than appended to, because its purpose is to be curren
     SQLite merges that part itself.
   - *Found* on the way, and older than this change: SQLite can leave a copy of a deleted line in the
     unused part of a page (KNEG-751).
+- **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
+  only when something else was wrong too, such as captions that had stopped. Only the function that
+  writes the sentence had a test. The page itself has one now.
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

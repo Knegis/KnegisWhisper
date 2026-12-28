@@ -481,7 +481,7 @@ export function Meetings({
     </div></div>;
   }
   if (recording || current === "finishing" || savedOutcome !== null) {
-    const notices = error || pollError || stalled || transcriptEnded || notesFlushFailed ||
+    const notices = error || pollError || stalled || lost || transcriptEnded || notesFlushFailed ||
       recovery.recoveringKey || recovery.recoveryOutcome || recovery.recoveryError ? (
         <div className="live-caveats">
           {error && !notesFlushFailed ? <p className="error">{error}</p> : null}

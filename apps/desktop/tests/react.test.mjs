@@ -31,6 +31,30 @@ afterEach(async () => {
 });
 after(async () => { await vite?.close(); dom?.window.close(); });
 
+/** A meeting under way in the dev fixtures. The function it returns changes the status and tells the windows. */
+async function runningMeeting(t, status = {}) {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { emit } = await import("@tauri-apps/api/event");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const original = bridge.invoke;
+  // 65 seconds: a clock read a moment before the status still says 1:0x.
+  let live = { state: "recording", sessionId: "20260901-101500-3f2a9c1e", elapsedSeconds: 65, ...status };
+  bridge.invoke = async (command, ...args) => {
+    const answer = await original(command, ...args);
+    return command === "meeting_status" ? { ...answer, ...live } : answer;
+  };
+  return change => act(async () => {
+    live = { ...live, ...change };
+    await emit("meeting-plan-changed", null);
+  });
+}
+
 test("a successful retry clears the read error without erasing a failed mutation", async () => {
   const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
   let api, fail = true;
@@ -408,4 +432,16 @@ test("discarding a kept recording names it and shows the next one", async () => 
   await act(async () => discard().click());
   assert.deepEqual(discarded, [4, 7]);
   assert.equal(discard(), undefined);
+});
+
+test("Meetings says that the microphone was lost while the captions still run", async t => {
+  const update = await runningMeeting(t);
+  const { Meetings } = await vite.ssrLoadModule("/src/views/Meetings.tsx");
+  await mount(Meetings, { onGoTo: () => {}, onOpenNote: () => {}, onReviewSummary: () => {} });
+  assert.ok(host.querySelector(".meeting-live"), "the live meeting is shown");
+  assert.equal(host.querySelector(".live-caveats"), null);
+  await update({ lostSources: { microphone: 58, systemAudio: null } });
+  assert.match(host.querySelector(".live-caveats")?.textContent ?? "", /The microphone stopped\. What you say isn’t being recorded\./);
+  await update({ lostSources: { microphone: null, systemAudio: null } });
+  assert.equal(host.querySelector(".live-caveats"), null);
 });
