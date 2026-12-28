@@ -12,8 +12,8 @@
 //!   pages, and removes the copies made before an upgrade;
 //! - [`rewrite_once`] rewrites a file from before all this, one time.
 //!
-//! Text that an edit replaced is only marked in the index. It goes with the
-//! next permanent deletion, or when SQLite merges that part itself.
+//! Text that an edit replaced is only marked in the index. It can stay there
+//! until the next permanent deletion: SQLite's own merges mostly copy it along.
 //!
 //! Two things are not reached. SQLite can leave a copy of a row in the unused
 //! part of a page that it reorganized (KNEG-751). And there is the drive

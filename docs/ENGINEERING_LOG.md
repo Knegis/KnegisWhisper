@@ -111,8 +111,8 @@ maintained in place rather than appended to, because its purpose is to be curren
     the two models that can't stop, `enable_thinking: false` for all others, so Qwen gets exactly
     the request that was measured. The registry's `supportsThinking` isn't used: it misses nine of
     the 18. The two that can't stop also get 1,024 tokens more, which is a judgement. It goes by the
-    model the server has loaded, since cleanup uses a server that is already up. The cleanup menu
-    says of those two only that they reason before answering.
+    model the server has loaded, since cleanup uses a server that is already up. Of the local
+    models, the cleanup menu says only of those two that they reason before answering.
   - It is said in the request and not when the server starts. A later `llama-server` that doesn't
     know the option wouldn't start. The price is that a field a later one ignores fails silently.
     `thinking_budget_tokens` was rejected: it does nothing for GPT-OSS, and unfinished thoughts could
@@ -215,8 +215,8 @@ maintained in place rather than appended to, because its purpose is to be curren
   - Keeping the option and writing the old and the new row in separate steps was rejected. It passed
     the same test, but every trigger would need it, the cost would stay, and SQLite has corrected
     more faults in the option since.
-  - Text that an edit replaces now stays in the index, marked, until something is deleted for good or
-    SQLite merges that part itself.
+  - Text that an edit replaces can now stay in the index, marked, until something is deleted for
+    good. SQLite's own merges mostly copy it along.
   - *Found* on the way, and older than this change: SQLite can leave a copy of a deleted line in the
     unused part of a page (KNEG-751).
 - **After a file was copied, no dictation was inserted.** Since 26 November the clipboard isn't

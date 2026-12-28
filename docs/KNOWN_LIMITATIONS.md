@@ -85,13 +85,14 @@ then stops with an error and leaves the entry and the shortcuts.
   it (KNEG-735).
 - Replay seeks use available segment timings. Recordings without those timings
   can have only a whole-recording playback cue.
-- A meeting's note is saved at Stop with the captions from during the meeting, and gets its
-  final transcript once the whole recording is transcribed. If the application ends before Stop,
-  there is no note: the recording and typed notes stay in the `meetings` folder, the window says
-  so on its next launch, and Meetings offers **Recover**. If it ends after Stop, the note says
-  that **Recover** gives it the final transcript. Speaker labels are added last, so a failure
-  there costs only the labels. Quit from the tray asks before ending a meeting that is being
-  recorded or saved. None of this has been tried by ending the real application mid-meeting; see
+- A meeting's note is saved at Stop with what you typed and the captions from during the meeting,
+  and gets its final transcript once the whole recording is transcribed. A meeting with neither
+  gets its note only then. If the application ends before there is a note, the recording and any
+  typed notes stay in the `meetings` folder, the window says so on its next launch, and Meetings
+  offers **Recover**. If it ends later, before the final transcript, the note says that **Recover**
+  gives it that. Speaker labels are added last, so a failure there costs only the labels. Quit from
+  the tray asks before ending a meeting that is being recorded or saved. None of this has been tried
+  by ending the real application mid-meeting; see
   [interrupted meeting recovery](KNEG_316_MEETING_RECOVERY.md).
 - With system audio on, a meeting's recording counts a second in which the speakers delivered
   nothing as silence, and places sound that starts later where it started (KNEG-586). If
@@ -127,7 +128,9 @@ then stops with an error and leaves the entry and the shortcuts.
   Parakeet, Nemotron, Pyannote Segmentation and tools such as ffmpeg, where installing the same
   one again does.
 - Installing the speech engine again stops it until the new one has been downloaded. A dictation
-  with a Whisper model waits for that, at most five minutes, and is then kept for another try.
+  with a Whisper model waits for that, at most five minutes, and is then kept for another try. A
+  meeting with such a model doesn't start meanwhile. A meeting that is being saved, **Recover** and
+  an import wait until it is there, however long that takes.
 
 ## Platforms and privacy
 

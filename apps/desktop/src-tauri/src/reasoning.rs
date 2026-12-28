@@ -1285,8 +1285,8 @@ mod tests {
         assert_eq!(after.len(), before.len(), "the others are still offered");
     }
 
-    /// Cleanup asks for no reasoning, so the menu says only of these that they
-    /// reason before answering.
+    /// Cleanup asks for no reasoning, so of the local models the menu says only
+    /// of these that they reason before answering.
     #[test]
     fn only_a_local_model_that_cannot_stop_is_said_to_reason_first() {
         let store = kw_security::MemoryCredentialStore::default();
