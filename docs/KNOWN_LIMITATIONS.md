@@ -67,8 +67,11 @@ then stops with an error and leaves the entry and the shortcuts.
   quitting loses it (KNEG-706).
 - While the clipboard holds a copied file, or a picture that can't be put back,
   dictation on Windows types the text instead of pasting it. Text with line
-  breaks isn't typed, because that could send a message. It is kept for copying.
-  Once you have copied it, dictation pastes again.
+  breaks isn't typed, because that could send a message. Neither is text of more
+  than about 16,000 characters, or any text while Ctrl, Alt, Shift or the Windows
+  key is held down. It is kept for copying. Once you have copied it, dictation
+  pastes again. If the cursor isn't in a text field, the other program can take
+  typed letters as shortcuts.
 - GPT-OSS 20B and LFM2.5 8B MoE always reason before they answer, so cleanup and
   summaries on this computer take longer with them. A dictation can wait a minute
   or more for its text. Until then you can't cancel it or start another, and
