@@ -363,8 +363,17 @@ holds the selected parent directory and asks for native confirmation before repl
 existing file. Publication checks the identity of the entry moved aside and requires an
 empty destination name for the new file. If a concurrent writer claims the name during
 replacement, its file stays in place and the error identifies the preserved previous file
-inside the private `kw-export-…` directory. An interrupted replacement can also leave
+inside the temporary `kw-export-…` directory. An interrupted replacement can also leave
 the previous file there under the name `previous`.
+
+On Windows, that directory and the exported file are limited to the current account, SYSTEM and
+this computer's administrators, and the directory's access list is read back before anything is
+written in it. In two kinds of places the application sets no limit, and an export gets the access
+of the folder the person chose. A drive formatted as FAT32 or exFAT, as most USB sticks are, stores
+no access lists. On a network share another computer keeps the list. If it doesn't know this
+account, the list can shut the person out, and the application can't tell beforehand. So no share
+gets one, not even a share inside a company domain, which could keep it. The other protections are
+the same. `notes export --output` follows the same rule.
 
 After authorization, ffmpeg reads a private copy made from the retained handle. For a SQLite
 selection, a source read transaction holds the snapshot while the application copies the

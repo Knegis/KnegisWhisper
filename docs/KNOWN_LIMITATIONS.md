@@ -128,6 +128,13 @@ Local transcription does not imply local cleanup or summaries: selecting a cloud
 provider for either sends the relevant text to that provider. Model downloads and
 opt-in integrations also use the network. See [network purposes](NETWORK_BOUNDARY.md).
 
+On Windows, an export can be opened only by your account, the system and this
+computer's administrators. If you save one on an external drive formatted as NTFS
+and connect it to another computer, it may open only for an administrator there. A
+drive formatted as FAT32 or exFAT, as most USB sticks are, and a network share get
+no such limit: the file has the access of the folder it is in. None of this has
+been tried with a real drive, or a share on another computer (KNEG-741).
+
 Translation, standalone chat/voice agents and Apple Calendar are not available. Search by
 meaning is available, off by default, and needs a 635 MB model installed under Settings > Local
 text models; its ranking has been measured on a handful of questions, not on real meetings. Do not infer support from another project's feature list.

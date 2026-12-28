@@ -151,6 +151,16 @@ the test window when finished:
 cargo test -p knegiswhisper --lib --features tauri-test native_recording_attachment_smoke -- --ignored --nocapture
 ```
 
+Ordinary tests only stand in for a drive that stores no access lists. The next one saves and
+replaces small files on a real one, such as a USB stick formatted as FAT32 or exFAT, or on a
+network share, and removes them again. Name a folder there first. A folder in WSL works too, for
+instance `\\wsl.localhost\Ubuntu\home\<name>\exports`. In PowerShell:
+
+```powershell
+$env:KW_EXPORT_FOLDER = 'E:\'
+cargo test -p kw-security a_real_drive_without_access_lists -- --ignored
+```
+
 ### Optional real microphone checks
 
 Ordinary tests use a fake capture factory for the microphone-thread reply proof.

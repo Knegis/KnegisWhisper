@@ -67,6 +67,10 @@ No installer release is claimed by this entry. See
   clipboard. The same goes for other content that is neither text nor a picture. In v0.2.0 the
   dictated text took the file's place there. Text with line breaks can't be typed this way, so it
   is kept for copying. This hasn't been tried in the application itself (KNEG-740).
+- On Windows, only your account, the system and this computer's administrators can open an exported
+  transcript or summary. A USB stick formatted as FAT32 or exFAT can't store that limit, and a
+  network share may not know your account. A file saved there gets the access of the folder you
+  choose. This hasn't been tried with a real stick, or a share on another computer (KNEG-741).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

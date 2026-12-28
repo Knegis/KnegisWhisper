@@ -1,5 +1,6 @@
 //! Private scratch directories. Creation is restrictive from the first instant;
-//! existing objects are verified, never chmod'ed or taken over.
+//! existing objects are verified, never chmod'ed or taken over. One exception:
+//! an export may go to a place that can't limit who opens it.
 
 #[cfg(windows)]
 use std::path::Component;
@@ -189,6 +190,7 @@ impl PrivateDirectory {
     }
 
     /// Hold the destination ancestry against replacement while allowing an atomic file rename.
+    /// On Windows the directory is private only where the chosen place can make it so.
     pub fn create_for_publication(parent: &Path, name: &str) -> Result<Self, String> {
         Self::create_inner(parent, name, true)
     }
@@ -233,10 +235,7 @@ impl PrivateDirectory {
                 )?);
             }
             let path = parent.join(name);
-            crate::file_acl::create_private_directory(&path)?;
-            let leaf = pin_windows_directory(&path, publication)?;
-            crate::file_acl::verify_private_directory_handle(&leaf)?;
-            pins.push(leaf);
+            pins.push(create_windows_directory(&path, publication)?);
             Ok(Self { path, _pins: pins })
         }
         #[cfg(not(any(unix, windows)))]
@@ -527,6 +526,91 @@ pub(crate) fn pin_windows_directory(
     Ok(file)
 }
 
+/// Create one directory with an access list for this account, the system and
+/// administrators, and hold it open.
+///
+/// For an export, the person chose the place. Where that can't limit who opens
+/// a file, the directory gets the access of the folder around it.
+#[cfg(windows)]
+pub(crate) fn create_windows_directory(
+    path: &Path,
+    publication: bool,
+) -> Result<std::fs::File, String> {
+    let private = !publication || access_can_be_restricted(path);
+    if private {
+        crate::file_acl::create_private_directory(path)?;
+    } else {
+        std::fs::create_dir(path).map_err(|e| e.to_string())?;
+    }
+    let directory = pin_windows_directory(path, publication)?;
+    if private {
+        crate::file_acl::verify_private_directory_handle(&directory)?;
+    }
+    Ok(directory)
+}
+
+/// Limit an exported file to this account, where the chosen place can do that.
+#[cfg(windows)]
+pub(crate) fn restrict_export(path: &Path) -> Result<(), String> {
+    if access_can_be_restricted(path) {
+        crate::file_acl::apply(path, crate::PathKind::File)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the place a path leads to can limit an export to this account.
+///
+/// FAT32 and exFAT, the usual formats of a USB stick, store no access lists. A
+/// network share is kept by another computer, which may not know this account,
+/// and a list that names it can shut out whoever made the file. A drive that
+/// gives no answer counts as one that can, so that the result is still checked.
+#[cfg(windows)]
+fn access_can_be_restricted(path: &Path) -> bool {
+    use std::path::Prefix;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+    const DRIVE_REMOTE: u32 = 4;
+    #[cfg(test)]
+    if NO_ACCESS_LISTS.get() {
+        return false;
+    }
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return true;
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return false,
+        _ => return true,
+    };
+    let root = [u16::from(drive), 58, 92, 0];
+    let name = PCWSTR(root.as_ptr());
+    // SAFETY: the UTF-16 drive root has a trailing NUL and lives through the query.
+    if unsafe { GetDriveTypeW(name) } == DRIVE_REMOTE {
+        return false;
+    }
+    let mut flags = 0_u32;
+    // SAFETY: as above, and flags is writable through the call. No other answer is asked for.
+    let answer = unsafe { GetVolumeInformationW(name, None, None, None, Some(&mut flags), None) };
+    answer.is_err() || flags & FILE_PERSISTENT_ACLS != 0
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static NO_ACCESS_LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a test as if the chosen place stored no access lists. No computer that
+/// runs the tests is sure to have such a drive.
+#[cfg(all(test, windows))]
+pub(crate) fn without_access_lists<T>(run: impl FnOnce() -> T) -> T {
+    NO_ACCESS_LISTS.set(true);
+    let result = run();
+    NO_ACCESS_LISTS.set(false);
+    result
+}
+
 /// Open a local regular file before inspecting its length or passing it to an async reader.
 /// Directory handles pin Windows path components while the file is being opened.
 pub fn open_local_input(path: &Path) -> std::io::Result<std::fs::File> {
@@ -814,6 +898,16 @@ mod tests {
         ] {
             let error = open_local_input(Path::new(path)).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_export_is_restricted_on_this_computers_drives_and_not_on_a_network_share() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(access_can_be_restricted(&temp.path().join("a.md")));
+        for path in [r"\\server\share\a.md", r"\\?\UNC\server\share\a.md"] {
+            assert!(!access_can_be_restricted(Path::new(path)), "{path}");
         }
     }
 

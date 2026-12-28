@@ -183,6 +183,31 @@ maintained in place rather than appended to, because its purpose is to be curren
   - The clipboard test makes a hidden window station of its own and refuses one that exists. A
     running browser can hold that one, as Edge did here in the background. The checks above used a
     temporary copy of the test that joined it while its clipboard was empty.
+- **An export to a USB stick was refused, and each try left an empty folder there.** On Windows an
+  export is written in a folder limited to the person's account, and the limit is read back. FAT32
+  and exFAT store no access lists, so that could never succeed, and the way out skipped the
+  clean-up. Windows is now asked whether the drive stores them. Where it doesn't, the file gets the
+  access of its folder. The clean-up now also runs when making the folder fails, on every system.
+  - Replacing a file there had two more faults behind the first. FAT makes a file's number from its
+    place in a folder, so the file that was moved aside looked like another one. When the number no
+    longer matches, the handle from the selection is now asked for the new one. A deleted file also
+    keeps its name there until the last handle to it closes, and the last one was ours. It is now
+    closed before the file is deleted.
+  - *Seen* on the share that WSL offers, the one real place without access lists that was at hand.
+    It deletes by the name a handle was opened with. With our handle still open, the old file
+    stayed and the new export was deleted, though the export was reported as saved. The first
+    version of this fix did that, and every ordinary test passed.
+  - Every network share is treated the same way. The computer behind it may not know this account,
+    and then the list can shut out whoever made the file. Trying the list first and going on without
+    it was rejected: it can leave a folder there that the person may not remove, and on this
+    computer's own drives it would turn a refusal into an open file. The price: on a share that does
+    know the account, as inside a domain, the file is now as open as its folder, as in v0.2.0.
+  - Windows is asked by drive letter. A folder that is a link or a mounted drive is refused already,
+    so the letter names the right drive.
+  - *Rests on* Microsoft's pages for FAT32, exFAT and shares. *Checked* with tests that stand in for
+    a drive without access lists and for a number that no longer matches, and on WSL's share with new
+    and replaced files, from the dialog and from the command line. *Not tried* with a real stick, or
+    a share on another computer. The ignored test in `kw-security` does that, see `DEVELOPMENT.md`.
 - **Quitting during a download left its file for good.** Each download has a folder of its own and
   removes it when it ends, but Quit and a crash end the process first. A folder can hold 19.8 GB,
   each new try made another, and nothing looked for them. The start now finds them while it holds

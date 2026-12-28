@@ -156,11 +156,9 @@ impl Directory {
     }
 
     pub(super) fn create_stage(&self, name: &OsStr) -> Result<Self> {
-        use crate::private_directory::pin_windows_directory;
+        use crate::private_directory::create_windows_directory;
         let path = self.path.join(name);
-        crate::file_acl::create_private_directory(&path).map_err(Error::other)?;
-        let pin = pin_windows_directory(&path, true).map_err(Error::other)?;
-        crate::file_acl::verify_private_directory_handle(&pin).map_err(Error::other)?;
+        let pin = create_windows_directory(&path, true).map_err(Error::other)?;
         Ok(Self {
             path,
             _pins: vec![pin],
@@ -174,7 +172,7 @@ impl Directory {
     pub(super) fn create_file(&self, name: &OsStr) -> Result<File> {
         let path = self.path.join(name);
         let file = File::create_new(&path)?;
-        crate::file_acl::apply(&path, crate::PathKind::File).map_err(Error::other)?;
+        crate::private_directory::restrict_export(&path).map_err(Error::other)?;
         Ok(file)
     }
 
