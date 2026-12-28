@@ -69,7 +69,11 @@ fn changed() -> Error {
 impl PickedInput {
     pub(crate) fn new(selected: &Path, database: bool) -> Result<Self> {
         let file = open(selected)?;
-        let path = selected.canonicalize()?;
+        // Some shares can't give the resolved path when a folder above is closed to
+        // the person. Whether the chosen one leads to the same file is checked next.
+        let path = selected
+            .canonicalize()
+            .or_else(|_| std::path::absolute(selected))?;
         if open(&path)? != file {
             return Err(changed());
         }

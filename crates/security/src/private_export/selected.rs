@@ -384,43 +384,74 @@ mod tests {
         Ok(())
     }
 
-    /// A company share often lets people open their own folder and not the one
-    /// around it.
+    /// A folder or a link that a test closes. It is opened again at the end, or
+    /// it couldn't be deleted.
+    #[cfg(windows)]
+    struct Closed(PathBuf);
+
+    #[cfg(windows)]
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            let _ = icacls(&self.0, &["/reset", "/L"]);
+        }
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &Path, arguments: &[&str]) -> Result<()> {
+        let done = std::process::Command::new("icacls")
+            .arg(path)
+            .args(arguments)
+            .output()?;
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        done.status
+            .success()
+            .then_some(())
+            .ok_or(Error::other(said))
+    }
+
+    /// Nothing can hold such a link, so it could be pointed elsewhere while the
+    /// export is written.
     #[cfg(windows)]
     #[test]
-    fn a_folder_above_that_may_not_be_opened_stops_no_export() -> Result<()> {
-        struct Closed(PathBuf);
-        impl Drop for Closed {
-            fn drop(&mut self) {
-                let _ = icacls(&self.0, &["/reset"]);
-            }
-        }
-        fn icacls(path: &Path, arguments: &[&str]) -> Result<()> {
-            let done = std::process::Command::new("icacls")
-                .arg(path)
-                .args(arguments)
-                .output()?;
-            let said = String::from_utf8_lossy(&done.stdout).into_owned();
-            done.status
-                .success()
-                .then_some(())
-                .ok_or(Error::other(said))
-        }
+    fn a_link_above_is_refused_also_when_it_may_not_be_opened() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let closed = Closed(dir.path().join("closed"));
-        let mine = closed.0.join("mine");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("mine"))?;
+        std::fs::write(real.join("mine").join("talk.wav"), b"audio")?;
+        let link = Closed(dir.path().join("link"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link.0, &real])
+            .output()?;
+        assert!(made.status.success());
+        icacls(&link.0, &["/deny", "*S-1-1-0:(RD)", "/L"])?;
+
+        let mine = link.0.join("mine");
+        assert!(mine.join("talk.wav").is_file(), "it can be passed through");
+        assert!(SelectedDestination::capture(mine.join("summary.md")).is_err());
+        assert!(crate::private_directory::open_picker_input(&mine.join("talk.wav")).is_err());
+        Ok(())
+    }
+
+    /// A company share often lets people open their own folder and not those
+    /// around it. The second one here doesn't even show whether it is a link.
+    #[cfg(windows)]
+    #[test]
+    fn folders_above_that_may_not_be_opened_stop_no_export() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("closed");
+        let inner = Closed(folder.join("inner"));
+        let closed = Closed(folder);
+        let mine = inner.0.join("mine");
         std::fs::create_dir_all(&mine)?;
-        let me = crate::file_acl::current_user_sid().map_err(Error::other)?;
-        icacls(
-            &mine,
-            &["/inheritance:r", "/grant", &format!("*{me}:(OI)(CI)F")],
-        )?;
-        icacls(&closed.0, &["/inheritance:r", "/grant:r", "*S-1-5-18:F"])?;
-        let looked = std::fs::read_dir(&closed.0).map(|_| ());
-        assert_eq!(
-            looked.map_err(|error| error.kind()),
-            Err(ErrorKind::PermissionDenied)
-        );
+        icacls(&inner.0, &["/deny", "*S-1-1-0:(RD,RA)"])?;
+        icacls(&closed.0, &["/deny", "*S-1-1-0:(RD)"])?;
+        match std::fs::read_dir(&closed.0) {
+            Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied),
+            // A Git Bash that was started as administrator opens every folder, and so does all it
+            // starts. The release workflow runs the tests that way. The rest is true there too.
+            Ok(_) => assert!(std::env::var_os("MSYSTEM").is_some(), "still open"),
+        }
 
         let path = mine.join("summary.md");
         SelectedDestination::capture(path.clone())?.publish(b"first", false)?;
@@ -437,7 +468,7 @@ mod tests {
         assert!(std::fs::rename(&closed.0, &moved).is_err());
         drop(selected);
         std::fs::rename(&closed.0, &moved)?;
-        Ok(())
+        std::fs::rename(&moved, &closed.0)
     }
 
     #[cfg(windows)]

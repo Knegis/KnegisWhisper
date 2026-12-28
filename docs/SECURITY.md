@@ -375,8 +375,9 @@ of the folder the person chose. A drive formatted as FAT32 or exFAT, as most USB
 no access lists. On a network share another computer keeps the list. If it doesn't know this
 account, the list can shut the person out, and the application can't tell beforehand. So no share
 gets one, not even a share inside a company domain, which could keep it. The other protections are
-the same. The chosen folder is held open, so that it can't be replaced. A folder above it that the
-person may not open is left out. `notes export --output` follows the same rule.
+the same. The chosen folder is held open, so that it can't be replaced, and so are the folders above
+it. One of those that the person may not open is left out, unless it is seen to be a link, which is
+refused. `notes export --output` follows the same rule.
 
 After authorization, ffmpeg reads a private copy made from the retained handle. For a SQLite
 selection, a source read transaction holds the snapshot while the application copies the

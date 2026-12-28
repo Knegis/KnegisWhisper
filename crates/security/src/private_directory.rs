@@ -516,10 +516,8 @@ fn create_unix_leaf(parent: &Path, name: &str) -> Result<PrivateDirectory, Strin
 /// held more strictly. These are the profile, where a checked backup gets its
 /// name, and folders other programs use as well, such as the home folder.
 ///
-/// In a place a person chose, a folder further up may be closed to them: many
-/// company shares only let people pass through it to their own. With `chosen`
-/// such a folder is left out. Windows doesn't rename a folder while one in it is
-/// held.
+/// With `chosen`, a person chose the place, and [`hold_above_chosen`] holds the
+/// folders above it.
 #[cfg(windows)]
 pub(crate) fn pin_path(path: &Path, chosen: bool) -> std::io::Result<Vec<std::fs::File>> {
     use std::io::{Error, ErrorKind};
@@ -537,14 +535,32 @@ pub(crate) fn pin_path(path: &Path, chosen: bool) -> std::io::Result<Vec<std::fs
             }
             _ => {}
         }
-        match pin_windows_directory(&current, true) {
-            Ok(pin) => pins.push(pin),
-            Err(error)
-                if chosen && current != path && error.kind() == ErrorKind::PermissionDenied => {}
-            Err(error) => return Err(error),
+        if chosen && current != path {
+            pins.extend(hold_above_chosen(&current)?);
+        } else {
+            pins.push(pin_windows_directory(&current, true)?);
         }
     }
     Ok(pins)
+}
+
+/// Hold a folder above a place that a person chose. `None` if it is closed to
+/// them: many company shares only let people pass through it to their own.
+///
+/// Windows doesn't rename such a folder while one in it is held, nor does Samba
+/// from 4.22 on. A link can be pointed elsewhere at any time, so a closed one is
+/// refused like any other, unless it lies in a closed folder and can't be seen.
+#[cfg(windows)]
+fn hold_above_chosen(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    match pin_windows_directory(path, true) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) =>
+        {
+            Ok(None)
+        }
+        held => held.map(Some),
+    }
 }
 
 /// Hold one folder open, so that it is neither renamed nor replaced. Files can
@@ -720,12 +736,12 @@ fn open_input(path: &Path, from_picker: bool) -> std::io::Result<std::fs::File> 
                 _ => return Err(invalid()),
             }
             if parts.peek().is_some() {
-                match pin_windows_directory(&current, true) {
-                    Ok(pin) => pins.push(pin),
-                    // The person may only pass through it, as in `pin_path`.
-                    Err(error) if from_picker && error.kind() == ErrorKind::PermissionDenied => {}
-                    Err(error) => return Err(Error::other(error)),
-                }
+                let held = if from_picker {
+                    hold_above_chosen(&current)
+                } else {
+                    pin_windows_directory(&current, true).map(Some)
+                };
+                pins.extend(held.map_err(Error::other)?);
             }
         }
         let sharing = if from_picker {

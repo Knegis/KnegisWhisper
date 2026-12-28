@@ -261,16 +261,23 @@ maintained in place rather than appended to, because its purpose is to be curren
     so the letter names the right drive.
   - Every folder above the chosen one was held open too. On many company shares a person may only
     pass through those to reach their own, so the export failed there. Such a folder is now left
-    out. Windows doesn't rename a folder while one in it is held, so nothing is lost. The same goes
-    for a file chosen for import.
+    out, unless it is seen to be a link. A first version left a closed link out as well, and whoever
+    made it could have pointed it elsewhere while the export was written. A link inside a closed
+    folder can't be seen, and refusing whatever can't be seen would refuse two closed folders in a
+    row. Windows doesn't rename a folder while one in it is held. A Samba server before 4.22, as in
+    many NAS boxes, does unless `strict rename` is on.
+  - The same goes for a file chosen for import. Some shares also can't give its resolved path below
+    such a folder, Windows Server 2016 and older according to Microsoft. The chosen path is used
+    then.
   - The application holds the folders above its own data as well, and that refused writing. While it
     ran, no program could rename a file directly in the home folder, and since `f34f231` an export
     there failed for the same reason. Those handles now allow writing. The folder for temporary
     audio still refuses it.
   - *Rests on* Microsoft's pages for FAT32, exFAT and shares. *Checked* with tests that stand in for
     a drive without access lists and for a number that no longer matches, and on WSL's share with new
-    and replaced files, from the dialog and from the command line. *Not tried* with a real stick, or
-    a share on another computer. The ignored test in `kw-security` does that, see `DEVELOPMENT.md`.
+    and replaced files, from the dialog and from the command line, also below a folder closed to the
+    person, where it gives no resolved path either. *Not tried* with a real stick, or a share on
+    another computer. The ignored test in `kw-security` does that, see `DEVELOPMENT.md`.
 - **A file chosen for import stayed open until the application quit.** What lets an import read a
   path also holds the file open, so that the file imported is the one that was chosen. Only a 33rd
   choice ever ended that, so a USB stick couldn't be ejected and a deleted recording kept its space.

@@ -137,7 +137,7 @@ impl Directory {
     }
 
     pub(super) fn verify_path(&self) -> Result<()> {
-        // The directory is held open, so neither it nor one above it can be replaced.
+        // The directory and what `pin_path` could open above it are held, so they stay in place.
         Ok(())
     }
 
