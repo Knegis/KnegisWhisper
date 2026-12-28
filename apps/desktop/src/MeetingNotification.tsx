@@ -263,10 +263,9 @@ export function MeetingNotification() {
     const lost = lostSourcesLine(calendarStatus?.lostSources);
     const file = calendarStatus?.recordingFile;
     const unsaved = !stalled && (file?.failing ?? null) !== null;
-    // Room for ten minutes or more has cost nothing yet. Meetings says it; here it would hide for
-    // an hour who is recorded, or that the captions ended.
-    const canWait = !unsaved && (file?.unwrittenSeconds ?? 0) === 0 && (file?.minutesLeft ?? 0) >= 10;
-    const disk = canWait ? null : recordingFileLine(file);
+    // Meetings says when there is room for ten minutes or more. Here it would hide for an hour who
+    // is recorded, or that the captions ended, and a screen reader would read out every minute.
+    const disk = recordingFileLine(file && (file.minutesLeft ?? 0) >= 10 ? { ...file, minutesLeft: null } : file);
     // One line, so the loss that takes everything goes first.
     const trouble = unsaved ? disk : lost ?? disk;
     return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled} unsaved={unsaved}

@@ -135,8 +135,8 @@ maintained in place rather than appended to, because its purpose is to be curren
     KnegisWhisper's own main window, so its minimise button gives up the keyboard. Otherwise the
     next space typed there could hide the window again.
   - A meeting doesn't start with room for less than five minutes. The windows warn when there is
-    room for less than an hour, the small one only under ten minutes, where the line would hide who
-    is recorded. The three limits are judgements.
+    room for less than an hour, the small one only under ten minutes: its one line would hide who is
+    recorded, and a screen reader would read out every minute. The three limits are judgements.
   - A start that fails after Record was pressed on a meeting offer now leaves the offer on screen,
     which says why. It used to hide the window with the reason in it.
   - *Checked* with made-up write errors and made-up free space, through the recorder's own thread.

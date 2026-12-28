@@ -113,6 +113,11 @@ pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
     }
     // SAFETY: fstatvfs returned success, so it has filled in stats.
     let stats = unsafe { stats.assume_init() };
+    // A file system without a limit, or that doesn't know it, says that its
+    // whole size is zero.
+    if stats.f_blocks == 0 {
+        return Ok(u64::MAX);
+    }
     let available = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
     Ok(u64::try_from(available).unwrap_or(u64::MAX))
 }
@@ -272,6 +277,14 @@ pub(crate) async fn from_selection(
 )]
 mod tests {
     use super::*;
+
+    /// Such a folder counted as full, and no meeting could start.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_system_that_does_not_say_its_size_is_not_full() {
+        assert_eq!(available_bytes(Path::new("/proc")).unwrap(), u64::MAX);
+        assert_ne!(available_bytes(Path::new("/")).unwrap(), u64::MAX);
+    }
 
     #[test]
     fn space_lost_during_attachment_removes_the_partial_copy() {

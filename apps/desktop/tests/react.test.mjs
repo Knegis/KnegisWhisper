@@ -509,6 +509,11 @@ test("the meeting window says that the audio isn't being saved", async t => {
   assert.match(sign().textContent, /About 3 seconds of audio are missing/);
   // Read aloud when it changes, without the clock that changes every second.
   assert.match(sign().querySelector('[role="status"]').textContent, /^Saving again, without captions\./);
+  // So it doesn't count down the minutes from an hour.
+  await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3, minutesLeft: 45 } });
+  assert.doesNotMatch(sign().textContent, /room for/);
+  await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3, minutesLeft: 9 } });
+  assert.match(sign().textContent, /About 3 seconds lost\. The disk has room for about 9 minutes\./);
 });
 
 test("a new meeting offer doesn't show why an earlier recording couldn't start", async t => {
