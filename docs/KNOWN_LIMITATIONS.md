@@ -60,6 +60,9 @@ then stops with an error and leaves the entry and the shortcuts.
   meeting that starts without any sound output records only the microphone, also
   after one is connected. On Linux, a changed default isn't noticed. None of this
   has been tried with real devices.
+- When the disk fills during a meeting, saving resumes once there is room. What
+  was said in between is lost, and the captions don't come back for that meeting
+  (KNEG-736).
 - A dictation that failed to transcribe is kept in memory for another try, so
   quitting loses it (KNEG-706).
 - GPT-OSS 20B and LFM2.5 8B MoE always reason before they answer, so cleanup and

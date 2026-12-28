@@ -24,6 +24,8 @@ type LiveProps = {
   current: MeetingState;
   status: MeetingStatus;
   statusView: ReturnType<typeof meetingStatus>;
+  /** The audio can't be written to the disk right now. */
+  unsaved: boolean;
   savedOutcome: Extract<MeetingOutcome, { outcome: "saved" }> | null;
   savedLabel: ReturnType<typeof meetingOutcomeLabel> | null;
   destination: string;
@@ -50,7 +52,7 @@ type LiveProps = {
 };
 
 export function MeetingLive({
-  current, status, statusView, savedOutcome, savedLabel, destination, liveTitle,
+  current, status, statusView, unsaved, savedOutcome, savedLabel, destination, liveTitle,
   startedAt, liveClock, rows, notices, chips, footer, privacy, transcriberName, language,
   speakerLabels, notesFlushFailed, finalisation, onOpenNote, onReviewSummary, recordAnother, takeNotes,
   stop, discard, discardAnyway,
@@ -82,7 +84,7 @@ export function MeetingLive({
         </div>
         <section data-surface="meetings.record" className="meeting-live" aria-labelledby="live-title">
           <header className="live-head" data-tone={statusView.tone}>
-            <span className="section-label live-stage">{savedOutcome !== null ? "saved to notes" : meetingStateLabel(current).toLowerCase()}</span>
+            <span className="section-label live-stage">{savedOutcome !== null ? "saved to notes" : unsaved ? "not saving" : meetingStateLabel(current).toLowerCase()}</span>
             <h1 id="live-title" className="page-title live-title title-ink">
               {finishing ? "Finishing your meeting" : liveTitle}
             </h1>

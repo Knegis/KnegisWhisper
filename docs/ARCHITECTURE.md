@@ -60,6 +60,8 @@ webview must establish its own indicator. The synthetic Windows test in
 exercises movement, live updates and the recording across two minimize cycles.
 Losing captions leaves capture active. A stalled recorder clears the Windows
 recording badge and restores the panel so the user can save the available audio.
+Audio that can't be written restores the panel too. The badge stays, because the
+microphone is still open.
 
 **React owns** rendering, local UI state, forms, settings, transcript display, meeting controls,
 notes, model selection, and provider configuration.

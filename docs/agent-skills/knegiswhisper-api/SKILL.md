@@ -92,6 +92,8 @@ back as `{"data": …}`, a collection as a list under the same key.
 While a meeting is recording, `/v1/status`'s `meeting.plan` says what it will be
 saved as: `title` and `folderId` (null for none) and `deleteRecording`, whether
 its recording is deleted once its transcript is saved. It is `null` otherwise.
+`meeting.recordingFile.failing` is `disk-full` or `other` while the meeting's
+audio can't be saved, and `null` while it can.
 
 ### Bodies
 

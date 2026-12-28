@@ -134,7 +134,17 @@ impl MeetingRuntime {
     async fn failed_start(&self, generation: u64) {
         if self.lifecycle.lock().await.start_failed(generation) {
             self.emit_state(MeetingState::Idle);
-            self.shell.window(WindowChange::Hide);
+            // Record can be pressed on a meeting offer, which then says why
+            // nothing is recorded. It would be hidden with the window.
+            let offered = {
+                let watch = self.watch.lock().await;
+                watch.watcher.outstanding_offer().is_some()
+            };
+            self.shell.window(if offered {
+                WindowChange::Show(crate::meeting_window::Mode::Compact)
+            } else {
+                WindowChange::Hide
+            });
             self.shell.window(WindowChange::Activatable(false));
         }
     }
@@ -309,10 +319,11 @@ impl MeetingRuntime {
             levels,
             released,
             lost,
+            file,
         } = match prepared {
             Ok(recorder) => recorder,
             Err(error) => {
-                let error = if matches!(error.as_str(), REVOKED | CANCELLED)
+                let error = if matches!(error.as_str(), REVOKED | CANCELLED | NO_ROOM)
                     || attempt.control.permit().cancelled()
                 {
                     error
@@ -410,13 +421,33 @@ impl MeetingRuntime {
             }
         });
 
-        // Every window reads the status again when a capture stops (KNEG-708).
-        // Ends with the recorder thread, which holds the other half.
+        // Every window reads the status again when a capture stops (KNEG-708),
+        // and when saving the audio stops or resumes (KNEG-736). Ends with the
+        // recorder thread, which holds the other halves.
         tokio::spawn({
             let shell = Arc::clone(&self.shell);
             let mut lost = lost.clone();
+            let mut file = file.clone();
             async move {
-                while lost.changed().await.is_ok() {
+                // Bringing the window back can take the keyboard, so a disk that
+                // hovers at full does it once in five minutes at most.
+                let mut restored: Option<std::time::Instant> = None;
+                loop {
+                    let (changed, saving) = tokio::select! {
+                        changed = lost.changed() => (changed, false),
+                        changed = file.changed() => (changed, true),
+                    };
+                    if changed.is_err() {
+                        return;
+                    }
+                    // Minimised, the window can't say that audio is being lost.
+                    if saving
+                        && file.borrow().failing.is_some()
+                        && restored.is_none_or(|at| at.elapsed() > Duration::from_secs(300))
+                    {
+                        restored = Some(std::time::Instant::now());
+                        shell.window(WindowChange::Restore);
+                    }
                     shell.plan_changed();
                 }
             }
@@ -425,6 +456,7 @@ impl MeetingRuntime {
         *held = Some(Live {
             languages,
             lost,
+            file,
             _processing: processing,
             provider_id: provider_id.to_owned(),
             commands,

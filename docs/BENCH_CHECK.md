@@ -1015,6 +1015,12 @@ says "seen to match". Everything else about chunk E is green tests.
     still be recorded. In a third, take the headphones out and put them back while nobody talks, and
     change the output's sample rate in Windows while nothing plays: the others must be recorded
     after each. Tested with simulated devices only.
+16. **A full disk during a meeting (KNEG-736).** With a test profile on a small virtual disk, fill it
+    while a meeting records. The meeting window (also when it was minimised), Meetings and Home must
+    say that the audio isn't being saved. Free some space: the meeting window and Meetings must say
+    how much is missing, and after Stop the note must name it. Then press Record on a meeting offer
+    with room for less than five minutes: the offer must stay and say why. Tested with made-up write
+    errors only.
 
 ### Still unchecked, and needs a person at the machine
 

@@ -6,7 +6,8 @@
  * Dictation (`lib/dictationNotice.ts`), the design's "Microphone · Ready" would
  * report a test nothing ran, so the microphone is only named. And **stalled never
  * reads as recording**: nothing is being captured then, and it takes the hollow
- * ring rather than the signal dot.
+ * ring rather than the signal dot. A recording that can't be written to the
+ * disk says **not saving**; its dot stays, because the microphone is open.
  */
 
 import type { MeetingState } from "./ipc.js";
@@ -33,6 +34,7 @@ export function meetingStatus({
   microphone,
   microphoneMissing,
   elapsed,
+  unsaved,
   destination,
 }: {
   state: MeetingState;
@@ -46,10 +48,16 @@ export function meetingStatus({
   microphoneMissing: boolean;
   /** The running meeting's clock, or `null` where this page has no start to count from. */
   elapsed: string | null;
+  /** The audio can't be written to the disk right now. */
+  unsaved: boolean;
   /** Where its audio goes, as a phrase: "Sent to Deepgram", "Transcribed on this computer". */
   destination: string;
 }): MeetingStatusView {
   const clock = elapsed === null ? {} : { extra: elapsed };
+  if (unsaved && (state === "recording" || state === "recording-without-transcript")) {
+    // The microphone is still open, so the tone stays.
+    return { tone: "recording", notice: { label: "Not saving", value: "the audio isn’t being saved", ...clock }, tile: "not saving" };
+  }
   switch (state) {
     case "recording":
       return { tone: "recording", notice: { label: "Recording", value: destination, ...clock }, tile: "recording" };

@@ -132,6 +132,53 @@ pub struct LostSources {
     pub system_audio: Option<f64>,
 }
 
+/// Why the recording can't be written right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum WriteFailure {
+    /// The disk is full, or this account's share of it is. Freeing space ends
+    /// it.
+    DiskFull,
+    Other,
+}
+
+impl From<&std::io::Error> for WriteFailure {
+    fn from(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Self::DiskFull,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Whether the running meeting reaches its file. Each second is written as it
+/// is recorded, and one that can't be written is lost, so the screens say so
+/// while there is still something to do about it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingFile {
+    /// Why nothing is being saved, while nothing is. Each new second is tried
+    /// all the same, so saving goes on by itself once the disk takes it.
+    pub failing: Option<WriteFailure>,
+    /// Seconds lost before saving worked again.
+    pub unwritten_seconds: f64,
+    /// Minutes of recording there is room for, once that is under an hour.
+    pub minutes_left: Option<u64>,
+}
+
+/// What a minute of the recording takes on disk: 16-bit mono at 16 kHz.
+const BYTES_PER_MINUTE: u64 = wav::TARGET_SAMPLE_RATE as u64 * 2 * 60;
+/// Room for fewer minutes than this is said on screen. An hour is about
+/// 115 MB.
+const LOW_ROOM: u64 = 60;
+/// A meeting doesn't start with room for fewer minutes than this.
+const LEAST_ROOM: u64 = 5;
+/// How many drains pass between two looks at the free space.
+const LOOK_EVERY: u32 = 30;
+/// Why a meeting didn't start. A refusal, not a fault in a device.
+pub(crate) const NO_ROOM: &str =
+    "The disk has room for less than 5 minutes of recording. Free some space, then start again.";
+
 /// How many drains in a row a microphone may deliver nothing before it counts
 /// as gone. A working one delivers even when it is muted. Not asked of system
 /// audio: an idle output delivers nothing at all (KNEG-38).
@@ -198,22 +245,25 @@ pub(super) struct Finished {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Unwritten {
     pub(super) seconds: f64,
-    /// The first write's error. A disk that is full fails every later write
-    /// the same way.
+    /// The first write's error. While the disk stays full, every later write
+    /// fails the same way.
     pub(super) first_error: String,
 }
 
 impl Unwritten {
     /// What `writer` failed to write, if anything, and the first error.
     fn from_writer(writer: &WavWriter, first_error: Option<String>) -> Option<Self> {
-        let lost = writer.lost_samples();
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = lost as f64 / f64::from(wav::TARGET_SAMPLE_RATE);
-        (lost > 0).then(|| Self {
-            seconds,
+        (writer.lost_samples() > 0).then(|| Self {
+            seconds: unwritten_seconds(writer),
             first_error: first_error.unwrap_or_else(|| "unknown".to_owned()),
         })
     }
+}
+
+/// How many seconds `writer` was given and could not write.
+#[allow(clippy::cast_precision_loss)]
+fn unwritten_seconds(writer: &WavWriter) -> f64 {
+    writer.lost_samples() as f64 / f64::from(wav::TARGET_SAMPLE_RATE)
 }
 
 /// Log a failed write to the recording, and keep the first one's error.
@@ -278,6 +328,9 @@ pub(super) struct Recorder {
     pub(super) released: Arc<OnceLock<()>>,
     /// Changes when a capture stops. Closes with the thread.
     pub(super) lost: watch::Receiver<LostSources>,
+    /// Changes when saving the audio stops or resumes, and when the disk is
+    /// nearly full. Closes with the thread.
+    pub(super) file: watch::Receiver<RecordingFile>,
 }
 
 /// How loud each capture is, for the Meetings page's meters (KNEG-371).
@@ -357,7 +410,8 @@ impl Source for SystemCapture {
 ///
 /// [`Cpal`] is the application's: the real devices, and a drain every
 /// [`DRAIN_INTERVAL`]. The hooks exist for the runtime harness, which holds
-/// each step until a test lets it go; they do nothing here.
+/// each step until a test lets it go; they do nothing here. `write` and
+/// `minutes_of_room` are the disk, so that the harness can fill it.
 pub(super) trait Devices: Send + 'static {
     type Microphone: Source;
     type System: Source;
@@ -376,6 +430,19 @@ pub(super) trait Devices: Send + 'static {
         commands: &sync_mpsc::Receiver<RecorderCommand>,
     ) -> Result<RecorderCommand, sync_mpsc::RecvTimeoutError> {
         commands.recv_timeout(DRAIN_INTERVAL)
+    }
+    /// Write one block to the recording.
+    fn write(&mut self, file: &mut std::fs::File, pcm: &[u8]) -> std::io::Result<()> {
+        std::io::Write::write_all(file, pcm)
+    }
+    /// How many minutes of recording the disk under `directory` has room for;
+    /// `None` when it won't say. Windows makes the folder with the first
+    /// recording, so until then the folder above it answers.
+    fn minutes_of_room(&mut self, directory: &std::path::Path) -> Option<u64> {
+        directory
+            .ancestors()
+            .find_map(|folder| crate::recording_attach::available_bytes(folder).ok())
+            .map(|free| free / BYTES_PER_MINUTE)
     }
     /// Just before the thread says whether it started.
     fn before_ready(&mut self) {}
@@ -421,6 +488,7 @@ pub(super) struct PendingRecorder {
     ready: oneshot::Receiver<Result<(Sources, Levels), String>>,
     audio: feed::Receiver,
     lost: watch::Receiver<LostSources>,
+    file: watch::Receiver<RecordingFile>,
 }
 
 impl PendingRecorder {
@@ -440,6 +508,7 @@ impl PendingRecorder {
             ended: self.ended,
             released: self.released,
             lost: self.lost,
+            file: self.file,
             sources,
             levels,
         })
@@ -462,6 +531,7 @@ struct Startup {
     ready: oneshot::Sender<Result<(Sources, Levels), String>>,
     released: Arc<OnceLock<()>>,
     lost: watch::Sender<LostSources>,
+    file: watch::Sender<RecordingFile>,
 }
 
 pub(super) fn spawn_recorder(
@@ -490,6 +560,7 @@ pub(super) fn spawn_recorder_with<D: Devices>(
     let released = Arc::new(OnceLock::new());
     let ended = Arc::new(OnceLock::new());
     let (lost_tx, lost) = watch::channel(LostSources::default());
+    let (file_tx, file) = watch::channel(RecordingFile::default());
     let startup = Startup {
         permit,
         prepared: prepared_tx,
@@ -497,6 +568,7 @@ pub(super) fn spawn_recorder_with<D: Devices>(
         released: Arc::clone(&released),
         ready: ready_tx,
         lost: lost_tx,
+        file: file_tx,
     };
     std::thread::Builder::new()
         .name("kw-meeting".to_owned())
@@ -518,6 +590,7 @@ pub(super) fn spawn_recorder_with<D: Devices>(
         ended,
         released,
         lost,
+        file,
     })
 }
 
@@ -542,6 +615,7 @@ fn record<D: Devices>(
         ready,
         released,
         lost,
+        file,
     } = startup;
     let released = DevicesReleased(released);
     if permit.cancelled() {
@@ -555,6 +629,15 @@ fn record<D: Devices>(
             return;
         }
     };
+    // Before the microphone opens: a meeting that can't be kept isn't started.
+    let directory = path.parent().unwrap_or(&path);
+    if devices
+        .minutes_of_room(directory)
+        .is_some_and(|minutes| minutes < LEAST_ROOM)
+    {
+        let _ = prepared.send(Err(NO_ROOM.to_owned()));
+        return;
+    }
     let mic = match devices.microphone(microphone.as_deref(), permit.clone()) {
         Ok(capture) => capture,
         Err(err) => {
@@ -660,12 +743,15 @@ fn record<D: Devices>(
     let mut mic_presence = Presence::default();
     let mut system_presence = Presence::default();
     let mut recorded = 0_usize;
+    // Drains until the free space is looked at again.
+    let mut look_in = 0_u32;
 
     // The first failed write, for the note: the writer counts what was lost.
     let mut write_error: Option<String> = None;
 
     // A closure so the tick and the final drain cannot diverge.
-    let mut drain_once = |writer: &mut WavWriter,
+    let mut drain_once = |devices: &mut D,
+                          writer: &mut WavWriter,
                           mixer: &mut MixFeed,
                           outputs: &mut Option<Outputs<D::System>>,
                           last: bool,
@@ -724,7 +810,43 @@ fn record<D: Devices>(
             *held = now;
             changed
         });
-        if let Err(error) = writer.append(&mixed) {
+        let written = writer.append_with(&mixed, |target, pcm| devices.write(target, pcm));
+        let before = *file.borrow();
+        let after = match &written {
+            // The amount waits until saving works again, so the windows are
+            // told when it stops and when it resumes, not at every second lost.
+            Err(error) => RecordingFile {
+                failing: Some(WriteFailure::from(error)),
+                ..before
+            },
+            // Nothing was recorded, so nothing is being lost.
+            Ok(()) if mixed.is_empty() => RecordingFile {
+                failing: None,
+                ..before
+            },
+            Ok(()) => {
+                let minutes_left = if look_in == 0 || before.failing.is_some() {
+                    look_in = LOOK_EVERY;
+                    devices
+                        .minutes_of_room(directory)
+                        .filter(|minutes| *minutes < LOW_ROOM)
+                } else {
+                    before.minutes_left
+                };
+                look_in -= 1;
+                RecordingFile {
+                    failing: None,
+                    unwritten_seconds: unwritten_seconds(writer),
+                    minutes_left,
+                }
+            }
+        };
+        // Before the captions are told: a window that reads the status because
+        // they ended must find the reason there.
+        if after != before {
+            file.send_replace(after);
+        }
+        if let Err(error) = written {
             keep_first_error(&error, write_error);
             audio.write_failed();
         }
@@ -735,6 +857,7 @@ fn record<D: Devices>(
         match devices.next(&commands) {
             Ok(RecorderCommand::Finish { reply }) => {
                 drain_once(
+                    &mut devices,
                     &mut writer,
                     &mut mixer,
                     &mut outputs,
@@ -792,6 +915,7 @@ fn record<D: Devices>(
             }
             Err(sync_mpsc::RecvTimeoutError::Timeout) => {
                 drain_once(
+                    &mut devices,
                     &mut writer,
                     &mut mixer,
                     &mut outputs,
@@ -810,6 +934,7 @@ fn record<D: Devices>(
                 // An activation timeout or a lost owner is never an explicit Discard.
                 permit.close();
                 drain_once(
+                    &mut devices,
                     &mut writer,
                     &mut mixer,
                     &mut outputs,
@@ -884,6 +1009,25 @@ mod tests {
             assert_eq!(system.drained(&[], false, 0.0, None), None);
         }
         assert_eq!(system.drained(&[], true, 7.0, None), Some(7.0));
+    }
+
+    #[test]
+    fn a_full_disk_is_told_from_other_failed_writes() {
+        use std::io::{Error, ErrorKind};
+        let full = Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        assert_eq!(WriteFailure::from(&full), WriteFailure::DiskFull);
+        let quota = Error::from(ErrorKind::QuotaExceeded);
+        assert_eq!(WriteFailure::from(&quota), WriteFailure::DiskFull);
+        let gone = Error::from(ErrorKind::NotFound);
+        assert_eq!(WriteFailure::from(&gone), WriteFailure::Other);
+    }
+
+    /// Windows makes the recordings folder with the first recording.
+    #[test]
+    fn the_room_on_a_disk_is_known_before_the_folder_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("not-made-yet").join("meetings");
+        assert!(Cpal.minutes_of_room(&folder).is_some());
     }
 
     /* ----------------------------------------------------------- the meters */

@@ -30,6 +30,9 @@ pub(super) enum WindowChange {
     Reconcile(bool),
     /// Whether it may take focus.
     Activatable(bool),
+    /// Bring it back if it was minimised: it has something to say that can't
+    /// wait.
+    Restore,
 }
 
 /// What the platform says about the meeting window, for `meeting_status`.
@@ -57,8 +60,8 @@ pub(super) trait MeetingShell: Send + Sync + std::fmt::Debug {
     fn offer(&self, offer: Option<&Offer>) -> Result<(), String>;
     /// Where Stop or recovery has got to.
     fn progress(&self, update: FinalisationUpdate);
-    /// The running meeting's plan was edited, or a capture stopped: every
-    /// window reads the status again.
+    /// The running meeting's plan was edited, a capture stopped, or saving the
+    /// audio stopped or resumed: every window reads the status again.
     fn plan_changed(&self);
     /// A note was completed: its speakers and summary may now be worked on.
     fn note_completed(&self, note_id: i64);
@@ -149,6 +152,7 @@ impl MeetingShell for TauriShell {
             WindowChange::Activatable(activatable) => {
                 crate::meeting_window::set_activatable(&self.app, activatable);
             }
+            WindowChange::Restore => crate::meeting_window::unminimize(&self.app),
         }
     }
 

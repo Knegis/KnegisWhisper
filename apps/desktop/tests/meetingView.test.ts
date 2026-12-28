@@ -22,6 +22,7 @@ import {
   reviewIsFor,
   recentMeta,
   recordedSources,
+  recordingFileLine,
   recordingStartedAt,
   sameMeetingStart,
   summaryModelName,
@@ -496,4 +497,19 @@ test("only a lost microphone needs a new recording", () => {
   const others = lostSourcesAdvice({ microphone: null, systemAudio: 61 });
   assert.match(others, /keeps trying/);
   assert.doesNotMatch(others, /new recording/);
+});
+
+test("a recording that can't be saved says why and what to do", () => {
+  const file = { failing: null, unwrittenSeconds: 0, minutesLeft: null };
+  assert.equal(recordingFileLine(undefined), null);
+  assert.equal(recordingFileLine(file), null);
+  assert.match(recordingFileLine({ ...file, failing: "disk-full" }) ?? "", /disk is full.*isn’t being saved.*Free some space/);
+  assert.match(recordingFileLine({ ...file, failing: "other" }) ?? "", /isn’t being saved.*keeps trying/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3.2 }) ?? "", /Saving again.*About 3 seconds of audio are missing/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 0.3 }) ?? "", /About 1 second of audio is missing/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 2400 }) ?? "", /About 40 minutes of audio are missing/);
+  assert.match(recordingFileLine({ ...file, minutesLeft: 12 }) ?? "", /about 12 more minutes\. Free some space/);
+  assert.match(recordingFileLine({ ...file, minutesLeft: 1 }) ?? "", /about 1 more minute\./);
+  assert.match(recordingFileLine({ ...file, minutesLeft: 0 }) ?? "", /less than a minute more/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3, minutesLeft: 12 }) ?? "", /3 seconds.*12 more minutes/);
 });

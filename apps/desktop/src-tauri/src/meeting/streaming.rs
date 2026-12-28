@@ -90,6 +90,8 @@ pub(super) fn live_transcript_ended(
             "the recording thread stopped, so nothing further is being recorded or transcribed."
                 .to_owned()
         }
+        // A whole sentence already, and not about a connection.
+        (Err(MeetingError::LiveAudio(reason)), _) => reason.to_string(),
         (Err(err), _) => format!("{err}."),
     }
 }

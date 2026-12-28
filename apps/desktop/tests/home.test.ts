@@ -28,3 +28,10 @@ test("Home never suggests starting another recording while the recorder state is
   }
   assert.match(homeMeeting("recording-without-transcript").detail, /without captions/);
 });
+
+test("Home never reads as an ordinary recording while the audio can't be saved", () => {
+  const file = { failing: "disk-full", unwrittenSeconds: 0, minutesLeft: null } as const;
+  for (const state of ["recording", "recording-without-transcript"] as const) {
+    assert.equal(homeMeeting(state, file).detail, "The audio isn’t being saved");
+  }
+});

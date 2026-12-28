@@ -202,6 +202,8 @@ fn render() -> String {
             crate::meeting::Sources,
             crate::meeting::Delivered,
             crate::meeting::LostSources,
+            crate::meeting::WriteFailure,
+            crate::meeting::RecordingFile,
             crate::meeting::MeetingPlan,
             crate::meeting::LinkedEvent,
             crate::meeting::CalendarLinkChoice,

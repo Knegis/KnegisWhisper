@@ -464,6 +464,16 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
+/// Bring the window back if it was minimised. Does nothing otherwise.
+pub fn unminimize(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    if let Err(error) = window.unminimize() {
+        tracing::warn!(%error, "could not bring back the meeting window");
+    }
+}
+
 /// Grant or revoke activation through tao's durable FOCUSABLE flag.
 pub fn set_activatable(app: &AppHandle, activatable: bool) {
     if let Some(window) = app.get_webview_window(LABEL) {

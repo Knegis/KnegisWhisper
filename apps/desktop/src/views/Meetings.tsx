@@ -45,6 +45,7 @@ import {
   speakerLabelsNote,
   lostSourcesAdvice,
   lostSourcesLine,
+  recordingFileLine,
 } from "../lib/meetingView";
 import { earlierRecordingsNotice, interruptedNotice } from "../lib/interruptedNotice";
 import type { ViewId } from "../lib/navigation";
@@ -279,6 +280,16 @@ export function Meetings({
   };
 
   const lost = recording && !stalled ? lostSourcesLine(status.lostSources) : null;
+  const disk = recording && !stalled ? recordingFileLine(status.recordingFile) : null;
+  const unsaved = recording && !stalled && status.recordingFile.failing !== null;
+  // Audio that isn't saved goes before a lost device. Room that is running out goes after it.
+  const fileCaveat = disk ? (
+    <p className="caveat warn">
+      <strong>{disk}</strong>
+      {unsaved ? " What is said meanwhile is lost. What was recorded before is kept." : null}
+      {status.recordingFile.failing === "disk-full" ? " The note needs space too, so free some before you stop." : null}
+    </p>
+  ) : null;
 
   // Visible wherever they apply, live or idle: each is something that failed
   // or something to do now.
@@ -300,12 +311,14 @@ export function Meetings({
           was recorded before it stopped, and Discard will throw it away.
         </p>
       ) : null}
+      {unsaved ? fileCaveat : null}
       {lost ? (
         <p className="caveat warn">
           <strong>{lost}</strong>{" "}
           {lostSourcesAdvice(status.lostSources)}
         </p>
       ) : null}
+      {unsaved ? null : fileCaveat}
       {transcriptEnded ? (
         /*
          * The provider's own sentence, which is why `MeetingError::
@@ -322,8 +335,9 @@ export function Meetings({
           <strong>The live transcript stopped.</strong>{" "}
           {status.transcriptFailure ??
             "The transcription task ended without saying why."}{" "}
-          Recording continues. When you stop, the app will try to transcribe
-          the saved audio. If that fails, it will keep the available captions.
+          {unsaved ? null : "Recording continues. "}
+          When you stop, the app will try to transcribe the saved audio.
+          {unsaved ? null : " If that fails, it will keep the available captions."}
         </p>
       ) : null}
       {recording && notesFlushFailed && <p className="caveat">The meeting window couldn't confirm your latest edit. Stop and save will keep the current draft. Discard anyway deletes the recording.</p>}
@@ -470,6 +484,7 @@ export function Meetings({
     microphone: microphone.label,
     microphoneMissing: microphone.missing !== null,
     elapsed: liveClock,
+    unsaved,
     destination,
   });
   // The meeting's own page, from its first second to the note it became.
@@ -481,7 +496,7 @@ export function Meetings({
     </div></div>;
   }
   if (recording || current === "finishing" || savedOutcome !== null) {
-    const notices = error || pollError || stalled || lost || transcriptEnded || notesFlushFailed ||
+    const notices = error || pollError || stalled || disk || lost || transcriptEnded || notesFlushFailed ||
       recovery.recoveringKey || recovery.recoveryOutcome || recovery.recoveryError ? (
         <div className="live-caveats">
           {error && !notesFlushFailed ? <p className="error">{error}</p> : null}
@@ -491,7 +506,7 @@ export function Meetings({
         </div>
       ) : null;
     return <MeetingLive
-      current={current} status={status} statusView={statusView} savedOutcome={savedOutcome} savedLabel={savedLabel}
+      current={current} status={status} statusView={statusView} unsaved={unsaved} savedOutcome={savedOutcome} savedLabel={savedLabel}
       destination={destination} liveTitle={savedOutcome ? lastTitle.current : liveTitle} startedAt={startedAt}
       liveClock={liveClock} rows={rows} notices={notices} chips={chips} footer={<>{upcomingSection}{recentSection(true)}</>}
       privacy={privacy} transcriberName={transcriberName} language={language} speakerLabels={speakerLabels}

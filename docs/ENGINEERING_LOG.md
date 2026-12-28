@@ -92,6 +92,22 @@ maintained in place rather than appended to, because its purpose is to be curren
     Cleanup now throws such a reply away and inserts the text as it was said. *Read, not tried.*
   - *Not changed:* Google's Gemini 3 models, Groq's GPT-OSS models and a server the person runs. All
     can fail the same way (KNEG-748).
+- **A full disk was first mentioned at Stop.** A failed write was logged and counted, and nothing on
+  screen said so while the meeting ran. The page even said "Recording continues". The recorder now
+  publishes whether the file can be written, beside the captures that stopped: why it fails, how
+  much was lost once it works again, and how many minutes there is room for when that is under an
+  hour. The meeting window, Meetings and Home say it.
+  - Recording goes on after a failed write, which answers KNEG-626. Each second is tried again, so
+    freeing space is enough. Stopping would lose what could still be recorded.
+  - A minimised meeting window comes back when saving stops, at most once in five minutes, because
+    that can take the keyboard from another application.
+  - A meeting doesn't start with room for less than five minutes. The windows warn when there is
+    room for less than an hour, the small one only under ten minutes, where the line would hide who
+    is recorded. The three limits are judgements.
+  - A start that fails after Record was pressed on a meeting offer now leaves the offer on screen,
+    which says why. It used to hide the window with the reason in it.
+  - *Checked* with made-up write errors and made-up free space, through the recorder's own thread.
+    *Not tried* on a disk that is really full.
 - **Search by meaning held the write lock for seconds, every minute.** Its clean-up was one `DELETE`
   whose condition read a note's whole transcript again for each of its rows, and a `DELETE` takes
   SQLite's only write lock before it knows whether there is anything to remove. A read that measures
@@ -1310,9 +1326,10 @@ fills partway can't shift every later sample by a byte. The recorder keeps the f
 The note's recording details and the Stop outcome say how much is missing. The note also says
 when the transcript, made from the recording, is missing it too.
 
-- *Not changed.* Recording goes on after a failed write. That keeps the live transcript, and a
-  full disk fails every later write too, so it is a decision for later, not part of this fix:
-  KNEG-626.
+- *Not changed.* Recording goes on after a failed write, which since KNEG-736 is the decision
+  (KNEG-626). Each second is tried again, so saving resumes by itself once the disk has room, and
+  stopping would lose what could still be recorded. It doesn't keep the live transcript: a failed
+  write ends the captions, because their times no longer match the file.
 - *Not verified.* The partial write is tested through an injected write that lands three bytes.
   No disk was filled.
 

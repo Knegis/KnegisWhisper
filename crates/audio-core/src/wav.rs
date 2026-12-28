@@ -270,8 +270,8 @@ impl WavWriter {
     }
 
     /// [`WavWriter::append`], writing through `write`: a test can make one
-    /// write fail partway.
-    fn append_with(
+    /// write fail partway, and the meeting recorder's tests can fill the disk.
+    pub fn append_with(
         &mut self,
         samples: &[f32],
         write: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,

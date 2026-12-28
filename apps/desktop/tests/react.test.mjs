@@ -445,3 +445,63 @@ test("Meetings says that the microphone was lost while the captions still run", 
   await update({ lostSources: { microphone: null, systemAudio: null } });
   assert.equal(host.querySelector(".live-caveats"), null);
 });
+
+test("Meetings says that the audio isn't being saved, and never beside \"Recording continues\"", async t => {
+  const update = await runningMeeting(t);
+  const { Meetings } = await vite.ssrLoadModule("/src/views/Meetings.tsx");
+  await mount(Meetings, { onGoTo: () => {}, onOpenNote: () => {}, onReviewSummary: () => {} });
+  assert.ok(host.querySelector(".meeting-live"), "the live meeting is shown");
+  const file = { failing: null, unwrittenSeconds: 0, minutesLeft: null };
+  await update({ recordingFile: { ...file, minutesLeft: 12 } });
+  assert.match(host.querySelector(".live-caveats")?.textContent ?? "", /room for about 12 more minutes/);
+
+  await update({ recordingFile: file, state: "recording-without-transcript", transcriptFailure: "The transcriber stopped accepting audio." });
+  assert.match(host.textContent, /Recording continues/);
+
+  await update({ recordingFile: { ...file, failing: "disk-full" }, lostSources: { microphone: null, systemAudio: 40 } });
+  assert.match(host.querySelector(".live-caveats").textContent, /The disk is full, so the audio isn’t being saved\. Free some space/);
+  assert.match(host.querySelector(".notice").textContent, /Not saving/);
+  assert.equal(host.querySelector(".tile-label").textContent, "not saving");
+  assert.equal(host.querySelector(".live-stage").textContent, "not saving");
+  assert.match(host.querySelector(".live-caveats").textContent, /isn’t being saved.*System audio stopped/);
+  // Nothing may say that something is still kept.
+  assert.doesNotMatch(host.textContent, /Recording continues|still being recorded|keep the available captions/);
+
+  await update({ recordingFile: { ...file, unwrittenSeconds: 3 }, lostSources: { microphone: null, systemAudio: null } });
+  assert.match(host.querySelector(".live-caveats").textContent, /About 3 seconds of audio are missing/);
+  assert.match(host.textContent, /Recording continues/);
+  assert.doesNotMatch(host.textContent, /isn’t being saved|not saving/i);
+
+  // A loss that goes on now comes before room that is running out.
+  await update({ recordingFile: { ...file, minutesLeft: 45 }, lostSources: { microphone: 58, systemAudio: null } });
+  assert.match(host.querySelector(".live-caveats").textContent, /The microphone stopped.*The disk has room/);
+});
+
+test("the meeting window says that the audio isn't being saved", async t => {
+  const file = { failing: "disk-full", unwrittenSeconds: 0, minutesLeft: null };
+  const update = await runningMeeting(t, {
+    state: "recording-without-transcript", recordingFile: file, lostSources: { microphone: null, systemAudio: 40 },
+  });
+  const { MeetingNotification } = await vite.ssrLoadModule("/src/MeetingNotification.tsx");
+  await mount(MeetingNotification);
+  const sign = () => host.querySelector("[data-recording-indicator]");
+  assert.match(sign().textContent, /^Not saving 1:0/);
+  assert.match(sign().textContent, /The disk is full, so the audio isn’t being saved/);
+  assert.ok(sign().querySelector(".notify-alert"));
+  await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3 }, lostSources: { microphone: null, systemAudio: null } });
+  assert.match(sign().textContent, /^Recording 1:0/);
+  assert.match(sign().textContent, /About 3 seconds of audio are missing/);
+});
+
+test("room for a while longer doesn't hide in the meeting window that the captions ended", async t => {
+  const room = minutesLeft => ({ failing: null, unwrittenSeconds: 0, minutesLeft });
+  const update = await runningMeeting(t, {
+    state: "recording-without-transcript", captionInterruption: "send-timeout", recordingFile: room(45),
+  });
+  const { MeetingNotification } = await vite.ssrLoadModule("/src/MeetingNotification.tsx");
+  await mount(MeetingNotification);
+  const sign = () => host.querySelector("[data-recording-indicator]");
+  assert.match(sign().textContent, /Captions stopped\. The transcriber didn’t respond\./);
+  await update({ recordingFile: room(9) });
+  assert.match(sign().textContent, /room for about 9 more minutes/);
+});

@@ -144,8 +144,11 @@ use notes::{
     can_label, select_transcript, transcribed_by, unlabelled, whisper_for_note, SavedTranscript,
     WholePass,
 };
+#[cfg(test)]
+pub use recorder::WriteFailure;
+pub(crate) use recorder::NO_ROOM;
 use recorder::{spawn_recorder, Finished, Recorder, RecorderCommand, RecorderEnd, Unwritten};
-pub use recorder::{Delivered, LostSources};
+pub use recorder::{Delivered, LostSources, RecordingFile};
 pub use removal::RecordingRemoval;
 use watcher::{Transition, WatchState};
 
@@ -466,6 +469,8 @@ pub struct MeetingStatus {
     pub sources: Option<Sources>,
     /// Captures of the running meeting that have stopped.
     pub lost_sources: LostSources,
+    /// Whether the running meeting reaches its file.
+    pub recording_file: RecordingFile,
     /// What this platform can do about system audio, whether or not a meeting is
     /// running.
     pub system_audio: SystemAudioSupport,
@@ -689,6 +694,7 @@ struct Live {
     recording_path: std::path::PathBuf,
     sources: Sources,
     lost: tokio::sync::watch::Receiver<LostSources>,
+    file: tokio::sync::watch::Receiver<RecordingFile>,
     started: std::time::Instant,
     /// What the meeting is saved as, as chosen before Start (KNEG-365).
     plan: MeetingPlan,
@@ -1030,6 +1036,7 @@ impl MeetingRuntime {
                 elapsed_seconds: 0.0,
                 sources: None,
                 lost_sources: LostSources::default(),
+                recording_file: RecordingFile::default(),
                 system_audio,
                 microphone,
                 detected,
@@ -1068,6 +1075,7 @@ impl MeetingRuntime {
                     elapsed_seconds: live.started.elapsed().as_secs_f64(),
                     sources: Some(live.sources.clone()),
                     lost_sources: *live.lost.borrow(),
+                    recording_file: *live.file.borrow(),
                     system_audio,
                     microphone,
                     detected,
@@ -1090,6 +1098,7 @@ impl MeetingRuntime {
                     elapsed_seconds: 0.0,
                     sources: None,
                     lost_sources: LostSources::default(),
+                    recording_file: RecordingFile::default(),
                     system_audio,
                     microphone,
                     detected,

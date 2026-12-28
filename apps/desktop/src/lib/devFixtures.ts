@@ -661,6 +661,7 @@ let meetingStatus: MeetingStatus = {
   elapsedSeconds: 0,
   sources: null,
   lostSources: { microphone: null, systemAudio: null },
+  recordingFile: { failing: null, unwrittenSeconds: 0, minutesLeft: null },
   systemAudio: DIAGNOSTICS.systemAudio,
   // What this machine reported on 2026-09-01, so the harness shows the state a
   // Windows user actually has rather than an invented one.

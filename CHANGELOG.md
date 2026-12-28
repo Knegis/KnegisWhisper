@@ -47,6 +47,10 @@ No installer release is claimed by this entry. See
   8B MoE can't do that, so they get room to reason first. Before, the reasoning used up the reply:
   the dictation was inserted as you said it after a long wait, and a summary could fail. Only
   cleanup with two small Qwen models has been tried, and not in the application itself (KNEG-735).
+- When a meeting's audio can't be saved, the meeting window and Meetings say so at once. If the
+  disk is full, freeing space is enough: saving goes on by itself, and they say how much is
+  missing. A meeting also warns when the disk has room for less than an hour more, and doesn't
+  start with room for less than five minutes (KNEG-736).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

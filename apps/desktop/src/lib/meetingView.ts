@@ -498,6 +498,28 @@ export function lostSourcesAdvice(lost: import("../generated/ipc-types.js").Lost
   return "The sound output may have been disconnected. The app keeps trying to record the others again.";
 }
 
+/**
+ * Whether a running meeting reaches the disk, and what to do when it doesn't, or null while there
+ * is nothing to say. Short, like `lostSourcesLine`: the floating panel shows at most three lines.
+ */
+export function recordingFileLine(file: import("../generated/ipc-types.js").RecordingFile | null | undefined): string | null {
+  if (!file) return null;
+  if (file.failing === "disk-full") return "The disk is full, so the audio isn’t being saved. Free some space and saving resumes.";
+  if (file.failing !== null) return "The audio isn’t being saved: writing to the disk failed. The app keeps trying.";
+  // A failed write ends the captions for good, so they are gone by now.
+  const seconds = Math.max(1, Math.round(file.unwrittenSeconds));
+  const amount = seconds < 120 ? `${seconds} second${seconds === 1 ? "" : "s"}` : `${Math.round(seconds / 60)} minutes`;
+  const missing = file.unwrittenSeconds > 0
+    ? `Saving again, without captions. About ${amount} of audio ${seconds === 1 ? "is" : "are"} missing.`
+    : null;
+  const left = file.minutesLeft;
+  const room = left === null ? null
+    : left === 0 ? "The disk has room for less than a minute more."
+    : `The disk has room for about ${left} more minute${left === 1 ? "" : "s"}.`;
+  if (missing && room) return `${missing} ${room}`;
+  return missing ?? (room && `${room} Free some space to record longer.`);
+}
+
 /** Keep provider diagnostics and meeting content off the shareable indicator. */
 export function captionInterruption(kind: import("../generated/ipc-types.js").CaptionInterruption | null | undefined): string {
   switch (kind) {
