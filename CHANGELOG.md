@@ -28,6 +28,10 @@ No installer release is claimed by this entry. See
 - A model or tool can take as long to download as your connection needs. Before, every download was
   cut off after five minutes, so the larger models could not be installed on an ordinary connection.
   A download that receives nothing for two minutes stops and says so (KNEG-731).
+- Quitting or a crash during a model download no longer leaves the unfinished file, up to 20 GB, on
+  the disk for good. The next start removes it, and also what an earlier version left in the same
+  folder. An unfinished Parakeet or Nemotron model goes when you install that model again
+  (KNEG-743).
 - Uninstalling from Windows' list of installed apps finishes. In v0.2.0 it removed the application,
   then stopped with an error and left the entry and the shortcuts. If that happened to you, start
   `uninstall.exe` in the folder where KnegisWhisper was installed, normally

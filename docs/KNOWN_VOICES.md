@@ -256,6 +256,8 @@ installation. A staging directory is verified before publication. Failed
 replacement preserves/restores the previous runtime. A Windows exclusive file
 lease serializes extraction and repair across processes, releases on crash, and
 stays held until blocking publication finishes even if its caller is cancelled.
+What an installation leaves because the process ended is removed at the next
+start, unless another copy of the application is using Known voices then.
 A locked streaming-server/CLI directory is never renamed or removed by repair.
 
 The initial native spike crashed after resolving an unrelated ONNX Runtime 1.17.1

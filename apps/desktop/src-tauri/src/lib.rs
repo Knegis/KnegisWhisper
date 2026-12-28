@@ -25,6 +25,7 @@ mod dictation;
 mod earlier_models;
 mod gguf_check;
 mod integrations;
+mod interrupted_downloads;
 mod known_voices;
 mod known_voices_native;
 mod vocabulary;
@@ -156,6 +157,7 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
             // Where temporary audio was before `audio_temp_dir` was private.
             // Nothing writes there now, so nothing else ever removes it.
             kw_transcription_core::scratch::remove_abandoned(&old_audio_dir());
+            interrupted_downloads::clean_up();
         }
         single_instance::Claim::Taken => {
             tracing::warn!(

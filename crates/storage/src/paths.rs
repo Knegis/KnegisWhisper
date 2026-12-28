@@ -435,6 +435,9 @@ mod tests {
         std::fs::rename(&staged, &installed).unwrap();
 
         assert_eq!(std::fs::read(&installed).unwrap(), b"weights");
+        // The download keeps a file open in the folder, and Windows would refuse
+        // the rename below for that alone.
+        drop(staging);
         #[cfg(windows)]
         assert!(
             std::fs::rename(cache.path(), root.path().join("moved")).is_err(),

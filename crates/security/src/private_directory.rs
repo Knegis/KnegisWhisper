@@ -5,10 +5,65 @@
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+/// What [`model_staging`] calls its folders, before some random characters.
+const MODEL_STAGING: &str = ".model-download-";
+
+/// The folder one model is downloaded into and checked in. Dropping it removes
+/// the folder with everything in it.
+///
+/// Quitting and a crash end the process without dropping anything.
+/// [`abandoned_model_staging`] finds what they left.
+#[derive(Debug)]
+pub struct ModelStaging {
+    // Dropped in this order: the folder is gone before the lock is released.
+    directory: tempfile::TempDir,
+    _lock: DownloadsLock,
+}
+
+impl ModelStaging {
+    pub fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// The lock on `model-downloads.lock` in a folder models are downloaded into.
+///
+/// Every download holds it, shared with the others, for as long as its own
+/// folder is there. The file is never deleted: another copy of the application
+/// may have it open, and would then hold a lock nobody else can see.
+#[derive(Debug)]
+struct DownloadsLock(std::fs::File);
+
+impl DownloadsLock {
+    fn open(parent: &Path) -> std::io::Result<Self> {
+        let path = parent.join("model-downloads.lock");
+        // For reading too: over NFS a shared lock needs that, and taking the
+        // lock alone needs writing.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map(Self)
+            .map_err(|error| {
+                std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            })
+    }
+}
+
+impl Drop for DownloadsLock {
+    fn drop(&mut self) {
+        // By hand, because closing the file is not always enough: a program
+        // that is being started can have it open too for a moment.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Isolate one model installation while downloading and verifying its files.
-pub fn model_staging(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+pub fn model_staging(parent: &Path) -> std::io::Result<ModelStaging> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".model-download-");
+    builder.prefix(MODEL_STAGING);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -16,10 +71,50 @@ pub fn model_staging(parent: &Path) -> std::io::Result<tempfile::TempDir> {
     }
     #[cfg(target_os = "macos")]
     verify_publication_parent(&std::path::absolute(parent)?).map_err(std::io::Error::other)?;
-    let dir = builder.tempdir_in(parent)?;
+    let lock = DownloadsLock::open(parent)?;
+    // On a drive that knows no locks the model is installed all the same. Then
+    // `abandoned_model_staging` can't get the lock either, and finds nothing.
+    let _ = lock.0.lock_shared();
+    let directory = builder.tempdir_in(parent)?;
     #[cfg(target_os = "macos")]
-    crate::macos_acl::private(&open_acl_directory(dir.path())?, true)?;
-    Ok(dir)
+    crate::macos_acl::private(&open_acl_directory(directory.path())?, true)?;
+    Ok(ModelStaging {
+        directory,
+        _lock: lock,
+    })
+}
+
+/// The folders a [`model_staging`] left in `parent` because its process ended.
+///
+/// None while a download into `parent` is running, also in another copy of the
+/// application: two profiles can use the same models through a link.
+#[must_use]
+pub fn abandoned_model_staging(parent: &Path) -> Vec<PathBuf> {
+    let left = folders_named(parent, MODEL_STAGING);
+    if left.is_empty() {
+        return left;
+    }
+    // Tried after the listing. A download takes the lock before it makes its
+    // folder, so one that began in the meantime is not in the list.
+    match DownloadsLock::open(parent) {
+        Ok(lock) if lock.0.try_lock().is_ok() => left,
+        _ => Vec::new(),
+    }
+}
+
+/// The folders in `parent` whose name starts with `prefix`. A link to a folder
+/// is not one, so what it points to is left alone.
+#[must_use]
+pub fn folders_named(parent: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 #[derive(Debug)]
@@ -610,6 +705,69 @@ mod tests {
     }
 
     use super::*;
+
+    /// Ends in the middle of a download, as Quit does: nothing is dropped.
+    #[test]
+    fn interrupted_download_child() {
+        let Some(folder) = std::env::var_os("KW_MODEL_STAGING_EXIT_TEST_FOLDER") else {
+            return;
+        };
+        let staging = model_staging(Path::new(&folder)).unwrap();
+        std::fs::write(staging.path().join("model"), b"unfinished").unwrap();
+        std::process::exit(71);
+    }
+
+    /// KNEG-743: Quit drops nothing, so up to 20 GB stayed on the disk for good.
+    #[test]
+    fn a_download_its_process_left_is_abandoned_once_none_is_running_beside_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "private_directory::tests::interrupted_download_child",
+                "--nocapture",
+            ])
+            .env("KW_MODEL_STAGING_EXIT_TEST_FOLDER", parent.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71));
+
+        let running = model_staging(parent.path()).unwrap();
+        assert!(abandoned_model_staging(parent.path()).is_empty());
+        let downloading = running.path().to_owned();
+        drop(running);
+        assert!(!downloading.exists());
+
+        let left = abandoned_model_staging(parent.path());
+        assert_eq!(left.len(), 1);
+        assert!(left.iter().all(|folder| folder.join("model").is_file()));
+    }
+
+    #[test]
+    fn a_file_or_a_link_with_such_a_name_is_not_one_of_the_folders() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = parent.path().join(".staged-a1B2c3");
+        let installed = parent.path().join("installed");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::write(parent.path().join(".staged-file"), b"keep").unwrap();
+        let link = parent.path().join(".staged-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&installed, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&installed)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert_eq!(folders_named(parent.path(), ".staged-"), [folder]);
+        assert!(folders_named(&parent.path().join("none"), ".staged-").is_empty());
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+    }
 
     #[test]
     fn local_input_reads_the_selected_regular_file_handle() {

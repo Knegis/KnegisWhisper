@@ -111,7 +111,8 @@ then stops with an error and leaves the entry and the shortcuts.
 - Local audio/video import is supported. URL import is disabled.
 - A model download that breaks off starts from the beginning the next time. That can also happen
   when the computer goes to sleep, so keep it awake during a large download. A download that is
-  running can only be stopped by quitting.
+  running can only be stopped by quitting. The next start then frees the disk space, except for
+  Parakeet, Nemotron and Pyannote Segmentation, where installing the same model again does.
 
 ## Platforms and privacy
 

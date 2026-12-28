@@ -167,6 +167,22 @@ maintained in place rather than appended to, because its purpose is to be curren
     SQLite merges that part itself.
   - *Found* on the way, and older than this change: SQLite can leave a copy of a deleted line in the
     unused part of a page (KNEG-751).
+- **Quitting during a download left its file for good.** Each download has a folder of its own and
+  removes it when it ends, but Quit and a crash end the process first. A folder can hold 19.8 GB,
+  each new try made another, and nothing looked for them. The start now finds them while it holds
+  the lock on the data folder, before anything can begin a download, and removes them in the
+  background.
+  - That lock covers one profile, and a test profile often borrows the installed application's
+    models through a link. So a download also holds a lock in the folder it downloads into,
+    `model-downloads.lock`, and nothing is removed there while one does. Going by age was rejected,
+    because a download may now take hours.
+  - Files called `.partial`, which 0.2.0 wrote, go too. On Windows, the only system it was released
+    for, one that a program has open stays. What an unfinished installation of Known voices left
+    goes as well.
+  - Parakeet, Nemotron and Pyannote Segmentation keep their unfinished folder until the same model
+    is installed again, as before: its name is fixed, so a late removal could hit a new download.
+  - *Checked* with small files, one test ending a real process. *Not tried* with a real download, or
+    with 20 GB on a slow disk.
 - **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
   only when something else was wrong too, such as captions that had stopped. Only the function that
   writes the sentence had a test. The page itself has one now.

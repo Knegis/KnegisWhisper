@@ -1316,7 +1316,7 @@ pub(crate) async fn download_gguf(
 
     let verdict = verified_by(size, digest);
     // After the rename, never before: the record stores the length and mtime of
-    // the file at its final path, and a record written against the `.partial`
+    // the file at its final path, and a record written against the staged copy
     // would describe something that no longer exists.
     //
     // A failure here is logged and not returned. The model is installed and

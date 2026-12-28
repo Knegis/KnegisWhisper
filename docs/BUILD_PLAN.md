@@ -258,8 +258,8 @@ Live calls stay unverified and `PLATFORM_SUPPORT.md` now has a table saying so p
   measured — including **both macOS ones**, which whisper.cpp does not publish. CPU builds: an
   accelerated build is 15–25× the download, needs a matching driver, and fails at launch in a way
   that reads as a broken install.
-- GGUF download through `network-policy` with `.partial`-then-rename, held to an **exact** length
-  and to a **SHA-256**, both from the registry, and the partial deleted on either refusal. All 39
+- GGUF download through `network-policy` into a folder of its own, then a rename. Held to an **exact**
+  length and to a **SHA-256**, both from the registry, and the copy deleted on either refusal. All 39
   published objects — 35 models and 4 drafters — carry a digest as of 2026-08-31. Seven were
   downloaded and hashed here, one per publishing organisation; the other thirty-two are Hugging
   Face's stated `lfs.oid`, which is a real digest of the object but arrives over the same channel
