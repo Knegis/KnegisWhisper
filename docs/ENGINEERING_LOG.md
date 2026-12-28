@@ -39,6 +39,11 @@ maintained in place rather than appended to, because its purpose is to be curren
   uninstallers built from the generated script, in temporary folders: the old script fails there in
   the way people met. The tests before used a dummy file, which nothing holds open. *Not tried* on
   an installed copy, or with the administrator prompt.
+  - Setup won't use the older version's folder when it is missing, or when ordinary users can change
+    it, which v0.1.x and v0.2.0 allowed. Its message says which choice to make, and to pick a new
+    folder under Program Files, since the next page starts with the refused one. Someone who goes on
+    from there has installed it, so Setup then ends with exit code 0. *Checked* by running those
+    lines of the script with a stand-in for the check. The old program stays in its folder.
 - **The other participants went missing when the sound output changed.** A meeting listened to the
   output that was the default at Start. Windows leaves it there when the default moves, and an idle
   output delivers nothing, so nothing reported an error. After each drain the recorder now asks which

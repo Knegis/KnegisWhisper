@@ -76,9 +76,9 @@ the broker did that: the application was deleted, the uninstaller stopped with e
 code 2, and the entry and the shortcuts stayed. The broker now runs a copy,
 `uninstall-copy.exe`, from the installation folder, which only administrators can
 change, and deletes it afterwards. It makes the copy before the chosen personal data
-is deleted. An installer that replaces an older version does the same from its
-protected staging folder, because every uninstaller from v0.2.0 on stops in this way
-when it is started in place.
+is deleted. If that fails, it says why and offers to try again. An installer that
+replaces an older version does the same from its protected staging folder, because
+every uninstaller from v0.2.0 on stops in this way when it is started in place.
 
 Before it deletes anything, the uninstall section checks that `uninstall.exe` can be
 moved. The v0.2.0 installer starts it in place when someone goes back to v0.2.0. It

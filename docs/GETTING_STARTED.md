@@ -159,7 +159,7 @@ See [the implementation record](UNINSTALL_IMPLEMENTATION.md).
 ### Published v0.1.1 and older uninstallers
 
 **These uninstallers keep your notes, recordings and saved credentials,
-even if you select ?Delete app data?.** That checkbox removes different folders
+even if you select “Delete app data”.** That checkbox removes different folders
 from the ones used for the main application data. This is tracked in
 [KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-545).
 

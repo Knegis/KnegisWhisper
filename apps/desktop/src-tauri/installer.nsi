@@ -373,7 +373,9 @@ Function PageLeaveReinstall
       ExecWait '$R1' $0
     ${Else}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      !insertmacro CheckMachineRoot "$4" "--check-installed-root" "Choose $\"$(dontUninstall)$\" to install without removing the old version first."
+      StrCpy $R8 "$(dontUninstall)"
+      ${IfThen} $R0 = 0 ${|} StrCpy $R8 "$(addOrReinstall)" ${|} ; the same version has other choices
+      !insertmacro CheckMachineRoot "$4" "--check-installed-root" "Choose $\"$R8$\" and, on the next page, a new folder under $PROGRAMFILES64."
       ; An NSIS program keeps its own file open until it ends, so the installed
       ; uninstaller can't remove itself. Run a copy from the protected stage.
       Delete "$MachineStage\uninstall.exe"
@@ -569,7 +571,7 @@ FunctionEnd
 
 
 Section EarlyChecks
-  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Start Setup again and choose another folder."
+  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Start Setup again and choose a new folder under $PROGRAMFILES64."
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -795,6 +797,7 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
+  SetErrorLevel 0
   Call CleanupMachineStage
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app

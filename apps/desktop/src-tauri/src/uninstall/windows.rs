@@ -592,7 +592,8 @@ struct UninstallerCopy(PathBuf);
 impl UninstallerCopy {
     fn new(dir: &Path) -> Result<Self> {
         let copy = Self(dir.join("uninstall-copy.exe"));
-        std::fs::copy(dir.join("uninstall.exe"), &copy.0)?;
+        std::fs::copy(dir.join("uninstall.exe"), &copy.0)
+            .map_err(|e| format!("Could not copy uninstall.exe to {}: {e}", copy.0.display()))?;
         Ok(copy)
     }
 }
@@ -663,7 +664,7 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
     let result = (|| -> Result<bool> {
         retry(!quiet, || require_idle(&dir))?;
         // Before "R": after it, the data the person chose is deleted.
-        let uninstaller = UninstallerCopy::new(&dir)?;
+        let uninstaller = retry(!quiet, || UninstallerCopy::new(&dir))?;
         pipe.write_all(b"R")?;
         let mut choice = [0];
         pipe.read_exact(&mut choice)?;
@@ -964,7 +965,8 @@ mod tests {
     #[test]
     fn an_uninstaller_that_cannot_be_copied_leaves_nothing_behind() {
         let temp = tempfile::tempdir().unwrap();
-        assert!(UninstallerCopy::new(temp.path()).is_err());
+        let refused = UninstallerCopy::new(temp.path()).err().unwrap();
+        assert!(refused.to_string().contains("uninstall-copy.exe"));
         assert!(std::fs::read_dir(temp.path()).unwrap().next().is_none());
     }
     #[test]

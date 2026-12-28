@@ -92,8 +92,9 @@ FunctionEnd
 
 Function .onInit
   Call CreateMachineStage''', 1)
-    text = text.replace("Function .onInstSuccess\n", "Function .onInstSuccess\n  Call CleanupMachineStage\n")
-    text = text.replace("Section EarlyChecks\n", 'Section EarlyChecks\n  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Start Setup again and choose another folder."\n')
+    # A refused folder has set exit code 2, and the person can go on from there.
+    text = text.replace("Function .onInstSuccess\n", "Function .onInstSuccess\n  SetErrorLevel 0\n  Call CleanupMachineStage\n")
+    text = text.replace("Section EarlyChecks\n", 'Section EarlyChecks\n  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Start Setup again and choose a new folder under $PROGRAMFILES64."\n')
     for exe in ("MicrosoftEdgeWebview2Setup.exe", "MicrosoftEdgeWebView2RuntimeInstaller.exe"):
         text = text.replace("$TEMP\\" + exe, "$MachineStage\\" + exe)
     text = text.replace(r'StrCpy $6 "$MachineStage\MicrosoftEdgeWebview2Setup.exe"', 'StrCpy $6 "bootstrapper"')
@@ -180,7 +181,9 @@ Function .onInit
     prior = 'ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""\n      ' + old
     assert text.count(prior) == 1
     text = text.replace(prior, r'''ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      !insertmacro CheckMachineRoot "$4" "--check-installed-root" "Choose $\"$(dontUninstall)$\" to install without removing the old version first."
+      StrCpy $R8 "$(dontUninstall)"
+      ${IfThen} $R0 = 0 ${|} StrCpy $R8 "$(addOrReinstall)" ${|} ; the same version has other choices
+      !insertmacro CheckMachineRoot "$4" "--check-installed-root" "Choose $\"$R8$\" and, on the next page, a new folder under $PROGRAMFILES64."
       ; An NSIS program keeps its own file open until it ends, so the installed
       ; uninstaller can't remove itself. Run a copy from the protected stage.
       Delete "$MachineStage\uninstall.exe"

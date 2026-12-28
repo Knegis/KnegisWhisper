@@ -37,6 +37,9 @@ No installer release is claimed by this entry. See
   `uninstall.exe` in the folder where KnegisWhisper was installed, normally
   `C:\Program Files\KnegisWhisper`. If you want to keep using KnegisWhisper, install this version
   over it instead (KNEG-732).
+- Setup no longer installs into a folder that ordinary users can change, because a program there can
+  be replaced. If your earlier version is in one, Setup says how to go on. The old program then
+  stays in its folder until you delete it.
 - On Windows, a meeting goes on recording the other participants when Windows changes its default
   sound output, for instance to headphones you connect. Before, it only recorded the output that was
   the default at the start, and nothing said so. A call app that plays on another output than the

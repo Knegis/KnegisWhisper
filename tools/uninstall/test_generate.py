@@ -65,6 +65,20 @@ class TemplateContracts(unittest.TestCase):
         macro = generate.generate().split("!macro CheckMachineRoot", 1)[1].split("!macroend", 1)[0]
         self.assert_in_order(macro, ["BringToFront", "MessageBox MB_OK", "${PATH}", "${NEXT}", "/SD IDOK", 'Abort "'])
 
+    def test_the_advice_after_a_refused_old_folder_leads_to_an_installation(self):
+        # The next page starts with the refused folder, and the page for the same version has no
+        # choice that says not to uninstall.
+        leave = generate.generate().split("Function PageLeaveReinstall", 1)[1].split("FunctionEnd", 1)[0]
+        self.assert_in_order(leave, [
+            'StrCpy $R8 "$(dontUninstall)"',
+            '${IfThen} $R0 = 0 ${|} StrCpy $R8 "$(addOrReinstall)" ${|}',
+            '"--check-installed-root" "Choose $\\"$R8$\\" and, on the next page, a new folder under $PROGRAMFILES64."'])
+
+    def test_a_finished_setup_reports_success(self):
+        # A refused folder sets exit code 2, and the person can go on from there.
+        success = generate.generate().split("Function .onInstSuccess", 1)[1]
+        self.assert_in_order(success, ["SetErrorLevel 0", "FunctionEnd"])
+
     def test_prerequisite_runs_from_fresh_protected_staging(self):
         text = generate.generate()
         section = text.split("Section WebView2", 1)[1].split("SectionEnd", 1)[0]
