@@ -114,6 +114,7 @@ kw-audio-core.workspace = true
 [target.'cfg(windows)'.dev-dependencies.windows]
 workspace = true
 features = [
+    "Win32_System_DataExchange",
     "Win32_System_StationsAndDesktops",
     "Win32_Security",
     "Win32_Foundation",

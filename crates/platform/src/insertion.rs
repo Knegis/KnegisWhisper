@@ -1,9 +1,13 @@
 //! Getting dictated text to the cursor.
 //!
-//! The strategy is always *clipboard plus a synthetic paste keystroke*, never
-//! direct character injection. That is upstream's choice and it is the right
-//! one: injection loses non-ASCII text, fights input-method editors, and is far
+//! The strategy is *clipboard plus a synthetic paste keystroke*, not direct
+//! character injection. That is upstream's choice and it is the right one:
+//! injection loses non-ASCII text, fights input-method editors, and is far
 //! slower for anything longer than a few words.
+//!
+//! The one exception, on Windows, is a clipboard that couldn't be given back,
+//! such as a file copied in Explorer. It is left alone and the text is typed
+//! as Unicode instead: losing what someone copied is worse than slow typing.
 //!
 //! The subtle part, and the reason this is a module rather than three lines, is
 //! the clipboard restore. Dictation has to borrow the clipboard, so it has to
@@ -195,7 +199,7 @@ impl<C: Clipboard, K: PasteKeystroke> TextInserter<C, K> {
 
         let destination = self.keystroke.destination();
         let (original, sequence) = match self.clipboard.stage(text) {
-            Err(PlatformError::PreserveImage) => {
+            Err(PlatformError::PreserveClipboard) => {
                 self.keystroke.direct(text, destination)?;
                 return Ok(Insertion {
                     keystroke_sent: true,
@@ -322,16 +326,17 @@ impl Clipboard for SystemClipboard {
             image
         } else if clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
             let mut value = String::new();
+            // Text that its owner promised but doesn't hand over can't be put
+            // back either.
             formats::Unicode
                 .read_clipboard(&mut value)
-                .map_err(clipboard_error)?;
+                .map_err(|_| PlatformError::PreserveClipboard)?;
             ClipboardSnapshot::Text(Some(value))
         } else if clipboard_win::count_formats() == Some(0) {
             ClipboardSnapshot::Text(None)
         } else {
-            return Err(PlatformError::Clipboard(
-                "The clipboard contains non-text content that cannot be restored.".into(),
-            ));
+            // A copied file, for instance: neither text nor an image.
+            return Err(PlatformError::PreserveClipboard);
         };
         // Windows synthesizes formats at CloseClipboard. A sequence captured
         // before closing can be obsolete before the paste is even sent. Put a

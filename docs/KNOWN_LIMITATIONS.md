@@ -65,6 +65,10 @@ then stops with an error and leaves the entry and the shortcuts.
   (KNEG-736).
 - A dictation that failed to transcribe is kept in memory for another try, so
   quitting loses it (KNEG-706).
+- While the clipboard holds a copied file, or a picture that can't be put back,
+  dictation on Windows types the text instead of pasting it. Text with line
+  breaks isn't typed, because that could send a message. It is kept for copying.
+  Once you have copied it, dictation pastes again.
 - GPT-OSS 20B and LFM2.5 8B MoE always reason before they answer, so cleanup and
   summaries on this computer take longer with them. A dictation can wait a minute
   or more for its text. Until then you can't cancel it or start another, and

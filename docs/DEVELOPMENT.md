@@ -202,6 +202,9 @@ node tools/ci/native-windows.mjs
 node tools/ci/performance.mjs --samples 11 --runner local --baselines tools/ci/performance-baselines
 ```
 
+The clipboard check stops at its first step while another program holds a hidden
+window station in your Windows session. A browser that runs in the background can.
+
 [Native instructions](WORKFLOW_EVIDENCE.md) cover optional installed-model
 checks. Hosted measurements use `--runner windows-ci`. An unknown machine
 records measurements and warns. A regression against a matching

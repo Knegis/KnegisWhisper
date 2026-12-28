@@ -167,6 +167,22 @@ maintained in place rather than appended to, because its purpose is to be curren
     SQLite merges that part itself.
   - *Found* on the way, and older than this change: SQLite can leave a copy of a deleted line in the
     unused part of a page (KNEG-751).
+- **After a file was copied, no dictation was inserted.** Since 26 November the clipboard isn't
+  borrowed when it holds something that can't be copied aside. Some pictures are like that, and for
+  them the text is typed directly. A copied file only got a refusal, with a message that the
+  clipboard was busy. The text is now typed whenever the contents can't be copied aside, also when a
+  program announces text but doesn't hand it over. Copying the file's formats aside was rejected:
+  several belong to Explorer, and nothing says that they mean the same when another program puts
+  them back. So was pasting anyway, as v0.2.0 did: the dictated text then took the file's place.
+  *Still refused:* text with line breaks, because a typed Enter can send a message. The message now
+  gives the clipboard as the reason, in general terms, because the formats don't tell what was
+  copied. *Not changed:* a clipboard with text is still borrowed, so a file or formatting beside the
+  text is lost. *Checked* on a private clipboard with a list of files: the contents stay, and typing
+  is asked for once. A stand-in takes that call, so no key is sent. *Not tried:* a file copied in
+  Explorer itself, or the typing in another program.
+  - The clipboard test makes a hidden window station of its own and refuses one that exists. A
+    running browser can hold that one, as Edge did here in the background. The checks above used a
+    temporary copy of the test that joined it while its clipboard was empty.
 - **Quitting during a download left its file for good.** Each download has a folder of its own and
   removes it when it ends, but Quit and a crash end the process first. A folder can hold 19.8 GB,
   each new try made another, and nothing looked for them. The start now finds them while it holds

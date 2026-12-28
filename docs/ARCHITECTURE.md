@@ -213,6 +213,8 @@ Dictation button / overlay / global shortcut
    There is no transaction spanning SQLite and another application's editor.
    Windows [screenshot handling](../crates/platform/src/insertion/screenshot.rs)
    restores supported image data only while the clipboard is still ours.
+   With a copied file, or an image it can't restore, insertion leaves the
+   clipboard alone and types the text directly.
 4. Failed paste with a history row points back to Dictation. Without a saved
    row the main window shows [PendingPaste](../apps/desktop/src/components/PendingPaste.tsx)
    across pages. Each dismissal names the item. These copies live in memory

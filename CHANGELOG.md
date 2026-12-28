@@ -63,6 +63,10 @@ No installer release is claimed by this entry. See
   the application still opens, and says why when a local model is needed (KNEG-737).
 - Live captions from a cloud service no longer stop after 10,000 messages. In a long meeting they
   could end for good, and nothing on screen said so (KNEG-745).
+- After you copy a file in Explorer, dictation types the text directly and leaves the file on the
+  clipboard. The same goes for other content that is neither text nor a picture. In v0.2.0 the
+  dictated text took the file's place there. Text with line breaks can't be typed this way, so it
+  is kept for copying. This hasn't been tried in the application itself (KNEG-740).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

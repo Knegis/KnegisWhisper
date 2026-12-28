@@ -95,9 +95,10 @@ mod browser_portal_tests {
 pub enum PlatformError {
     #[error("clipboard: {0}")]
     Clipboard(String),
-    /// A known image with opaque formats, detected before any mutation.
-    #[error("the image cannot be temporarily replaced without losing data")]
-    PreserveImage,
+    /// The clipboard holds something that couldn't be put back exactly, found
+    /// before any mutation.
+    #[error("the clipboard cannot be borrowed without losing what it holds")]
+    PreserveClipboard,
     #[error("the clipboard was left untouched and direct text input was unavailable")]
     DirectInputUnavailable,
 

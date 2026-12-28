@@ -50,9 +50,9 @@ impl Inserter for ClipboardInserter {
         let insertion = inserter.insert(text).await.map_err(|err| {
             DictationError::Insertion(match err {
                 kw_platform::PlatformError::Clipboard(_) => InsertionFailure::Clipboard,
-                kw_platform::PlatformError::PreserveImage
+                kw_platform::PlatformError::PreserveClipboard
                 | kw_platform::PlatformError::DirectInputUnavailable => {
-                    InsertionFailure::PreservedImage
+                    InsertionFailure::PreservedClipboard
                 }
                 kw_platform::PlatformError::Unsupported(_) => InsertionFailure::Unsupported,
                 _ => InsertionFailure::Destination,
