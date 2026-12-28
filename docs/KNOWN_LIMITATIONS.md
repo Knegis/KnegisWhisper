@@ -48,6 +48,13 @@ then stops with an error and leaves the entry and the shortcuts.
   not opened again. Start a new recording to use it (KNEG-708).
 - A dictation that failed to transcribe is kept in memory for another try, so
   quitting loses it (KNEG-706).
+- GPT-OSS 20B and LFM2.5 8B MoE always reason before they answer, so cleanup and
+  summaries on this computer take longer with them. A dictation can wait a minute
+  or more for its text. Until then you can't cancel it or start another, and
+  quitting can lose it. If the reasoning runs too long, the dictation is inserted
+  as you said it, and a summary stops with a message. LFM2 2.6B sometimes reasons
+  first as well, according to its maker. A dictation is then inserted as you said
+  it (KNEG-735).
 - Replay seeks use available segment timings. Recordings without those timings
   can have only a whole-recording playback cue.
 - A meeting's note is saved once its whole recording is transcribed. If the application ends

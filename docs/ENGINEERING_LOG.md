@@ -51,6 +51,29 @@ maintained in place rather than appended to, because its purpose is to be curren
     rejected: it would miss dated versions and the same model at another address. OpenAI's own
     `chunking_strategy` was too, because its page doesn't say that the limit then counts per piece.
   - *Rests on* OpenAI's pages and other people's reports. *Not tried* with a key.
+- **Local models that reason first left cleanup without an answer.** `llama-server` lets a model
+  reason whenever its chat template can, and the reasoning counts against the reply's limit. Cleanup
+  and summaries ask for no reasoning, but the local route dropped that. It affects 18 of the 35
+  local models, judged by their templates and model cards.
+  - *Measured* on the pinned b9763 with the application's own cleanup request, sent by a script, one
+    run each: Qwen3.5 2B and Qwen3 1.7B lost 6 of 6 cleanups after 12 to 21 seconds, the whole limit
+    spent on reasoning. With `enable_thinking: false` all 6 were answered in 1 to 4 seconds. Not
+    every answer was good: Qwen3 1.7B left one sentence almost as it was and dropped the last word
+    of another. *Read, not run:* summaries, anything inside the application, the larger Qwen models,
+    Gemma 4, GPT-OSS 20B and LFM2.5 8B MoE.
+  - Each local request now carries one word in `chat_template_kwargs`: `reasoning_effort: "low"` for
+    the two models that can't stop, `enable_thinking: false` for all others, so Qwen gets exactly
+    the request that was measured. The registry's `supportsThinking` isn't used: it misses nine of
+    the 18. The two that can't stop also get 1,024 tokens more, which is a judgement. It goes by the
+    model the server has loaded, since cleanup uses a server that is already up.
+  - It is said in the request and not when the server starts. A later `llama-server` that doesn't
+    know the option wouldn't start. The price is that a field a later one ignores fails silently.
+    `thinking_budget_tokens` was rejected: it does nothing for GPT-OSS, and unfinished thoughts could
+    then be inserted as the cleaned text.
+  - LFM2 2.6B reasons for some prompts, according to its model card, and writes that into the answer.
+    Cleanup now throws such a reply away and inserts the text as it was said. *Read, not tried.*
+  - *Not changed:* Google's Gemini 3 models, Groq's GPT-OSS models and a server the person runs. All
+    can fail the same way (KNEG-748).
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

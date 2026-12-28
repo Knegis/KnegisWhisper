@@ -113,7 +113,7 @@ impl LocalEndpoint {
         self.waiting.try_lock().is_err()
     }
 
-    /// The running server's port, key and verified identity. Reading records a use.
+    /// The running server's port, model, key and verified identity. Reading records a use.
     #[must_use]
     pub fn server(&self) -> Option<LocalServer> {
         let server = self.server.read().ok().and_then(|held| held.clone());
@@ -357,6 +357,7 @@ impl LocalLlm {
         self.endpoint.set(Some(LocalServer {
             peer: running.peer(),
             port: chosen,
+            model: model_id.to_owned(),
             key: secret,
         }));
         if let Ok(mut held) = self.model.write() {
@@ -1840,6 +1841,7 @@ mod tests {
             .map(|response| response.status().as_u16());
         llm.stop().await;
 
+        assert_eq!(engine.model, MODEL, "requests go by the loaded model");
         assert_eq!(without_key.unwrap(), 401, "chat must need the key");
         assert_eq!(slots.unwrap(), 501, "the slots monitor must be off");
         assert_eq!(health.unwrap(), 200, "the readiness poll sends no key");
@@ -1974,6 +1976,7 @@ mod tests {
             peer: kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
                 .unwrap(),
             port,
+            model: "qwen2.5-1.5b-instruct-q5_k_m".to_owned(),
             key: Secret::new("a-test-key".to_owned()),
         }
     }

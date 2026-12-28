@@ -383,7 +383,9 @@ export function SettingsIntelligence({
                   chosen.models.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name}
-                      {m.supportsThinking ? " (reasons before answering)" : ""}
+                      {m.supportsThinking && provider !== "local"
+                        ? " (reasons before answering)"
+                        : ""}
                     </option>
                   ))
                 ) : (

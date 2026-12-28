@@ -38,6 +38,11 @@ No installer release is claimed by this entry. See
   speech without saying so, and the text was saved as complete. They now get about four minutes at
   a time, and an answer that still reaches the limit is asked for again in smaller parts. This
   hasn't been tried with a real key (KNEG-734).
+- Cleanup and summaries on this computer work with models that reason before they answer, such as
+  Qwen3.5 9B, the first one offered. They are now asked to answer at once. GPT-OSS 20B and LFM2.5
+  8B MoE can't do that, so they get room to reason first. Before, the reasoning used up the reply:
+  the dictation was inserted as you said it after a long wait, and a summary could fail. Only
+  cleanup with two small Qwen models has been tried, and not in the application itself (KNEG-735).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).
