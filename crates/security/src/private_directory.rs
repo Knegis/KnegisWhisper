@@ -126,6 +126,17 @@ pub fn folders_named(parent: &Path, prefix: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// What a private folder is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Temporary audio. Nothing may be moved into it.
+    Audio,
+    /// Models. A finished download is moved into it.
+    Models,
+    /// An export, on its way to where a person wants it.
+    Export,
+}
+
 #[derive(Debug)]
 pub struct PrivateDirectory {
     path: PathBuf,
@@ -159,7 +170,7 @@ impl PrivateDirectory {
         }
         let mut current = PathBuf::from(prefix.as_os_str());
         current.push(Component::RootDir);
-        let mut pins = vec![pin_windows_directory(&current, false)?];
+        let mut pins = vec![pin_windows_directory(&current, false).map_err(|e| e.to_string())?];
         let mut parts = components.peekable();
         while let Some(component) = parts.next() {
             let Component::Normal(name) = component else {
@@ -180,7 +191,7 @@ impl PrivateDirectory {
             }
             // A nested WebView profile can pin the database directory a
             // second time. Every such handle must allow child renames.
-            let directory = pin_windows_directory(&current, true)?;
+            let directory = pin_windows_directory(&current, true).map_err(|e| e.to_string())?;
             if missing || parts.peek().is_none() {
                 crate::file_acl::verify_private_directory_handle(&directory)?;
             }
@@ -194,18 +205,23 @@ impl PrivateDirectory {
 
     /// Create one private child of an existing trusted directory.
     pub fn create(parent: &Path, name: &str) -> Result<Self, String> {
-        Self::create_inner(parent, name, false)
+        Self::create_inner(parent, name, Purpose::Audio)
+    }
+
+    /// The same for models: a finished download can be moved into it.
+    pub fn create_for_models(parent: &Path, name: &str) -> Result<Self, String> {
+        Self::create_inner(parent, name, Purpose::Models)
     }
 
     /// Hold the destination ancestry against replacement while allowing an atomic file rename.
     /// On Windows the directory is private only where the chosen place can make it so.
     pub fn create_for_publication(parent: &Path, name: &str) -> Result<Self, String> {
-        Self::create_inner(parent, name, true)
+        Self::create_inner(parent, name, Purpose::Export)
     }
 
-    fn create_inner(parent: &Path, name: &str, publication: bool) -> Result<Self, String> {
+    fn create_inner(parent: &Path, name: &str, purpose: Purpose) -> Result<Self, String> {
         #[cfg(not(windows))]
-        let _ = publication;
+        let _ = purpose;
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err("invalid private directory name".into());
         }
@@ -222,28 +238,10 @@ impl PrivateDirectory {
             if !parent.is_absolute() {
                 return Err("private directory parent must be absolute".into());
             }
-            let mut pins = Vec::new();
-            let mut cumulative = PathBuf::new();
-            for component in parent.components() {
-                cumulative.push(component);
-                match component {
-                    Component::Prefix(_) => continue,
-                    Component::ParentDir | Component::CurDir => {
-                        return Err("invalid private directory parent".into())
-                    }
-                    _ => {}
-                }
-                // The scratch parent may also be the live profile. Windows
-                // needs write sharing on the destination directory to rename
-                // a verified database backup into place. Keep denying delete
-                // sharing on the directory itself and keep the scratch pin strict.
-                pins.push(pin_windows_directory(
-                    &cumulative,
-                    publication || cumulative == parent,
-                )?);
-            }
+            let mut pins =
+                pin_path(parent, purpose == Purpose::Export).map_err(|e| e.to_string())?;
             let path = parent.join(name);
-            pins.push(create_windows_directory(&path, publication)?);
+            pins.push(create_windows_directory(&path, purpose)?);
             Ok(Self { path, _pins: pins })
         }
         #[cfg(not(any(unix, windows)))]
@@ -511,11 +509,48 @@ fn create_unix_leaf(parent: &Path, name: &str) -> Result<PrivateDirectory, Strin
     })
 }
 
+/// Hold `path` and every folder above it open, so that none of them is renamed
+/// or replaced while something in it is used by its path.
+///
+/// Files may still be renamed in them, which Windows refuses in a folder that is
+/// held more strictly. These are the profile, where a checked backup gets its
+/// name, and folders other programs use as well, such as the home folder.
+///
+/// In a place a person chose, a folder further up may be closed to them: many
+/// company shares only let people pass through it to their own. With `chosen`
+/// such a folder is left out. Windows doesn't rename a folder while one in it is
+/// held.
 #[cfg(windows)]
-pub(crate) fn pin_windows_directory(
-    path: &Path,
-    publication: bool,
-) -> Result<std::fs::File, String> {
+pub(crate) fn pin_path(path: &Path, chosen: bool) -> std::io::Result<Vec<std::fs::File>> {
+    use std::io::{Error, ErrorKind};
+    let mut pins = Vec::new();
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        match component {
+            Component::Prefix(_) => continue,
+            Component::ParentDir | Component::CurDir => {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "a folder in its path is given as . or ..",
+                ))
+            }
+            _ => {}
+        }
+        match pin_windows_directory(&current, true) {
+            Ok(pin) => pins.push(pin),
+            Err(error)
+                if chosen && current != path && error.kind() == ErrorKind::PermissionDenied => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(pins)
+}
+
+/// Hold one folder open, so that it is neither renamed nor replaced. Files can
+/// be renamed in it only when `renames` allows that.
+#[cfg(windows)]
+fn pin_windows_directory(path: &Path, renames: bool) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -523,13 +558,14 @@ pub(crate) fn pin_windows_directory(
     };
     let file = std::fs::OpenOptions::new()
         .access_mode(FILE_GENERIC_READ.0)
-        .share_mode(FILE_SHARE_READ.0 | if publication { FILE_SHARE_WRITE.0 } else { 0 })
+        .share_mode(FILE_SHARE_READ.0 | if renames { FILE_SHARE_WRITE.0 } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err("a folder in its path is a link, or isn't a folder".into());
+        return Err(std::io::Error::other(
+            "a folder in its path is a link, or isn't a folder",
+        ));
     }
     Ok(file)
 }
@@ -542,15 +578,16 @@ pub(crate) fn pin_windows_directory(
 #[cfg(windows)]
 pub(crate) fn create_windows_directory(
     path: &Path,
-    publication: bool,
+    purpose: Purpose,
 ) -> Result<std::fs::File, String> {
-    let private = !publication || access_can_be_restricted(path);
+    let private = purpose != Purpose::Export || access_can_be_restricted(path);
     if private {
         crate::file_acl::create_private_directory(path)?;
     } else {
         std::fs::create_dir(path).map_err(|e| e.to_string())?;
     }
-    let directory = pin_windows_directory(path, publication)?;
+    let directory =
+        pin_windows_directory(path, purpose != Purpose::Audio).map_err(|e| e.to_string())?;
     if private {
         crate::file_acl::verify_private_directory_handle(&directory)?;
     }
@@ -683,7 +720,12 @@ fn open_input(path: &Path, from_picker: bool) -> std::io::Result<std::fs::File> 
                 _ => return Err(invalid()),
             }
             if parts.peek().is_some() {
-                pins.push(pin_windows_directory(&current, true).map_err(Error::other)?);
+                match pin_windows_directory(&current, true) {
+                    Ok(pin) => pins.push(pin),
+                    // The person may only pass through it, as in `pin_path`.
+                    Err(error) if from_picker && error.kind() == ErrorKind::PermissionDenied => {}
+                    Err(error) => return Err(Error::other(error)),
+                }
             }
         }
         let sharing = if from_picker {
@@ -933,6 +975,24 @@ mod tests {
         for path in [r"\\server\share\a.md", r"\\?\UNC\server\share\a.md"] {
             assert!(!access_can_be_restricted(Path::new(path)), "{path}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_an_export_may_go_where_nothing_limits_who_opens_it() {
+        let parent = tempfile::tempdir().unwrap();
+        without_access_lists(|| {
+            let export = PrivateDirectory::create_for_publication(parent.path(), "export").unwrap();
+            let models = PrivateDirectory::create_for_models(parent.path(), "models").unwrap();
+            let audio = PrivateDirectory::create(parent.path(), "audio").unwrap();
+            let private = |directory: &PrivateDirectory| {
+                crate::file_acl::verify(directory.path(), crate::PathKind::Directory).is_confirmed()
+            };
+            assert_eq!(
+                [private(&export), private(&models), private(&audio)],
+                [false, true, true]
+            );
+        });
     }
 
     #[cfg(unix)]
@@ -1189,6 +1249,29 @@ mod tests {
             parent.path().join("replacement"),
         )
         .unwrap();
+    }
+
+    /// Other programs use the folders above the profile, such as the home
+    /// folder, and an export can go there.
+    #[cfg(windows)]
+    #[test]
+    fn files_beside_the_profile_can_be_renamed_while_its_audio_folder_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        let audio = PrivateDirectory::create(&profile, "audio").unwrap();
+        for folder in [home.path(), profile.as_path()] {
+            let draft = folder.join("settings.new");
+            std::fs::write(&draft, b"fixture").unwrap();
+            std::fs::rename(&draft, folder.join("settings")).unwrap();
+        }
+        crate::private_export::write(&home.path().join("export.md"), b"fixture", false).unwrap();
+
+        assert!(std::fs::rename(&profile, home.path().join("moved")).is_err());
+        let settings = home.path().join("settings");
+        assert!(std::fs::rename(&settings, audio.path().join("settings")).is_err());
+        drop(audio);
+        std::fs::rename(&profile, home.path().join("moved")).unwrap();
     }
 
     #[cfg(unix)]

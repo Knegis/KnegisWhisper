@@ -130,35 +130,21 @@ impl Directory {
 #[cfg(windows)]
 impl Directory {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        use crate::private_directory::pin_windows_directory;
-        use std::path::Component;
-        let mut current = PathBuf::new();
-        let mut pins = Vec::new();
-        for component in path.components() {
-            current.push(component);
-            match component {
-                Component::Prefix(_) => continue,
-                Component::ParentDir | Component::CurDir => {
-                    return Err(Error::other("Invalid export directory."))
-                }
-                _ => pins.push(pin_windows_directory(&current, true).map_err(Error::other)?),
-            }
-        }
         Ok(Self {
             path: path.into(),
-            _pins: pins,
+            _pins: crate::private_directory::pin_path(path, true)?,
         })
     }
 
     pub(super) fn verify_path(&self) -> Result<()> {
-        // The directory and every ancestor have an open handle denying delete sharing.
+        // The directory is held open, so neither it nor one above it can be replaced.
         Ok(())
     }
 
     pub(super) fn create_stage(&self, name: &OsStr) -> Result<Self> {
-        use crate::private_directory::create_windows_directory;
+        use crate::private_directory::{create_windows_directory, Purpose};
         let path = self.path.join(name);
-        let pin = create_windows_directory(&path, true).map_err(Error::other)?;
+        let pin = create_windows_directory(&path, Purpose::Export).map_err(Error::other)?;
         Ok(Self {
             path,
             _pins: vec![pin],

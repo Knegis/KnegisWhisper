@@ -241,7 +241,7 @@ fn create_model_fallback(profile: &Path, parent: &Path) -> std::io::Result<Priva
     // a handle on the folder denies writing, this application's own included.
     // The access list still decides who may write, and the folder still can't
     // be renamed or replaced.
-    PrivateDirectory::create_for_publication(parent, &name).map_err(|reason| {
+    PrivateDirectory::create_for_models(parent, &name).map_err(|reason| {
         std::io::Error::other(format!(
             "Local models can't be used now. The app couldn't open or make its folder for them, \
              {}: {reason}. Try again. If that doesn't help, delete that folder if it's there and \

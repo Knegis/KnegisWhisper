@@ -230,6 +230,14 @@ maintained in place rather than appended to, because its purpose is to be curren
     know the account, as inside a domain, the file is now as open as its folder, as in v0.2.0.
   - Windows is asked by drive letter. A folder that is a link or a mounted drive is refused already,
     so the letter names the right drive.
+  - Every folder above the chosen one was held open too. On many company shares a person may only
+    pass through those to reach their own, so the export failed there. Such a folder is now left
+    out. Windows doesn't rename a folder while one in it is held, so nothing is lost. The same goes
+    for a file chosen for import.
+  - The application holds the folders above its own data as well, and that refused writing. While it
+    ran, no program could rename a file directly in the home folder, and since `f34f231` an export
+    there failed for the same reason. Those handles now allow writing. The folder for temporary
+    audio still refuses it.
   - *Rests on* Microsoft's pages for FAT32, exFAT and shares. *Checked* with tests that stand in for
     a drive without access lists and for a number that no longer matches, and on WSL's share with new
     and replaced files, from the dialog and from the command line. *Not tried* with a real stick, or

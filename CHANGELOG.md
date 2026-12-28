@@ -76,6 +76,8 @@ No installer release is claimed by this entry. See
   transcript or summary. A USB stick formatted as FAT32 or exFAT can't store that limit, and a
   network share may not know your account. A file saved there gets the access of the folder you
   choose. This hasn't been tried with a real stick, or a share on another computer (KNEG-741).
+- While KnegisWhisper runs, other programs can rename files that are directly in your home folder.
+  Before, Windows refused that until you quit (KNEG-741).
 - A recording, video or OpenWhispr database you choose for import is kept open, so that the file
   imported is the one you chose. It is closed when it has been imported, when you choose another,
   when you leave the page, or when you close the window while nothing is being imported. Until then

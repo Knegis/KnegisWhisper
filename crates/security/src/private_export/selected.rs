@@ -384,6 +384,62 @@ mod tests {
         Ok(())
     }
 
+    /// A company share often lets people open their own folder and not the one
+    /// around it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_above_that_may_not_be_opened_stops_no_export() -> Result<()> {
+        struct Closed(PathBuf);
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                let _ = icacls(&self.0, &["/reset"]);
+            }
+        }
+        fn icacls(path: &Path, arguments: &[&str]) -> Result<()> {
+            let done = std::process::Command::new("icacls")
+                .arg(path)
+                .args(arguments)
+                .output()?;
+            let said = String::from_utf8_lossy(&done.stdout).into_owned();
+            done.status
+                .success()
+                .then_some(())
+                .ok_or(Error::other(said))
+        }
+        let dir = tempfile::tempdir()?;
+        let closed = Closed(dir.path().join("closed"));
+        let mine = closed.0.join("mine");
+        std::fs::create_dir_all(&mine)?;
+        let me = crate::file_acl::current_user_sid().map_err(Error::other)?;
+        icacls(
+            &mine,
+            &["/inheritance:r", "/grant", &format!("*{me}:(OI)(CI)F")],
+        )?;
+        icacls(&closed.0, &["/inheritance:r", "/grant:r", "*S-1-5-18:F"])?;
+        let looked = std::fs::read_dir(&closed.0).map(|_| ());
+        assert_eq!(
+            looked.map_err(|error| error.kind()),
+            Err(ErrorKind::PermissionDenied)
+        );
+
+        let path = mine.join("summary.md");
+        SelectedDestination::capture(path.clone())?.publish(b"first", false)?;
+        SelectedDestination::capture(path.clone())?.publish(b"second", true)?;
+        assert_eq!(std::fs::read(&path)?, b"second");
+        crate::private_export::write(&path, b"third", true)?;
+        assert_eq!(std::fs::read(&path)?, b"third");
+        assert_eq!(std::fs::read_dir(&mine)?.count(), 1);
+
+        // What can't be held is kept in place by the folder inside it.
+        let selected = SelectedDestination::capture(path)?;
+        icacls(&closed.0, &["/reset"])?;
+        let moved = dir.path().join("moved");
+        assert!(std::fs::rename(&closed.0, &moved).is_err());
+        drop(selected);
+        std::fs::rename(&closed.0, &moved)?;
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "requires KW_EXPORT_FOLDER on a FAT32, exFAT or network drive; writes test files"]
