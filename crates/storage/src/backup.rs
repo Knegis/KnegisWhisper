@@ -263,6 +263,43 @@ mod tests {
         db.close().await;
     }
 
+    /// Only a search index may disagree with its rows. Here one does, and a row
+    /// lacks a value that its table requires.
+    #[tokio::test]
+    async fn a_copy_with_any_other_fault_stops_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        let db = Db::open(&path).await.unwrap();
+        let mut connection = db.pool().acquire().await.unwrap();
+        for change in [
+            "INSERT INTO transcriptions(text) VALUES ('hello')",
+            "DELETE FROM transcriptions_fts_data WHERE id > 10",
+            "CREATE TABLE fixture (value)",
+            "INSERT INTO fixture VALUES (NULL)",
+            "PRAGMA writable_schema = ON",
+            "UPDATE sqlite_schema SET sql = 'CREATE TABLE fixture (value NOT NULL)' WHERE name = 'fixture'",
+            "PRAGMA writable_schema = OFF",
+            // Every connection reads the tables' rules again.
+            "PRAGMA schema_version = 1000",
+            "DELETE FROM _sqlx_migrations WHERE version = 2",
+        ] {
+            sqlx::query(change).execute(&mut *connection).await.unwrap();
+        }
+        let found: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().any(|row| row.starts_with(INDEX_MISMATCH)));
+        drop(connection);
+        let refused = before_upgrade(&path, db.pool()).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("verification failed"),
+            "{refused}"
+        );
+        db.close().await;
+    }
+
     /// KNEG-711: nothing ever removed a copy, so what was deleted lived on in it.
     #[tokio::test]
     async fn copies_go_after_a_while_or_when_something_is_deleted_for_good() {

@@ -59,23 +59,62 @@ pub async fn finish(pool: &SqlitePool) {
     }
 }
 
-/// Merge each search index into one part. Only then are entries that were
-/// marked as deleted left out, and [`connection`] overwrites the old parts.
-///
-/// FTS5 can also do this at every write (`secure-delete`). In the bundled
-/// SQLite, 3.46.0, that damages the index (migration 0031).
+/// Merge every search index. One that fails keeps no words in the others.
 async fn merge_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE '%USING fts5%'",
     )
     .fetch_all(pool)
     .await?;
+    let mut outcome = Ok(());
     for index in indexes {
-        sqlx::query(&format!("INSERT INTO {index}({index}) VALUES ('optimize')"))
+        outcome = outcome.and(merge_index(pool, &index).await);
+    }
+    outcome
+}
+
+/// Merge a search index into one part. Only then are entries that were marked
+/// as deleted left out, and [`connection`] overwrites the old parts.
+///
+/// FTS5 leaves them out only when it writes the last level of the index. After
+/// a deletion as large as what was indexed before it, everything can be on a
+/// lower level. The merge then copies the marks with their words, and the next
+/// one finds a single part and does nothing. So the index is made again in that
+/// case, and when it is damaged.
+///
+/// FTS5 can also remove words at every write (`secure-delete`). In the bundled
+/// SQLite, 3.46.0, that damages the index (migration 0031).
+async fn merge_index(pool: &SqlitePool, index: &str) -> Result<(), sqlx::Error> {
+    let merged = sqlx::query(&format!("INSERT INTO {index}({index}) VALUES ('optimize')"))
+        .execute(pool)
+        .await;
+    let again = match merged {
+        // Record 10 lists the levels. An empty one is two zeros, and no other
+        // level ends that way.
+        Ok(_) => {
+            sqlx::query_scalar(&format!(
+                "SELECT substr(block, -2) = x'0000' FROM {index}_data WHERE id = 10"
+            ))
+            .fetch_one(pool)
+            .await?
+        }
+        Err(error) if is_damage(&error) => true,
+        Err(error) => return Err(error),
+    };
+    if again {
+        sqlx::query(&format!("INSERT INTO {index}({index}) VALUES ('rebuild')"))
             .execute(pool)
             .await?;
     }
     Ok(())
+}
+
+/// `SQLITE_CORRUPT`, or `SQLITE_CORRUPT_VTAB` from a search index.
+fn is_damage(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| matches!(&*code, "11" | "267"))
 }
 
 async fn empty_log(pool: &SqlitePool) -> Result<(), sqlx::Error> {
@@ -278,6 +317,45 @@ mod tests {
         .unwrap();
         assert_eq!(left.len(), 1);
         db.close().await;
+    }
+
+    /// A merge alone kept every word here. See [`merge_index`].
+    #[tokio::test]
+    async fn no_word_stays_when_a_large_deletion_follows_a_small_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("notes.db")).await.unwrap();
+        for i in 0..300 {
+            dictate(&db, &format!("The zebrafish{i} budget was agreed")).await;
+        }
+        assert!(transcriptions::delete(db.pool(), 1).await.unwrap());
+        assert_eq!(transcriptions::clear(db.pool()).await.unwrap(), 299);
+        assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
+        assert_eq!(check(db.pool()).await, ["ok"]);
+        db.close().await;
+    }
+
+    /// The first kind of damage can be repaired, and is. The second can't.
+    #[tokio::test]
+    async fn a_damaged_index_keeps_no_words_in_the_others() {
+        for (damage, repaired) in [
+            ("DELETE FROM notes_fts_data WHERE id > 10", true),
+            ("DROP TABLE notes_fts_data", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open(&dir.path().join("notes.db")).await.unwrap();
+            // Two, because an index in one part isn't read when it is merged.
+            note(db.pool(), 1, "keepsake").await;
+            note(db.pool(), 2, "heirloom").await;
+            dictate(&db, "The zebrafish budget").await;
+            sqlx::query(damage).execute(db.pool()).await.unwrap();
+            assert_eq!(transcriptions::clear(db.pool()).await.unwrap(), 1);
+            assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
+            assert_eq!(merge_indexes(db.pool()).await.is_ok(), repaired);
+            if repaired {
+                assert_eq!(check(db.pool()).await, ["ok"]);
+            }
+            db.close().await;
+        }
     }
 
     /// A profile from before 0030 opens with its old leftovers in the file.

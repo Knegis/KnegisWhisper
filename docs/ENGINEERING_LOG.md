@@ -184,20 +184,31 @@ maintained in place rather than appended to, because its purpose is to be curren
 - **Naming a speaker was slow, and a search could stop working: one cause.** Migration 0030, which
   is in no release, turned on the option `secure-delete` in the search indexes, so that deleted
   words leave them at once. Every later change to a note then cost many times more, and the bundled
-  SQLite, 3.46.0, misreads the option for a word that one row says 128 times or more: when the row
-  is written again, the old entry stays. After a generated meeting of an hour was renamed and then
-  deleted, every search for "the" failed with "database disk image is malformed" (KNEG-750). SQLite's
-  check also calls a sound index damaged with this option. The copy made before an upgrade must pass
-  that check, so one deleted dictation was enough for the next upgrade to refuse to open the
-  database. Migration 0031 turns the option off and makes the indexes again. A permanent deletion
-  now merges the indexes, which drops what they had only marked, and an index no longer stops an
-  upgrade.
+  SQLite, 3.46.0, misreads the option when the places of one word in one row take 128 bytes or more:
+  when the row is written again, the old entry stays. That was *measured* from 64 times in a long
+  meeting, and from 126 when the word comes every few words. After a generated meeting of an hour was
+  renamed and then deleted, every search for "the" failed with "database disk image is malformed"
+  (KNEG-750). SQLite's check also calls a sound index damaged with this option. The copy made before
+  an upgrade must pass that check, so one deleted dictation was enough for the next upgrade to
+  refuse to open the database. Migration 0031 turns the option off and makes the indexes again. A
+  permanent deletion now merges the indexes, which drops what they had only marked, and an index no
+  longer stops an upgrade.
   - *Measured* with generated meetings of 9,000 words and the bundled SQLite, schema 30 against 31,
     in a library of 60 hours: naming a speaker 84 and 8 ms, saving a note 33 and 3 ms, 24 names at
     once 3.1 and 0.2 s, Delete forever 66 and 78 ms. With 200 hours, Delete forever took 101 and
     192 ms.
   - *Checked* also with random edits and deletions, comparing each search with an index made anew.
     With the option, both runs on a small library gave wrong answers. Without it none did.
+  - The first version only merged, and that isn't enough. FTS5 drops the marks only when it writes
+    the last level of an index. After a deletion as large as what was indexed before it, as Clear
+    history can be, it writes a lower one and copies the marks with their words. The next merge finds
+    one part and does nothing. Such an index is now made again. So is a damaged one, which ended the
+    merge before the others had their turn. Comparing searches couldn't show any of this, because a
+    marked word isn't found.
+  - *Measured* in the application's code by looking for each deleted word in the file, in 24 runs of
+    random use: words stayed after 44 of 499 deletions with a merge alone, and after none now.
+    Making both note indexes again took 1 s in a library of 200 hours. That is rare there: in 142
+    deletions from generated libraries of 20 and 200 hours, no index with anything in it needed it.
   - Keeping the option and writing the old and the new row in separate steps was rejected. It passed
     the same test, but every trigger would need it, the cost would stay, and SQLite has corrected
     more faults in the option since.
