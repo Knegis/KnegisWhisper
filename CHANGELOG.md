@@ -101,6 +101,12 @@ No installer release is claimed by this entry. See
   few seconds. The box also stays while the text is being written (KNEG-721).
 - Cleanup with the local model works after a pause too. The model starts when you start dictating.
   If it isn't ready within ten seconds, the text is inserted as you said it (KNEG-724).
+- **This computer** can be chosen for cleanup as soon as a text model is installed, and the
+  installed models come first in the list. Before, the choice was greyed out, and Dictation said
+  that Tidy up needed setup, whenever the model wasn't running (KNEG-747).
+- Cleanup saves the model its menu shows. Before, a change of provider kept the old provider's
+  model, and cleanup could quietly do nothing. If you changed provider in an earlier version,
+  press **Turn cleanup on** once to save the model that is shown (KNEG-747).
 - When the computer sleeps during a meeting, the message says so. The meeting still ends there, and
   what was recorded before is kept (KNEG-725).
 - Search finds words that begin with what you type, so "budget" finds "budgeten". Exported files

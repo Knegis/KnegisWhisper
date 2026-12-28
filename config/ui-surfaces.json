@@ -36,7 +36,7 @@
       "surfaceId": "settings.intelligence",
       "component": "apps/desktop/src/views/SettingsIntelligence.tsx",
       "built": true,
-      "note": "Configures the reasoning provider and model that tidy a dictation, and switches cleanup on. A provider that cannot be used yet is listed with the reason rather than being left out: an enterprise connector (Company accounts on screen) until its configuration is stored, and the local route until a model is running. Until the 2026-10-07 fix a stored enterprise configuration did not count, so none could ever be chosen for cleanup."
+      "note": "Configures the reasoning provider and model that tidy a dictation, and switches cleanup on. A provider that cannot be used yet is listed with the reason rather than being left out: an enterprise connector (Company accounts on screen) until its configuration is stored, and the local route until a model is installed. Until the 2026-10-07 fix a stored enterprise configuration did not count, so none could ever be chosen for cleanup."
     },
     "Settings > Intelligence > Local": {
       "surfaceId": "settings.intelligence.local",

@@ -489,14 +489,11 @@ const REASONING: ReasoningStatus = {
       id: "local",
       name: "This computer",
       credentialSlot: null,
-      // As Rust reports it: `configured` is whether a model is running, the
-      // same fact `needs-sidecar` says is not true.
+      // As Rust reports it: `configured` is whether a model is running. One
+      // that is stopped can still be chosen, because cleanup starts it.
       configured: false,
       enterprise: false,
-      dispatch: {
-        state: "needs-sidecar",
-        reason: "no local model is running. Start one under Settings > Local text models.",
-      },
+      dispatch: { state: "ready" },
       models: [
         {
           id: "qwen2.5-7b-instruct",
@@ -2284,15 +2281,23 @@ const HANDLERS: FixtureHandlers = {
             leavesDevice: !fixtureEndpointStaysOnDevice(url),
             caveat: null,
           }
-        : {
-            state: "ready",
-            destination: provider!.id,
-            model: settings.model ?? "",
-            leavesDevice: true,
-            caveat: provider!.configured
-              ? null
-              : `no key is stored for ${provider!.credentialSlot ?? provider!.id}. Cleanup will leave the transcript as it is until one is, on the Providers screen.`,
-          };
+        : provider!.id === "local"
+          ? {
+              state: "ready",
+              destination: "local model",
+              model: settings.model ?? "",
+              leavesDevice: false,
+              caveat: null,
+            }
+          : {
+              state: "ready",
+              destination: provider!.id,
+              model: settings.model ?? "",
+              leavesDevice: true,
+              caveat: provider!.configured
+                ? null
+                : `no key is stored for ${provider!.credentialSlot ?? provider!.id}. Cleanup will leave the transcript as it is until one is, on the Providers screen.`,
+            };
     }
     if (localOnly && route.state === "ready" && route.leavesDevice) throw new Error("Local only is on.");
     REASONING.settings = { ...settings };

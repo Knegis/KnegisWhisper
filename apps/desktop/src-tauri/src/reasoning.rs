@@ -114,14 +114,15 @@ impl CleanupSettings {
     rename_all_fields = "camelCase"
 )]
 pub enum ReasoningDispatch {
-    /// A request would really be sent: a cloud provider, the local server
-    /// while it runs, or a company account once it is set up.
+    /// A request would really be sent: a cloud provider, this computer once a
+    /// text model is installed, or a company account once it is set up.
     Ready,
     /// Bedrock, Azure or Vertex. The request shape and the signing exist; what
     /// is missing is the organisation's own credentials, which are multi-field
     /// and have their own form.
     NeedsConfig { reason: String },
-    /// A llama.cpp server this application would manage, and does not yet.
+    /// No text model on this computer can be started, because the llama.cpp
+    /// server or a model is not installed. One that is only stopped is `Ready`.
     NeedsSidecar { reason: String },
     /// The route cannot be resolved at all.
     Unresolvable { reason: String },
@@ -223,13 +224,14 @@ pub struct ReasoningStatus {
 
 /// What would happen if a request were sent to this provider.
 ///
-/// `local_running` is the port of a running llama.cpp server, or `None`. Passed
-/// in rather than looked up, so this stays a pure function of what is true.
+/// `local_problem` is why no text model on this computer can be started, or
+/// `None`. Passed in rather than looked up, so this stays a pure function of
+/// what is true.
 fn dispatch_for(
     registry: &Registry,
     id: &str,
     enterprise: bool,
-    local_running: Option<u16>,
+    local_problem: Option<&str>,
     credentials: &dyn kw_security::CredentialStore,
 ) -> ReasoningDispatch {
     let settings = ChatSettings {
@@ -259,20 +261,13 @@ fn dispatch_for(
                 }
             }
         }
-        Ok(ChatRoute::Local) => {
-            if local_running.is_some() {
-                ReasoningDispatch::Ready
-            } else {
-                // The server exists in this build; it just is not running. A
-                // request would be refused rather than sent to a dead port, and
-                // saying "not running" points at the screen that starts it.
-                ReasoningDispatch::NeedsSidecar {
-                    reason:
-                        "no local model is running. Start one under Settings > Local text models."
-                            .to_owned(),
-                }
-            }
-        }
+        // Not whether one is running: cleanup and summaries start it.
+        Ok(ChatRoute::Local) => match local_problem {
+            None => ReasoningDispatch::Ready,
+            Some(reason) => ReasoningDispatch::NeedsSidecar {
+                reason: reason.to_owned(),
+            },
+        },
         Ok(ChatRoute::CortiModels) => {
             match kw_reasoning_core::corti::ModelsKey::load(credentials) {
                 Ok(_) => ReasoningDispatch::Ready,
@@ -289,11 +284,15 @@ fn dispatch_for(
 }
 
 /// Describe the configured route, including why it would not work.
+///
+/// `local_problem` says why a model on this computer can't be started, or
+/// `None` when it can. Asked about the chosen model, and only when cleanup
+/// runs here.
 fn describe(
     registry: &Registry,
     settings: &CleanupSettings,
     credentials: &dyn kw_security::CredentialStore,
-    local_running: Option<u16>,
+    local_problem: impl FnOnce(&str) -> Option<String>,
 ) -> CleanupRoute {
     match settings.resolve(registry) {
         Ok(None) => CleanupRoute::Off,
@@ -315,19 +314,8 @@ fn describe(
                         Err(reason) => Some(reason.to_string()),
                     },
                 ),
-                ChatRoute::Local => (
-                    "local model".to_owned(),
-                    false,
-                    if local_running.is_some() {
-                        None
-                    } else {
-                        Some(
-                            "no local model is running, so cleanup will leave the transcript as \
-                             it is until one is started under Settings > Local text models"
-                                .to_owned(),
-                        )
-                    },
-                ),
+                // Not whether it is running: a dictation starts it.
+                ChatRoute::Local => ("local model".to_owned(), false, local_problem(&model)),
                 ChatRoute::Provider { id, key_ref, .. } => (
                     id.clone(),
                     true,
@@ -389,6 +377,7 @@ pub async fn reasoning_status(
     // Read without recording a use: a settings window left open must not keep
     // the idle timer from ever firing.
     let local_running = llm.running_port();
+    let startable = llm.startable_models(registry);
 
     let mut providers: Vec<ReasoningProviderSummary> = registry
         .reasoning
@@ -400,7 +389,7 @@ pub async fn reasoning_status(
             configured: kw_security::KeyRef::new(&p.credential_slot)
                 .is_some_and(|slot| state.credentials().contains(&slot)),
             enterprise: false,
-            dispatch: dispatch_for(registry, &p.id, false, local_running, state.credentials()),
+            dispatch: dispatch_for(registry, &p.id, false, None, state.credentials()),
             models: p
                 .models
                 .iter()
@@ -428,7 +417,7 @@ pub async fn reasoning_status(
             credential_slot: None,
             configured: company_account_ready(&p.id, &p.name, state.credentials()),
             enterprise: true,
-            dispatch: dispatch_for(registry, &p.id, true, local_running, state.credentials()),
+            dispatch: dispatch_for(registry, &p.id, true, None, state.credentials()),
             models: p
                 .models
                 .iter()
@@ -453,27 +442,37 @@ pub async fn reasoning_status(
 
     providers.insert(
         0,
-        local_route_summary(registry, local_running, state.credentials()),
+        local_route_summary(registry, local_running, &startable, state.credentials()),
     );
 
     Ok(ReasoningStatus {
-        route: describe(registry, &settings, state.credentials(), local_running),
+        route: describe(registry, &settings, state.credentials(), |model| {
+            llm.check_startable(model).err()
+        }),
         settings,
         providers,
         enterprise,
     })
 }
 
+/// Why this computer can't be chosen for cleanup yet.
+const NO_LOCAL_MODEL: &str =
+    "No text model can be used yet. Install one under Settings > Local text models.";
+
 /// The local route, as the screen lists it. It is a real destination and is in
 /// neither registry list. Without it the screen offers ten cloud providers and
 /// no way to point cleanup at a model on this computer -- which is the one
 /// route that needs no key and sends nothing anywhere.
+///
+/// `startable` is the ids of the models that can be started.
 fn local_route_summary(
     registry: &Registry,
     local_running: Option<u16>,
+    startable: &[String],
     credentials: &dyn kw_security::CredentialStore,
 ) -> ReasoningProviderSummary {
-    ReasoningProviderSummary {
+    let problem = startable.is_empty().then_some(NO_LOCAL_MODEL);
+    let mut summary = ReasoningProviderSummary {
         id: "local".to_owned(),
         // As the Summaries menu and the "Currently" line on the same page name
         // it (KNEG-343). It read "On this machine (llama.cpp)": the engine's
@@ -482,7 +481,7 @@ fn local_route_summary(
         credential_slot: None,
         configured: local_running.is_some(),
         enterprise: false,
-        dispatch: dispatch_for(registry, "local", false, local_running, credentials),
+        dispatch: dispatch_for(registry, "local", false, problem, credentials),
         models: registry
             .local_llm
             .iter()
@@ -499,7 +498,11 @@ fn local_route_summary(
                 })
             })
             .collect(),
-    }
+    };
+    // The installed ones first: the first is used until another is chosen
+    // (`cleanupFields` in lib/cleanup.ts).
+    summary.models.sort_by_key(|m| !startable.contains(&m.id));
+    summary
 }
 
 /// Whether a company account has a configuration it can use: stored,
@@ -654,12 +657,9 @@ pub async fn reasoning_set_cleanup(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = resolved;
 
-    Ok(describe(
-        registry,
-        &settings,
-        state.credentials(),
-        llm.running_port(),
-    ))
+    Ok(describe(registry, &settings, state.credentials(), |id| {
+        llm.check_startable(id).err()
+    }))
 }
 
 pub(crate) async fn authorize_transcript_destination(
@@ -1132,7 +1132,7 @@ mod tests {
     #[test]
     fn the_local_text_model_route_is_named_this_computer() {
         let store = kw_security::MemoryCredentialStore::default();
-        let summary = local_route_summary(reg(), None, &store);
+        let summary = local_route_summary(reg(), None, &[], &store);
         assert_eq!(summary.id, "local");
         assert_eq!(summary.name, "This computer");
     }
@@ -1200,22 +1200,27 @@ mod tests {
         assert!(status.problem.is_none());
     }
 
-    /// The local route is ready when a server is running and not before.
+    /// This computer can be chosen as soon as a model is installed, running or
+    /// not, because cleanup starts it.
     ///
-    /// Reporting it ready with nothing running would be a selectable option that
-    /// fails at the end of the next dictation, which is the exact shape of
-    /// defect the three-state dispatch exists to prevent.
+    /// With nothing installed it can't. That would be a choice that does nothing
+    /// at the end of the next dictation, which these states exist to prevent.
     #[test]
-    fn the_local_route_is_ready_only_while_a_server_runs() {
+    fn this_computer_can_be_chosen_while_its_model_is_stopped() {
         let store = kw_security::MemoryCredentialStore::default();
-        assert!(matches!(
-            dispatch_for(reg(), "local", false, None, &store),
-            ReasoningDispatch::NeedsSidecar { .. }
-        ));
-        assert!(matches!(
-            dispatch_for(reg(), "local", false, Some(8221), &store),
-            ReasoningDispatch::Ready
-        ));
+        let installed = ["qwen2.5-1.5b-instruct-q5_k_m".to_owned()];
+
+        let stopped = local_route_summary(reg(), None, &installed, &store);
+        assert_eq!(stopped.dispatch, ReasoningDispatch::Ready);
+        assert!(!stopped.configured, "nothing is running");
+
+        let missing = local_route_summary(reg(), None, &[], &store);
+        match missing.dispatch {
+            ReasoningDispatch::NeedsSidecar { reason } => {
+                assert!(reason.contains("Local text models"), "{reason}");
+            }
+            other => panic!("nothing is installed, so it can't be chosen: {other:?}"),
+        }
     }
 
     /// A local cleanup route never says the transcript leaves the machine.
@@ -1229,7 +1234,9 @@ mod tests {
         };
         let store = kw_security::MemoryCredentialStore::default();
 
-        match describe(reg(), &settings, &store, Some(8221)) {
+        // Installed. Whether it is running makes no difference, because a
+        // dictation starts it.
+        match describe(reg(), &settings, &store, |_| None) {
             CleanupRoute::Ready {
                 destination,
                 leaves_device,
@@ -1243,15 +1250,37 @@ mod tests {
             other => panic!("expected a resolved route, got {other:?}"),
         }
 
-        // And with nothing running, the caveat says so rather than the screen
-        // reading as configured and working.
-        match describe(reg(), &settings, &store, None) {
-            CleanupRoute::Ready { caveat, .. } => {
-                let caveat = caveat.expect("a caveat when nothing is running");
-                assert!(caveat.contains("no local model is running"), "{caveat}");
+        // Not installed, so nothing can start it: the caveat is the reason, and
+        // it is about the chosen model.
+        let missing = describe(reg(), &settings, &store, |model| {
+            Some(format!("{model}: missing"))
+        });
+        match missing {
+            CleanupRoute::Ready {
+                leaves_device,
+                caveat,
+                ..
+            } => {
+                assert!(!leaves_device);
+                assert_eq!(caveat.as_deref(), Some("qwen3.5-9b-q4_k_m: missing"));
             }
             other => panic!("expected a resolved route, got {other:?}"),
         }
+    }
+
+    /// The page uses the first model until one is chosen, and the one it saves
+    /// is the one a dictation starts.
+    #[test]
+    fn an_installed_local_model_comes_first() {
+        let store = kw_security::MemoryCredentialStore::default();
+        let installed = ["qwen2.5-1.5b-instruct-q5_k_m".to_owned()];
+
+        let before = local_route_summary(reg(), None, &[], &store).models;
+        let after = local_route_summary(reg(), None, &installed, &store).models;
+
+        assert_ne!(before[0].id, installed[0], "or this test proves nothing");
+        assert_eq!(after[0].id, installed[0]);
+        assert_eq!(after.len(), before.len(), "the others are still offered");
     }
 
     #[test]
@@ -1282,7 +1311,7 @@ mod tests {
         };
         let store = kw_security::MemoryCredentialStore::default();
 
-        match describe(reg(), &settings, &store, None) {
+        match describe(reg(), &settings, &store, |_| None) {
             CleanupRoute::Ready {
                 destination,
                 leaves_device,
@@ -1311,7 +1340,7 @@ mod tests {
         };
         let store = kw_security::MemoryCredentialStore::default();
 
-        match describe(reg(), &settings, &store, None) {
+        match describe(reg(), &settings, &store, |_| None) {
             CleanupRoute::Ready { leaves_device, .. } => assert!(!leaves_device),
             other => panic!("expected a resolved route, got {other:?}"),
         }

@@ -168,6 +168,10 @@ impl std::fmt::Debug for LocalLlm {
     }
 }
 
+/// Why nothing can be started without the engine. Installing any model brings it.
+const NO_ENGINE: &str =
+    "The text engine is not installed. Install a model under Local text models to get it.";
+
 impl LocalLlm {
     /// Parse the catalogue and prepare the runtime. Starts nothing.
     pub fn new(policy: NetworkPolicy) -> Result<Self, String> {
@@ -244,7 +248,8 @@ impl LocalLlm {
         }
     }
 
-    /// Read-only preflight shared with summary setup. Never starts, downloads or hashes assets.
+    /// Read-only preflight shared with the summary and cleanup settings, which show its sentences.
+    /// Never starts, downloads or hashes assets.
     pub(crate) fn check_startable(&self, model_id: &str) -> Result<(), String> {
         let (_, asset) = self
             .catalog
@@ -261,17 +266,33 @@ impl LocalLlm {
             &kw_sidecar::RealFs,
         );
         if installation.executable().is_none() {
-            return Err(installation.explain("the local text-generation server"));
+            return Err(NO_ENGINE.to_owned());
         }
         let registry = kw_provider_registry::registry().map_err(|error| error.to_string())?;
-        let model = find_model(registry, model_id)?;
+        let Ok(model) = find_model(registry, model_id) else {
+            return Err("The chosen model can't run here. Choose another one.".to_owned());
+        };
         if !gguf_path(&model.file_name)?.is_file() {
             return Err(format!(
-                "{} is not installed. Install it under Local text models.",
+                "{} is not installed. Install it under Local text models, or choose another.",
                 model.name
             ));
         }
         Ok(())
+    }
+
+    /// The models [`Self::check_startable`] accepts, by id.
+    pub(crate) fn startable_models(
+        &self,
+        registry: &kw_provider_registry::Registry,
+    ) -> Vec<String> {
+        registry
+            .local_llm
+            .iter()
+            .flat_map(|p| p.models.iter())
+            .filter(|m| self.check_startable(&m.id).is_ok())
+            .map(|m| m.id.clone())
+            .collect()
     }
 
     /// Start the server for one model, or return the port if it is already up.

@@ -206,6 +206,18 @@ maintained in place rather than appended to, because its purpose is to be curren
 - **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
   only when something else was wrong too, such as captions that had stopped. Only the function that
   writes the sentence had a test. The page itself has one now.
+- **Local cleanup looked as if it wasn't set up.** The status asked whether a text model was
+  running, which was the right question until a dictation could start one (KNEG-724). After each
+  start of the application and each idle stop it said "needs setup", greyed out **This computer**
+  and turned a fully local setup into "Unknown". It now asks what summaries ask: are the text
+  engine and the chosen model installed? If another model happens to be running while the chosen
+  one is missing, it still says so, because that model stops after five idle minutes. The
+  installed models come first in the list, since the first one is used until somebody chooses.
+  *Not tried* in the window.
+- **The cleanup menu could show one model and save another**, the old provider's after a change. The
+  shown one is now saved, also for pairs that v0.2.0 stored. It matters more than before, because the
+  stored model is now the one a dictation starts. A provider without a list keeps the stored name:
+  Azure goes by its deployment, and Rust refuses a setting without a model.
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

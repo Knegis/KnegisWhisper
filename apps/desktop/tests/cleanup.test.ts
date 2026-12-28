@@ -69,6 +69,13 @@ test("drafts win over what is stored, field by field", () => {
   assert.deepEqual(sent, { enabled: true, provider: "bedrock", model: "gpt-4o", selfHostedUrl: null, enterprise: true });
 });
 
+test("a model the provider doesn't have gives way to its first, which is what the menu shows", () => {
+  // After a change of provider, and for a pair that an earlier version saved.
+  const old = { ...none, provider: "bedrock", model: "stored-for-bedrock" };
+  assert.equal(effectiveCleanup(old, providers, true, { provider: "openai" }).model, "gpt-4o-mini");
+  assert.equal(effectiveCleanup({ ...old, provider: "openai" }, providers, true).model, "gpt-4o-mini");
+});
+
 test("a draft model wins over the stored one", () => {
   const stored = { ...none, provider: "openai", model: "gpt-4o" };
   assert.equal(effectiveCleanup(stored, providers, true, { model: "gpt-4o-mini" }).model, "gpt-4o-mini");
@@ -152,8 +159,8 @@ test("a caveat says what to do for its kind of route, with Rust's sentence under
     more: noKey,
   });
   assert.equal(
-    cleanupRouteLine(ready("local model", false, "no local model is running, so …")).detail,
-    "No local model is running. Start one under Local text models; until then dictations are typed as transcribed.",
+    cleanupRouteLine(ready("local model", false, "Qwen3.5 9B is not installed. Install it under Local text models, or choose another.")).detail,
+    "The model or the text engine isn't installed. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed.",
   );
   assert.equal(
     cleanupRouteLine(ready("bedrock", true, "bedrock has no configuration stored, so …")).detail,
@@ -191,9 +198,9 @@ test("why a provider can or cannot be used, with Rust's reason under Details", (
     text: "Set up under Company accounts below",
     more: "bedrock needs …",
   });
-  assert.deepEqual(reasoningDispatchLine({ state: "needs-sidecar", reason: "no local model is running." }), {
-    text: "Start a local model first",
-    more: "no local model is running.",
+  assert.deepEqual(reasoningDispatchLine({ state: "needs-sidecar", reason: "No text model can be used yet." }), {
+    text: "Install a local model first",
+    more: "No text model can be used yet.",
   });
   assert.deepEqual(reasoningDispatchLine({ state: "unresolvable", reason: "x" }), { text: "Can't be used", more: "x" });
 });

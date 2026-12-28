@@ -634,10 +634,9 @@ local LLM and hold a chat" names a screen that does not exist. The application h
 and none of them is a chat; `config/ui-surfaces.json` has no such surface, and the chat agent is
 phase 10 (KNEG-74).
 
-The local LLM has exactly one consumer: **dictation cleanup**. The route to exercise a downloaded
-GGUF is `Settings > Local models` → *Use this model*, then `Settings > Intelligence` → the **local
-model** route, then dictate. `reasoning.rs` already wires the two screens together and says so on
-screen — *"no local model is running. Start one under Local models."* — so the path is built and
+The local LLM had one consumer then: **dictation cleanup**. To exercise a downloaded GGUF, choose
+**This computer** and that model under `Settings > Cleanup & summaries`, then dictate. The dictation
+starts the model (KNEG-724). If the model isn't installed, the page says that. The path was built and
 only its name was wrong. Both instructions are corrected.
 
 ### Still unchecked, and needs a person at the machine

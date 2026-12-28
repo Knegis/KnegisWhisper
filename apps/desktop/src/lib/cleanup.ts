@@ -36,8 +36,9 @@ export function cleanupConfigured(settings: CleanupSettings): boolean {
 /**
  * The fields as the settings page shows them: a draft falls back to what is
  * stored, so the controls show the real configuration rather than an empty box
- * next to a working setting. With no stored model, a provider's first model
- * stands in -- unless a URL is set, whose endpoint chooses its own.
+ * next to a working setting. With no stored model, or one the provider doesn't
+ * have, its first model stands in -- unless a URL is set, whose endpoint
+ * chooses its own.
  */
 export function cleanupFields(
   settings: CleanupSettings,
@@ -48,8 +49,15 @@ export function cleanupFields(
   const url = drafts.url ?? settings.selfHostedUrl ?? "";
   const selfHosted = url.trim() !== "";
   const chosen = providers.find((p) => p.id === provider);
-  const model =
-    drafts.model ?? settings.model ?? (selfHosted ? "" : (chosen?.models[0]?.id ?? ""));
+  const offered = chosen?.models ?? [];
+  // What the menu shows. It can't show a stored model the provider doesn't have, such as the old
+  // provider's after a change, and shows the first one instead. A provider without a list keeps
+  // the stored one: Azure goes by its deployment, and Rust refuses an empty model.
+  const stored =
+    selfHosted || offered.length === 0 || offered.some((m) => m.id === settings.model)
+      ? settings.model
+      : null;
+  const model = drafts.model ?? stored ?? (selfHosted ? "" : (offered[0]?.id ?? ""));
   return { provider, url, selfHosted, chosen, model };
 }
 
@@ -91,9 +99,10 @@ const UNTIL_FIXED = "until then dictations are typed as transcribed";
  * Those are the mechanism, so they go to `more`; `value` names the place,
  * `detail` says whether the text leaves this computer or, when there is a
  * caveat, what to do. The caveat's fix is read from the kind of route, not
- * parsed out of Rust's sentence: no key for a provider, no model running for
- * the local route, no configuration for a company account. `modelName` names
- * the model as the page's model menu does; without it, the id is shown.
+ * parsed out of Rust's sentence: no key for a provider, a model or engine that
+ * isn't installed for the local route, no configuration for a company account.
+ * `modelName` names the model as the page's model menu does; without it, the
+ * id is shown.
  */
 export function cleanupRouteLine(route: CleanupRoute, modelName: (id: string) => string = (id) => id): {
   value: string;
@@ -119,7 +128,7 @@ export function cleanupRouteLine(route: CleanupRoute, modelName: (id: string) =>
       const address = selfHosted ? `The server is at ${route.destination.replace(/^self-hosted at\s*/, "")}.` : null;
       if (route.caveat !== null) {
         const fix = local
-          ? `No local model is running. Start one under Local text models; ${UNTIL_FIXED}.`
+          ? "The model or the text engine isn't installed. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed."
           : selfHosted
             ? `Your server can't be used yet; ${UNTIL_FIXED}.`
             : COMPANY_ACCOUNTS.has(route.destination)
@@ -167,7 +176,7 @@ export function reasoningDispatchLine(dispatch: ReasoningDispatch): { text: stri
     case "needs-config":
       return { text: "Set up under Company accounts below", more: dispatch.reason };
     case "needs-sidecar":
-      return { text: "Start a local model first", more: dispatch.reason };
+      return { text: "Install a local model first", more: dispatch.reason };
     case "unresolvable":
       return { text: "Can't be used", more: dispatch.reason };
   }
