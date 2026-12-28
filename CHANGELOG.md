@@ -132,7 +132,8 @@ No installer release is claimed by this entry. See
   page, 500. A client asking for 500 at a time could stop one record short, and the
   transcriptions list now gives the cursor to the rest (KNEG-588).
 - Search by meaning shows the time of the line it found. It builds its index reading each
-  transcript once, not once for every 32 lines (KNEG-589, KNEG-590).
+  transcript once, not once for every 32 lines, and its clean-up doesn't make other saves wait
+  (KNEG-589, KNEG-590, KNEG-738).
 - Search by meaning: with it turned on under Settings > Local text models, the title bar's search
   also lists the transcript lines closest in meaning to what you type, in Swedish, English and other
   languages. Off by default; it needs a 635 MB model you install, runs on this computer and sends

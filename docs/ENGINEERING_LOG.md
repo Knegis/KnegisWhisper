@@ -74,6 +74,21 @@ maintained in place rather than appended to, because its purpose is to be curren
     Cleanup now throws such a reply away and inserts the text as it was said. *Read, not tried.*
   - *Not changed:* Google's Gemini 3 models, Groq's GPT-OSS models and a server the person runs. All
     can fail the same way (KNEG-748).
+- **Search by meaning held the write lock for seconds, every minute.** Its clean-up was one `DELETE`
+  whose condition read a note's whole transcript again for each of its rows, and a `DELETE` takes
+  SQLite's only write lock before it knows whether there is anything to remove. A read that measures
+  each transcript once now finds what is stale, and the lock is taken only when there is something to
+  remove, for at most 500 vectors a pass.
+  - *Measured* with the application's SQLite 3.46.0 and nothing to remove, one run each: a meeting of
+    3,600 lines went from 1.1 seconds to 3 ms, and one of 7,200 lines from 7.8 seconds to 6 ms.
+    Removing 500 vectors took 6 to 20 ms. The meetings were invented. *Not tried* with a real
+    library.
+  - Several rounds in one pass were rejected. SQLite has no queue for the lock, and a waiting save
+    may ask only every tenth of a second, so rounds back to back hold it up like one long write.
+  - Skipping the clean-up while no `updated_at` has moved was rejected too: moving a note to Trash
+    leaves `updated_at` alone.
+  - A note that comes back from Trash between the read and the delete can lose its vectors. The pass
+    that follows makes them again.
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

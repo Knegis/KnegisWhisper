@@ -447,6 +447,107 @@ async fn prune_removes_other_models_trash_and_rows_past_the_end() {
 }
 
 #[tokio::test]
+async fn a_prune_with_nothing_to_remove_does_not_need_the_write_lock() {
+    // The worker prunes at least once a minute. A prune that takes SQLite's only
+    // write lock for that makes every save in the application wait, and here it
+    // fails itself with "database is locked".
+    let dir = tempfile::tempdir().unwrap();
+    let db = kw_storage::Db::open(&dir.path().join("notes.db"))
+        .await
+        .unwrap();
+    let p = db.pool();
+    note(p, "Weekly", &["Release moves to Thursday."]).await;
+    index_all(p).await;
+
+    let saving = p.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert_eq!(prune(p, MODEL).await.unwrap(), 0);
+    saving.rollback().await.unwrap();
+    db.close().await;
+}
+
+#[tokio::test]
+async fn a_prune_stops_at_its_limit_and_the_next_one_goes_on() {
+    // Removing does take the write lock, and each vector is 4 KB to overwrite.
+    // So the rest of a long meeting in Trash waits for the next pass.
+    let db = db().await;
+    let p = db.pool();
+    let limit = u64::try_from(PRUNE_LIMIT).unwrap();
+    let texts: Vec<_> = (0..=limit).map(|row| format!("Release {row}.")).collect();
+    let rows: Vec<_> = texts.iter().map(String::as_str).collect();
+    let id = note(p, "Meeting", &rows).await;
+    index_all(p).await;
+    assert!(crate::trash::trash(p, id).await.unwrap());
+
+    for removed in [limit, 1, 0] {
+        assert_eq!(prune(p, MODEL).await.unwrap(), removed);
+    }
+}
+
+#[tokio::test]
+async fn a_note_restored_while_a_prune_waits_is_indexed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = kw_storage::Db::open(&dir.path().join("notes.db"))
+        .await
+        .unwrap();
+    let p = db.pool();
+    let id = note(p, "Weekly", &["Release moves to Thursday."]).await;
+    index_all(p).await;
+    assert!(crate::trash::trash(p, id).await.unwrap());
+
+    // The prune still reads the note as in Trash, and its delete then waits for
+    // this to end. The vector may go although the note is back.
+    let mut restoring = p.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("UPDATE notes SET trashed_at = NULL WHERE id = ?")
+        .bind(id)
+        .execute(&mut *restoring)
+        .await
+        .unwrap();
+    let (pruned, ()) = tokio::join!(prune(p, MODEL), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        restoring.commit().await.unwrap();
+    });
+    pruned.unwrap();
+
+    index_all(p).await;
+    assert_eq!(
+        counts(p, MODEL).await.unwrap(),
+        IndexCounts {
+            indexed: 1,
+            total: 1
+        }
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn prune_removes_every_vector_of_a_note_without_rows() {
+    let db = db().await;
+    let p = db.pool();
+    let kept = note(p, "Kept", &["Release moves to Thursday."]).await;
+    // None of these leaves a line that a search could show.
+    for change in [
+        "trashed_at = CURRENT_TIMESTAMP",
+        "transcript = NULL",
+        "transcript = 'not json'",
+        r#"transcript = '{"text":"Release"}'"#,
+    ] {
+        let id = note(p, "Weekly", &["Release moves to Thursday."]).await;
+        index_all(p).await;
+        sqlx::query(&format!("UPDATE notes SET {change} WHERE id = ?"))
+            .bind(id)
+            .execute(p)
+            .await
+            .unwrap();
+        assert_eq!(prune(p, MODEL).await.unwrap(), 1, "{change}");
+        let left: Vec<i64> = sqlx::query_scalar("SELECT note_id FROM note_row_vectors")
+            .fetch_all(p)
+            .await
+            .unwrap();
+        assert_eq!(left, [kept], "{change}");
+    }
+}
+
+#[tokio::test]
 async fn a_vector_for_a_note_deleted_meanwhile_is_skipped() {
     let db = db().await;
     let p = db.pool();

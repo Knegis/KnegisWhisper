@@ -201,8 +201,8 @@ async fn hashes(
 ///
 /// Queued rows need no re-check: after an edit, a row is stored with its old
 /// text's hash, so the edited row is pending next pass and search skips that
-/// mismatch. Store skips deleted notes; search filters trashed notes, and the
-/// next pass's prune removes their vectors.
+/// mismatch. Store skips deleted notes; search filters trashed notes, and
+/// later prunes remove their vectors.
 #[derive(Debug)]
 pub struct PendingPass {
     model: String,
@@ -363,22 +363,44 @@ pub async fn store(
     Ok(stored)
 }
 
+/// The most vectors one prune removes, about 2 MB to overwrite. A longer write,
+/// or several back to back, would hold up the other saves in the application.
+const PRUNE_LIMIT: i64 = 500;
+
 /// Remove vectors that can no longer be found: another model's, a note's in
 /// Trash, and rows past the end of a transcript that got shorter. Returns how
-/// many went.
+/// many went, at most `PRUNE_LIMIT`; the next pass goes on.
+///
+/// There is nearly always nothing to remove, and a `DELETE` takes the write lock
+/// before it looks, so a read looks first. A note that comes back from Trash
+/// between the two may lose its vectors, and the pass that follows makes them
+/// again.
 pub async fn prune(pool: &SqlitePool, model: &str) -> Result<u64, NoteError> {
-    sqlx::query(
-        "DELETE FROM note_row_vectors WHERE model <> ?
-           OR note_id IN (SELECT id FROM notes WHERE trashed_at IS NOT NULL OR transcript IS NULL)
-           OR row_index >= (SELECT CASE WHEN json_valid(n.transcript) AND json_type(n.transcript) = 'array'
-                                        THEN json_array_length(n.transcript) ELSE 0 END
-                            FROM notes n WHERE n.id = note_row_vectors.note_id)",
+    // Without `MATERIALIZED` SQLite would measure a transcript again for each
+    // of its rows, which takes seconds for a long meeting.
+    let stale: Vec<i64> = sqlx::query_scalar(
+        "WITH lengths(note_id, row_count) AS MATERIALIZED (
+           SELECT id, CASE WHEN trashed_at IS NULL AND json_valid(transcript)
+                                AND json_type(transcript) = 'array'
+                           THEN json_array_length(transcript) ELSE 0 END
+           FROM notes)
+         SELECT v.rowid FROM note_row_vectors v JOIN lengths l ON l.note_id = v.note_id
+         WHERE v.model <> ? OR v.row_index >= l.row_count LIMIT ?",
     )
     .bind(model)
-    .execute(pool)
-    .await
-    .map(|done| done.rows_affected())
-    .map_err(NoteError::from)
+    .bind(PRUNE_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    // SQLite takes no list as a parameter, so the rows go in as a JSON array.
+    sqlx::query("DELETE FROM note_row_vectors WHERE rowid IN (SELECT value FROM json_each(?))")
+        .bind(serde_json::to_string(&stale)?)
+        .execute(pool)
+        .await
+        .map(|done| done.rows_affected())
+        .map_err(NoteError::from)
 }
 
 /// Remove the whole index, moving the generation on in the same transaction
