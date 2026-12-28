@@ -87,10 +87,8 @@ fn check_model(model: &str, language: &str) -> Result<(), String> {
     if !supports(model, language) {
         return Err("Choose a supported language. For speech outside Swedish, use a multilingual Whisper model.".into());
     }
-    if !kw_transcription_core::models::is_installed(
-        &kw_storage::paths::model_cache_dir().path,
-        selected,
-    ) {
+    let cache = kw_storage::paths::model_cache_dir().map_err(|e| e.to_string())?;
+    if !kw_transcription_core::models::is_installed(&cache.path, selected) {
         return Err("Install the selected model under Settings → Transcription first.".into());
     }
     Ok(())

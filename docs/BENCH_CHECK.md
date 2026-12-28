@@ -1841,8 +1841,10 @@ reader of this file alone had no way to know any of it happened.
    **What still needs a person, and it is now the only part left:** a real Windows account whose
    *own name* is non-ASCII. Everything above was measured with awkward directory names under an
    ASCII profile, which exercises the binaries but not the relocation the profile name triggers.
-   Somebody with a `Håkan` account should confirm models land in `%ProgramData%`, that the screen
-   says so, and that a Parakeet model installed there transcribes.
+   Somebody with a `Håkan` account should confirm that a Whisper, a text, a search and a Parakeet
+   model can be installed and used, that they land in `%ProgramData%` and the screen says so, that
+   **Install** after an upgrade from 0.2.0 copies the old model instead of downloading it, and that
+   the application opens and says why when its folder in `%ProgramData%` can't be used.
 
 ## 2026-08-25 — phases 2 and 6
 

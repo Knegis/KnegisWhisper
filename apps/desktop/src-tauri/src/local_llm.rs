@@ -265,7 +265,7 @@ impl LocalLlm {
         }
         let registry = kw_provider_registry::registry().map_err(|error| error.to_string())?;
         let model = find_model(registry, model_id)?;
-        if !gguf_path(&model.file_name).is_file() {
+        if !gguf_path(&model.file_name)?.is_file() {
             return Err(format!(
                 "{} is not installed. Install it under Local text models.",
                 model.name
@@ -305,7 +305,7 @@ impl LocalLlm {
 
         let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
         let model = find_model(registry, model_id)?;
-        let path = gguf_path(&model.file_name);
+        let path = gguf_path(&model.file_name)?;
 
         if !path.exists() {
             // Checked here rather than left to the server, whose failure for a
@@ -340,7 +340,7 @@ impl LocalLlm {
         let draft_path = model
             .draft
             .as_ref()
-            .map(|draft| gguf_path(&draft.file_name))
+            .and_then(|draft| gguf_path(&draft.file_name).ok())
             .filter(|draft| draft.exists());
 
         let launch = Launch {
@@ -452,8 +452,10 @@ fn load_warning(integrity: &GgufIntegrity) -> Option<String> {
 
 /// A model's place on disk. One flat directory, keyed by the publisher's
 /// filename, which is already unique across the registry.
-fn gguf_path(file_name: &str) -> std::path::PathBuf {
-    paths::model_cache_dir().path.join(file_name)
+fn gguf_path(file_name: &str) -> Result<std::path::PathBuf, String> {
+    paths::model_cache_dir()
+        .map(|cache| cache.path.join(file_name))
+        .map_err(|e| e.to_string())
 }
 
 fn find_model<'a>(
@@ -755,9 +757,15 @@ pub enum LocalLlmProgress {
 /// row report `NotInstalled` was the only one of eighteen that no test caught.
 fn model_status(
     provider_id: &str,
-    dir: &std::path::Path,
+    dir: Option<&std::path::Path>,
     m: &kw_provider_registry::LocalLlmModel,
 ) -> LocalLlmModelStatus {
+    // Without a folder for models nothing is installed.
+    let integrity = |file_name: &str| {
+        dir.map_or(GgufIntegrity::NotInstalled, |dir| {
+            gguf_check::integrity(&dir.join(file_name))
+        })
+    };
     LocalLlmModelStatus {
         id: m.id.clone(),
         name: m.name.clone(),
@@ -769,7 +777,7 @@ fn model_status(
         supports_thinking: m.supports_thinking,
         // Two stat calls and, for an installed model, one small read of the
         // record beside it. No hashing: see `GgufIntegrity`.
-        integrity: gguf_check::integrity(&dir.join(&m.file_name)),
+        integrity: integrity(&m.file_name),
         verified_by: verified_by(
             SizeCheck::of(m.size_bytes, m.size_measured),
             &DigestCheck::of(m.sha256.as_deref(), m.sha256_measured),
@@ -777,7 +785,7 @@ fn model_status(
         draft: m.draft.as_ref().map(|d| DraftStatus {
             file_name: d.file_name.clone(),
             size_bytes: d.size_bytes.map(|b| b as f64),
-            integrity: gguf_check::integrity(&dir.join(&d.file_name)),
+            integrity: integrity(&d.file_name),
             verified_by: verified_by(
                 SizeCheck::of(d.size_bytes, d.size_measured),
                 &DigestCheck::of(d.sha256.as_deref(), d.sha256_measured),
@@ -844,14 +852,16 @@ pub async fn local_llm_status(llm: State<'_, Arc<LocalLlm>>) -> Result<LocalLlmS
     let sidecars = paths::sidecar_dir();
     let (server_installed, server_freshness) = server_state(&llm.catalog, &sidecars.path);
 
-    let dir = paths::model_cache_dir().path;
+    // No folder for models means that none is installed; installing one says
+    // what is wrong.
+    let dir = paths::model_cache_dir().ok().map(|cache| cache.path);
     let models = registry
         .local_llm
         .iter()
         .flat_map(|p| {
             p.models
                 .iter()
-                .map(|m| model_status(&p.id, &dir, m))
+                .map(|m| model_status(&p.id, dir.as_deref(), m))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -866,7 +876,7 @@ pub async fn local_llm_status(llm: State<'_, Arc<LocalLlm>>) -> Result<LocalLlmS
         // screen is open.
         port: llm.running_port().map(f64::from),
         running_model: llm.running_model(),
-        install_dir: dir.display().to_string(),
+        install_dir: dir.map_or_else(String::new, |dir| dir.display().to_string()),
         idle_stop_minutes: (IDLE_STOP.as_secs() / 60) as f64,
     })
 }
@@ -884,6 +894,8 @@ pub async fn local_llm_install(
     let (spec, asset) = llm.catalog.resolve(SIDECAR).map_err(|e| e.to_string())?;
     let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
     let model = find_model(registry, &model_id)?;
+    // First, so nothing is downloaded that has nowhere to go.
+    let dir = paths::model_cache_dir().map_err(|e| e.to_string())?.path;
 
     let download = crate::activity::Download::begin(&app, "text", &model_id).await?;
     let result = async {
@@ -915,13 +927,12 @@ pub async fn local_llm_install(
         }
 
         // --- the weights ---
-        let dir = paths::model_cache_dir().path;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
         let checked = download_gguf(
             &llm.policy,
             &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
-            &gguf_path(&model.file_name),
+            &dir.join(&model.file_name),
             SizeCheck::of(model.size_bytes, model.size_measured),
             &DigestCheck::of(model.sha256.as_deref(), model.sha256_measured),
             &mut |written, total| {
@@ -945,7 +956,7 @@ pub async fn local_llm_install(
             let draft_checked = download_gguf(
                 &llm.policy,
                 &gguf_url(&draft.hf_repo, &draft.revision, &draft.file_name),
-                &gguf_path(&draft.file_name),
+                &dir.join(&draft.file_name),
                 SizeCheck::of(draft.size_bytes, draft.size_measured),
                 &DigestCheck::of(draft.sha256.as_deref(), draft.sha256_measured),
                 &mut |written, total| {
@@ -1241,6 +1252,22 @@ pub(crate) async fn download_gguf(
         return Ok(None);
     }
 
+    // The same file, kept by an earlier version where every account could
+    // write, saves the download once a private copy of it matches the pin.
+    if let (SizeCheck::Exact(bytes), Some(sha256)) = (size, digest.pinned()) {
+        if crate::earlier_models::reuse(destination, bytes, sha256, verifying).await {
+            let verdict = verified_by(size, digest);
+            settle_record(
+                destination,
+                digest,
+                &RecheckOutcome::Matched {
+                    verified_by: verdict,
+                },
+            );
+            return Ok(Some(verdict));
+        }
+    }
+
     // Downloaded beside the destination and renamed on success, so an
     // interrupted six-gigabyte download never looks like an installed model.
     let parent = destination
@@ -1494,7 +1521,7 @@ pub async fn local_llm_recheck_model(model_id: String) -> Result<RecheckOutcome,
     let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
     let model = find_model(registry, &model_id)?;
 
-    let path = gguf_path(&model.file_name);
+    let path = gguf_path(&model.file_name)?;
     if !path.exists() {
         return Ok(RecheckOutcome::NotInstalled);
     }
@@ -1513,7 +1540,7 @@ pub async fn local_llm_recheck_model(model_id: String) -> Result<RecheckOutcome,
     // the check nor weakens the verdict.
     let mut verdict = model_verdict;
     if let Some(draft) = &model.draft {
-        let draft_path = gguf_path(&draft.file_name);
+        let draft_path = gguf_path(&draft.file_name)?;
         if draft_path.exists() {
             let draft_digest = DigestCheck::of(draft.sha256.as_deref(), draft.sha256_measured);
             match recheck_one(&draft_path, &draft.file_name, &draft_digest).await? {
@@ -2808,8 +2835,12 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
 
+        // 0. No folder for models at all.
+        let row = model_status(&provider.id, None, model);
+        assert_eq!(row.integrity, GgufIntegrity::NotInstalled);
+
         // 1. Nothing on disk.
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(row.id, model.id);
         assert_eq!(row.integrity, GgufIntegrity::NotInstalled);
         assert_eq!(
@@ -2821,7 +2852,7 @@ mod tests {
         //    state of every GGUF installed before this existed.
         let path = dir.path().join(&model.file_name);
         std::fs::write(&path, b"weights").expect("write");
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(row.integrity, GgufIntegrity::Unrecorded);
         assert_ne!(
             row.integrity,
@@ -2836,7 +2867,7 @@ mod tests {
         //    which is the point of tracking them apart.
         gguf_check::write_record(&path, Some(&"a".repeat(64)), VerifiedBy::StatedDigest)
             .expect("record");
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(
             row.integrity,
             GgufIntegrity::UnchangedSinceInstall {
@@ -2856,7 +2887,7 @@ mod tests {
         // 4. Truncated behind the application's back.
         std::fs::write(&path, b"w").expect("truncate");
         assert!(matches!(
-            model_status(&provider.id, dir.path(), model).integrity,
+            model_status(&provider.id, Some(dir.path()), model).integrity,
             GgufIntegrity::Changed { .. }
         ));
 
@@ -2865,7 +2896,7 @@ mod tests {
         //    isolation, and a `model_status` that ignored the verdict would pass
         //    all of them while the screen said nothing.
         gguf_check::write_failed_record(&path, &"1".repeat(64), &"2".repeat(64)).expect("verdict");
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(
             row.integrity,
             GgufIntegrity::FailedRecheck {

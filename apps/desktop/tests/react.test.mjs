@@ -505,3 +505,28 @@ test("room for a while longer doesn't hide in the meeting window that the captio
   await update({ recordingFile: room(9) });
   assert.match(sign().textContent, /room for about 9 more minutes/);
 });
+
+test("Diagnostics says why the folder for models can't be used, and shows no path in its place", async t => {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { DiagnosticsView } = await vite.ssrLoadModule("/src/views/Diagnostics.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const answer = bridge.invoke;
+  const diagnostics = await answer("diagnostics");
+  const folder = diagnostics.modelCache.path;
+  const row = () => [...host.querySelectorAll(".row")].find(r => r.textContent.startsWith("Model cache"));
+  await mount(DiagnosticsView, { diagnostics });
+  assert.ok(row().textContent.includes(folder));
+  await act(async () => root.unmount());
+
+  const broken = { ...diagnostics, modelCache: { path: "", fellBack: true, problem: "Ask this computer's administrator." } };
+  bridge.invoke = (command, ...args) => command === "diagnostics" ? Promise.resolve(broken) : answer(command, ...args);
+  await mount(DiagnosticsView, { diagnostics: broken });
+  assert.match(row().textContent, /Unavailable.*local models can't be installed or used.*Ask this computer's administrator\./);
+  assert.doesNotMatch(row().textContent, /letter such as/);
+});

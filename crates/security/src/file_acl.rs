@@ -722,7 +722,7 @@ mod windows_impl {
             Ok(())
         } else {
             Err(format!(
-                "scratch directory permissions refused: {}",
+                "its permissions aren't safe: {}",
                 verdict.explain()
             ))
         }

@@ -108,6 +108,26 @@ maintained in place rather than appended to, because its purpose is to be curren
     which says why. It used to hide the window with the reason in it.
   - *Checked* with made-up write errors and made-up free space, through the recorder's own thread.
     *Not tried* on a disk that is really full.
+- **Accounts with å, ä or ö in the folder name.** Their models are in a private folder in
+  `%ProgramData%`, which the application holds open so that nobody can replace it. The handle also
+  refused writing, and Windows then refuses to move a file into the folder, the application's own
+  finished download included: error 32, after the last byte. It now allows writing, as the handle
+  for the database copy already did. The access list still decides who may write, and the folder
+  still can't be replaced.
+  - The models of 0.2.0 are in a folder every account can write to, so nothing there is trusted.
+    **Install** copies one and uses the copy only if it matches the pin. That covers Whisper and
+    text models. Parakeet and speaker models are downloaded again; they are several files each and
+    at most 680 MB. Another account can hold a file there so that opening it never returns, so
+    after 30 seconds the model is downloaded instead.
+  - A folder that can't be used no longer ends the start. Each use of a local model gets the reason
+    instead, and Diagnostics shows it. Only success is remembered, so a repaired folder works
+    without a restart.
+  - The folder for temporary audio no longer ends the start on Windows either, and is tried again
+    each time it's needed. Until it works, nothing can be imported, Parakeet and the streaming
+    model don't work, and long recordings are sent to Whisper whole. macOS and Linux still refuse
+    to start without it.
+  - *Checked* with tests that use such a profile name in temporary folders. *Not tried* on a real
+    account with such a name.
 - **Search by meaning held the write lock for seconds, every minute.** Its clean-up was one `DELETE`
   whose condition read a note's whole transcript again for each of its rows, and a `DELETE` takes
   SQLite's only write lock before it knows whether there is anything to remove. A read that measures

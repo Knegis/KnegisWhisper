@@ -21,6 +21,9 @@ from a caller's arguments or the administrator's environment. Scope:
 - `%APPDATA%\KnegisWhisper`, including the database, voice data, recordings,
   recovery files, runtimes, downloads and scratch audio.
 - `%APPDATA%\com.knegis.knegiswhisper` and its LocalAppData equivalent.
+- This profile's own `knegiswhisper-audio-v1-…` and `knegiswhisper-models-v1-…`,
+  directly under `%ProgramData%`. They exist when the path of the user folder has
+  a letter such as å, and their names are derived from the account and that path.
 - Only `local-api.json` inside `%USERPROFILE%\.knegiswhisper`.
 - Generic Credential Manager entries whose target is exactly
   `<slot>.com.knegis.knegiswhisper` and whose username is that valid slot. This

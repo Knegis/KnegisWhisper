@@ -111,7 +111,11 @@ export type ModelCacheStatus = { path: string,
  * A space no longer counts. It never did; see
  * `kw_storage::paths`'s module documentation for the measurement.
  */
-fellBack: boolean, };
+fellBack: boolean,
+/**
+ * Why local models can't be used now, and what to do about it.
+ */
+problem: string | null, };
 
 /**
  * Whether a low-level keyboard hook is available.

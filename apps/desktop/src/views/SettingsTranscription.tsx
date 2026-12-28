@@ -585,9 +585,9 @@ export function SettingsTranscription({
               </p>
               {local.installDirFellBack ? (
                 <p>
-                  The per-user location contained a space or a non-ASCII
-                  character, which the native binaries cannot load from, so a
-                  machine-wide location is used instead.
+                  The models are in a private folder outside your user folder,
+                  because the path of your user folder has a letter such as å
+                  or é and the speech programs can't open a model there.
                 </p>
               ) : null}
             </LearnMore>
@@ -654,18 +654,23 @@ export function SettingsTranscription({
                   <p>
                     The engine is the <code>sherpa</code> folder inside{" "}
                     <code>{local.installDir}</code>. The models are kept
-                    separately, in <code>{sherpa.modelsDir}</code>, and
-                    don't need deleting.
+                    separately
+                    {sherpa.modelsDir ? (
+                      <>
+                        , in <code>{sherpa.modelsDir}</code>,
+                      </>
+                    ) : null}{" "}
+                    and don't need deleting.
                   </p>
                 </LearnMore>
               </>
-            ) : (
+            ) : sherpa.modelsDir ? (
               <LearnMore summary="Technical details">
                 <p>
                   Models are kept in <code>{sherpa.modelsDir}</code>.
                 </p>
               </LearnMore>
-            )}
+            ) : null}
           </div>
         )}
         <LearnMore summary="About the two engines">

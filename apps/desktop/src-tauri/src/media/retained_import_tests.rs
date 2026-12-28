@@ -56,6 +56,7 @@ async fn native_audio_video_import_pipeline() {
     )
     .unwrap();
     let model = kw_storage::paths::model_cache_dir()
+        .unwrap()
         .path
         .join("ggml-base.bin");
     let launch = kw_sidecar::process::Launch {
@@ -101,7 +102,11 @@ async fn native_audio_video_import_pipeline() {
             Arc::new(RwLock::new(Some("base".to_owned()))),
             Arc::new(RwLock::new(None)),
             Arc::new(crate::local_model::RefusesToRevive),
-            crate::local_model::SpeechTools::new(None, &sidecar_root, sidecar_root.join("scratch")),
+            crate::local_model::SpeechTools::new(
+                None,
+                &sidecar_root,
+                Some(sidecar_root.join("scratch")),
+            ),
             crate::local_model::ServerUsers::default(),
             db.clone(),
             sidecar_root,

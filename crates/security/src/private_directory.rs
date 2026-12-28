@@ -427,7 +427,7 @@ pub(crate) fn pin_windows_directory(
         .map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err("scratch ancestor is not a directory or is a reparse point".into());
+        return Err("a folder in its path is a link, or isn't a folder".into());
     }
     Ok(file)
 }

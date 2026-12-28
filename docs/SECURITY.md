@@ -122,8 +122,12 @@ refused, never taken over. Windows ancestor handles remain pinned while native
 tools write audio and logs. WAV staging uses exclusive creation and Unix mode
 0600. The stable ASCII directory name separates users and profiles and supports
 restart cleanup. Non-ASCII profiles use a private child of ProgramData or
-/var/tmp; model caches are unchanged. Legacy shared scratch directories are not
-reused or recursively removed because they can contain other users' files.
+/var/tmp, and a second one for their models, held open in the same way so that
+it can't be replaced. Legacy shared directories are not reused or recursively
+removed because they can contain other users' files, with one exception: a
+Whisper or text model that version 0.2.0 or earlier left in
+`%ProgramData%\KnegisWhisper\cache\models` is used when the person installs that
+model, and only after a private copy has the pinned size and SHA-256.
 This protection does not retroactively remove recordings left there by older builds.
 
 Every request declares a purpose; there is no unlabelled path. The webview has no HTTP capability

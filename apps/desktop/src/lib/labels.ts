@@ -753,7 +753,7 @@ export function progressLabel(progress: InstallProgress, nameOf: (id: string) =>
     case "model":
       return `Downloading ${nameOf(progress.id)} — ${bytes(progress.written, progress.total)}`;
     case "verifying":
-      return "Checking the download…";
+      return "Checking the file…";
     case "extracting":
       return "Unpacking…";
     case "done": {

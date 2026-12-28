@@ -86,10 +86,10 @@ enum InstallProgress {
     Done,
 }
 
-fn models_root() -> PathBuf {
+fn models_root() -> Result<PathBuf, String> {
     kw_storage::paths::model_cache_dir()
-        .path
-        .join("diarization")
+        .map(|cache| cache.path.join("diarization"))
+        .map_err(|e| e.to_string())
 }
 
 fn cli_root() -> PathBuf {
@@ -168,9 +168,9 @@ async fn read_bounded(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<V
 ///
 /// # Errors
 ///
-/// A string, when the process was run and did not produce turns. Distinguished
-/// from `Ok(None)` because a failure the user could act on must not read as a
-/// feature that is simply off.
+/// A string, when the folder for the models can't be used, or when the process
+/// was run and did not produce turns. Distinguished from `Ok(None)` because a
+/// failure the user could act on must not read as a feature that is simply off.
 pub async fn turns(
     wav: &std::path::Path,
     duration_seconds: f64,
@@ -178,7 +178,7 @@ pub async fn turns(
     let Some(executable) = installed_cli() else {
         return Ok(None);
     };
-    let Some(models) = diarization_models::installed_for_labels(&models_root(), shipped()?) else {
+    let Some(models) = diarization_models::installed_for_labels(&models_root()?, shipped()?) else {
         return Ok(None);
     };
 
@@ -278,7 +278,9 @@ pub async fn diarization_status(
     state: State<'_, crate::state::AppState>,
     asr: State<'_, Arc<crate::local_asr::LocalAsr>>,
 ) -> Result<DiarizationStatus, String> {
-    let root = models_root();
+    // No folder for models means that none is installed; installing one says
+    // what is wrong.
+    let root = models_root().ok();
     let models: Vec<DiarizationModelStatus> = shipped()?
         .iter()
         .map(|m| DiarizationModelStatus {
@@ -286,21 +288,26 @@ pub async fn diarization_status(
             name: m.name.clone(),
             role: m.role,
             size_mb: m.size_mb,
-            installed: diarization_models::is_installed(&root, m),
+            installed: root
+                .as_ref()
+                .is_some_and(|root| diarization_models::is_installed(root, m)),
         })
         .collect();
 
     let cli_installed = installed_cli().is_some();
+    let both_models = match &root {
+        Some(root) => diarization_models::installed_for_labels(root, shipped()?).is_some(),
+        None => false,
+    };
     Ok(DiarizationStatus {
         availability: crate::local_model::Availability::of(&asr.catalog, SIDECAR),
         cli_installed,
         // Both models and the binary. Asked of the same function the save path
         // asks, so the screen cannot say ready while `turns` returns `None`.
-        ready: cli_installed
-            && diarization_models::installed_for_labels(&root, shipped()?).is_some(),
+        ready: cli_installed && both_models,
         models,
         enabled: is_enabled(state.db()).await,
-        models_dir: root.display().to_string(),
+        models_dir: root.map_or_else(String::new, |root| root.display().to_string()),
     })
 }
 
@@ -316,6 +323,8 @@ pub async fn diarization_install_model(
         .find(|m| m.id == model_id)
         .cloned()
         .ok_or_else(|| format!("{model_id} is not a diarization model in the registry"))?;
+    // First, so nothing is downloaded that has nowhere to go.
+    let root = models_root()?;
 
     let download = crate::activity::Download::begin(&app, "speakers", &model_id).await?;
     let result = async {
@@ -353,7 +362,7 @@ pub async fn diarization_install_model(
             .map_err(|err| err.to_string())?;
         }
 
-        diarization_models::install(&asr.policy, &model, &models_root(), &mut |p| {
+        diarization_models::install(&asr.policy, &model, &root, &mut |p| {
             emit(match p {
                 diarization_models::Progress::Downloading { written, total } => {
                     InstallProgress::Model {
@@ -395,7 +404,7 @@ pub async fn diarization_set_enabled(
                     .to_owned(),
             );
         }
-        if diarization_models::installed_for_labels(&models_root(), shipped()?).is_none() {
+        if diarization_models::installed_for_labels(&models_root()?, shipped()?).is_none() {
             return Err(
                 "Speaker labels need both models: the segmentation model and the speaker \
                  embedding model. Install whichever is missing."
@@ -409,7 +418,7 @@ pub async fn diarization_set_enabled(
 }
 
 pub(crate) fn voice_model() -> Result<PathBuf, String> {
-    diarization_models::installed(&models_root(), shipped()?)
+    diarization_models::installed(&models_root()?, shipped()?)
         .map(|m| m.embedding)
         .ok_or_else(|| "Install the ResNet34 LM speaker label model first".into())
 }
@@ -455,7 +464,7 @@ mod tests {
         // Same cache root, different subdirectory. `sherpa_models::install`
         // extracts with an empty payload prefix, so two model families sharing
         // one directory would be two archives writing into the same place.
-        let root = models_root();
+        let root = models_root().unwrap();
         assert!(root.ends_with("diarization"), "{root:?}");
     }
 }

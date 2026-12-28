@@ -51,6 +51,12 @@ No installer release is claimed by this entry. See
   disk is full, freeing space is enough: saving goes on by itself, and they say how much is
   missing. A meeting also warns when the disk has room for less than an hour more, and doesn't
   start with room for less than five minutes (KNEG-736).
+- On a Windows account whose folder name has a letter such as å, ä or ö, models are now in a
+  private folder instead of one that all accounts share. Press **Install** once more for each. A
+  Whisper or text model from 0.2.0 is then checked and copied instead of downloaded again. The old
+  files stay in `%ProgramData%\KnegisWhisper\cache\models`, because other accounts may use them.
+  Delete them only when no account on the computer needs them. If the private folder can't be used,
+  the application still opens, and says why when a local model is needed (KNEG-737).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

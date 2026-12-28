@@ -67,7 +67,7 @@ test("install progress names a model by its name, never its id", () => {
   const line = progressLabel({ stage: "model", id: "kb-whisper-base", written: 12_300_000, total: 55_300_000 }, nameOf);
   assert.equal(line, "Downloading KB Whisper Base — 12.3 MB of 55.3 MB");
   assert.equal(progressLabel({ stage: "server", written: 1_000_000, total: null }), "Downloading the speech engine — 1.0 MB");
-  assert.equal(progressLabel({ stage: "verifying" }), "Checking the download…");
+  assert.equal(progressLabel({ stage: "verifying" }), "Checking the file…");
   assert.equal(progressLabel({ stage: "done", verifiedBy: "digest" }), "Installed and verified.");
   assert.equal(progressLabel({ stage: "done", verifiedBy: "size" }), "Installed. Only its size was checked.");
 });

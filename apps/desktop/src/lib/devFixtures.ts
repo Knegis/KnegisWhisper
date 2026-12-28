@@ -150,10 +150,11 @@ const DIAGNOSTICS: Diagnostics = {
     "model-download",
   ],
   modelCache: {
-    path: "C:\\ProgramData\\KnegisWhisper\\models",
+    path: "C:\\ProgramData\\knegiswhisper-models-v1-9b2e4c7f",
     // Varied on purpose: this is the interesting branch, and the sentence the
     // screen has for it is otherwise never seen in dev.
     fellBack: true,
+    problem: null,
   },
   logFile: "C:\\Users\\dev\\AppData\\Roaming\\KnegisWhisper\\logs\\knegiswhisper.log",
   modifierOnlyShortcuts: {
@@ -1023,7 +1024,7 @@ let diarization: DiarizationStatus = {
   ],
   enabled: false,
   ready: false,
-  modelsDir: "C:\\ProgramData\\KnegisWhisper\\models\\diarization",
+  modelsDir: "C:\\ProgramData\\knegiswhisper-models-v1-9b2e4c7f\\diarization",
 };
 
 /* -------------------------------------------------------------- dictation */
@@ -1255,7 +1256,7 @@ const SHERPA: SherpaStatus = {
   selectedStream: "nemotron-speech-streaming-en-0.6b",
   // A server that can be kept to this computer, so the fixtures' local streaming stays startable.
   streamBindsLoopback: true,
-  modelsDir: "C:\\ProgramData\\KnegisWhisper\\models\\sherpa",
+  modelsDir: "C:\\ProgramData\\knegiswhisper-models-v1-9b2e4c7f\\sherpa",
 };
 
 const LOCAL_LLM: LocalLlmStatus = {

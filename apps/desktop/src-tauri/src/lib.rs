@@ -22,6 +22,7 @@ mod commands;
 mod diagnostics;
 mod diarization;
 mod dictation;
+mod earlier_models;
 mod gguf_check;
 mod integrations;
 mod known_voices;
@@ -567,11 +568,15 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(windows)]
     let data_folder =
         kw_security::private_directory::restrict_profile(&kw_storage::paths::data_dir());
-    kw_storage::paths::prepare_model_cache()?;
     logging::init();
     #[cfg(windows)]
     if !data_folder.is_confirmed() {
         tracing::warn!(state = %data_folder.explain(), "the data folder is not limited to this account");
+    }
+    // Opened now, so that it is held from the start. Only local models need it,
+    // so a failure is no reason to stop: each use tries again and says why.
+    if let Err(error) = kw_storage::paths::model_cache_dir() {
+        tracing::warn!(%error, "the folder for local models can't be used");
     }
 
     tracing::info!(

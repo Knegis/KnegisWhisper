@@ -18,7 +18,7 @@ async fn runtime() -> (MediaImportRuntime, tempfile::TempDir) {
         // Nor about reviving one. No port is recorded above, so nothing
         // here should ever ask.
         Arc::new(crate::local_model::RefusesToRevive),
-        crate::local_model::SpeechTools::new(None, root.path(), root.path().join("scratch")),
+        crate::local_model::SpeechTools::new(None, root.path(), Some(root.path().join("scratch"))),
         crate::local_model::ServerUsers::default(),
         Db::open_in_memory().await.unwrap(),
         root.path().to_path_buf(),

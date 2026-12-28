@@ -37,6 +37,9 @@ pub use kw_security::private_content::ensure_directory as ensure_private_directo
 pub use kw_security::private_content::repair_owned_file;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use kw_security::private_directory::{self, PrivateDirectory};
 
 /// The application name used for every on-disk location.
 pub const APP_DIR: &str = "KnegisWhisper";
@@ -130,19 +133,72 @@ pub fn is_native_readable(path: &Path) -> bool {
 
 /// Where downloaded models live.
 ///
-/// The profile directory is used until startup verifies a private ASCII alternative.
+/// In the profile, or in a private folder outside it when the native programs
+/// can't read the profile's path. That folder is made or checked on first use
+/// and then held open, so it can't be swapped while the application runs.
+///
+/// # Errors
+///
+/// When the private folder can't be made, opened or trusted. The profile is no
+/// substitute, because the programs can't read it.
+pub fn model_cache_dir() -> std::io::Result<ModelCache> {
+    static HELD: OnceLock<PrivateDirectory> = OnceLock::new();
+    model_cache_for(&data_dir(), fallback_parent, &HELD)
+}
+
+/// [`model_cache_dir`] for one profile, with the folder it has opened in `held`.
+fn model_cache_for(
+    profile: &Path,
+    parent: impl FnOnce() -> std::io::Result<PathBuf>,
+    held: &OnceLock<PrivateDirectory>,
+) -> std::io::Result<ModelCache> {
+    if is_native_readable(profile) {
+        return Ok(ModelCache {
+            path: profile.join("models"),
+            fell_back: false,
+        });
+    }
+    let directory = held_or_create(held, || create_model_fallback(profile, &parent()?))?;
+    Ok(ModelCache {
+        path: directory.path().to_owned(),
+        fell_back: true,
+    })
+}
+
+/// The folder in `held`, or the one `create` makes or checks now.
+///
+/// Only success is kept: the next use tries again, so a folder that was busy
+/// for a moment needs no restart.
+fn held_or_create(
+    held: &OnceLock<PrivateDirectory>,
+    create: impl FnOnce() -> std::io::Result<PrivateDirectory>,
+) -> std::io::Result<&PrivateDirectory> {
+    if let Some(directory) = held.get() {
+        return Ok(directory);
+    }
+    let directory = create()?;
+    Ok(held.get_or_init(|| directory))
+}
+
+/// Where versions up to 0.2.0 kept the models of a profile like this one, or
+/// `None` when this profile's models never left it.
+///
+/// Every account on the computer may write there. Copy a file to a private
+/// folder and check the copy against its pinned digest before using it.
+/// Windows only: elsewhere a home folder with such a name is not ordinary.
 #[must_use]
-pub fn model_cache_dir() -> ModelCache {
-    if let Some(dir) = MODEL_FALLBACK.get() {
-        return ModelCache {
-            path: dir.path().to_owned(),
-            fell_back: true,
-        };
+pub fn earlier_model_cache() -> Option<PathBuf> {
+    earlier_model_cache_for(&data_dir(), fallback_parent)
+}
+
+fn earlier_model_cache_for(
+    profile: &Path,
+    parent: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Option<PathBuf> {
+    if !cfg!(windows) || is_native_readable(profile) {
+        return None;
     }
-    ModelCache {
-        path: data_dir().join("models"),
-        fell_back: false,
-    }
+    Some(parent().ok()?.join(APP_DIR).join("cache").join("models"))
 }
 
 /// Where downloaded sidecar binaries live.
@@ -171,31 +227,27 @@ pub fn sidecar_dir() -> ModelCache {
     }
 }
 
-static MODEL_FALLBACK: std::sync::OnceLock<kw_security::private_directory::PrivateDirectory> =
-    std::sync::OnceLock::new();
-
-/// Establish and pin the per-user, per-profile fallback before exposing model operations.
-pub fn prepare_model_cache() -> std::io::Result<()> {
-    let profile = data_dir();
-    if is_native_readable(&profile) || MODEL_FALLBACK.get().is_some() {
-        return Ok(());
-    }
-    let directory = create_model_fallback(&profile, &fallback_parent()?)?;
-    let _ = MODEL_FALLBACK.set(directory);
-    Ok(())
-}
-
-fn create_model_fallback(
-    profile: &Path,
-    parent: &Path,
-) -> std::io::Result<kw_security::private_directory::PrivateDirectory> {
+/// Make or check the folder for `profile`'s models under `parent`, and hold it.
+fn create_model_fallback(profile: &Path, parent: &Path) -> std::io::Result<PrivateDirectory> {
     if !is_native_readable(parent) {
-        return Err(std::io::Error::other("model cache requires an ASCII path"));
+        return Err(std::io::Error::other(format!(
+            "Local models can't be used, because the speech programs can't open a path like {}.",
+            parent.display()
+        )));
     }
-    let name =
-        kw_security::private_directory::model_cache_name(profile).map_err(std::io::Error::other)?;
-    kw_security::private_directory::PrivateDirectory::create(parent, &name)
-        .map_err(std::io::Error::other)
+    let name = private_directory::model_cache_name(profile).map_err(std::io::Error::other)?;
+    // A finished download is moved into this folder. Windows refuses that while
+    // a handle on the folder denies writing, this application's own included.
+    // The access list still decides who may write, and the folder still can't
+    // be renamed or replaced.
+    PrivateDirectory::create_for_publication(parent, &name).map_err(|reason| {
+        std::io::Error::other(format!(
+            "Local models can't be used now. The app couldn't open or make its folder for them, \
+             {}: {reason}. Try again. If that doesn't help, delete that folder if it's there and \
+             install the models again, or ask this computer's administrator.",
+            parent.join(&name).display()
+        ))
+    })
 }
 
 /// The outcome of [`model_cache_dir`].
@@ -248,32 +300,37 @@ fn fallback_parent() -> std::io::Result<PathBuf> {
 pub fn audio_temp_dir() -> std::io::Result<PathBuf> {
     // Keeping the guard for the process lifetime also pins Windows ancestors
     // while ffmpeg, sherpa and cancellation cleanup use ordinary paths.
-    static ROOT: std::sync::OnceLock<
-        Result<kw_security::private_directory::PrivateDirectory, String>,
-    > = std::sync::OnceLock::new();
-    let result = ROOT.get_or_init(|| {
-        let profile = data_dir();
-        let parent = if is_native_readable(&profile) {
-            profile.clone()
-        } else {
-            fallback_parent().map_err(|error| error.to_string())?
-        };
-        if !is_native_readable(&parent) {
-            return Err("the private audio scratch location must have an ASCII path".into());
-        }
-        let name = if parent == profile {
-            // The containing profile already separates users and profiles.
-            // Keep the native tool's file arguments short for ordinary paths.
-            "audio-private-v1".to_owned()
-        } else {
-            kw_security::private_directory::scratch_name(&profile)?
-        };
-        kw_security::private_directory::PrivateDirectory::create(&parent, &name)
-    });
-    result
-        .as_ref()
-        .map(|root| root.path().to_owned())
-        .map_err(|e| std::io::Error::other(e.clone()))
+    static HELD: OnceLock<PrivateDirectory> = OnceLock::new();
+    let root = held_or_create(&HELD, || create_audio_root(&data_dir()))?;
+    Ok(root.path().to_owned())
+}
+
+/// Make or check the folder for `profile`'s temporary audio, and hold it.
+fn create_audio_root(profile: &Path) -> std::io::Result<PrivateDirectory> {
+    let parent = if is_native_readable(profile) {
+        profile.to_owned()
+    } else {
+        fallback_parent()?
+    };
+    if !is_native_readable(&parent) {
+        return Err(std::io::Error::other(
+            "the private audio scratch location must have an ASCII path",
+        ));
+    }
+    let name = if parent == profile {
+        // The containing profile already separates users and profiles.
+        // Keep the native tool's file arguments short for ordinary paths.
+        "audio-private-v1".to_owned()
+    } else {
+        private_directory::scratch_name(profile).map_err(std::io::Error::other)?
+    };
+    PrivateDirectory::create(&parent, &name).map_err(|reason| {
+        std::io::Error::other(format!(
+            "The app can't use its folder for temporary audio, {}: {reason}. Try again. If that \
+             doesn't help, delete that folder or ask this computer's administrator.",
+            parent.join(&name).display()
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -364,10 +421,83 @@ mod tests {
         assert!(create_model_fallback(first, root.path()).is_err());
     }
 
+    /// A finished download is staged inside this folder and renamed into it. On
+    /// Windows the application's own handle can refuse that, after gigabytes.
+    #[test]
+    fn a_finished_model_can_be_moved_into_the_fallback_which_stays_pinned() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = create_model_fallback(Path::new("/home/Håkan"), root.path()).unwrap();
+        let staging = private_directory::model_staging(cache.path()).unwrap();
+        let staged = staging.path().join("model");
+        std::fs::write(&staged, b"weights").unwrap();
+
+        let installed = cache.path().join("ggml-base.bin");
+        std::fs::rename(&staged, &installed).unwrap();
+
+        assert_eq!(std::fs::read(&installed).unwrap(), b"weights");
+        #[cfg(windows)]
+        assert!(
+            std::fs::rename(cache.path(), root.path().join("moved")).is_err(),
+            "nobody may put another folder in its place while it is held"
+        );
+    }
+
+    /// The application opens without local models, so every use has to be told.
+    /// The profile folder would be a worse answer: the programs can't read it,
+    /// and what they say then doesn't mention the path.
+    #[test]
+    fn a_model_folder_that_cannot_be_used_is_an_error_until_it_can() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Path::new("/home/Håkan");
+        let name = private_directory::model_cache_name(profile).unwrap();
+        let parent = || Ok(root.path().to_owned());
+        let held = OnceLock::new();
+        let in_the_way = root.path().join(&name);
+        std::fs::write(&in_the_way, b"not a folder").unwrap();
+
+        let error = model_cache_for(profile, parent, &held).unwrap_err();
+        assert!(error.to_string().contains(&name), "{error}");
+
+        // No restart needed once the cause is gone.
+        std::fs::remove_file(&in_the_way).unwrap();
+        let cache = model_cache_for(profile, parent, &held).unwrap();
+        assert!(cache.fell_back);
+        assert!(cache.path.ends_with(&name), "{}", cache.path.display());
+        assert!(cache.path.is_dir());
+    }
+
+    /// The start doesn't need these folders, so a lock that lasted a moment
+    /// must not cost imports and Parakeet the rest of the day.
+    #[test]
+    fn a_private_folder_that_failed_once_is_tried_again_and_then_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let held = OnceLock::new();
+        let busy = || Err(std::io::Error::other("busy"));
+        assert!(held_or_create(&held, busy).is_err());
+
+        let made = held_or_create(&held, || {
+            create_model_fallback(Path::new("/home/Håkan"), root.path())
+        });
+        let path = made.unwrap().path().to_owned();
+        assert_eq!(held_or_create(&held, busy).unwrap().path(), path);
+    }
+
+    #[test]
+    fn the_earlier_model_folder_is_known_only_where_it_was_used() {
+        let parent = || Ok(PathBuf::from("machine"));
+        assert_eq!(
+            earlier_model_cache_for(Path::new("/home/Håkan"), parent),
+            cfg!(windows).then(|| Path::new("machine").join("KnegisWhisper/cache/models"))
+        );
+        assert_eq!(
+            earlier_model_cache_for(Path::new("/home/axel"), parent),
+            None
+        );
+    }
+
     #[test]
     fn model_cache_reports_whether_it_fell_back() {
-        prepare_model_cache().unwrap();
-        let cache = model_cache_dir();
+        let cache = model_cache_dir().unwrap();
         // Whatever this machine's home directory looks like, the two must agree.
         assert_eq!(
             cache.fell_back,

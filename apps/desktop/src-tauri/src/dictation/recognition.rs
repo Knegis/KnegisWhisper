@@ -67,6 +67,9 @@ impl RouteTranscriber {
     /// gigabytes or start a new server on the hotkey path.
     pub(super) async fn check_local_choice(&self, db: &Db) -> Result<(), String> {
         if let Some(selected) = crate::local_asr::resolve(&self.local_sherpa) {
+            if kw_storage::paths::model_cache_dir().is_err() {
+                return Err(crate::local_model::NO_MODEL_FOLDER.into());
+            }
             return selected.map(|_| ());
         }
         if self

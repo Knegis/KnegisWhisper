@@ -203,17 +203,30 @@ export function DiagnosticsView({ diagnostics: initial }: { diagnostics: Diagnos
             </LearnMore>
           ) : null}
         </Row>
-        <Row
-          label="Model cache"
-          code
-          value={diagnostics.modelCache.path}
-          {...(diagnostics.modelCache.fellBack
-            ? {
-                detail:
-                  "the per-user location contains a letter such as å or é, which the native speech binaries cannot read, so a machine-wide location is used instead",
-              }
-            : {})}
-        />
+        {diagnostics.modelCache.problem === null ? (
+          <Row
+            label="Model cache"
+            code
+            value={diagnostics.modelCache.path}
+            {...(diagnostics.modelCache.fellBack
+              ? {
+                  detail:
+                    "the path of your user folder has a letter such as å or é, which the speech programs can't read, so the models are in a private folder outside it",
+                }
+              : {})}
+          />
+        ) : (
+          <Row
+            label="Model cache"
+            tone="bad"
+            value="Unavailable"
+            detail="local models can't be installed or used until it works"
+          >
+            <LearnMore summary="Details">
+              <p>{diagnostics.modelCache.problem}</p>
+            </LearnMore>
+          </Row>
+        )}
         <Row
           label="Log file"
           code

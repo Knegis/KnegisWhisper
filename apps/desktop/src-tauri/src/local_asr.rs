@@ -226,8 +226,10 @@ pub fn clear_selection(selected: &Selection) {
 
 /// Where sherpa models are kept: beside the whisper ones, under the same
 /// ASCII-safe cache the native binaries can actually read from.
-fn models_root() -> PathBuf {
-    kw_storage::paths::model_cache_dir().path.join("sherpa")
+fn models_root() -> Result<PathBuf, String> {
+    kw_storage::paths::model_cache_dir()
+        .map(|cache| cache.path.join("sherpa"))
+        .map_err(|e| e.to_string())
 }
 
 /// Where the CLI is installed to.
@@ -349,7 +351,7 @@ fn resolve_id(id: &str) -> Result<SherpaOffline, String> {
                  Settings > Transcription > Local."
         )
     })?;
-    let dir = sherpa_models::model_dir(&models_root(), &model);
+    let dir = sherpa_models::model_dir(&models_root()?, &model);
     let files = kw_transcription_core::sherpa::discover_transducer_files(&dir)
         .map_err(|err| format!("the files for {id} could not be read: {err}"))?;
 
@@ -365,15 +367,15 @@ fn resolve_id(id: &str) -> Result<SherpaOffline, String> {
 }
 
 /// One registry model as the settings screen lists it, installed or not
-/// according to the models under `root`.
-fn model_status(root: &std::path::Path, m: &SherpaModel) -> SherpaModelStatus {
+/// according to the models under `root`. Without a root none is installed.
+fn model_status(root: Option<&std::path::Path>, m: &SherpaModel) -> SherpaModelStatus {
     SherpaModelStatus {
         id: m.id.clone(),
         name: m.name.clone(),
         size_mb: m.size_mb,
         language: m.language.clone(),
         supported_languages: m.supported_languages.clone(),
-        installed: sherpa_models::is_installed(root, m),
+        installed: root.is_some_and(|root| sherpa_models::is_installed(root, m)),
         used_for: use_for(m.streaming),
     }
 }
@@ -387,13 +389,15 @@ pub async fn sherpa_status(
     asr: State<'_, Arc<LocalAsr>>,
 ) -> Result<SherpaStatus, String> {
     let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-    let root = models_root();
+    // No folder for models means that none is installed; installing one says
+    // what is wrong.
+    let root = models_root().ok();
 
     let models = registry
         .local_asr
         .sherpa
         .iter()
-        .map(|m| model_status(&root, m))
+        .map(|m| model_status(root.as_deref(), m))
         .collect();
 
     // One call for both, so they cannot disagree: `Freshness::NotInstalled` is
@@ -420,7 +424,7 @@ pub async fn sherpa_status(
         .ok()
         .filter(|id| !id.is_empty()),
         stream_binds_loopback: crate::sherpa_stream::installed_binds_loopback().await,
-        models_dir: root.display().to_string(),
+        models_dir: root.map_or_else(String::new, |root| root.display().to_string()),
     })
 }
 
@@ -442,6 +446,8 @@ pub async fn sherpa_install_model(
     // reworded: a check that can no longer fire is a check that stops being
     // read.
     let model = model_named(&model_id)?;
+    // First, so nothing is downloaded that has nowhere to go.
+    let root = models_root()?;
 
     let download = crate::activity::Download::begin(&app, "speech", &model_id).await?;
     let result = async {
@@ -472,7 +478,7 @@ pub async fn sherpa_install_model(
             .map_err(|err| err.to_string())?;
         }
 
-        sherpa_models::install(&asr.policy, &model, &models_root(), &mut |p| {
+        sherpa_models::install(&asr.policy, &model, &root, &mut |p| {
             emit(match p {
                 sherpa_models::Progress::Downloading { written, total } => InstallProgress::Model {
                     id: model_id.clone(),
@@ -545,7 +551,7 @@ pub async fn sherpa_use_stream_model(
             model.name
         ));
     }
-    if !sherpa_models::is_installed(&models_root(), &model) {
+    if !sherpa_models::is_installed(&models_root()?, &model) {
         return Err(format!(
             "{} is not installed. Install it before choosing it for meetings.",
             model.name
@@ -618,9 +624,9 @@ mod tests {
         // alone says "multilingual" for Parakeet TDT v3 and Nemotron 3.5, which
         // cannot tell the one that has Swedish from the one that has not.
         let registry = kw_provider_registry::registry().unwrap();
-        let root = std::env::temp_dir().join("kw-no-sherpa-models-here");
         for model in &registry.local_asr.sherpa {
-            let status = model_status(&root, model);
+            let status = model_status(None, model);
+            assert!(!status.installed, "without a folder none is installed");
             assert_eq!(status.id, model.id);
             assert_eq!(status.language, model.language, "{}", model.id);
             assert_eq!(
@@ -635,7 +641,7 @@ mod tests {
             .iter()
             .find(|m| m.id == "parakeet-tdt-0.6b-v3")
             .unwrap();
-        let languages = model_status(&root, tdt).supported_languages.unwrap();
+        let languages = model_status(None, tdt).supported_languages.unwrap();
         assert!(languages.iter().any(|code| code == "sv"), "{languages:?}");
     }
 

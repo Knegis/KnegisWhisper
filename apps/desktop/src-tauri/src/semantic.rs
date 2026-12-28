@@ -78,8 +78,15 @@ pub fn pin() -> &'static Pin {
     })
 }
 
-fn model_path() -> std::path::PathBuf {
-    paths::model_cache_dir().path.join(&pin().file_name)
+fn model_path() -> Result<std::path::PathBuf, String> {
+    paths::model_cache_dir()
+        .map(|cache| cache.path.join(&pin().file_name))
+        .map_err(|e| e.to_string())
+}
+
+/// Whether the model file is there. Not without a folder to look in.
+fn installed() -> bool {
+    model_path().is_ok_and(|path| path.exists())
 }
 
 /// What the screen shows.
@@ -291,7 +298,7 @@ impl Semantic {
         if let Some(stale) = held.take() {
             let _ = stale.running.stop(&self.pids).await;
         }
-        let path = model_path();
+        let path = model_path()?;
         if !path.exists() {
             return Err(format!("{} is not installed.", pin().name));
         }
@@ -501,7 +508,7 @@ async fn status_of(state: &AppState, semantic: &Semantic) -> Result<SemanticStat
         .await?;
     Ok(SemanticStatus {
         enabled: enabled(state).await,
-        installed: model_path().exists(),
+        installed: installed(),
         model_name: pin().name.clone(),
         size_bytes: pin().size_bytes,
         installing: semantic.installing.lock().ok().and_then(|held| *held),
@@ -554,7 +561,7 @@ pub fn start(app: AppHandle) {
         loop {
             let semantic = app.state::<Arc<Semantic>>().inner().clone();
             let state = app.state::<AppState>().inner().clone();
-            let ready = enabled(&state).await && model_path().exists();
+            let ready = enabled(&state).await && installed();
             if ready {
                 match index_pending(&app, &state, &semantic).await {
                     Ok(indexed) => {
@@ -633,6 +640,8 @@ pub async fn semantic_install(
         },
         &kw_sidecar::RealFs,
     );
+    // First, so nothing is downloaded that has nowhere to go.
+    let dir = paths::model_cache_dir().map_err(|e| e.to_string())?.path;
     let download = crate::activity::Download::begin(&app, "search", "meaning-search").await?;
     let result = async {
         if installation.executable().is_none() {
@@ -646,7 +655,6 @@ pub async fn semantic_install(
             .await
             .map_err(|e| e.to_string())?;
         }
-        let dir = paths::model_cache_dir().path;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let model = pin();
         // A chunk at a time is thousands of events, and each one has the
@@ -657,7 +665,7 @@ pub async fn semantic_install(
         download_gguf(
             &semantic.policy,
             &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
-            &model_path(),
+            &dir.join(&model.file_name),
             SizeCheck::of(Some(model.size_bytes), true),
             &DigestCheck::of(Some(&model.sha256), model.sha256_measured),
             &mut |written, total| {
@@ -701,7 +709,7 @@ pub async fn semantic_remove(
     // Windows would not delete while it is open.
     semantic::clear(state.db().pool()).await?;
     semantic.stop_server().await;
-    let path = model_path();
+    let path = model_path()?;
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| format!("Could not delete the model: {e}"))?;
     }
@@ -723,7 +731,7 @@ pub async fn semantic_search(
     let query = query.trim();
     let pool = state.db().pool();
     let at = semantic::generation(pool).await?;
-    if query.chars().count() < 3 || !enabled(&state).await || !model_path().exists() {
+    if query.chars().count() < 3 || !enabled(&state).await || !installed() {
         return Ok(Vec::new());
     }
     // Turned off or removed while it asked: nothing to show, as when it was off.

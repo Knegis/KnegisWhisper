@@ -215,10 +215,16 @@ that a folder was removed.
    example, `openai.com.knegis.knegiswhisper`. Remove only entries matching that
    exact app suffix and username convention. Do not clear all saved credentials.
    Local deletion does not revoke keys or account access at the remote provider.
-6. Treat `%ProgramData%\KnegisWhisper\cache` separately. It can hold shared models
-   and temporary audio when a Windows path contains non-ASCII characters. Review
-   it with the PC's owner and other app users before removing identified files;
-   do not delete the shared cache just because one account uninstalled the app.
+6. Treat `%ProgramData%\KnegisWhisper\cache` separately. Versions up to 0.2.0 kept
+   shared models there, and older ones temporary audio too, when the path of a user
+   folder has a letter such as å or é. Review it with the PC's owner and other app
+   users before removing identified files; do not delete the shared cache just
+   because one account uninstalled the app. Newer versions keep such an account's
+   models and temporary audio in two private folders in `%ProgramData%`:
+   `knegiswhisper-models-v1-…` and `knegiswhisper-audio-v1-…`. Each such account has
+   its own two, and their names end in the same characters. **Settings > Diagnostics**
+   shows the first under **Model cache**, so note the name before you uninstall.
+   Leave the folders of other accounts alone.
 
 If elevation asks for another administrator's credentials, that administrator's
 AppData folders may be targeted by the checkbox instead of yours. Check cleanup

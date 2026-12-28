@@ -1161,8 +1161,12 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
 - **A non-ASCII character in the path of a file the native ASR binaries open** stops them opening
   it. Both `whisper-server` and `sherpa-onnx-offline` exit 127; whisper says nothing at all past
   `loading model from ...`, sherpa says `Errors in config!` for a model and `Failed to read '...'`
-  for audio. The model cache and the audio scratch directory relocate to `%ProgramData%` when the
-  user data path is affected, which any Windows account with a non-ASCII username will be.
+  for audio. The model cache and the audio scratch directory relocate to private folders in
+  `%ProgramData%` when the user data path is affected, which any Windows account with a non-ASCII
+  username will be. If the folder for models can't be used, the application opens without local
+  models and says why when one is needed. A Whisper or text model that version 0.2.0 kept in the
+  shared `%ProgramData%\KnegisWhisper\cache` is copied when it is installed again, if it still
+  matches its pin.
 
   **Measured 2026-08-31, and it is narrower than this section claimed until then.** The rule was
   carried from upstream as "non-ASCII **or space**", applied to the binaries' own directory as well
@@ -1181,5 +1185,7 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
 
   Re-runnable: `cargo run -p kw-storage --example native_path_probe`. **Still unmeasured:** a real
   Windows account whose *own name* is non-ASCII, as opposed to a directory underneath an ASCII one.
-  The relocation is what that would exercise, and nobody has an account like it.
+  The relocation is what that would exercise, and nobody has an account like it. Installing into
+  the relocated folder, the copy from 0.2.0 and a folder that can't be used are covered by tests
+  only.
 - Upstream uses `tauri-nspanel`. KnegisWhisper does not currently include that dependency.
