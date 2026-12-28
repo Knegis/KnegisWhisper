@@ -195,6 +195,8 @@ export function MeetingNotification() {
       onMeetingOffer((next) => {
         // Invalidate any pending snapshot which may contain a withdrawn offer.
         ++revision;
+        // Why an earlier recording couldn't start says nothing about this one.
+        setProblem(null);
         setOffer(next);
         refresh();
       }).then(keepListener),
@@ -296,7 +298,7 @@ export function MeetingNotification() {
         <span className={offer.signal === "call-process" ? "indicator indicator-recording" : "indicator indicator-offer"} aria-hidden="true" />
         <span className="notify-body">
           <strong>{offer.name} meeting in progress</strong>
-          <span className="notify-detail">{problem ?? offerReason(offer)}</span>
+          <span className="notify-detail">{problem === null ? offerReason(offer) : <span role="alert">{problem}</span>}</span>
         </span>
         <span className="notify-actions">
         <button

@@ -145,7 +145,6 @@ pub(super) fn compose_provisional(
     } else {
         "(Saved when the meeting was stopped, before the whole recording had been transcribed. The transcript is the running one from during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to transcribe the whole recording into this note.)"
     }.to_owned();
-    // The running transcript was sent the audio the file lost.
     let languages = language::describe(&save.languages, finished.duration_seconds);
     if let Some(notice) = &save.language_notice {
         details.push_str(&format!("\n\n{notice}"));
@@ -154,6 +153,7 @@ pub(super) fn compose_provisional(
         details.push_str("\n\n");
         details.push_str(&languages);
     }
+    // The captions ended at the first failed write, so their times are right.
     append_unwritten(&mut details, finished.unwritten.as_ref(), false);
     append_lost_sources(&mut details, finished.lost);
     append_delivery_facts(
@@ -297,13 +297,15 @@ pub(super) fn compose_stopped(
     if let Some(reason) = live_failure.filter(|_| !segments.is_empty()) {
         // Said in the note rather than only in a log, for the same reason
         // `from_partials` is: a transcript that came about differently from
-        // how the reader expects should say so. This one is the good case --
-        // the whole-recording pass ran afterwards over the complete audio,
+        // how the reader expects should say so. The last one is the good case
+        // -- the whole-recording pass ran afterwards over the complete audio,
         // so nothing is missing from what follows.
         let recovery = if saved.partial_note.is_some() {
             "The recording was only partially transcribed."
         } else if from_partials {
             "The whole-recording recovery also failed; the saved live transcript may be incomplete."
+        } else if finished.unwritten.is_some() {
+            "This note is the whole-recording pass, which ran afterwards over the recording."
         } else {
             "This note is the whole-recording pass, which ran afterwards over the complete audio."
         };

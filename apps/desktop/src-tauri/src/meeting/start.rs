@@ -12,6 +12,9 @@ const INDICATOR_LEASE: Duration = Duration::from_secs(2);
 /// A round of [`MeetingRuntime::watch_indicator`] takes under two seconds. One
 /// that took this long was the computer sleeping, not a slow window.
 const SLEPT: Duration = Duration::from_secs(30);
+/// How long a minimised meeting window stays away at least, once it has come
+/// back because the audio wasn't being saved.
+const WINDOW_RETURN: Duration = Duration::from_secs(300);
 
 struct Attempt {
     generation: u64,
@@ -421,37 +424,12 @@ impl MeetingRuntime {
             }
         });
 
-        // Every window reads the status again when a capture stops (KNEG-708),
-        // and when saving the audio stops or resumes (KNEG-736). Ends with the
-        // recorder thread, which holds the other halves.
-        tokio::spawn({
-            let shell = Arc::clone(&self.shell);
-            let mut lost = lost.clone();
-            let mut file = file.clone();
-            async move {
-                // Bringing the window back can take the keyboard, so a disk that
-                // hovers at full does it once in five minutes at most.
-                let mut restored: Option<std::time::Instant> = None;
-                loop {
-                    let (changed, saving) = tokio::select! {
-                        changed = lost.changed() => (changed, false),
-                        changed = file.changed() => (changed, true),
-                    };
-                    if changed.is_err() {
-                        return;
-                    }
-                    // Minimised, the window can't say that audio is being lost.
-                    if saving
-                        && file.borrow().failing.is_some()
-                        && restored.is_none_or(|at| at.elapsed() > Duration::from_secs(300))
-                    {
-                        restored = Some(std::time::Instant::now());
-                        shell.window(WindowChange::Restore);
-                    }
-                    shell.plan_changed();
-                }
-            }
-        });
+        tokio::spawn(shell::tell_windows(
+            Arc::clone(&self.shell),
+            lost.clone(),
+            file.clone(),
+            WINDOW_RETURN,
+        ));
 
         *held = Some(Live {
             languages,

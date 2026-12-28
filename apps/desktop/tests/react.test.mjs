@@ -363,6 +363,22 @@ test("the keyboard-accessible meeting control minimizes only the current panel a
   assert.match(host.querySelector("[data-recording-indicator]").textContent, /Stopped/);
 });
 
+test("the next key doesn't hide a meeting window that came back by itself", async () => {
+  mockWindows("meeting");
+  mockIPC(command => command === "meeting_panel_register" ? "test-document" : null, { shouldMockEvents: true });
+  const { MeetingPanel } = await vite.ssrLoadModule("/src/components/MeetingPanel.tsx");
+  await mount(MeetingPanel, {
+    stalled: false, session: 7, elapsed: 3, detail: "Microphone", alert: false,
+    transcriptAllowed: false, rows: [], initialNotes: null, onProblem: () => {},
+    calendarStatus: { sessionId: "test-session" },
+  });
+  const button = host.querySelector('button[aria-label="Minimize meeting"]');
+  button.focus();
+  await act(async () => button.click());
+  assert.equal(host.querySelector('[role="alert"]'), null);
+  assert.notEqual(document.activeElement, button);
+});
+
 test("updating the floating meeting session cannot leave a previous calendar line beside Stop", async () => {
   mockWindows("meeting");
   mockIPC(() => null, { shouldMockEvents: true });
@@ -491,6 +507,33 @@ test("the meeting window says that the audio isn't being saved", async t => {
   await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3 }, lostSources: { microphone: null, systemAudio: null } });
   assert.match(sign().textContent, /^Recording 1:0/);
   assert.match(sign().textContent, /About 3 seconds of audio are missing/);
+  // Read aloud when it changes, without the clock that changes every second.
+  assert.match(sign().querySelector('[role="status"]').textContent, /^Saving again, without captions\./);
+});
+
+test("a new meeting offer doesn't show why an earlier recording couldn't start", async t => {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { MeetingNotification } = await vite.ssrLoadModule("/src/MeetingNotification.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const answer = bridge.invoke;
+  bridge.invoke = async (command, ...args) => {
+    if (command === "meeting_accept_offer") throw "The disk has room for less than 5 minutes of recording.";
+    return answer(command, ...args);
+  };
+  await mount(MeetingNotification);
+  await act(async () => { globalThis.kw.offer("Zoom"); });
+  await act(async () => host.querySelector(".notify-record").click());
+  assert.match(host.querySelector('[role="alert"]').textContent, /less than 5 minutes/);
+  await act(async () => { globalThis.kw.clearOffer(); });
+  await act(async () => { globalThis.kw.offer("Zoom"); });
+  assert.match(host.textContent, /it only runs during a call/);
+  assert.doesNotMatch(host.textContent, /less than 5 minutes/);
 });
 
 test("room for a while longer doesn't hide in the meeting window that the captions ended", async t => {

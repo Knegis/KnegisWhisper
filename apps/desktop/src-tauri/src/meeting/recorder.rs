@@ -785,8 +785,10 @@ fn record<D: Devices>(
         // this drain rather than a reason to hold the microphone (KNEG-586).
         let mixed = mixer.push_tick(&mic_mono, &system_mono);
         recorded = recorded.saturating_add(mixed.len());
+        // The place in the file, which lacks what could not be written.
         #[allow(clippy::cast_precision_loss)]
-        let seconds = recorded as f64 / f64::from(wav::TARGET_SAMPLE_RATE);
+        let seconds =
+            recorded as f64 / f64::from(wav::TARGET_SAMPLE_RATE) - unwritten_seconds(writer);
         let now = LostSources {
             microphone: mic_presence.drained(
                 &mic_mono,

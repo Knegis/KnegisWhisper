@@ -44,7 +44,7 @@ use kw_meeting_core::{
 };
 use kw_platform::meeting_detect::{CallSignal, Detected};
 use kw_storage::Db;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 
 use super::finalisation::{FinalisationUpdate, Stage};
 use super::notes::WholePass;
@@ -227,6 +227,70 @@ async fn a_disk_that_hovers_at_full_brings_the_window_back_once() {
     assert_eq!(h.rig.count(|step| *step == restored), 1);
     h.rig.edit(|script| script.write_error = None);
     within(h.runtime.stop()).await.unwrap();
+}
+
+/// The disk fills again soon after the window came back, and stays full: the
+/// window can't stay away for the rest of the meeting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_fills_again_brings_the_window_back_after_the_pause() {
+    let rig = Arc::new(Rig::default());
+    let (lost, losses) = watch::channel(LostSources::default());
+    let (file, files) = watch::channel(RecordingFile::default());
+    let telling = tokio::spawn(super::shell::tell_windows(
+        Arc::new(FakeShell(Arc::clone(&rig))),
+        losses,
+        files,
+        Duration::from_millis(400),
+    ));
+    let full = RecordingFile {
+        failing: Some(WriteFailure::DiskFull),
+        ..RecordingFile::default()
+    };
+    for (told, state) in (1..).zip([full, RecordingFile::default(), full]) {
+        file.send_replace(state);
+        rig.until("the windows to be told", |steps| {
+            steps.iter().filter(|s| **s == Step::PlanChanged).count() >= told
+        })
+        .await;
+    }
+    let restored = Step::Window(WindowChange::Restore);
+    rig.until("the window to come back again", |steps| {
+        steps.iter().filter(|s| **s == restored).count() == 2
+    })
+    .await;
+    drop((lost, file));
+    within(telling).await.unwrap();
+}
+
+/// The place in the file, which lacks what could not be written, and not the
+/// time since the meeting began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_microphone_lost_after_a_failed_write_is_placed_where_the_file_has_it() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig
+        .edit(|script| script.write_error = Some(ErrorKind::StorageFull));
+    h.drain(6).await;
+    h.rig.edit(|script| script.write_error = None);
+    h.drain(1).await;
+    h.rig.edit(|script| {
+        script.mic_lost = true;
+        script.mic_per_drain = 0;
+    });
+    h.drain(1).await;
+    let status = h.runtime.status().await;
+    let at = status.lost_sources.microphone.expect("lost");
+    assert!((1.0..=3.0).contains(&at), "{at}");
+    within(h.runtime.stop()).await.unwrap();
+    let details: String = sqlx::query_scalar("SELECT recording_details FROM notes")
+        .fetch_one(h.db.pool())
+        .await
+        .unwrap();
+    // The captions ended with the first failed write, and the transcript was
+    // then made from a recording that lacks six seconds.
+    assert!(details.contains("About 6 seconds"), "{details}");
+    assert!(!details.contains("complete audio"), "{details}");
 }
 
 /// A failed write ends the captions, and the reason given is the write.

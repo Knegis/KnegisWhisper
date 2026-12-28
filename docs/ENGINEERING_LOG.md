@@ -102,8 +102,12 @@ maintained in place rather than appended to, because its purpose is to be curren
   hour. The meeting window, Meetings and Home say it.
   - Recording goes on after a failed write, which answers KNEG-626. Each second is tried again, so
     freeing space is enough. Stopping would lose what could still be recorded.
-  - A minimised meeting window comes back when saving stops, at most once in five minutes, because
-    that can take the keyboard from another application.
+  - A minimised meeting window comes back when saving stops. It lies on top of everything else, so
+    it waits five minutes before it does so again, and then only if the audio still isn't being
+    saved. *Read, not tried:* on Windows it shouldn't take the keyboard from another application,
+    because tao shows this window without activating it (the KNEG-298 entry). It may take it from
+    KnegisWhisper's own main window, so its minimise button gives up the keyboard. Otherwise the
+    next space typed there could hide the window again.
   - A meeting doesn't start with room for less than five minutes. The windows warn when there is
     room for less than an hour, the small one only under ten minutes, where the line would hide who
     is recorded. The three limits are judgements.

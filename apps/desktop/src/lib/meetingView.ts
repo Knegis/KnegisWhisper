@@ -516,7 +516,11 @@ export function recordingFileLine(file: import("../generated/ipc-types.js").Reco
   const room = left === null ? null
     : left === 0 ? "The disk has room for less than a minute more."
     : `The disk has room for about ${left} more minute${left === 1 ? "" : "s"}.`;
-  if (missing && room) return `${missing} ${room}`;
+  // Both at once have to fit on three lines where the panel is narrowest.
+  if (missing && left !== null) {
+    return `Saving again, without captions. About ${amount} lost. The disk has room for ${
+      left === 0 ? "less than a minute" : `about ${left} minute${left === 1 ? "" : "s"}`}.`;
+  }
   return missing ?? (room && `${room} Free some space to record longer.`);
 }
 

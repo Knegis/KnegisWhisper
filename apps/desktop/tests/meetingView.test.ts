@@ -511,5 +511,8 @@ test("a recording that can't be saved says why and what to do", () => {
   assert.match(recordingFileLine({ ...file, minutesLeft: 12 }) ?? "", /about 12 more minutes\. Free some space/);
   assert.match(recordingFileLine({ ...file, minutesLeft: 1 }) ?? "", /about 1 more minute\./);
   assert.match(recordingFileLine({ ...file, minutesLeft: 0 }) ?? "", /less than a minute more/);
-  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3, minutesLeft: 12 }) ?? "", /3 seconds.*12 more minutes/);
+  // Together they are shorter, or the meeting window cuts them off at its narrowest.
+  assert.equal(recordingFileLine({ ...file, unwrittenSeconds: 3, minutesLeft: 12 }),
+    "Saving again, without captions. About 3 seconds lost. The disk has room for about 12 minutes.");
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3, minutesLeft: 0 }) ?? "", /room for less than a minute\./);
 });

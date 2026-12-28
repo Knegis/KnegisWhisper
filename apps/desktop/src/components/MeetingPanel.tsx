@@ -140,11 +140,14 @@ export function MeetingPanel({ stalled, unsaved, session, elapsed, detail, alert
   return <div className="notify notify-recording notify-panel" data-tauri-drag-region="deep">
     <div className="notify-header" title="Drag to move">
       <span className={stalled ? "indicator" : "indicator indicator-recording"} aria-hidden="true" />
-      <span className="notify-body" data-recording-indicator><strong>{stalled ? "Stopped" : unsaved ? "Not saving" : "Recording"} {clock(elapsed)}</strong><span className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
+      <span className="notify-body" data-recording-indicator><strong>{stalled ? "Stopped" : unsaved ? "Not saving" : "Recording"} {clock(elapsed)}</strong><span role="status" className={alert ? "notify-detail notify-alert" : "notify-detail"}>{detail}</span></span>
       <button type="button" className="notify-minimize" aria-label="Minimize meeting" title="Minimize meeting" data-tauri-drag-region="false"
-        disabled={!sessionId || stopPending || stalled} onClick={() => {
+        disabled={!sessionId || stopPending || stalled} onClick={event => {
+          const button = event.currentTarget;
           setMinimizeProblem(null);
-          if (sessionId) void minimizeMeetingPanel(sessionId).catch(error => setMinimizeProblem(String(error)));
+          // The window can come back by itself and may take the keyboard from the main window. The next space must not press this again.
+          if (sessionId) void minimizeMeetingPanel(sessionId).then(() => button.blur())
+            .catch(error => setMinimizeProblem(String(error)));
         }}><span aria-hidden="true">−</span></button>
       <button type="button" data-tauri-drag-region="false" className="notify-record" disabled={stopPending} onClick={() => { void stop(); }}>{stopPending ? "Stopping…" : "Stop"}<span className="notify-record-mark" aria-hidden="true"><Icon name="stop" size={14} /></span></button>
     </div>
