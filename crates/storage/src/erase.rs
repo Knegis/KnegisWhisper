@@ -6,7 +6,8 @@
 //! make a deletion one:
 //!
 //! - every connection overwrites what it frees ([`connection`]);
-//! - [`finish`] merges the search indexes, which drops what they had marked;
+//! - [`finish`] merges the search indexes, or makes them again, so that nothing
+//!   they had marked stays;
 //! - it then empties the write-ahead log, which holds earlier versions of the
 //!   pages, and removes the copies made before an upgrade;
 //! - [`rewrite_once`] rewrites a file from before all this, one time.
@@ -77,7 +78,7 @@ async fn merge_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 /// as deleted left out, and [`connection`] overwrites the old parts.
 ///
 /// FTS5 leaves them out only when it writes the last level of the index. After
-/// a deletion as large as what was indexed before it, everything can be on a
+/// a save or a deletion larger than the older parts, everything can be on a
 /// lower level. The merge then copies the marks with their words, and the next
 /// one finds a single part and does nothing. So the index is made again in that
 /// case, and when it is damaged.
@@ -329,6 +330,25 @@ mod tests {
         }
         assert!(transcriptions::delete(db.pool(), 1).await.unwrap());
         assert_eq!(transcriptions::clear(db.pool()).await.unwrap(), 299);
+        assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
+        assert_eq!(check(db.pool()).await, ["ok"]);
+        db.close().await;
+    }
+
+    /// The save before the deletion was larger than all that was indexed until
+    /// then, which has the same effect.
+    #[tokio::test]
+    async fn no_word_stays_when_a_small_deletion_follows_a_large_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("notes.db")).await.unwrap();
+        for i in 0..300 {
+            dictate(&db, &format!("The heron{i} budget was agreed")).await;
+        }
+        assert!(transcriptions::delete(db.pool(), 1).await.unwrap());
+        let long: Vec<String> = (0..3000).map(|i| format!("word{i}")).collect();
+        dictate(&db, &long.join(" ")).await;
+        dictate(&db, "The zebrafish budget").await;
+        assert!(transcriptions::delete(db.pool(), 302).await.unwrap());
         assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
         assert_eq!(check(db.pool()).await, ["ok"]);
         db.close().await;

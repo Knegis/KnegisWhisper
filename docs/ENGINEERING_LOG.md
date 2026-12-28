@@ -184,8 +184,8 @@ maintained in place rather than appended to, because its purpose is to be curren
 - **Naming a speaker was slow, and a search could stop working: one cause.** Migration 0030, which
   is in no release, turned on the option `secure-delete` in the search indexes, so that deleted
   words leave them at once. Every later change to a note then cost many times more, and the bundled
-  SQLite, 3.46.0, misreads the option when the places of one word in one row take 128 bytes or more:
-  when the row is written again, the old entry stays. That was *measured* from 64 times in a long
+  SQLite, 3.46.0, can misread the option once the places of one word in one row take 128 bytes: when
+  the row is written again, the old entry stays. That was *measured* from 64 times in a long
   meeting, and from 126 when the word comes every few words. After a generated meeting of an hour was
   renamed and then deleted, every search for "the" failed with "database disk image is malformed"
   (KNEG-750). SQLite's check also calls a sound index damaged with this option. The copy made before
@@ -200,11 +200,11 @@ maintained in place rather than appended to, because its purpose is to be curren
   - *Checked* also with random edits and deletions, comparing each search with an index made anew.
     With the option, both runs on a small library gave wrong answers. Without it none did.
   - The first version only merged, and that isn't enough. FTS5 drops the marks only when it writes
-    the last level of an index. After a deletion as large as what was indexed before it, as Clear
-    history can be, it writes a lower one and copies the marks with their words. The next merge finds
-    one part and does nothing. Such an index is now made again. So is a damaged one, which ended the
-    merge before the others had their turn. Comparing searches couldn't show any of this, because a
-    marked word isn't found.
+    the last level of an index. After a save or a deletion larger than what was indexed before it, a
+    long meeting or Clear history for instance, it writes a lower one and copies the marks with their
+    words. The next merge finds one part and does nothing. Such an index is now made again. So is a
+    damaged one, which ended the merge before the others had their turn. Comparing searches couldn't
+    show any of this, because a marked word isn't found.
   - *Measured* in the application's code by looking for each deleted word in the file, in 24 runs of
     random use: words stayed after 44 of 499 deletions with a merge alone, and after none now.
     Making both note indexes again took 1 s in a library of 200 hours. That is rare there: in 142
