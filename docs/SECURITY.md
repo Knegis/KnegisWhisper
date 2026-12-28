@@ -122,8 +122,10 @@ refused, never taken over. Windows ancestor handles remain pinned while native
 tools write audio and logs. WAV staging uses exclusive creation and Unix mode
 0600. The stable ASCII directory name separates users and profiles and supports
 restart cleanup. Non-ASCII profiles use a private child of ProgramData or
-/var/tmp, and a second one for their models, held open in the same way so that
-it can't be replaced. Legacy shared directories are not reused or recursively
+/var/tmp, and a second one for their models. On Windows that one is held open in
+the same way, so that it can't be replaced. On macOS and Linux an open folder can
+still be moved. There, the sticky bit on /var/tmp keeps other accounts from doing
+that. Legacy shared directories are not reused or recursively
 removed because they can contain other users' files, with one exception: a
 Whisper or text model that version 0.2.0 or earlier left in
 `%ProgramData%\KnegisWhisper\cache\models` is used when the person installs that

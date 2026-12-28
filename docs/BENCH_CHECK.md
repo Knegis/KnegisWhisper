@@ -1848,9 +1848,10 @@ reader of this file alone had no way to know any of it happened.
    *own name* is non-ASCII. Everything above was measured with awkward directory names under an
    ASCII profile, which exercises the binaries but not the relocation the profile name triggers.
    Somebody with a `Håkan` account should confirm that a Whisper, a text, a search and a Parakeet
-   model can be installed and used, that they land in `%ProgramData%` and the screen says so, that
-   **Install** after an upgrade from 0.2.0 copies the old model instead of downloading it, and that
-   the application opens and says why when its folder in `%ProgramData%` can't be used.
+   model can be installed and used, that a recorded meeting gets speaker labels, that the models
+   land in `%ProgramData%` and the screen says so, that **Install** after an upgrade from 0.2.0
+   copies the old Whisper or text model instead of downloading it, and that the application opens
+   and says why when its folder in `%ProgramData%` can't be used.
 
 ## 2026-08-25 — phases 2 and 6
 

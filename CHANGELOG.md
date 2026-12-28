@@ -59,8 +59,10 @@ No installer release is claimed by this entry. See
   private folder instead of one that all accounts share. Press **Install** once more for each. A
   Whisper or text model from 0.2.0 is then checked and copied instead of downloaded again. The old
   files stay in `%ProgramData%\KnegisWhisper\cache\models`, because other accounts may use them.
-  Delete them only when no account on the computer needs them. If the private folder can't be used,
-  the application still opens, and says why when a local model is needed (KNEG-737).
+  Delete them only when no account on the computer needs them. One that ends in `.partial` is an
+  unfinished download, and can go when nobody is downloading. If the private folder can't be used,
+  the application still opens, and says why when a local model is needed. Speaker labels, which
+  always failed on such an account, now work there too (KNEG-737).
 - Live captions from a cloud service no longer stop after 10,000 messages. In a long meeting they
   could end for good, and nothing on screen said so (KNEG-745).
 - After you copy a file in Explorer, dictation types the text directly and leaves the file on the

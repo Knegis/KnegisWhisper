@@ -135,7 +135,8 @@ pub fn is_native_readable(path: &Path) -> bool {
 ///
 /// In the profile, or in a private folder outside it when the native programs
 /// can't read the profile's path. That folder is made or checked on first use
-/// and then held open, so it can't be swapped while the application runs.
+/// and then held open. On Windows this also keeps it from being swapped while
+/// the application runs.
 ///
 /// # Errors
 ///

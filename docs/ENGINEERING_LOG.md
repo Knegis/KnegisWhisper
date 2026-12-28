@@ -119,9 +119,10 @@ maintained in place rather than appended to, because its purpose is to be curren
   still can't be replaced.
   - The models of 0.2.0 are in a folder every account can write to, so nothing there is trusted.
     **Install** copies one and uses the copy only if it matches the pin. That covers Whisper and
-    text models. Parakeet and speaker models are downloaded again; they are several files each and
-    at most 680 MB. Another account can hold a file there so that opening it never returns, so
-    after 30 seconds the model is downloaded instead.
+    text models. The others are downloaded again. Parakeet and Nemotron are four files each, up to
+    about 680 MB a model. The speaker models are 27 and 6 MB, and the larger one isn't the one 0.2.0
+    used. Another account can hold a file there so that opening it never returns, so after 30
+    seconds the model is downloaded instead.
   - A folder that can't be used no longer ends the start. Each use of a local model gets the reason
     instead, and Diagnostics shows it. Only success is remembered, so a repaired folder works
     without a restart.
@@ -129,6 +130,13 @@ maintained in place rather than appended to, because its purpose is to be curren
     each time it's needed. Until it works, nothing can be imported, Parakeet and the streaming
     model don't work, and long recordings are sent to Whisper whole. macOS and Linux still refuse
     to start without it.
+  - Recordings stay in the profile, and the speaker program couldn't open them there, so speaker
+    labels never worked on such an account, in 0.2.0 either. It is now started in the recordings
+    folder and gets only the file's name. *Measured* with the program itself and a recording of six
+    seconds, in folders named `Håkan` and `Ωμέγα 日本`: the full path fails, and the name gives the
+    same answer as in a plain folder. The application's own code gave that answer too, in a test
+    that is run by hand. A temporary copy was rejected: it takes 115 MB for an hour, and it is the
+    whole meeting a second time.
   - *Checked* with tests that use such a profile name in temporary folders. *Not tried* on a real
     account with such a name.
 - **Search by meaning held the write lock for seconds, every minute.** Its clean-up was one `DELETE`

@@ -377,6 +377,16 @@ mod tests {
         println!("{duration:.1} s, {} turn(s): {turns:?}", turns.len());
         assert!(!turns.is_empty(), "the fixture is speech");
 
+        // The same recording on an account whose folder has such a letter.
+        let odd = tempfile::Builder::new().prefix("Håkan").tempdir().unwrap();
+        let copy = odd.path().join("meeting.wav");
+        std::fs::copy(&wav, &copy).unwrap();
+        let (again, _) = crate::diarization::turns(&copy, duration)
+            .await
+            .expect("the diarizer ran in such a folder")
+            .expect("the runtime and models are installed");
+        assert_eq!(again, turns);
+
         let saved = format!(r#"[{{"text":"speech","timestamp":0.0,"endTimestamp":{duration}}}]"#);
         let (labelled, detail) = label(&saved, &turns, duration).unwrap();
         let segments: Vec<Segment> = serde_json::from_str(&labelled).unwrap();

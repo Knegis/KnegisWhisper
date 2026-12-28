@@ -1163,7 +1163,9 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
   `loading model from ...`, sherpa says `Errors in config!` for a model and `Failed to read '...'`
   for audio. The model cache and the audio scratch directory relocate to private folders in
   `%ProgramData%` when the user data path is affected, which any Windows account with a non-ASCII
-  username will be. If the folder for models can't be used, the application opens without local
+  username will be. Recordings stay in the profile, so the speaker program is started in their
+  folder and given only the file's name. If the folder for models can't be used, the application
+  opens without local
   models and says why when one is needed. A Whisper or text model that version 0.2.0 kept in the
   shared `%ProgramData%\KnegisWhisper\cache` is copied when it is installed again, if it still
   matches its pin.

@@ -19,7 +19,7 @@
 //! `Speaker 1` in one meeting and `Speaker 3` in the next. Nothing here reaches
 //! for `contacts`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -135,12 +135,28 @@ fn deadline(duration_seconds: f64) -> std::time::Duration {
 ///
 /// The Windows archive is the shared build: `onnxruntime.dll` is a file of
 /// its own. Started without it, the process shows a system dialog and waits.
-fn missing_runtime(executable: &std::path::Path) -> Option<PathBuf> {
+fn missing_runtime(executable: &Path) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
     let library = executable.parent()?.join("onnxruntime.dll");
     (!library.is_file()).then_some(library)
+}
+
+/// How the diarizer is given `recording`: the folder to start it in, if that is
+/// needed, and the path to pass.
+///
+/// On Windows it can't open a path with a letter such as å
+/// ([`kw_storage::paths::is_native_readable`]), and recordings are in the
+/// profile (KNEG-737). A program can be started in such a folder, and the
+/// application's own names for recordings are ASCII.
+fn reachable(recording: &Path) -> (Option<&Path>, &Path) {
+    match (recording.parent(), recording.file_name()) {
+        (Some(folder), Some(name)) if !kw_storage::paths::is_native_readable(recording) => {
+            (Some(folder), Path::new(name))
+        }
+        _ => (None, recording),
+    }
 }
 
 async fn read_bounded(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>, String> {
@@ -171,10 +187,7 @@ async fn read_bounded(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<V
 /// A string, when the folder for the models can't be used, or when the process
 /// was run and did not produce turns. Distinguished from `Ok(None)` because a
 /// failure the user could act on must not read as a feature that is simply off.
-pub async fn turns(
-    wav: &std::path::Path,
-    duration_seconds: f64,
-) -> Result<Option<(Vec<Turn>, bool)>, String> {
+pub async fn turns(wav: &Path, duration_seconds: f64) -> Result<Option<(Vec<Turn>, bool)>, String> {
     let Some(executable) = installed_cli() else {
         return Ok(None);
     };
@@ -197,6 +210,7 @@ pub async fn turns(
                 .as_ref()
                 .is_some_and(|file| models.embedding.ends_with(file))
     });
+    let (folder, wav) = reachable(wav);
     let args = diarization::build_args(
         &models,
         wav,
@@ -210,6 +224,9 @@ pub async fn turns(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     // No console window: the application is a GUI process, so the child
     // would open one of its own for as long as it runs.
     #[cfg(windows)]
@@ -457,6 +474,17 @@ mod tests {
         assert_eq!(deadline(f64::NAN).as_secs(), 600);
         assert_eq!(deadline(-5.0).as_secs(), 600);
         assert_eq!(deadline(f64::MAX).as_secs(), 600 + 24 * 3600);
+    }
+
+    /// KNEG-737: on an account with å in its name every job failed, because the
+    /// diarizer got the recording's own path.
+    #[test]
+    fn a_recording_the_diarizer_cannot_open_by_its_path_is_given_by_its_name() {
+        let folder = Path::new("/home/Håkan/meetings");
+        let name = Path::new("20261228-090000-a.wav");
+        assert_eq!(reachable(&folder.join(name)), (Some(folder), name));
+        let plain = Path::new("/home/Ann Marie/meetings/a.wav");
+        assert_eq!(reachable(plain), (None, plain));
     }
 
     #[test]
