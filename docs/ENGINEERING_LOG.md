@@ -34,6 +34,23 @@ maintained in place rather than appended to, because its purpose is to be curren
   uninstallers built from the generated script, in temporary folders: the old script fails there in
   the way people met. The tests before used a dummy file, which nothing holds open. *Not tried* on
   an installed copy, or with the administrator prompt.
+- **OpenAI's answers stopped before the recording did.** OpenAI gives GPT-4o Transcribe and GPT-4o
+  Mini Transcribe 2,000 output tokens per answer, and people report that the text just ends there,
+  after 8 to 10 minutes of speech, in an ordinary 200. Recordings were only cut at 25 MiB, which is
+  13.7 minutes, so a long one could lose the end of every full part and still be saved as complete.
+  - These models now get 250 seconds at a time: 2,000 tokens at 8 a second. The reports come to 3 or
+    4 a second. Twice that leaves room for fast speech and for languages that need more tokens for a
+    word. The 8 is a judgement, not a measurement.
+  - OpenAI says how many tokens an answer holds. One at the limit isn't taken as complete: that part
+    is sent again in halves, cut in a pause. If a stretch under a minute still fills the limit, the
+    whole fails and the recording is kept.
+  - More parts also mean more places to go wrong. People report that these models stop at a pause or
+    invent words where nobody speaks, and nothing in the answer shows it. A part without speech is
+    still sent: a wrong guess about silence would lose four minutes of speech.
+  - The limit is written in `route.rs`, by the model's name. A field in the provider registry was
+    rejected: it would miss dated versions and the same model at another address. OpenAI's own
+    `chunking_strategy` was too, because its page doesn't say that the limit then counts per piece.
+  - *Rests on* OpenAI's pages and other people's reports. *Not tried* with a key.
 
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 

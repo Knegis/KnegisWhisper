@@ -38,6 +38,12 @@ then stops with an error and leaves the entry and the shortcuts.
   crashed at 15 minutes ([the measured findings](PARAKEET_BENCHMARK.md)). A cut
   falls in the quietest moment of the last half minute. If nobody pauses there,
   a word at the cut can be misheard.
+- OpenAI's GPT-4o Transcribe and GPT-4o Mini Transcribe get a long recording
+  about four minutes at a time, because one answer from them holds only about 8
+  to 10 minutes of speech. It is cut in the same way. People report that these
+  models can also stop at a pause, or invent words where nobody speaks. Nothing
+  in the answer shows that, so such a text is saved as complete. None of this
+  has been tried with a real key (KNEG-734).
 - A microphone or system audio that disappears while recording is reported, but
   not opened again. Start a new recording to use it (KNEG-708).
 - A dictation that failed to transcribe is kept in memory for another try, so
