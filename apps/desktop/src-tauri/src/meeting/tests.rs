@@ -7,7 +7,7 @@ fn the_live_local_view_searches_each_window_for_speech_when_it_can() {
     // KNEG-410. Without it, every silent window of a meeting is a whisper
     // request for nothing.
     let policy = NetworkPolicy::new().unwrap();
-    let (events, _receiver) = mpsc::unbounded_channel();
+    let (events, _receiver) = kw_meeting_core::live::channel();
     let server = || kw_transcription_core::local::WhisperServer::new(policy.clone(), 8178, None);
     let finder: Arc<dyn kw_transcription_core::speech::FindSpeech> =
         Arc::new(kw_transcription_core::speech::SpeechFinder::new(

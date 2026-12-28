@@ -11,8 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kw_meeting_core::{Client, TranscriptEvent};
-use tokio::sync::mpsc;
+use kw_meeting_core::Client;
 
 use super::notes::WholePass;
 use super::recorder::PendingRecorder;
@@ -37,7 +36,7 @@ pub(super) trait BuildProvider: Send + Sync {
     async fn build(
         &self,
         client: Client,
-        events: mpsc::UnboundedSender<TranscriptEvent>,
+        events: kw_meeting_core::live::Sender,
     ) -> Result<ProviderBuild, String>;
 }
 

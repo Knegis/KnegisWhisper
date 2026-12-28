@@ -183,6 +183,26 @@ maintained in place rather than appended to, because its purpose is to be curren
     is installed again, as before: its name is fixed, so a late removal could hit a new download.
   - *Checked* with small files, one test ending a real process. *Not tried* with a real download, or
     with 20 GB on a slow disk.
+- **Live captions stopped after 10,000 messages.** The live limit counted every message a cloud
+  service had sent, previews included, and gave nothing back, while the page still said that the
+  captions were running. *Estimated* at about one message a word: an hour of talk with OpenAI, hours
+  with Deepgram. The recording and the saved note don't go through that limit.
+  - The limit is now on what waits. `kw_meeting_core::live` charges an event when it is sent and
+    gives the charge back when it is taken, so neither a client nor the pump can forget to. The
+    numbers are the same, 10,000 events and 16 MiB, and the local clients now have them too.
+  - The warning in the log comes once until everything waiting was taken. Before, the next event let
+    in ended a stretch (KNEG-109). A full stream lets one in for each one taken, so that rule would
+    log every time.
+  - No new notice. A pump that stands still takes no audio either, so the audio feed is full within
+    seconds, long before 10,000 ordinary captions wait. When the pump runs again, the feed ends the
+    cloud captions with its own notice.
+  - Given up: the old total also limited how much a service could push on to the two windows. The
+    pump hands each caption straight to `window.eval`, which has no limit of its own. The local
+    clients have always reached the windows that way.
+  - Rejected: a channel with a fixed number of places, because it counts events, not bytes, and one
+    message may be 1 MiB. Letting every final through a full channel, because a service that sends
+    only finals then has no limit. A notice at 10,000, because it announces the fault and keeps it.
+  - *Rests on* tests with invented messages. No meeting of that length was run against a service.
 - **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
   only when something else was wrong too, such as captions that had stopped. Only the function that
   writes the sentence had a test. The page itself has one now.
@@ -518,11 +538,12 @@ it (X-3).
   no local engine as `NothingTranscribed`, which is what a quiet room gets. Failing such a meeting
   explicitly instead would change finalisation in `meeting.rs`, which belongs to plan 2. So that
   stricter outcome waits for plan 2.
-* **Two budgets.** The live stream keeps `TranscriptBudget`, unchanged: cumulative, 16 MiB and
-  10,000 events, and admission before forwarding. It no longer counts gaps; its refusals are
-  counted for the debug line only. The retained store has its own ceilings, the same numbers. A
-  slot costs one event plus its text, speaker and key bytes, and a revision refunds the old charge,
-  so a long meeting of revisions no longer fills it. A refused revision changes nothing.
+* **Two budgets.** The live stream keeps `TranscriptBudget`: 16 MiB and 10,000 events, and
+  admission before forwarding. It was cumulative until 2026-12-28 and now counts what waits to be
+  shown. It no longer counts gaps; its refusals are counted for the debug line only. The retained
+  store has its own ceilings, the same numbers. A slot costs one event plus its text, speaker and
+  key bytes, and a revision refunds the old charge, so a long meeting of revisions no longer fills
+  it. A refused revision changes nothing.
 * **Gaps are unresolved losses, decided at `finish`.** A key's refused revision that nothing
   superseded (for OpenAI only a final supersedes a refused delta, because the missing words sit
   inside the text). A refused new key that never got a slot. An anonymous stretch on an identified
@@ -8919,8 +8940,9 @@ Two details make that more than a detail:
 
 - **A refusal is not final.** The byte ceiling is a total, so a short event can still be admitted
   after a long one was turned away. Two holes with transcript between them are two holes, so the
-  flag has to close when something gets through. (The *event* ceiling is final once reached, since
-  every event costs one.)
+  flag had to close when something got through. (The *event* ceiling was final once reached, since
+  every event cost one for good.) Since 2026-12-28 both limits are on what waits, and the flag
+  closes when everything waiting was taken (KNEG-745).
 - **One flag per capture, not one per session.** The microphone can be dropping while the system
   audio is still being admitted. A single shared flag would end the microphone's stretch on the
   strength of somebody else's frame, and the two captures are not the same hole.

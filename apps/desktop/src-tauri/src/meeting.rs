@@ -159,10 +159,8 @@ use std::time::Duration;
 use kw_audio_core::SystemAudioSupport;
 use kw_meeting_core::local::LocalWindowProvider;
 #[cfg(test)]
-use kw_meeting_core::AudioSource;
-use kw_meeting_core::{
-    Client, MeetingError, MeetingTranscript, MeetingTranscriptionProvider, TranscriptEvent,
-};
+use kw_meeting_core::{AudioSource, TranscriptEvent};
+use kw_meeting_core::{Client, MeetingError, MeetingTranscript, MeetingTranscriptionProvider};
 use kw_network_policy::NetworkPolicy;
 use kw_overlay::CaptureExclusion;
 use kw_platform::meeting_detect::{self, CallSignal, Detected, Lists};
@@ -170,7 +168,7 @@ use kw_platform::microphone::MicrophoneSupport;
 use kw_storage::Db;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex};
 use ts_rs::TS;
 
 pub mod finalisation;
@@ -805,7 +803,7 @@ fn whole_pass_engine(
 /// does (`whisper_for_note`). `None` sends every window, as before.
 fn local_window_provider(
     server: kw_transcription_core::local::WhisperServer,
-    events: mpsc::UnboundedSender<TranscriptEvent>,
+    events: kw_meeting_core::live::Sender,
     speech: Option<Arc<dyn kw_transcription_core::speech::FindSpeech>>,
 ) -> LocalWindowProvider {
     let provider = LocalWindowProvider::new(Arc::new(server)).with_live_events(events);

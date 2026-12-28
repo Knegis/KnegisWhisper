@@ -35,18 +35,17 @@ use std::time::Instant;
 
 use futures::{SinkExt as _, StreamExt as _};
 use kw_security::CredentialStore;
-use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::capabilities::MeetingProviderCapabilities;
 use crate::fault::{close_reason, socket_error, SessionFault};
 use crate::openai::{self, Incoming, SessionClock, DEFAULT_MODEL, ENDPOINT, PROVIDER_ID, PURPOSE};
-use crate::transcript_budget::{websocket_config, TranscriptBudget};
+use crate::transcript_budget::websocket_config;
 use crate::utterances::{Reader, Utterances};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
-    MeetingTranscriptionProvider, TranscriptEvent,
+    MeetingTranscriptionProvider,
 };
 
 type Socket =
@@ -65,13 +64,11 @@ pub struct OpenAiRealtime {
     /// One best text per utterance from both sockets, kept across a rotation.
     /// See [`crate::utterances`].
     utterances: Arc<Utterances>,
-    /// The live stream's own limit.
-    budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`]. Distinct from `Connection::closed` below, which answers
     /// a different question.
     fault: SessionFault,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    live: Option<crate::live::Sender>,
     clock: Option<SessionClock>,
     started: Option<Instant>,
     paused: bool,
@@ -147,7 +144,6 @@ impl OpenAiRealtime {
             mic: None,
             system: None,
             utterances: Arc::default(),
-            budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
             clock: None,
@@ -158,7 +154,7 @@ impl OpenAiRealtime {
 
     /// Deliver each event as it arrives, as well as keeping it.
     #[must_use]
-    pub fn with_live_events(mut self, sink: mpsc::UnboundedSender<TranscriptEvent>) -> Self {
+    pub fn with_live_events(mut self, sink: crate::live::Sender) -> Self {
         self.live = Some(sink);
         self
     }
@@ -254,7 +250,6 @@ impl OpenAiRealtime {
             Reader {
                 source,
                 generation: self.utterances.generation(),
-                budget: Arc::clone(&self.budget),
                 store: Arc::clone(&self.utterances),
                 live: self.live.clone(),
             },
@@ -434,7 +429,6 @@ impl MeetingTranscriptionProvider for OpenAiRealtime {
         // meeting on a reused provider gets its own rather than inheriting the
         // first one's verdict.
         self.utterances = Arc::default();
-        self.budget = Arc::new(TranscriptBudget::default());
         self.fault = SessionFault::new();
 
         // Both, before returning. A session with only the microphone open would
@@ -628,7 +622,7 @@ mod tests {
     async fn loopback_rotation_releases_old_readers_and_preserves_each_sources_words() {
         use std::time::Duration;
         tokio::time::timeout(Duration::from_secs(12), async {
-            let (events, mut captions) = mpsc::unbounded_channel();
+            let (events, mut captions) = crate::live::channel();
             let mut provider = OpenAiRealtime::new(store()).with_live_events(events);
             let mut clients = std::collections::VecDeque::new();
             let mut peers = std::collections::VecDeque::new();
@@ -725,7 +719,7 @@ mod tests {
         const SWITCH: usize = 3480;
         const HZ: usize = 24_000;
         tokio::time::timeout(Duration::from_secs(240), async {
-            let (events, mut captions) = mpsc::unbounded_channel();
+            let (events, mut captions) = crate::live::channel();
             let mut provider = OpenAiRealtime::new(store()).with_live_events(events);
             let mut clients = std::collections::VecDeque::new();
             let mut peers = Vec::new();

@@ -101,7 +101,6 @@ use kw_audio_core::meeting::{Resume, WindowFeed};
 use kw_audio_core::wav;
 use kw_transcription_core::local::{Inference, LocalTranscriber};
 use kw_transcription_core::speech::{FindSpeech, Span};
-use tokio::sync::mpsc;
 
 use crate::capabilities::{capabilities, MeetingProviderCapabilities};
 use crate::stitch::{self, Seam};
@@ -192,7 +191,7 @@ pub struct LocalWindowProvider {
     ///
     /// Optional because a test does not need one, and because a dropped receiver
     /// must not end the meeting: the transcript is still being accumulated.
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    live: Option<crate::live::Sender>,
     language: Option<String>,
     gaps: u32,
     windowing: Windowing,
@@ -263,7 +262,7 @@ impl LocalWindowProvider {
 
     /// Deliver each event as it is produced, as well as accumulating it.
     #[must_use]
-    pub fn with_live_events(mut self, sink: mpsc::UnboundedSender<TranscriptEvent>) -> Self {
+    pub fn with_live_events(mut self, sink: crate::live::Sender) -> Self {
         self.live = Some(sink);
         self
     }
@@ -372,10 +371,10 @@ impl LocalWindowProvider {
         let (Some(sink), Some(event)) = (&self.live, self.events.get(index)) else {
             return;
         };
-        // A closed receiver is not a reason to stop: the window was
-        // transcribed and the transcript is still being kept.
-        if sink.send(event.clone()).is_err() {
-            tracing::debug!("nothing is listening for live transcript events");
+        // Neither a closed receiver nor a full queue is a reason to stop: the
+        // window was transcribed and the transcript is still being kept.
+        if let Err(err) = sink.send(event.clone()) {
+            tracing::debug!(error = %err, "a live transcript event was not delivered");
         }
     }
 
@@ -1009,7 +1008,7 @@ mod tests {
         // KNEG-542. The windows overlap, so each hears the end of the one
         // before. A live view is sent the row so far each time, under the
         // row's own timestamp, and replaces the row it has.
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::live::channel();
         let scripted = Scripted::saying(vec![
             Inference::Text("we start with the budget".to_owned()),
             Inference::Text("the budget and then the roadmap".to_owned()),
@@ -1138,7 +1137,7 @@ mod tests {
         // early shows it immediately. Both paths must settle even if pause
         // returns no held words, before the next "Yes." can replace it.
         for known in [false, true] {
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = crate::live::channel();
             let scripted = Scripted::saying(vec![
                 Inference::Text("Yes.".to_owned()),
                 Inference::Empty,
@@ -1182,7 +1181,7 @@ mod tests {
             "a".repeat(ROW_BYTES),
             format!("{}.", "b".repeat(ROW_BYTES_AT_A_SENTENCE)),
         ] {
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = crate::live::channel();
             let mut provider =
                 LocalWindowProvider::new(Arc::new(Scripted::default())).with_live_events(tx);
             provider.show(AudioSource::Mic, &stitch::words(&first), 1.0, false);
@@ -1215,7 +1214,7 @@ mod tests {
             Ok(vec![Span::new(0.5, 2.8)]),
             Ok(vec![Span::new(1.6, 4.0)]),
         ]);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::live::channel();
         let mut provider = LocalWindowProvider::new(scripted)
             .with_speech_finder(finder)
             .with_live_events(tx);
@@ -1609,7 +1608,7 @@ mod tests {
     async fn live_events_arrive_before_the_meeting_ends() {
         // The whole reason for windowing. If these only appeared at `finish`,
         // batch transcription of the recording would be simpler and better.
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::live::channel();
         let scripted = Scripted::saying(vec![Inference::Text("live from the meeting".to_owned())]);
         let mut provider =
             LocalWindowProvider::new(Arc::clone(&scripted) as Arc<_>).with_live_events(tx);
@@ -1624,7 +1623,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_live_receiver_does_not_end_the_meeting() {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = crate::live::channel();
         drop(rx);
 
         let scripted = Scripted::saying(vec![Inference::Text("still kept".to_owned())]);

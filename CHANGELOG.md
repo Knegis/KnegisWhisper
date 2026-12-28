@@ -61,6 +61,8 @@ No installer release is claimed by this entry. See
   files stay in `%ProgramData%\KnegisWhisper\cache\models`, because other accounts may use them.
   Delete them only when no account on the computer needs them. If the private folder can't be used,
   the application still opens, and says why when a local model is needed (KNEG-737).
+- Live captions from a cloud service no longer stop after 10,000 messages. In a long meeting they
+  could end for good, and nothing on screen said so (KNEG-745).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

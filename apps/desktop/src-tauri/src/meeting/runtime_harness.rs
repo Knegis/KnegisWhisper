@@ -1131,7 +1131,7 @@ impl OpenRecorder for FakeRecorder {
 /// A provider that answers as its script says, once its gates let it.
 struct FakeProvider {
     rig: Arc<Rig>,
-    events: mpsc::UnboundedSender<TranscriptEvent>,
+    events: kw_meeting_core::live::Sender,
     capabilities: &'static MeetingProviderCapabilities,
     sends: usize,
     rotation: Option<(Instant, kw_meeting_core::openai::SessionClock)>,
@@ -1266,7 +1266,7 @@ impl BuildProvider for FakeProviders {
     async fn build(
         &self,
         client: Client,
-        events: mpsc::UnboundedSender<TranscriptEvent>,
+        events: kw_meeting_core::live::Sender,
     ) -> Result<ProviderBuild, String> {
         let id = self.0.script().provider;
         assert_eq!(kw_meeting_core::client(id), Some(client));

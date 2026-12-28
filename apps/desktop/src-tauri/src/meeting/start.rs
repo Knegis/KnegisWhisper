@@ -189,7 +189,7 @@ impl MeetingRuntime {
             })
             .await
             .map_err(provider_error)?;
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = kw_meeting_core::live::channel();
         let built = attempt
             .before_grant(15, "preparing the transcription provider", async {
                 match &self.seams.provider {

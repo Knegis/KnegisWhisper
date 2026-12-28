@@ -1,5 +1,5 @@
-//! Bounds on realtime provider frames, and on the transcript a meeting streams
-//! live.
+//! Bounds on realtime provider frames, and on the transcript that waits to be
+//! shown live.
 //!
 //! What a meeting *retains* for its saved note is bounded separately, with the
 //! same ceilings, in [`crate::utterances`]: a revision there replaces its
@@ -21,11 +21,11 @@ pub(crate) fn websocket_config() -> WebSocketConfig {
 // Provider responses are outside the application's trust boundary. Keep both
 // individual allocations and session-long retention predictably bounded.
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-/// The most transcript text, speaker labels included, one session streams live
-/// or retains.
+/// The most transcript text, speaker labels included, that waits to be shown
+/// live, and the most one session retains.
 pub(crate) const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
-/// The most transcript events one session streams live, or utterances it
-/// retains.
+/// The most transcript events that wait to be shown live, and the most
+/// utterances one session retains.
 pub(crate) const MAX_TRANSCRIPT_EVENTS: usize = 10_000;
 
 /// What a [`TranscriptBudget::reserve`] call decided.
@@ -44,15 +44,15 @@ enum Reserved {
     },
 }
 
-/// How much transcript one session may stream live.
+/// How much transcript may wait to be shown live.
 ///
 /// The ceilings are deliberate: provider responses are outside the trust
 /// boundary, and every forwarded event is cloned into an unbounded channel, so
-/// a session's live stream has to be bounded by something other than the
-/// provider's good behaviour. The charge is cumulative: a revision costs as
-/// much as a new utterance, because it is forwarded as one. Shared by both
-/// captures through an `Arc`, because the bound is on the session and not on a
-/// socket.
+/// what waits there has to be bounded by something other than the provider's
+/// good behaviour. An event is charged when it is sent, and the charge is given
+/// back when it is taken. A total for the whole session would end the captions
+/// of any meeting that is long enough. Shared by both captures, because the
+/// bound is on the session and not on a socket.
 ///
 /// A refusal here is not a gap in the saved transcript, which
 /// [`crate::utterances`] keeps under its own ceilings. It is counted there for
@@ -61,24 +61,27 @@ enum Reserved {
 pub(crate) struct TranscriptBudget {
     bytes: AtomicUsize,
     events: AtomicUsize,
-    /// Whether the last thing each capture offered was refused, so the warning
-    /// is logged once per stretch.
+    /// Whether each capture was refused since everything was last taken, so the
+    /// warning is logged once per stretch.
     ///
-    /// One flag per capture rather than one for the session: the microphone
-    /// can be refused while the system audio is still being admitted, and a
-    /// single shared flag would end the microphone's stretch on the strength of
-    /// somebody else's frame.
+    /// One flag per capture rather than one for the session, so the log names
+    /// both when both are refused.
     mic_dropping: AtomicBool,
     system_dropping: AtomicBool,
 }
 
+/// What one event is charged, in bytes.
+fn charge(event: &TranscriptEvent) -> usize {
+    event
+        .text
+        .len()
+        .saturating_add(event.speaker.as_ref().map_or(0, String::len))
+}
+
 impl TranscriptBudget {
+    /// Charge `event`, if there is room for it.
     pub(crate) fn admit(&self, event: &TranscriptEvent) -> bool {
-        let bytes = event
-            .text
-            .len()
-            .saturating_add(event.speaker.as_ref().map_or(0, String::len));
-        match self.reserve(event.source, bytes) {
+        match self.reserve(event.source, charge(event)) {
             Reserved::Room => true,
             Reserved::NoRoom { opens_a_stretch } => {
                 if opens_a_stretch {
@@ -86,6 +89,18 @@ impl TranscriptBudget {
                 }
                 false
             }
+        }
+    }
+
+    /// Give back what `event` was charged, now that it was taken.
+    pub(crate) fn release(&self, event: &TranscriptEvent) {
+        self.bytes.fetch_sub(charge(event), Ordering::Relaxed);
+        if self.events.fetch_sub(1, Ordering::Relaxed) == 1 {
+            // Nothing waits any more, so the next refusal is a new stretch.
+            // Not already at the next admission: a stream that stays full
+            // admits one event for each one taken, and would log every time.
+            self.mic_dropping.store(false, Ordering::Relaxed);
+            self.system_dropping.store(false, Ordering::Relaxed);
         }
     }
 
@@ -99,11 +114,9 @@ impl TranscriptBudget {
 
     /// Take `bytes` for one transcript event from `source`.
     ///
-    /// Note that a refusal is not final. The byte ceiling is a total, so a
-    /// short event can still fit after a long one was turned away -- which is
+    /// Note that a refusal is not final. A short event can still fit after a
+    /// long one was turned away, and every event taken makes room -- which is
     /// why refusals are logged per run rather than once.
-    /// (The event ceiling *is* final once reached, since every event costs
-    /// one.)
     ///
     /// `fetch_update` is deprecated from Rust 1.99 in favour of `try_update`,
     /// which is unstable on 1.90, the workspace's `rust-version`. The allow
@@ -133,9 +146,6 @@ impl TranscriptBudget {
             return self.refuse(source);
         }
 
-        // Admitting closes this capture's stretch, so the next refusal counts
-        // as a new one.
-        self.dropping(source).store(false, Ordering::Relaxed);
         Reserved::Room
     }
 
@@ -152,9 +162,8 @@ mod tests {
 
     #[test]
     fn every_frame_is_limited_before_it_is_decoded() {
-        // The other half of what this file used to scan the three readers for
-        // -- admission before live forwarding, a fresh budget per session --
-        // is now behaviour in `crate::utterances`, tested there.
+        // The other half, admission before live forwarding, is behaviour in
+        // `crate::live`, tested there.
         let config = websocket_config();
         assert_eq!(config.max_message_size, Some(MAX_MESSAGE_BYTES));
         assert_eq!(config.max_frame_size, Some(MAX_MESSAGE_BYTES));
@@ -212,8 +221,8 @@ mod tests {
 
     #[test]
     fn a_run_of_refusals_is_one_stretch_and_not_one_per_frame() {
-        // One warning per stretch: a long meeting past the ceiling would
-        // otherwise log once per frame.
+        // One warning per stretch: a stream nobody takes from would otherwise
+        // log once per frame.
         let budget = TranscriptBudget::default();
         assert!(admitted(
             budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES)
@@ -235,31 +244,50 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admitting_again_ends_the_stretch_so_the_next_refusal_is_a_new_one() {
-        // A refusal is not final: the byte ceiling is a total, so a short event
-        // can fit after a long one was turned away.
-        let budget = TranscriptBudget::default();
-        assert!(admitted(
-            budget.reserve(AudioSource::Mic, MAX_TRANSCRIPT_BYTES - 4)
-        ));
+    /// A caption from the microphone with this many bytes of text.
+    fn caption(bytes: usize) -> TranscriptEvent {
+        TranscriptEvent {
+            text: "x".repeat(bytes),
+            speaker: None,
+            source: AudioSource::Mic,
+            timestamp: 0.0,
+            is_final: true,
+        }
+    }
 
+    #[test]
+    fn a_stretch_lasts_until_everything_waiting_was_taken() {
+        // A stream that stays full admits one event for each one taken. Were
+        // every admission the end of a stretch, each would log a warning.
+        let budget = TranscriptBudget::default();
+        let long = caption(MAX_TRANSCRIPT_BYTES - 4);
+        let short = caption(4);
+        assert!(budget.admit(&long));
         assert_eq!(
             budget.reserve(AudioSource::Mic, 100),
             Reserved::NoRoom {
                 opens_a_stretch: true
             }
         );
-        assert!(
-            admitted(budget.reserve(AudioSource::Mic, 4)),
-            "a short event still fits"
+
+        assert!(budget.admit(&short), "a short event still fits");
+        budget.release(&short);
+        assert_eq!(
+            budget.reserve(AudioSource::Mic, 100),
+            Reserved::NoRoom {
+                opens_a_stretch: false
+            },
+            "the long one still waits"
         );
+
+        budget.release(&long);
+        assert!(budget.admit(&long));
         assert_eq!(
             budget.reserve(AudioSource::Mic, 100),
             Reserved::NoRoom {
                 opens_a_stretch: true
             },
-            "the stretch closed when something got through, so this opens a new one"
+            "everything was taken in between"
         );
     }
 
