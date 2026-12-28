@@ -10,8 +10,8 @@
 //!
 //! 1. **Models are gigabytes, not megabytes.** The largest whisper model is
 //!    3 GB and the default is 148 MB; the recommended Qwen here is 5.9 GB. So
-//!    the install path reports bytes and can be cancelled, and the screen shows
-//!    a size before anyone starts.
+//!    the install path reports bytes, and the screen shows a size before anyone
+//!    starts.
 //! 2. **It stops itself.** A whisper server holding 148 MB while idle is not
 //!    worth a timer. A llama server holding 6 GB is. Five minutes, per the
 //!    porting matrix.

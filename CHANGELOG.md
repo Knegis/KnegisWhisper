@@ -25,6 +25,9 @@ No installer release is claimed by this entry. See
 - The header and Notes search fields match nearby buttons and keep the
   existing motion. Reduced motion also keeps menus and transcripts usable.
 
+- A model or tool can take as long to download as your connection needs. Before, every download was
+  cut off after five minutes, so the larger models could not be installed on an ordinary connection.
+  A download that receives nothing for two minutes stops and says so (KNEG-731).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).

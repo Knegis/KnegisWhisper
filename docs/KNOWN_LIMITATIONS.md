@@ -75,6 +75,9 @@ fixture tests and a new installer build do not establish that result.
   detection have different validation coverage. See [platform support](PLATFORM_SUPPORT.md)
   and [the engineering status reference](ENGINEERING_STATUS.md).
 - Local audio/video import is supported. URL import is disabled.
+- A model download that breaks off starts from the beginning the next time. That can also happen
+  when the computer goes to sleep, so keep it awake during a large download. A download that is
+  running can only be stopped by quitting.
 
 ## Platforms and privacy
 

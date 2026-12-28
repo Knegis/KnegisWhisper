@@ -12,6 +12,18 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-28 — The faults the full review ranked highest (KNEG-731 to KNEG-747)
+
+- **A download ended after five minutes in total.** The limit meant for ordinary requests also ran
+  while a file was still arriving, so a 6.2 GB model needed 165 Mbit/s and every new try was cut off
+  after the same five minutes. A download now has a limit on silence instead: two minutes without a
+  byte, also before the answer has begun. reqwest can replace the total limit for one request but
+  not remove it, so a download asks for the longest there is. A second client with a read limit was
+  rejected, because it would repeat the rules for proxy, redirects and this computer's own address.
+  Two minutes rather than one, because nothing is resumed: a download that is given up starts over.
+  Sleep can still end one. *Checked* with a server on this computer that sends slowly and one that
+  stops half way. *Not tried* with a real model on a slow line.
+
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 
 - **A failure nobody saw.** With the floating microphone off, the dictation box closed when the
