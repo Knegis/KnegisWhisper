@@ -347,9 +347,9 @@ pub(super) struct Recorder {
 
 /// How loud each capture is, for the Meetings page's meters (KNEG-371).
 ///
-/// Each reader answers `None` once its captures are dropped, which happens when
-/// the recorder thread leaves -- by Finish, Cancel, a dropped meeting or a
-/// panic -- so a meter cannot outlive the recording it shows.
+/// Each reader answers `None` once its captures are closed, which the recorder
+/// thread does as it leaves -- by Finish, Cancel, a dropped meeting or a panic.
+/// A sound output whose driver hangs is closed later, and reads as 0 until then.
 #[derive(Debug)]
 pub(super) struct Levels {
     pub(super) microphone: LevelReader,
@@ -451,6 +451,8 @@ pub(super) trait Devices: Send + 'static {
         permit: CapturePermit,
         meter: LevelMeter,
     ) -> Result<Self::System, String>;
+    /// The outputs that opened too late for the call that asked for them.
+    fn late(&mut self) -> Vec<Self::System>;
     /// The next command, or a timeout when it is time to drain.
     fn next(
         &mut self,
@@ -542,6 +544,9 @@ impl Devices for Cpal {
         self.outputs
             .open_again(ended, Some(permit), meter, PATIENCE_WHILE_RECORDING)
             .map_err(|err| err.to_string())
+    }
+    fn late(&mut self) -> Vec<SystemCapture> {
+        self.outputs.late()
     }
 }
 
@@ -1130,7 +1135,7 @@ mod tests {
     /* ----------------------------------------------------------- the meters */
 
     /// The levels the ready message carries are the open captures' own, and
-    /// they end with the recorder thread, so a meeting's meters cannot
+    /// they end with the recorder thread, so the microphone's meter cannot
     /// outlive it (KNEG-371); and `Sources` names the microphone the capture
     /// opened (KNEG-364). Opens the real default microphone, as
     /// `dictation`'s microphone-thread tests do, into a temporary file that

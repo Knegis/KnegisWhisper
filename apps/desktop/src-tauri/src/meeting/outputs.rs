@@ -70,8 +70,19 @@ impl<S: Source> Outputs<S> {
         if !permit.accepting() {
             return;
         }
+        self.add_late(devices);
         self.open_default(devices, permit);
         self.open_ended_again(devices, permit);
+    }
+
+    /// Record an output whose driver was slow, now that it has opened. Even if
+    /// the default has moved on meanwhile: the call can have stayed on this one.
+    fn add_late<D: Devices<System = S>>(&mut self, devices: &mut D) {
+        for capture in devices.late() {
+            if let Err(error) = self.add(capture) {
+                tracing::warn!(%error, "could not record an output that opened late");
+            }
+        }
     }
 
     fn open_default<D: Devices<System = S>>(&mut self, devices: &mut D, permit: &CapturePermit) {
@@ -263,9 +274,9 @@ mod tests {
         played: Vec<(&'static str, f32, usize)>,
         /// No output can be opened.
         broken: bool,
-        /// The next opening brings this output, asked for a while ago.
+        /// This output has opened since it was given up.
         late: Option<&'static str>,
-        /// Not connected.
+        /// Not connected, or its driver hasn't answered.
         away: &'static str,
         tries: usize,
         /// The captures whose device has gone, by their number.
@@ -285,7 +296,6 @@ mod tests {
             if let Some(permit) = state.stop.take() {
                 permit.close();
             }
-            let output = state.late.take().unwrap_or(output);
             if state.broken || state.away == output {
                 return Err("in use by another program".to_owned());
             }
@@ -370,6 +380,18 @@ mod tests {
             meter: LevelMeter,
         ) -> Result<Loopback, String> {
             self.open(ended.output, meter)
+        }
+
+        fn late(&mut self) -> Vec<Loopback> {
+            let mut state = self.state();
+            let number = state.tries;
+            let late = state.late.take().map(|output| Loopback {
+                computer: self.clone(),
+                output,
+                number,
+                meter: LevelMeter::new(),
+            });
+            late.into_iter().collect()
         }
     }
 
@@ -622,14 +644,29 @@ mod tests {
     #[test]
     fn no_output_is_captured_twice_when_a_driver_answers_late() {
         let mut meeting = Meeting::on("speakers");
-        meeting.computer.state().default = "headphones";
         meeting.computer.state().late = Some("speakers");
         meeting.drain(&[]);
         assert_eq!(meeting.outputs.open.len(), 1);
-        meeting.drain(&[]);
-        assert_eq!(meeting.outputs.open.len(), 2, "the headphones");
         meeting.drain(&[("speakers", 0.1, SECOND)]);
-        assert_eq!(runs(&meeting.recording), [(0.0, 2 * SECOND), (0.1, SECOND)]);
+        assert_eq!(runs(&meeting.recording), [(0.0, SECOND), (0.1, SECOND)]);
+    }
+
+    /// The computer plays on another output by then, but the call can have
+    /// stayed on that one.
+    #[test]
+    fn an_output_that_opens_late_is_recorded_after_the_default_has_moved_on() {
+        let mut meeting = Meeting::on("speakers");
+        meeting.computer.state().default = "headset";
+        meeting.computer.state().away = "headset";
+        meeting.drain(&[]);
+        meeting.computer.state().default = "screen";
+        meeting.drain(&[]);
+        assert_eq!(meeting.outputs.open.len(), 2, "the screen");
+        meeting.computer.state().late = Some("headset");
+        meeting.computer.state().away = "";
+        meeting.drain(&[]);
+        meeting.drain(&[("headset", 0.1, SECOND)]);
+        assert_eq!(runs(&meeting.recording), [(0.0, 3 * SECOND), (0.1, SECOND)]);
     }
 
     #[test]

@@ -165,8 +165,7 @@ impl MeetingShell for TauriShell {
 
     fn meters(&self, levels: Levels) {
         // "You", and "Others" when system audio opened. Each publisher ends by
-        // itself when the recorder thread drops its capture, however the
-        // meeting ends.
+        // itself once its capture is closed, however the meeting ends.
         crate::audio_level::publish(
             &self.app,
             LevelSession::Meeting,

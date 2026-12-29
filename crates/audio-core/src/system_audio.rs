@@ -283,11 +283,9 @@ struct Output {
 
 /// Opens this computer's outputs for one recording.
 ///
-/// Neither call waits for a driver longer than its `limit`. After
+/// No call waits for a driver longer than its `limit`. After
 /// [`CaptureError::NoAnswer`] that output isn't asked again, but others are.
-/// Once it answers, the next call hands it on, whichever output that one asks
-/// for. So a call can bring an output that is captured already, or no longer
-/// the default.
+/// Once it has opened, [`Self::late`] hands it on.
 #[derive(Debug, Default)]
 pub struct SystemOutputs(Opener<Output>);
 
@@ -317,6 +315,14 @@ impl SystemOutputs {
         limit: Duration,
     ) -> Result<SystemCapture, CaptureError> {
         self.open(Some(ended.output.id.clone()), permit, meter, limit)
+    }
+
+    /// The outputs that opened too late for the call that asked for them. By
+    /// now one can be captured already, or no longer be the default.
+    pub fn late(&mut self) -> Vec<SystemCapture> {
+        let late = self.0.late().into_iter();
+        late.map(|(hosted, output)| SystemCapture { hosted, output })
+            .collect()
     }
 
     fn open(

@@ -62,6 +62,8 @@ maintained in place rather than appended to, because its purpose is to be curren
     rest when the driver answers. Nothing is recorded from an output after Stop, open or not.
   - An output whose driver hasn't answered isn't asked again, so that threads don't pile up. Other
     outputs are still opened: a first version waited for that one driver before it tried any other.
+    Once it has opened it is recorded too, whichever output is the default by then. A second version
+    forgot it when the default had moved on.
   - Sound on a new output is placed where the microphone is (`MixFeed::due`). The mixer alone does
     that only after a whole silent second.
   - An output that can't be opened is tried again after each of the first three drains, then after

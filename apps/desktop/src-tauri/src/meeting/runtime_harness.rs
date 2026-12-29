@@ -1126,6 +1126,11 @@ impl Devices for FakeDevices {
         Err(format!("{} never ended", ended.output))
     }
 
+    /// Nor does one open late.
+    fn late(&mut self) -> Vec<FakeCapture> {
+        Vec::new()
+    }
+
     fn next(
         &mut self,
         commands: &sync_mpsc::Receiver<RecorderCommand>,

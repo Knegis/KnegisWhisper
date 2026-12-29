@@ -201,25 +201,13 @@ impl<T: Send + 'static> Opener<T> {
     /// Run `open` on a thread of its own and wait for it, for `limit` at most.
     /// `open` calls [`Shared::ask_for`] before it asks a driver anything.
     ///
-    /// An output that hasn't answered by then isn't asked again. What it
-    /// answers later comes with the next call, whatever that one asks for.
+    /// An output that hasn't answered by then isn't asked again until
+    /// [`Self::late`] has taken its answer.
     pub(super) fn open<K: Kept>(
         &mut self,
         limit: Duration,
         open: impl FnOnce(&Shared) -> Result<(K, T), CaptureError> + Send + 'static,
     ) -> Result<(Hosted, T), CaptureError> {
-        let mut earlier = std::mem::take(&mut self.unanswered).into_iter();
-        while let Some(opening) = earlier.next() {
-            match opening.wait(Duration::ZERO) {
-                Ok(Ok(opened)) => {
-                    self.unanswered.extend(earlier);
-                    return Ok(opened);
-                }
-                // Refused, but nobody waits for that one any more.
-                Ok(Err(_)) => {}
-                Err(opening) => self.unanswered.push(opening),
-            }
-        }
         // One without an output waits for the sound system itself, and so would
         // the next.
         let outputs: Option<Vec<_>> = self
@@ -233,6 +221,19 @@ impl<T: Send + 'static> Opener<T> {
                 self.unanswered.push(opening);
                 Err(CaptureError::NoAnswer)
             })
+    }
+
+    /// What has opened since it was given up.
+    pub(super) fn late(&mut self) -> Vec<(Hosted, T)> {
+        let mut late = Vec::new();
+        for opening in std::mem::take(&mut self.unanswered) {
+            match opening.wait(Duration::ZERO) {
+                // Nobody waits for a refusal any more.
+                Ok(answer) => late.extend(answer),
+                Err(opening) => self.unanswered.push(opening),
+            }
+        }
+        late
     }
 }
 
@@ -326,6 +327,27 @@ mod tests {
         matches!(opened, Err(CaptureError::NoAnswer))
     }
 
+    /// Ask a driver that hangs, until it is known which output that is for.
+    fn ask_in_vain(opener: &mut Opener<&'static str>, hanging: &Fake, name: &'static str) {
+        assert!(unanswered(opener.open(Duration::ZERO, hanging.open(name))));
+        eventually("the output's name", || {
+            let mut waiting = opener.unanswered.iter();
+            waiting.all(|opening| opening.shared.output.get().is_some())
+        });
+    }
+
+    /// What comes late, once every driver has answered.
+    fn all_late(opener: &mut Opener<&'static str>) -> Vec<(Hosted, &'static str)> {
+        let end = Instant::now() + LONG;
+        let mut late = Vec::new();
+        while !opener.unanswered.is_empty() {
+            assert!(Instant::now() < end, "not all have answered: {late:?}");
+            std::thread::sleep(Duration::from_millis(5));
+            late.extend(opener.late());
+        }
+        late
+    }
+
     /// KNEG-733: the recorder stood still until the driver answered, and
     /// nothing was saved meanwhile, not even the microphone.
     #[test]
@@ -336,8 +358,7 @@ mod tests {
             opening,
             ..Fake::default()
         };
-        let asked = opener.open(Duration::from_millis(200), hanging.open("speakers"));
-        assert!(unanswered(asked));
+        ask_in_vain(&mut opener, &hanging, "speakers");
 
         let other = Fake::default();
         assert!(unanswered(opener.open(LONG, other.open("speakers"))));
@@ -346,7 +367,6 @@ mod tests {
         assert_eq!(name, "headphones");
     }
 
-    /// Each comes with a later call, whatever that one asks for.
     #[test]
     fn every_output_that_opens_late_is_handed_on() {
         let mut opener = Opener::default();
@@ -356,19 +376,13 @@ mod tests {
                 opening,
                 ..Fake::default()
             };
-            let asked = opener.open(Duration::from_millis(200), fake.open(name));
-            assert!(unanswered(asked));
+            ask_in_vain(&mut opener, &fake, name);
             (answer, fake)
         });
+        assert!(opener.late().is_empty());
         let slow = slow.map(|(_answer, fake)| fake);
 
-        let refused = |_: &Shared| Err::<(Stream, _), _>(CaptureError::NoOutputDevice);
-        let end = Instant::now() + LONG;
-        let mut late = Vec::new();
-        while late.len() < slow.len() {
-            assert!(Instant::now() < end, "{late:?}");
-            late.extend(opener.open(LONG, refused));
-        }
+        let late = all_late(&mut opener);
         let mut names: Vec<_> = late.iter().map(|(_, name)| *name).collect();
         names.sort_unstable();
         assert_eq!(names, ["screen", "speakers"]);
@@ -390,10 +404,7 @@ mod tests {
         assert!(unanswered(opener.open(LONG, other.open("speakers"))));
 
         drop(answer);
-        let end = Instant::now() + LONG;
-        while unanswered(opener.open(LONG, other.open("speakers"))) {
-            assert!(Instant::now() < end);
-        }
+        assert!(all_late(&mut opener).is_empty(), "it was refused");
         let (_hosted, name) = opener.open(LONG, other.open("speakers")).unwrap();
         assert_eq!(name, "speakers");
     }

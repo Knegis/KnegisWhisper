@@ -8,10 +8,10 @@
 //!
 //! One publisher per capture, started by whoever opened it: dictation's
 //! microphone, a meeting's microphone and its system audio, and the Meetings
-//! microphone check. It needs no stopping. When the capture is finished,
-//! cancelled or dropped, its reader answers `None`, and the publisher sends a
-//! last 0 so the meter empties and ends. A meter therefore cannot outlive the
-//! capture it shows, whichever way that capture ended.
+//! microphone check. It needs no stopping. Once the capture is closed, its
+//! reader answers `None`, and the publisher sends a last 0 so the meter empties
+//! and ends. That is when the capture is finished, cancelled or dropped, or
+//! later for a sound output whose driver hangs, which reads as 0 meanwhile.
 //!
 //! The meters are decoration (`aria-hidden`), not `role=meter`: ten updates a
 //! second cannot be announced usefully, and "Listening…" and "Recording"
