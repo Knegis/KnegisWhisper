@@ -22,11 +22,16 @@ async fn native_recover_fixture(
     proof: State<'_, Proof>,
 ) -> Result<i64, String> {
     let key = proof.wav.file_name().unwrap().to_str().unwrap();
-    let segments = [kw_notes_core::transcript::Segment {
-        text: "Synthetic recovered transcript".into(),
-        timestamp: Some(0.0),
+    let line = |text: &str, time| kw_notes_core::transcript::Segment {
+        text: text.into(),
+        timestamp: Some(time),
+        speaker: Some("speaker_0".into()),
         ..Default::default()
-    }];
+    };
+    let segments = [
+        line("Synthetic recovered transcript", 0.0),
+        line("Answer", 0.5),
+    ];
     match save_recovered(
         state.db(),
         &proof.wav,
@@ -89,7 +94,24 @@ fn recovered_provider_and_lightweight_notes_cross_native_ipc() {
       if(!await invoke('notes_update',{id,request:{title:'Native saved metadata'}}))throw Error('Update failed');
       const metadata=await invoke('notes_get_summary',{id});
       if(metadata.title!=='Native saved metadata'||'content' in metadata)throw Error('Wrong acknowledgment');
-      await invoke('native_recovery_report',{passed:true,message:'recovery provenance, metadata list and committed update passed'});
+
+      // The recovered transcript incorrectly assigned both lines to the same person.
+      const read=()=>invoke('note_transcript_rows',{id});
+      const before=await read();
+      const change=(page,target)=>{
+        const {index,text,speaker}=page.rows[1];
+        const speakerId=page.speakers[speaker].id;
+        return invoke('note_lines_set_speaker',{id,lines:[{index,text,speakerId}],target});
+      };
+      await change(before,{kind:'new',name:'Mira'});
+      const after=await read();
+      if(after.rows[0].moved||after.speakers[after.rows[0].speaker].id!=='speaker_0'
+        ||!after.rows[1].moved||after.speakers[after.rows[1].speaker].name!=='Mira')throw Error('Wrong line moved');
+      const exported=await invoke('note_export',{id,format:'txt'});
+      if(!exported.content.includes('Mira'))throw Error('Missing speaker in export');
+      await change(after,{kind:'detected'});
+      if(JSON.stringify(await read())!==JSON.stringify(before))throw Error('Original speakers were not restored');
+      await invoke('native_recovery_report',{passed:true,message:'recovery, metadata, speaker edit, export and restore passed'});
     })().catch(error=>window.__TAURI_INTERNALS__.invoke('native_recovery_report',{passed:false,message:String(error)}));"#;
     let mut context = tauri::generate_context!();
     context.config_mut().build.dev_url = None;
@@ -106,6 +128,9 @@ fn recovered_provider_and_lightweight_notes_cross_native_ipc() {
         .invoke_handler(tauri::generate_handler![
             native_recover_fixture,
             native_recovery_report,
+            crate::commands::note_transcript_rows,
+            crate::commands::note_lines_set_speaker,
+            crate::commands::note_export,
             crate::commands::notes_get,
             crate::commands::notes_list_summaries,
             crate::commands::notes_get_summary,

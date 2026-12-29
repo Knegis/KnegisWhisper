@@ -758,7 +758,12 @@ pub fn stage_package(
         if !note.speakers.is_empty() {
             let segments =
                 crate::transcript::parse_stored(note.transcript.as_deref()).map_err(err)?;
-            let used: HashSet<_> = segments.into_iter().filter_map(|row| row.speaker).collect();
+            // A moved line can be put back, so the speaker it had keeps their name too.
+            let used: HashSet<_> = segments
+                .into_iter()
+                .flat_map(|row| [row.speaker, row.detected.and_then(|before| before.speaker)])
+                .flatten()
+                .collect();
             note.speakers.retain(|speaker, _| used.contains(speaker));
         }
         note_documents.insert(entry.path.clone(), (note, size));
@@ -1267,6 +1272,59 @@ mod tests {
             "SELECT COUNT(*) FROM speaker_mappings m JOIN notes n ON n.id=m.note_id WHERE n.folder_id=?"
         ).bind(folder).fetch_one(db.pool()).await.unwrap();
         assert_eq!(count as usize, MAX_MAPPINGS_PER_PACKAGE);
+    }
+
+    #[tokio::test]
+    async fn a_moved_line_and_the_name_it_can_go_back_to_are_shared() {
+        // KNEG-578. Every line of speaker_1's was given to speaker_0, so only
+        // what the lines had before still says speaker_1.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("audio");
+        let (db, folder, note) = fixture(&root).await;
+        sqlx::query("UPDATE notes SET transcript=? WHERE id=?")
+            .bind(r#"[{"text":"Moved","timestamp":0.0,"speaker":"speaker_0","detected":{"speaker":"speaker_1","speakerName":null,"speakerIsPlaceholder":false}}]"#)
+            .bind(note)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        speakers::rename(db.pool(), note, "speaker_1", "Bodil")
+            .await
+            .unwrap();
+        let package = temp.path().join("folder.knegis");
+        let options = ShareOptions {
+            transcripts: true,
+            summaries: false,
+            ..ShareOptions::default()
+        };
+        export(&db, &root, folder, note, options, &package).await;
+        let (operation, staged) = stage(&db, &root, &package).await;
+        let imported = restore(
+            db.pool(),
+            &root,
+            &operation,
+            staged,
+            "Copy",
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        let copy = notes::list(db.pool(), None, Some(imported), 10)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mappings = speakers::mappings(db.pool(), copy.id).await.unwrap();
+        assert_eq!(mappings.get("speaker_1").map(String::as_str), Some("Bodil"));
+        let raw = notes::get(db.pool(), copy.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .transcript;
+        let segments = crate::transcript::parse_stored(raw.as_deref()).unwrap();
+        assert_eq!(
+            segments[0].detected.as_ref().unwrap().speaker.as_deref(),
+            Some("speaker_1")
+        );
     }
 
     async fn fixture(root: &Path) -> (kw_storage::Db, i64, i64) {

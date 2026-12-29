@@ -33,6 +33,8 @@ pub struct PagedTranscriptRow {
     pub end_seconds: Option<f64>,
     /// Position in this page's speaker dictionary.
     pub speaker: Option<usize>,
+    /// Whether a person moved this row to its speaker, so it can be put back.
+    pub moved: bool,
     pub text: String,
     pub words: Vec<Word>,
 }
@@ -139,6 +141,18 @@ impl PendingPages {
     }
 }
 
+/// Run the same size checks as a display request before committing an edited
+/// transcript. A correction can grow both the stored JSON and a page on the wire.
+pub(crate) fn validate_edit(
+    raw: String,
+    created: Option<&str>,
+    mappings: BTreeMap<String, String>,
+) -> Result<(), NoteError> {
+    let mut reader = Reader::new(raw, created, mappings)?;
+    while reader.page()?.continuation.is_some() {}
+    Ok(())
+}
+
 struct Reader {
     raw: String,
     rows: Vec<IndexedRow>,
@@ -225,16 +239,9 @@ impl Reader {
             };
             let raw = self.raw.get(entry.json.clone()).ok_or(LIMIT)?;
             let segment: Segment = serde_json::from_str(raw).map_err(|_| INVALID)?;
-            let typed = segment
-                .speaker_name
-                .as_deref()
-                .is_some_and(|n| !segment.speaker_is_placeholder && !n.trim().is_empty());
             let name = transcript::identified_speaker(&segment, &self.mappings, &labels)
                 .map(|name| transcript::bounded_name(&name).to_owned());
-            let id = segment
-                .speaker
-                .as_deref()
-                .filter(|id| !typed && !id.trim().is_empty());
+            let id = segment.addressable_speaker();
             let speaker = (name.is_some() || id.is_some()).then(|| PageSpeaker {
                 name,
                 id: id.map(str::to_owned),
@@ -270,6 +277,7 @@ impl Reader {
                 start_seconds: start,
                 end_seconds: end,
                 speaker: speaker_index,
+                moved: segment.detected.is_some(),
                 text: segment.text,
                 words,
             };

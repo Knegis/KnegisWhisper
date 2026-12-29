@@ -151,6 +151,7 @@ export function longTranscriptRows(): TranscriptRow[] {
       endSeconds: segment.timestamp === null ? nextStart : segment.endTimestamp,
       speaker,
       speakerId: label,
+      moved: false,
       text: segment.text,
       words: segment.words ?? [],
     };

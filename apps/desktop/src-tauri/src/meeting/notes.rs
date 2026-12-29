@@ -39,6 +39,7 @@ pub(super) fn segment(
         }),
         // A live caption is timed as a whole, never word by word.
         words: Vec::new(),
+        detected: None,
     }
 }
 
@@ -298,6 +299,7 @@ pub(super) fn labelled(
             // here and the words are not; the row compares them with
             // whitespace aside, so the trim costs nothing.
             words: crate::transcript_words::stored_words(&timed.words),
+            detected: None,
         })
         .collect();
     // One implementation of attaching turns to passages: the one that labels

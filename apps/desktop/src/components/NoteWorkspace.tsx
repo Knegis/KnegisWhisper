@@ -154,7 +154,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  const { transcript, transcriptError, loadTranscript, renameSpeaker, recordingState, attaching, attachmentError,
+  const { transcript, transcriptError, loadTranscript, renameSpeaker, moveLines, recordingState, attaching, attachmentError,
     attachRecording, retryingDeletion, retryDeletion, speakerLabels, speakerLabelsBusy, speakerLabelsError, actOnSpeakerLabels } =
     useNoteTranscript(note.id, flush, playerRef);
   // The transcript's sections and turns, which the column draws, and where the player ticks its
@@ -259,7 +259,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     <TranscriptPanel noteId={note.id} readOnly={blocked !== null} sourceRequest={sourceRequest} onSourceShown={clearSource} rows={transcript.rows} sections={sections}
       recording={transcript.recording} currentTime={currentTime} playing={playing} visible={wide || tab === "transcript"} wide={wide} playFrom={playFrom}
       time={playerTime} selection={selection} onSelectionChange={setSelection}
-      suggestions={transcript.suggestions} onRename={renameSpeaker}
+      suggestions={transcript.suggestions} onRename={renameSpeaker} onMoveLines={moveLines}
       follow={follow} onReleaseFollow={releaseFollow} takeRecentre={takeRecentre} currentIndex={currentLine?.index ?? null} />
     : <p className="muted">This note has no transcript.</p>;
   // The panel heads itself (`TranscriptHeading`, sticky in whatever scrolls it); the column's

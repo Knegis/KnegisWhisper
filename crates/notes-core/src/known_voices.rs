@@ -8,6 +8,10 @@ pub const FORMAT: &str = "f32-le-normalized-256-v1";
 pub const DIM: usize = 256;
 pub const MODEL_ID: &str = "sherpa-1.13.4/wespeaker-resnet34-lm-ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b/guarded-turn-centroid-v3";
 
+/// Why a voice can't be remembered from a speaker whose lines a person moved
+/// (KNEG-578): the sample is cut at the analysis's turns, not the corrected ones.
+pub const LINES_MOVED: &str = "Lines were moved from or to this speaker, so their voice can't be told apart in this recording. Remember it from another meeting.";
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Policy {
     pub threshold: f32,
@@ -397,9 +401,10 @@ pub async fn persist(
     if profiles.is_empty() {
         return Ok(());
     }
-    let excluded: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+    let mut excluded: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT speaker_id FROM speaker_manual_overrides WHERE note_id=? UNION SELECT speaker_id FROM speaker_mappings WHERE note_id=?"
     ).bind(note_id).bind(note_id).fetch_all(&mut *conn).await?.into_iter().collect();
+    excluded.extend(crate::speaker_moves::corrected_speakers(conn, note_id).await?);
     let samples = analysis
         .samples
         .iter()
@@ -467,6 +472,9 @@ pub async fn enroll(
         return Err(invalid(
             "The recording or speaker metadata changed. Please reload this note.",
         ));
+    }
+    if crate::speaker_moves::touched(&mut tx, note_id, speaker).await? {
+        return Err(invalid(LINES_MOVED));
     }
     let bytes = encode(&sample.embedding).ok_or_else(|| invalid("Invalid voice sample"))?;
     let seconds = sample.seconds;

@@ -3635,6 +3635,12 @@ button.start-from-transcript:hover:not(:disabled) { background: var(--control-ho
 .transcript-head, .note-side .transcript-head { height: 36px; margin-bottom: 16px; padding: 0 4px 0 6px; background: var(--bg); font: 400 13px/1.3 var(--font-mono); letter-spacing: 0; color: var(--band-text); }
 button.transcript-find { width: 36px; height: 36px; margin: 0; border-radius: 50%; background: var(--wash); color: var(--text); }
 button.transcript-find:hover:not(:disabled) { background: var(--control-hover); }
+/* Beside Find while lines are selected (KNEG-578): the head's other control, as tall and as quiet. */
+.transcript button.transcript-change-speaker { flex: none; height: 36px; min-height: 36px; margin: 0; padding: 0 16px; border-radius: var(--r-control); background: var(--wash); color: var(--text); font: 13px/1 var(--font-sans); letter-spacing: 0; white-space: nowrap; }
+.transcript button.transcript-change-speaker:hover:not(:disabled) { background: var(--control-hover); }
+/* Always in the page, so a screen reader hears it change; it takes no room until it says something. */
+.transcript-moved { margin: 0; padding: 0 6px; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.transcript-moved:not(:empty) { padding-bottom: 10px; }
 /* The bar ends where the Find button it replaces did. Its -6px was for the old head's 20px of
    padding; against this head's 4px it put Close 2px past the column's edge, which clips it. */
 .transcript-findbar { margin-right: 0; }

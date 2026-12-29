@@ -58,9 +58,73 @@ pub struct Segment {
         deserialize_with = "lenient_words"
     )]
     pub words: Vec<Word>,
+    /// Who the segment was said by before a person moved it to another speaker
+    /// (KNEG-578, [`crate::speaker_moves`]); `None` when nobody has.
+    ///
+    /// The correction itself is `speaker`, which everything already reads. This
+    /// keeps what it replaced, so it can be put back, and marks the segment as
+    /// one that adding speaker labels again must not change.
+    ///
+    /// Left out of the JSON when absent and read leniently, both as `words` is.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_detected"
+    )]
+    pub detected: Option<Attribution>,
+}
+
+/// The fields of a [`Segment`] that say who said it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Attribution {
+    pub speaker: Option<String>,
+    pub speaker_name: Option<String>,
+    pub speaker_is_placeholder: bool,
+}
+
+impl Attribution {
+    /// Whether somebody typed a name on the segment itself, which wins over
+    /// its label.
+    #[must_use]
+    pub fn typed(&self) -> bool {
+        !self.speaker_is_placeholder
+            && self
+                .speaker_name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+    }
 }
 
 impl Segment {
+    #[must_use]
+    pub fn attribution(&self) -> Attribution {
+        Attribution {
+            speaker: self.speaker.clone(),
+            speaker_name: self.speaker_name.clone(),
+            speaker_is_placeholder: self.speaker_is_placeholder,
+        }
+    }
+
+    pub fn attribute(&mut self, to: Attribution) {
+        self.speaker = to.speaker;
+        self.speaker_name = to.speaker_name;
+        self.speaker_is_placeholder = to.speaker_is_placeholder;
+    }
+
+    /// The label a rename or a move addresses: none when the segment has no
+    /// label, or a name typed on it that wins over the label.
+    #[must_use]
+    pub fn addressable_speaker(&self) -> Option<&str> {
+        let typed = !self.speaker_is_placeholder
+            && self
+                .speaker_name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty());
+        self.speaker
+            .as_deref()
+            .filter(|id| !typed && !id.trim().is_empty())
+    }
+
     /// Change what the segment says. Its words go with the old text: they
     /// spelled it, and highlighting them against new text would point at
     /// words that are not there.
@@ -72,6 +136,14 @@ impl Segment {
 
 /// `words` as [`Word`]s, or none when they are anything else.
 fn lenient_words<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Word>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// `detected` as an [`Attribution`], or none when it is anything else.
+fn lenient_detected<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Attribution>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
@@ -101,6 +173,8 @@ pub struct SpeakerLabels {
     pub unknown: String,
     /// A format for a numbered speaker, with `{n}` replaced.
     pub numbered: String,
+    /// The same for a speaker a person added and left without a name.
+    pub added: String,
 }
 
 impl Default for SpeakerLabels {
@@ -110,6 +184,7 @@ impl Default for SpeakerLabels {
             others: "Others".to_owned(),
             unknown: "Unknown speaker".to_owned(),
             numbered: "Speaker {n}".to_owned(),
+            added: "Added speaker {n}".to_owned(),
         }
     }
 }
@@ -150,6 +225,8 @@ pub struct TranscriptRow {
     /// The raw diarisation label a rename addresses; absent for typed names,
     /// capture sources, and anonymous segments without a label.
     pub speaker_id: Option<String>,
+    /// Whether a person moved this row to its speaker, so it can be put back.
+    pub moved: bool,
     pub text: String,
     /// The row word by word, on the row's clock, for highlighting each word
     /// as the recording plays (KNEG-408). Empty unless the segment's words
@@ -227,6 +304,14 @@ pub(crate) fn speaker_mappings_fit<'a>(
     true
 }
 
+/// The number in `added_3`, the label of a speaker a person added by moving
+/// lines to someone new. Not `speaker_3`: the analysis numbers its own
+/// speakers, and a later run could give that label to somebody else.
+#[must_use]
+pub fn added_number(speaker: &str) -> Option<u32> {
+    speaker.strip_prefix("added_")?.parse().ok()
+}
+
 /// Resolve a segment's display name.
 ///
 /// Order matters: a name the user typed beats a diarisation label, which beats
@@ -259,6 +344,9 @@ pub fn speaker_name(
             return labels
                 .numbered
                 .replace("{n}", &(u64::from(index) + 1).to_string());
+        }
+        if let Some(number) = added_number(speaker) {
+            return labels.added.replace("{n}", &number.to_string());
         }
         return speaker.to_owned();
     }
@@ -613,10 +701,6 @@ pub fn rows(
         .enumerate()
         .map(|(index, (segment, next_start))| {
             let start_seconds = finite_start(segment);
-            let typed = segment
-                .speaker_name
-                .as_deref()
-                .is_some_and(|name| !segment.speaker_is_placeholder && !name.trim().is_empty());
             let own_end = segment
                 .end_timestamp
                 .filter(|end| end.is_finite() && start_seconds.is_some_and(|start| *end >= start));
@@ -627,12 +711,8 @@ pub fn rows(
                 start_seconds,
                 end_seconds,
                 speaker: identified_speaker(segment, mappings, labels),
-                speaker_id: segment
-                    .speaker
-                    .as_deref()
-                    .filter(|_| !typed)
-                    .filter(|id| !id.trim().is_empty())
-                    .map(str::to_owned),
+                speaker_id: segment.addressable_speaker().map(str::to_owned),
+                moved: segment.detected.is_some(),
                 text: segment.text.clone(),
                 words: if spells(&segment.words, &segment.text) {
                     segment.words.clone()

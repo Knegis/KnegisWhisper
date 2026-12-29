@@ -87,6 +87,27 @@ The arrow keys, Home and End move between the lines, including untimed lines wit
 and skip closed sections. F2 renames the focused line's speaker; speaker names also remain
 clickable, without adding a Tab stop for every turn. Closing Rename returns focus to the line.
 
+**Change speaker** (KNEG-578) moves selected lines to another speaker in the note or to
+someone new. Select lines and use the button beside Find, or press Shift+F2 on a line.
+F2 alone still renames the speaker everywhere. When all the selected lines belong to
+one speaker, choose **Every line** to merge that speaker with another. The selection
+stays in place and focus returns to a transcript line.
+
+**Use the detected speaker** restores the earlier attribution. If speaker analysis runs
+again, it keeps manual corrections and updates the detected speaker available to restore.
+Replacing the entire transcript through Re-transcribe discards the old line assignments
+after confirmation. A correction invalidates a pending replacement.
+
+Search and exports use the corrected speaker. A shared transcript carries both the
+correction and the attribution needed for Restore. Sharing still starts with summaries
+only. A saved summary is marked out of date until regenerated or the original source
+is restored. Known Voices skips mixed samples for enrollment and matching.
+
+Moves are blocked while speaker analysis or whole-recording transcription is pending.
+Restore a trashed note before editing. If the selected text or speaker has changed,
+review the current lines before trying again. A move keeps each line intact so that
+summary source links still point to the same words.
+
 Playback, seeking and skip controls are disabled until the recording's metadata is usable and
 again if the recording fails to load. Transcript playback requests cannot advance a failed player's clock.
 

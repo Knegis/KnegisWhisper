@@ -871,3 +871,41 @@ test("Find starts at the page the reader chose and keeps automatic jumps and ref
   assert.equal(page(), "Lines 385–512 of 600");
   assert.equal(host.querySelector(".transcript-match-current")?.textContent, "middle");
 });
+
+test("the transcript rereads a speaker move after a lost reply and only retries the read after a failed refresh", async () => {
+  const { useNoteTranscript } = await vite.ssrLoadModule("/src/components/note/useNoteTranscript.ts");
+  let api, speaker = "First", writes = 0, failRead = false;
+  mockIPC(async (command, args) => {
+    if (command === "note_transcript_rows") {
+      if (failRead) throw Error("Read interrupted");
+      return {
+        rows: [{ index: 0, text: "Hello", speaker: 0, startSeconds: 0, endSeconds: 1, words: [], moved: speaker !== "First" }],
+        speakers: [{ id: speaker, name: speaker }],
+        continuation: null,
+      };
+    }
+    if (command === "note_speaker_suggestions") return [];
+    if (command === "note_lines_set_speaker") {
+      assert.deepEqual(args.lines, [{ index: 0, speakerId: speaker, text: "Hello" }]);
+      writes += 1;
+      speaker = args.target.name;
+      if (writes === 1) throw { code: "unknown-commit", message: "Reply lost", unchanged: false };
+      failRead = true;
+    }
+    return null;
+  }, { shouldMockEvents: true });
+  function Probe() {
+    api = useNoteTranscript(101, async () => {}, { current: null });
+    return null;
+  }
+  await mount(Probe);
+  const move = name => api.moveLines(api.transcript.rows, { kind: "new", name });
+  await act(async () => { await assert.rejects(move("Second"), /Reply lost/); });
+  assert.equal(api.transcript.rows[0].speaker, "Second");
+  await act(async () => { await move("Third"); });
+  assert.equal(api.transcriptError, "Read interrupted");
+  failRead = false;
+  await act(async () => { await api.loadTranscript(); });
+  assert.equal(api.transcript.rows[0].speaker, "Third");
+  assert.equal(writes, 2);
+});

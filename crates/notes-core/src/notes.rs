@@ -899,7 +899,7 @@ fn search_timing_projection() -> String {
     for field in ["speaker", "speakerName", "source"] {
         invalid.push(format!("(json_type(segment.value, '$.{field}') IS NOT NULL AND json_type(segment.value, '$.{field}') NOT IN ('null','text'))"));
     }
-    invalid.push("EXISTS (SELECT 1 FROM json_each(segment.value) AS field WHERE field.key IN ('text','timestamp','endTimestamp','speaker','speakerName','speakerIsPlaceholder','source','words') GROUP BY field.key HAVING count(*) > 1)".to_owned());
+    invalid.push("EXISTS (SELECT 1 FROM json_each(segment.value) AS field WHERE field.key IN ('text','timestamp','endTimestamp','speaker','speakerName','speakerIsPlaceholder','source','words','detected') GROUP BY field.key HAVING count(*) > 1)".to_owned());
     invalid.push("(json_type(segment.value, '$.speakerIsPlaceholder') IS NOT NULL AND json_type(segment.value, '$.speakerIsPlaceholder') NOT IN ('true','false'))".to_owned());
     format!("CASE WHEN json_valid(transcript) THEN CASE WHEN json_type(transcript) = 'array' THEN CASE
         WHEN NOT EXISTS (SELECT 1 FROM json_each(transcript) AS segment WHERE segment.type != 'object') THEN CASE

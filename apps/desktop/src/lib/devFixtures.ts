@@ -78,6 +78,8 @@ import type {
   MeetingState,
   MeetingStatus,
   MicrophoneCheck,
+  MovedLine,
+  MoveTarget,
   Note,
   NoteRecording,
   Offer,
@@ -806,7 +808,7 @@ function fixtureStop(): MeetingOutcome {
     ...notes,
   ];
   noteTranscriptRows.set(noteId, segments.map((segment, index) => ({
-    index, text: segment.text, speaker: null, speakerId: null, startSeconds: segment.timestamp, endSeconds: segment.endTimestamp, words: [],
+    index, text: segment.text, speaker: null, speakerId: null, moved: false, startSeconds: segment.timestamp, endSeconds: segment.endTimestamp, words: [],
   })));
   if (plan.deleteRecording) recordingStates.set(noteId, { status: "deleted", error: null, canRetry: false });
   if (!plan.deleteRecording) {
@@ -2002,6 +2004,7 @@ const noteTranscriptRows = new Map<number, TranscriptRow[]>([
         endSeconds: 86,
         speaker: "Anna",
         speakerId: "speaker_0",
+        moved: false,
         text: "The localisation pass needs two more days.",
         // Saved before KNEG-408, as most notes were: highlighted as a row.
         words: [],
@@ -2012,6 +2015,7 @@ const noteTranscriptRows = new Map<number, TranscriptRow[]>([
         endSeconds: 101,
         speaker: "Ravi",
         speakerId: "speaker_1",
+        moved: false,
         text: "Then Thursday is the earliest honest date.",
         words: [],
       },
@@ -2023,12 +2027,15 @@ const noteTranscriptRows = new Map<number, TranscriptRow[]>([
     endSeconds: segment.endTimestamp,
     speaker: null,
     speakerId: null,
+    moved: false,
     text: segment.text,
     words: segment.words ?? [],
   }))],
   [106, longTranscriptRows()],
 ]);
 const speakerNames = new Map<number, Map<string, string>>();
+/** Who moved lines had before (KNEG-578), as Rust's `detected`: by note, then by line. */
+const detectedSpeakers = new Map<number, Map<number, Pick<TranscriptRow, "speaker" | "speakerId">>>();
 
 let nextNoteId = 107;
 let nextFolderId = 4;
@@ -2040,7 +2047,7 @@ function fixtureImport(result: Omit<MediaImportResult, "noteId" | "recording" | 
   const segments = result.segments.length ? result.segments : [{ text: result.text, timestamp: 0, endTimestamp: durationSeconds }];
   notes.unshift(fixtureNote({ id: noteId, title: "Imported fixture", noteType: "import", transcript: JSON.stringify(segments), audioDurationSeconds: durationSeconds, transcribedBy: fixtureTranscribedBy(result.provider), createdAt: nowIso(), updatedAt: nowIso() }));
   noteRecordings.set(noteId, recording);
-  noteTranscriptRows.set(noteId, segments.map((segment, index) => ({ index, text: segment.text, speaker: null, speakerId: null, startSeconds: segment.timestamp, endSeconds: segment.endTimestamp, words: [] })));
+  noteTranscriptRows.set(noteId, segments.map((segment, index) => ({ index, text: segment.text, speaker: null, speakerId: null, moved: false, startSeconds: segment.timestamp, endSeconds: segment.endTimestamp, words: [] })));
   const complete = { ...result, noteId, recording, retainedBytes: durationSeconds * 32000 + 44 };
   const receipt = { noteId, retainedBytes: complete.retainedBytes, provider: result.provider, model: result.model, durationMs: result.durationMs, source: result.source };
   latestImportSnapshot = { operationId: `fixture-${noteId}`, stage: "succeeded", elapsedSeconds: 1, provider: result.provider, model: result.model, result: receipt, error: null };
@@ -2537,6 +2544,41 @@ const HANDLERS: FixtureHandlers = {
     noteTranscriptRows.set(id, (noteTranscriptRows.get(id) ?? []).map(row =>
       row.speakerId === speakerId ? { ...row, speaker: display } : row,
     ));
+  },
+  // As `speaker_moves::move_lines`, without the jobs it waits for.
+  note_lines_set_speaker: (a) => {
+    const id = arg<number>(a, "id");
+    const lines = arg<MovedLine[]>(a, "lines") ?? [];
+    const target = arg<MoveTarget>(a, "target");
+    if (typeof id !== "number" || !editable(id) || !target) throw new Error("This note no longer exists.");
+    const rows = noteTranscriptRows.get(id) ?? [];
+    if (lines.some(line => rows[line.index]?.text !== line.text || rows[line.index]?.speakerId !== line.speakerId)) {
+      throw new Error("The transcript changed since it was shown. Nothing was moved; check the lines and try again.");
+    }
+    const detected = detectedSpeakers.get(id) ?? new Map<number, Pick<TranscriptRow, "speaker" | "speakerId">>();
+    let to: Pick<TranscriptRow, "speaker" | "speakerId"> | null = null;
+    if (target.kind === "speaker") {
+      to = rows.find(row => row.speakerId === target.id) ?? null;
+      if (!to) throw new Error("That speaker has no lines in this note any more.");
+    } else if (target.kind === "new") {
+      const name = target.name.trim().replace(/\s+/g, " ");
+      if (!name) throw new Error("Type a name for the new speaker.");
+      const numbers = rows.map(row => Number(/^added_(\d+)$/.exec(row.speakerId ?? "")?.[1] ?? 0));
+      to = { speaker: name, speakerId: `added_${Math.max(0, ...numbers) + 1}` };
+    }
+    const chosen = new Set(lines.map(line => line.index));
+    noteTranscriptRows.set(id, rows.map(row => {
+      if (!chosen.has(row.index)) return row;
+      const before = detected.get(row.index);
+      if (to === null || to.speakerId === before?.speakerId) {
+        detected.delete(row.index);
+        return before ? { ...row, speaker: before.speaker, speakerId: before.speakerId, moved: false } : row;
+      }
+      if (to.speakerId === row.speakerId) return row;
+      if (!before) detected.set(row.index, { speaker: row.speaker, speakerId: row.speakerId });
+      return { ...row, speaker: to.speaker, speakerId: to.speakerId, moved: true };
+    }));
+    detectedSpeakers.set(id, detected);
   },
   note_speaker_suggestions: (a) => {
     const id = a.id;

@@ -22,6 +22,13 @@ npm --prefix apps/desktop run tauri:dev
 instead shows explicitly labelled **DEV FIXTURES** with invented data and no Rust backend;
 use the native window for microphone, dialog, playback and API checks.
 
+For speaker correction checks (KNEG-578), use an invented meeting in the isolated
+development profile. The default profile for `tauri:dev` is temporary and is deleted on exit.
+Set `KW_AUTOMATION_PROFILE` to a separate absolute directory outside the ordinary profile
+to verify corrections after restarting. The optional `the_installed_diarizer_labels_a_real_recording`
+test uses the repository speech fixture and requires the speaker runtime and models
+in the selected profile.
+
 To build the desktop executable without creating installer bundles:
 
 ```sh

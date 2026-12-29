@@ -98,6 +98,15 @@ async fn enrollment_reason(
     {
         return Some("This speaker has no original voice turns. Record a new meeting to remember their voice.".into());
     }
+    // Asked again where the voice is saved; here it is only said ahead of time.
+    if let (Ok(mut connection), Some(speaker)) = (state.db().pool().acquire().await, speaker) {
+        if !matches!(
+            kw_notes_core::speaker_moves::touched(&mut connection, note_id, speaker).await,
+            Ok(false)
+        ) {
+            return Some(voices::LINES_MOVED.into());
+        }
+    }
     let recording = match kw_notes_core::recordings::get(state.db().pool(), note_id).await {
         Ok(Some(r)) => r,
         _ => return Some("Keep the meeting recording to remember a voice.".into()),

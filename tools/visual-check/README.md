@@ -807,6 +807,27 @@ leaves the column in either scheme or at 720x520. Which names Rust suggests is
 pinned by `cargo test`, not here. The form's label is expected in Ndot 57, the face compact
 labels have used since `d8dfe15`.
 
+## Change speaker
+
+`change-speaker.mjs` measures the form that gives transcript lines to another speaker (KNEG-578),
+on fixture note 106. Seven checks, each from a fresh load:
+
+1. Three of Jonas's lines, selected by pointer, go to a new person typed in the field. The rest of
+   his stay his, the lines stay selected, the header says what moved, and focus is on a line.
+2. One speaker's every line goes to another from Shift+F2, and their name is gone from the note.
+3. A moved line is offered **Use the detected speaker** and goes back; one nobody moved is not.
+4. A turn whose only line moves away goes, and focus stays on the line. It is the case where the
+   form's own turn is gone by the time the form closes.
+5. Escape, and clearing the selection under the open form, change nothing. Focus returns to the
+   line after the first and is not dropped to the page after the second.
+6. A line nobody is known to have said, and one with no time, can be given to someone. F2 alone
+   still opens Rename.
+7. The button, the form and the line that says what moved, in light and dark at 1440x900 and at
+   720x520: nothing outside the form, no sideways scroll, text at 4.5:1 or more.
+
+What a move writes and when it is refused is pinned by `cargo test`
+(`crates/notes-core/src/speaker_moves_tests.rs`). The fixture copies only the outcome.
+
 ## Meeting speaker labels
 
 ```powershell

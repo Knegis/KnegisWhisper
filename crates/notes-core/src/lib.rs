@@ -28,6 +28,7 @@ pub mod recordings;
 pub mod semantic;
 pub mod sharing;
 pub mod speaker_labels;
+pub mod speaker_moves;
 pub mod speakers;
 pub mod transcript;
 pub mod transcript_page;

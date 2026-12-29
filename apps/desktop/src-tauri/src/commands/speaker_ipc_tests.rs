@@ -348,6 +348,83 @@ async fn legacy_note_ids_cannot_redirect_export_or_deletion_over_ipc() {
     assert_eq!(count, 2);
 }
 
+fn speaker_window(
+    state: AppState,
+) -> (
+    tauri::App<tauri::test::MockRuntime>,
+    WebviewWindow<tauri::test::MockRuntime>,
+) {
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            note_transcript_rows,
+            note_speaker_rename,
+            note_lines_set_speaker,
+            note_speaker_suggestions,
+            note_export
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    (app, window)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_lines_to_another_speaker_shows_in_rows_and_exports_over_ipc() {
+    // KNEG-578.
+    let state = AppState::in_memory().await.unwrap();
+    let transcript = json!([
+        {"text":"Hello", "timestamp":0.0, "speaker":"speaker_0", "speakerName":"Speaker 1", "speakerIsPlaceholder":true},
+        {"text":"Hi", "timestamp":30.0, "speaker":"speaker_0", "speakerName":"Speaker 1", "speakerIsPlaceholder":true}
+    ]).to_string();
+    let id = notes::create(
+        state.db().pool(),
+        &notes::NewNote {
+            title: "Meeting".into(),
+            transcript: Some(transcript),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (_app, window) = speaker_window(state);
+    let line = |speaker: &str| json!([{"index":1,"speakerId":speaker,"text":"Hi"}]);
+
+    invoke(
+        &window,
+        "note_lines_set_speaker",
+        json!({"id":id,"lines":line("speaker_0"),"target":{"kind":"new","name":"Anna"}}),
+    )
+    .unwrap();
+    let rows = invoke(&window, "note_transcript_rows", json!({"id":id})).unwrap();
+    assert_eq!(rows["speakers"][0]["name"], "Speaker 1");
+    assert_eq!(rows["speakers"][1]["name"], "Anna");
+    assert_eq!(rows["rows"][0]["moved"], false);
+    assert_eq!(rows["rows"][1]["moved"], true);
+    let exported = invoke(&window, "note_export", json!({"id":id,"format":"txt"})).unwrap();
+    assert!(exported["content"].as_str().unwrap().contains("Anna"));
+
+    let stale = invoke(
+        &window,
+        "note_lines_set_speaker",
+        json!({"id":id,"lines":line("speaker_0"),"target":{"kind":"detected"}}),
+    )
+    .unwrap_err();
+    assert_eq!(stale["code"], "conflict");
+    assert_eq!(stale["unchanged"], true);
+    invoke(
+        &window,
+        "note_lines_set_speaker",
+        json!({"id":id,"lines":line("added_1"),"target":{"kind":"speaker","id":"speaker_0"}}),
+    )
+    .unwrap();
+    let rows = invoke(&window, "note_transcript_rows", json!({"id":id})).unwrap();
+    assert_eq!(rows["speakers"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["rows"][1]["moved"], false);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renaming_a_speaker_updates_rows_exports_and_suggestions_over_ipc() {
     let state = AppState::in_memory().await.unwrap();
@@ -375,20 +452,7 @@ async fn renaming_a_speaker_updates_rows_exports_and_suggestions_over_ipc() {
     )
     .await
     .unwrap();
-    let app = tauri::test::mock_builder()
-        .manage(state)
-        .invoke_handler(tauri::generate_handler![
-            note_transcript_rows,
-            note_speaker_rename,
-            note_speaker_suggestions,
-            note_export
-        ])
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-        .build()
-        .unwrap();
-
+    let (_app, window) = speaker_window(state);
     let rows = invoke(&window, "note_transcript_rows", json!({"id":id})).unwrap();
     assert_eq!(rows["speakers"][0]["name"], "Speaker 1");
     assert_eq!(rows["speakers"][0]["id"], "speaker_0");

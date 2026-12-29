@@ -12,6 +12,30 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-29 - Correcting the speaker on selected lines (KNEG-578)
+
+A speaker rename affects every line with the label. When two people share one label,
+the reader needs to move individual lines. The line's `speaker` remains the value used by
+search, export, the local API and summary generation. An optional `detected` field holds
+the prior attribution. This preserves existing readers and requires no schema migration.
+Added speakers have distinct `added_N` identifiers so a future analysis cannot allocate
+the same number. Keeping the row count and order preserves summary reference indices.
+
+The write checks all selected rows against the displayed text and speaker IDs under
+one write lock. It also checks the viewer's size limits before commit. An imported row
+close to the page limit can grow beyond it when the old speaker is retained. A failed
+validation rolls back the transcript, mappings and any changes triggered by the write.
+
+When labels run again, the visible correction remains and Restore uses the latest
+detected speaker. A previously typed name on a line keeps priority on restore.
+A whole transcript replacement has different row identities and still needs explicit
+confirmation. A speaker edit invalidates a pending replacement. Known Voices filters
+both ends of a move before matching or learning a sample.
+
+The Windows integration trial exercised in-memory and on-disk databases, mock Tauri IPC,
+headless Edge fixtures and the installed diarizer with test audio. The original meeting
+still needs a listening check in the native application.
+
 ## 2026-12-29 — The Linux desktop shares one patched D-Bus client
 
 The weekly audit flagged both copies of `zbus` for [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).

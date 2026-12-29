@@ -730,6 +730,7 @@ fn desktop(
             commands::note_recording_attach_from_dialog,
             commands::note_transcript_rows,
             commands::note_speaker_rename,
+            commands::note_lines_set_speaker,
             known_voices::known_voices_status,
             known_voices::known_voices_set_enabled,
             known_voices::known_voice_enroll,

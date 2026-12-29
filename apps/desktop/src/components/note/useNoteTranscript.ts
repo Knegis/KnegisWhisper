@@ -12,7 +12,11 @@ import {
   getNoteSpeakerSuggestions,
   getNoteTranscriptRows,
   renameNoteSpeaker,
+  setNoteLinesSpeaker,
+  type MoveTarget,
+  type TranscriptRow,
 } from "../../lib/ipc";
+import { asShown } from "../../lib/speakerMoves";
 import { message } from "../../lib/useRefresh";
 import { type RecordingPlayerHandle } from "../RecordingPlayer";
 import type { RefObject } from "react";
@@ -148,7 +152,16 @@ export function useNoteTranscript(
     // Rust resolves display names for both rows and export; reload those rows after each edit.
     if (active.current()) await loadTranscript(true);
   }, [noteId, loadTranscript]);
-  return { transcript, transcriptError, loadTranscript, renameSpeaker, recordingState, attaching, attachmentError,
+  const moveLines = useCallback(async (lines: readonly TranscriptRow[], to: MoveTarget) => {
+    try {
+      await setNoteLinesSpeaker(noteId, asShown(lines), to);
+    } finally {
+      // A lost reply can follow a committed move. Reread even then. If the
+      // read fails, Retry must refresh the rows without submitting another move.
+      if (active.current()) await loadTranscript();
+    }
+  }, [noteId, loadTranscript]);
+  return { transcript, transcriptError, loadTranscript, renameSpeaker, moveLines, recordingState, attaching, attachmentError,
     attachRecording: () => updateRecording(false), retryingDeletion, retryDeletion: () => updateRecording(true),
     speakerLabels, speakerLabelsBusy, speakerLabelsError, actOnSpeakerLabels };
 }

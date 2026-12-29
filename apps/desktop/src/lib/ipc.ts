@@ -1212,6 +1212,11 @@ export async function renameNoteSpeaker(id: number, speakerId: string, name: str
   return invoke("note_speaker_rename", { id, speakerId, name });
 }
 
+/** Give lines of a note to another speaker, or put them back (KNEG-578). Rust refuses when any line is no longer as `lines` says. */
+export async function setNoteLinesSpeaker(id: number, lines: MovedLine[], target: MoveTarget): Promise<void> {
+  return invoke("note_lines_set_speaker", { id, lines, target }).catch(writeFailure);
+}
+
 /** Names worth offering while typing: this note's calendar participants, then names used on other notes. */
 export async function getNoteSpeakerSuggestions(id: number): Promise<string[]> {
   return invoke("note_speaker_suggestions", { id });
@@ -1963,7 +1968,8 @@ export const onNoteSummaryChanged = (handler: (id: number) => void) => listen<nu
 
 // Speaker labels are added to a meeting note after it is saved. `null` is a
 // note that never asked for them.
-export type { SpeakerLabelState } from "../generated/ipc-types.js";
+import type { MovedLine, MoveTarget } from "../generated/ipc-types.js";
+export type { MovedLine, MoveTarget, SpeakerLabelState } from "../generated/ipc-types.js";
 export const getNoteSpeakerLabels = (id: number) => invoke("note_speaker_labels_get", { id }).catch(readFailure);
 export const retryNoteSpeakerLabels = (id: number) => invoke("note_speaker_labels_retry", { id }).catch(writeFailure);
 export const dismissNoteSpeakerLabels = (id: number) => invoke("note_speaker_labels_dismiss", { id }).catch(writeFailure);

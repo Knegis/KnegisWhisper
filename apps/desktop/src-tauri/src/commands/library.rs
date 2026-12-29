@@ -1,6 +1,7 @@
 //! Note queries, edits, folder membership, Trash and recording commands.
 
 use super::*;
+use kw_notes_core::speaker_moves::{self, MoveTarget, MovedLine};
 
 // The local API serves this same data over HTTP (`crates/local-api/src/server.rs`),
 // and the two surfaces read one database, so they must not disagree about what
@@ -497,6 +498,19 @@ pub async fn note_speaker_rename(
         .await?
         .then_some(())
         .ok_or_else(|| "there is no note with that id".to_owned())
+}
+
+/// Give some of a note's lines to another speaker, or put them back (KNEG-578).
+#[tauri::command]
+pub async fn note_lines_set_speaker(
+    state: State<'_, AppState>,
+    id: i64,
+    lines: Vec<MovedLine>,
+    target: MoveTarget,
+) -> Result<(), WriteError> {
+    speaker_moves::move_lines(state.db().pool(), id, &lines, &target)
+        .await
+        .map_err(Into::into)
 }
 
 /// Offer note participants and previously used names while naming a speaker.

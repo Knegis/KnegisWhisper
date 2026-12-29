@@ -555,6 +555,22 @@ status: string, error: string | null,
  */
 canRetry: boolean, };
 
+/**
+ * One line to move, as the screen showed it. Nothing is written unless every
+ * line still reads this way, so a screen that is out of date can't move the
+ * wrong words.
+ */
+export type MovedLine = { index: number,
+/**
+ * The label the line had ([`Segment::addressable_speaker`]).
+ */
+speakerId: string | null, text: string, };
+
+/**
+ * Who the lines go to.
+ */
+export type MoveTarget = { "kind": "speaker", id: string, } | { "kind": "new", name: string, } | { "kind": "detected" };
+
 export type SummarySetupTarget = "summary-settings" | "providers" | "local-text-models" | "company-accounts";
 
 /**
@@ -1548,7 +1564,11 @@ speaker: string | null,
  * The raw diarisation label a rename addresses; absent for typed names,
  * capture sources, and anonymous segments without a label.
  */
-speakerId: string | null, text: string,
+speakerId: string | null,
+/**
+ * Whether a person moved this row to its speaker, so it can be put back.
+ */
+moved: boolean, text: string,
 /**
  * The row word by word, on the row's clock, for highlighting each word
  * as the recording plays (KNEG-408). Empty unless the segment's words
@@ -1586,7 +1606,11 @@ export type PagedTranscriptRow = { index: number, startSeconds: number | null, e
 /**
  * Position in this page's speaker dictionary.
  */
-speaker: number | null, text: string, words: Array<Word>, };
+speaker: number | null,
+/**
+ * Whether a person moved this row to its speaker, so it can be put back.
+ */
+moved: boolean, text: string, words: Array<Word>, };
 
 export type TranscriptPage = { rows: Array<PagedTranscriptRow>, speakers: Array<PageSpeaker>,
 /**
