@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { getKnownVoicesStatus } from "../lib/ipc";
-import type { NoteRecording, TranscriptRow } from "../lib/ipc";
+import type { MoveTarget, NoteRecording, TranscriptRow } from "../lib/ipc";
+import { movedSentence, noteSpeakers } from "../lib/speakerMoves";
 import { extendSelection, lineAt, lineStop, navigableLines, NO_SELECTION, stepLine, type LineSelection, type TranscriptSection } from "../lib/transcriptLayout";
 import { useFollow } from "../lib/useFollow";
 import { useLatest } from "../lib/useLatest";
@@ -9,6 +10,7 @@ import { useReveal } from "../lib/useReveal";
 import { transcriptWindows, visibleSections, windowForRow } from "../lib/transcriptWindows";
 import { useTranscriptFind } from "../lib/useTranscriptFind";
 import { wordAt, wordsMatchText } from "../lib/wordTiming";
+import type { ChangeTarget } from "./ChangeSpeakerForm";
 import { Icon } from "./Icon";
 import { TranscriptFindBar } from "./TranscriptFindBar";
 import { TranscriptSections, type RenameTarget, type TranscriptActions } from "./TranscriptSections";
@@ -66,6 +68,8 @@ type TranscriptPanelProps = {
   onSelectionChange: Dispatch<SetStateAction<LineSelection>>;
   suggestions: readonly string[];
   onRename: (speakerId: string, name: string, remember?: boolean, replaceId?: number | null) => Promise<void>;
+  /** Gives lines to another speaker, and settles once the rows that say so are here (KNEG-578). */
+  onMoveLines: (lines: readonly TranscriptRow[], to: MoveTarget) => Promise<void>;
   /**
    * Follow (KNEG-448), held by `NoteWorkspace`, whose player card has its chip: while it is on, the
    * line that starts playing is centred in view whenever it is not already, opening its section
@@ -93,14 +97,14 @@ type TranscriptPanelProps = {
 
 /**
  * A note's transcript: its sections and turns, the playing line and word, the selection and the
- * lines' one tab stop, speaker renames, and -- in three hooks of their own (KNEG-455) -- bringing a
- * line into view (`useReveal`), Find (`useTranscriptFind`) and Follow (`useFollow`). They are
- * called in that order: the last two reveal through the first, and in a commit where both reveal a
- * line, Follow's, the last, wins.
+ * lines' one tab stop, speaker renames, giving lines to another speaker, and -- in three hooks of
+ * their own (KNEG-455) -- bringing a line into view (`useReveal`), Find (`useTranscriptFind`) and
+ * Follow (`useFollow`). They are called in that order: the last two reveal through the first, and
+ * in a commit where both reveal a line, Follow's, the last, wins.
  */
 export function TranscriptPanel({
   noteId, readOnly = false, sourceRequest, onSourceShown, rows, sections, recording, currentTime, playing, visible, wide = false, playFrom, time,
-  selection, onSelectionChange, suggestions, onRename, follow, onReleaseFollow, takeRecentre, currentIndex,
+  selection, onSelectionChange, suggestions, onRename, onMoveLines, follow, onReleaseFollow, takeRecentre, currentIndex,
 }: TranscriptPanelProps) {
   const idPrefix = useId();
   const asideRef = useRef<HTMLElement>(null);
@@ -110,6 +114,10 @@ export function TranscriptPanel({
   const renameOpen = useRef<RenameTarget | null>(null);
   const renameOrigin = useRef<number | null>(null);
   const returnRenameFocus = useRef(false);
+  // The Change speaker form (KNEG-578): the turn it is under, and the one line it is for when that
+  // line can't be selected; otherwise it is for the selection, whatever that becomes.
+  const [changing, setChanging] = useState<{ turnKey: string; line: number | null } | null>(null);
+  const [movedText, setMovedText] = useState<string | null>(null);
   // Sections the reader closed, by key; every section starts open (KNEG-448).
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   // The line that holds the lines' one tab stop ahead of the selection (`lineStop`): the line that
@@ -161,7 +169,7 @@ export function TranscriptPanel({
   // What the lines' handlers read, so the handlers -- and the one `actions` object holding them --
   // stay the same from render to render and never redraw a memoised line by themselves.
   const canPlay = recording !== null;
-  const latest = useLatest({ noteId, readOnly, rows, sections, lines, collapsed, places, stopIndex, activeIndex, selection, canPlay, playFrom, onSelectionChange, onRename, follow, onReleaseFollow, time });
+  const latest = useLatest({ noteId, readOnly, rows, sections, lines, collapsed, places, stopIndex, activeIndex, selection, canPlay, playFrom, onSelectionChange, onRename, onMoveLines, changing, follow, onReleaseFollow, time });
 
   const openRename = useCallback((target: RenameTarget, origin?: number) => {
     if (latest.current.readOnly) return;
@@ -171,20 +179,51 @@ export function TranscriptPanel({
     renameOpen.current = target;
     appScroll.interrupted();
     latest.current.onReleaseFollow();
+    setChanging(null);
     setRenaming(target);
   }, [appScroll, latest]);
 
-  // A rename closing gives focus back to the line it was opened from, or the next line when that
+  // The form for lines to give to another speaker, under the turn that holds `origin`.
+  const openChange = useCallback((origin: number, line: number | null) => {
+    const turnKey = latest.current.places.rowsAt.get(origin)?.turn;
+    if (latest.current.readOnly || turnKey === undefined) return;
+    renameOrigin.current = origin;
+    renameOpen.current = null;
+    appScroll.interrupted();
+    latest.current.onReleaseFollow();
+    setRenaming(null);
+    setMovedText(null);
+    // Its section may be closed, and its page not the one shown.
+    reveal(origin, "nearest");
+    setChanging({ turnKey, line });
+  }, [appScroll, latest, reveal]);
+  const changeTarget = useMemo<ChangeTarget | null>(() => {
+    if (changing === null) return null;
+    const lines = rows.filter(row => changing.line === null ? selection.rows.has(row.index) : row.index === changing.line);
+    return { turnKey: changing.turnKey, lines, rows };
+  }, [changing, rows, selection.rows]);
+  // The selection cleared under the form leaves it nothing to move, and rows that arrive while it is
+  // open can take its turn away. Focus goes back to the line only if the form took it along.
+  const changeEnded = changeTarget !== null && (changeTarget.lines.length === 0 || !places.turnsAt.has(changeTarget.turnKey));
+  useEffect(() => {
+    if (!changeEnded) return;
+    returnRenameFocus.current = document.activeElement === null || document.activeElement === document.body;
+    setChanging(null);
+  }, [changeEnded]);
+  // What was moved is said until the reader goes on to other lines.
+  useEffect(() => { setMovedText(null); }, [selection]);
+
+  // A form closing gives focus back to the line it was opened from, or the next line when that
   // one has gone; read in the commit that closes it, with that commit's lines.
   useLayoutEffect(() => {
-    if (renaming !== null || !returnRenameFocus.current) return;
+    if (renaming !== null || changing !== null || !returnRenameFocus.current) return;
     returnRenameFocus.current = false;
     const origin = renameOrigin.current;
     if (origin === null) return;
     const target = lines.includes(origin) ? origin : stepLine(lines, origin, "ArrowDown");
     if (target === null) return;
     reveal(target, "nearest", () => rowRefs.current.get(target)?.focus({ preventScroll: true }));
-  }, [renaming, reveal, rowRefs, lines]);
+  }, [renaming, changing, reveal, rowRefs, lines]);
 
   const actions = useMemo<TranscriptActions>(() => ({
     knownVoices: speakerId => getKnownVoicesStatus(latest.current.noteId, speakerId),
@@ -240,7 +279,28 @@ export function TranscriptPanel({
       setRenaming(null);
     },
     rename: (speakerId, name, remember, replaceId) => latest.current.onRename(speakerId, name, remember, replaceId),
-  }), [latest, reveal, rowRefs, openRename]);
+    changeLine: (index) => {
+      const { rows: all, selection: now, onSelectionChange: select } = latest.current;
+      const timed = all.some(row => row.index === index && row.startSeconds !== null);
+      // Selected, so the lines the form is for are the lines that look chosen; and not played.
+      if (timed && !now.rows.has(index)) select({ rows: new Set([index]), anchor: index });
+      openChange(index, timed ? null : index);
+    },
+    closeChange: () => {
+      returnRenameFocus.current = true;
+      setChanging(null);
+    },
+    moveLines: async (moved, to) => {
+      const speakers = noteSpeakers(latest.current.rows);
+      await latest.current.onMoveLines(moved, to);
+      // With the new rows, so a turn the move took away takes no focus with it.
+      if (latest.current.changing !== null) {
+        returnRenameFocus.current = true;
+        setChanging(null);
+      }
+      setMovedText(movedSentence(moved.length, to, speakers));
+    },
+  }), [latest, reveal, rowRefs, openRename, openChange]);
   const toggleSection = useCallback((key: string) => {
     // Browser scroll anchoring after this app layout change belongs to the section operation.
     appScroll.begin();
@@ -282,7 +342,7 @@ export function TranscriptPanel({
 
   useFollow({
     visible, wide, follow, onReleaseFollow, takeRecentre, activeIndex, currentIndex,
-    sourcePending: Boolean(sourceRequest), renameOpen: renaming !== null,
+    sourcePending: Boolean(sourceRequest), renameOpen: renaming !== null || changing !== null,
     asideRef, reveal, revealCount, lineInBand, appScroll,
   });
 
@@ -330,18 +390,27 @@ export function TranscriptPanel({
           <TranscriptFindBar inputRef={find.inputRef} query={find.query} onQuery={find.setQuery} status={find.status}
             canStep={find.canStep} onStep={find.step} onClose={find.close} />
         ) : (
-          <button ref={find.buttonRef} type="button" className="transcript-find" aria-label="Find in transcript" title="Find in transcript"
-            onClick={find.open}>
-            <Icon name="search" size={16} />
-          </button>
+          <>
+            {selection.rows.size > 0 && !readOnly ? (
+              <button type="button" className="transcript-change-speaker" title="Give the selected lines to another speaker (Shift+F2)"
+                disabled={changing !== null} onClick={() => openChange(selection.anchor ?? Math.min(...selection.rows), null)}>
+                Change speaker
+              </button>
+            ) : null}
+            <button ref={find.buttonRef} type="button" className="transcript-find" aria-label="Find in transcript" title="Find in transcript"
+              onClick={find.open}>
+              <Icon name="search" size={16} />
+            </button>
+          </>
         )}
       </TranscriptHeading>
+      <p className="transcript-moved" role="status">{movedText}</p>
       {page && windows.length > 1 && (
         <nav className="transcript-pages" aria-label="Transcript pages">
-          <button type="button" aria-label="Previous transcript page" disabled={pageIndex === 0 || renaming !== null}
+          <button type="button" aria-label="Previous transcript page" disabled={pageIndex === 0 || renaming !== null || changing !== null}
             onClick={() => turnPage(pageIndex - 1)}>Previous</button>
           <span>Lines {page.first + 1}–{page.last + 1} of {rows.length}</span>
-          <button type="button" aria-label="Next transcript page" disabled={pageIndex + 1 === windows.length || renaming !== null}
+          <button type="button" aria-label="Next transcript page" disabled={pageIndex + 1 === windows.length || renaming !== null || changing !== null}
             onClick={() => turnPage(pageIndex + 1)}>Next</button>
         </nav>
       )}
@@ -358,6 +427,8 @@ export function TranscriptPanel({
         stopTurn={stopPlace?.turn ?? null}
         renaming={renaming}
         renamingSection={renaming === null ? null : places.turnsAt.get(renaming.turnKey) ?? null}
+        changing={changeEnded ? null : changeTarget}
+        changingSection={changing === null ? null : places.turnsAt.get(changing.turnKey) ?? null}
         idPrefix={idPrefix}
         selected={selection.rows}
         found={find.found}

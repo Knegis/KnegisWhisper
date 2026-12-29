@@ -5,7 +5,7 @@ import { transcriptSections } from "../src/lib/transcriptLayout.js";
 import type { TranscriptRow } from "../src/generated/ipc-types.js";
 
 function row(index:number, text="Words"): TranscriptRow {
-  return {index, text, speaker:"Speaker", speakerId:"speaker_0", words:[], startSeconds:index, endSeconds:index+1};
+  return {index, text, speaker:"Speaker", speakerId:"speaker_0", moved:false, words:[], startSeconds:index, endSeconds:index+1};
 }
 test("row pages retain global indices, same-speaker turn identity and last-row navigation", () => {
   const rows=Array.from({length:300},(_,i)=>row(i));

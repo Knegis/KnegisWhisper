@@ -4,12 +4,13 @@ import { Fragment, memo, useEffect, useId, useRef, useState, type FormEvent, typ
 
 import { scrollBehavior } from "../lib/followScroll";
 import { fromOpenList } from "../lib/openList";
-import type { TranscriptRow } from "../lib/ipc";
+import type { MoveTarget, TranscriptRow } from "../lib/ipc";
 import { canSaveSpeakerName, matchingSuggestions, normaliseSpeakerName, renameHeading, speakerIsNamed } from "../lib/speakerNames";
 import { sameMatchesOver, textParts, type FindMatch } from "../lib/transcriptFind";
 import { sameProps, sameSelectionOver, type LineKey, type TranscriptSection, type TranscriptTurn } from "../lib/transcriptLayout";
 import { message } from "../lib/useRefresh";
 import { wordsMatchText } from "../lib/wordTiming";
+import { ChangeSpeakerForm, type ChangeTarget } from "./ChangeSpeakerForm";
 import { Icon } from "./Icon";
 import { LongTranscriptLine } from "./LongTranscriptLine";
 import { formatClock } from "./RecordingPlayer";
@@ -72,6 +73,10 @@ export type TranscriptActions = {
   renameLine: (index: number) => void;
   closeRename: (speakerId: string) => void;
   rename: (speakerId: string, name: string, remember?: boolean, replaceId?: number | null) => Promise<void>;
+  /** Shift+F2 on a line: the form that gives lines to another speaker, for the selection the line is in, or for that line. */
+  changeLine: (index: number) => void;
+  closeChange: () => void;
+  moveLines: (lines: readonly TranscriptRow[], to: MoveTarget) => Promise<void>;
 };
 
 export function RenameForm({ target, suggestions, onRename, onClose, loadStatus }: {
@@ -228,8 +233,9 @@ export const Line = memo(function Line({ row, readOnly, selected, active, stop, 
       className={className}
       role="option"
       tabIndex={navigable ? (stop ? 0 : -1) : undefined}
-      aria-keyshortcuts={!readOnly && row.speakerId !== null ? "F2" : undefined}
-      aria-description={!readOnly && row.speakerId !== null ? "Press F2 to rename this speaker." : undefined}
+      aria-keyshortcuts={readOnly || !navigable ? undefined : row.speakerId !== null ? "F2 Shift+F2" : "Shift+F2"}
+      aria-description={readOnly || !navigable ? undefined
+        : `${row.speakerId !== null ? "Press F2 to rename this speaker. " : ""}Press Shift+F2 to change who said this.`}
       aria-selected={timed ? selected : false}
       aria-disabled={navigable ? undefined : true}
       aria-current={active ? "true" : undefined}
@@ -248,7 +254,9 @@ export const Line = memo(function Line({ row, readOnly, selected, active, stop, 
         if (!navigable) return;
         if (event.key === "F2" && !event.altKey && !event.ctrlKey && !event.metaKey) {
           event.preventDefault(); event.stopPropagation();
-          if (!readOnly) actions.renameLine(row.index);
+          if (readOnly) return;
+          if (event.shiftKey) actions.changeLine(row.index);
+          else actions.renameLine(row.index);
         } else if (timed && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
           actions.choose(row, event.shiftKey);
@@ -343,6 +351,8 @@ type TurnProps = Shared & {
   stopIndex: number | null;
   /** The rename when its name was pressed in this turn; null otherwise. */
   renaming: RenameTarget | null;
+  /** The lines being given to another speaker when their form is under this turn; null otherwise. */
+  changing: ChangeTarget | null;
   /** The current Find match's ordinal when it is in one of this turn's lines; null otherwise. */
   findCurrent: number | null;
 };
@@ -355,10 +365,10 @@ function holds(found: readonly FindMatch[] | undefined, ordinal: number | null):
 /**
  * One speaker's run of lines: a 6px dot (`--band` while one of them plays), the name -- the
  * button that renames that speaker, or plain text when there is no label to rename -- and when
- * the turn starts. A turn with no speaker shows only the dot and the time. The rename form
- * opens between the head and the lines. The lines are a listbox named by who and when.
+ * the turn starts. A turn with no speaker shows only the dot and the time. The rename form, and
+ * the one that changes who said lines, open between the head and the lines. The lines are a listbox named by who and when.
  */
-export const Turn = memo(function Turn({ turn, activeIndex, stopIndex, renaming, findCurrent, idPrefix, selected, found, readOnly, canPlay, suggestions, actions }: TurnProps) {
+export const Turn = memo(function Turn({ turn, activeIndex, stopIndex, renaming, changing, findCurrent, idPrefix, selected, found, readOnly, canPlay, suggestions, actions }: TurnProps) {
   const nameId = `${idPrefix}-${turn.key}-name`;
   const timeId = `${idPrefix}-${turn.key}-time`;
   const speakerId = turn.speakerId;
@@ -379,6 +389,9 @@ export const Turn = memo(function Turn({ turn, activeIndex, stopIndex, renaming,
         // Changing the target must re-seed the field and clear any error from the previous speaker.
         <RenameForm key={renaming.speakerId} target={renaming} suggestions={suggestions} onRename={actions.rename} onClose={actions.closeRename} loadStatus={actions.knownVoices} />
       ) : null}
+      {!readOnly && changing ? (
+        <ChangeSpeakerForm target={changing} suggestions={suggestions} onMove={actions.moveLines} onClose={actions.closeChange} />
+      ) : null}
       <ol className="transcript-rows" role="listbox" aria-multiselectable="true" aria-labelledby={name !== null ? `${nameId} ${timeId}` : timeId}>
         {turn.rows.map((row) => {
           const matches = found.get(row.index);
@@ -397,18 +410,20 @@ type Placed = {
   stopIndex: number | null;
   stopTurn: string | null;
   renaming: RenameTarget | null;
+  changing: ChangeTarget | null;
   /** The current Find match's ordinal, and the turn it is in. */
   findCurrent: number | null;
   findTurn: string | null;
 };
 
-/** A section's turns, each told whether it holds the playing line, the tab stop, the open rename or the current match. */
-function turnsOf(turns: readonly TranscriptTurn[], { activeIndex, activeTurn, stopIndex, stopTurn, renaming, findCurrent, findTurn }: Placed, shared: Shared) {
+/** A section's turns, each told whether it holds the playing line, the tab stop, an open form or the current match. */
+function turnsOf(turns: readonly TranscriptTurn[], { activeIndex, activeTurn, stopIndex, stopTurn, renaming, changing, findCurrent, findTurn }: Placed, shared: Shared) {
   return turns.map((turn) => (
     <Turn key={turn.key} turn={turn} {...shared}
       activeIndex={turn.key === activeTurn ? activeIndex : null}
       stopIndex={turn.key === stopTurn ? stopIndex : null}
       renaming={renaming !== null && renaming.turnKey === turn.key ? renaming : null}
+      changing={changing !== null && changing.turnKey === turn.key ? changing : null}
       findCurrent={turn.key === findTurn ? findCurrent : null} />
   ));
 }
@@ -426,7 +441,7 @@ type SectionProps = Shared & Placed & {
  * place in the document. A group named by its range, not a region: a labelled `<section>` is a
  * landmark, and a two-hour meeting would add thirteen of them to the page's landmarks.
  */
-export const Section = memo(function Section({ section, open, onToggle, activeIndex, activeTurn, stopIndex, stopTurn, renaming, findCurrent, findTurn, ...shared }: SectionProps) {
+export const Section = memo(function Section({ section, open, onToggle, activeIndex, activeTurn, stopIndex, stopTurn, renaming, changing, findCurrent, findTurn, ...shared }: SectionProps) {
   const bodyId = `${shared.idPrefix}-${section.key}`;
   const titleId = `${bodyId}-title`;
   return (
@@ -444,7 +459,7 @@ export const Section = memo(function Section({ section, open, onToggle, activeIn
         </button>
       </h3>
       <div id={bodyId} className="transcript-section-body" hidden={!open}>
-        {turnsOf(section.turns, { activeIndex, activeTurn, stopIndex, stopTurn, renaming, findCurrent, findTurn }, shared)}
+        {turnsOf(section.turns, { activeIndex, activeTurn, stopIndex, stopTurn, renaming, changing, findCurrent, findTurn }, shared)}
       </div>
     </section>
   );
@@ -463,6 +478,8 @@ type SectionsProps = Shared & {
   stopTurn: string | null;
   renaming: RenameTarget | null;
   renamingSection: string | null;
+  changing: ChangeTarget | null;
+  changingSection: string | null;
   /** The current Find match's ordinal, and the section and turn it is in; null while there is none. */
   findCurrent: number | null;
   findSection: string | null;
@@ -474,11 +491,11 @@ type SectionsProps = Shared & {
  * header over them.
  */
 export const TranscriptSections = memo(function TranscriptSections({
-  sections, showSectionHeadings, collapsed, onToggle, activeIndex, activeSection, activeTurn, stopIndex, stopSection, stopTurn, renaming, renamingSection,
+  sections, showSectionHeadings, collapsed, onToggle, activeIndex, activeSection, activeTurn, stopIndex, stopSection, stopTurn, renaming, renamingSection, changing, changingSection,
   findCurrent, findSection, findTurn, ...shared
 }: SectionsProps) {
   const only = !showSectionHeadings && sections.length === 1 ? sections[0] : undefined;
-  if (only !== undefined) return <>{turnsOf(only.turns, { activeIndex, activeTurn, stopIndex, stopTurn, renaming, findCurrent, findTurn }, shared)}</>;
+  if (only !== undefined) return <>{turnsOf(only.turns, { activeIndex, activeTurn, stopIndex, stopTurn, renaming, changing, findCurrent, findTurn }, shared)}</>;
   return <>
     {sections.map((section) => (
       <Section key={section.key} section={section} open={!collapsed.has(section.key)} onToggle={onToggle} {...shared}
@@ -487,6 +504,7 @@ export const TranscriptSections = memo(function TranscriptSections({
         stopIndex={section.key === stopSection ? stopIndex : null}
         stopTurn={section.key === stopSection ? stopTurn : null}
         renaming={section.key === renamingSection ? renaming : null}
+        changing={section.key === changingSection ? changing : null}
         findCurrent={section.key === findSection ? findCurrent : null}
         findTurn={section.key === findSection ? findTurn : null} />
     ))}

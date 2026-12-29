@@ -5,7 +5,7 @@ import type { TranscriptPage } from "../src/generated/ipc-types.js";
 import { lineAt, rangeSelection } from "../src/lib/transcriptLayout.js";
 
 const page = (index: number, continuation: string | null): TranscriptPage => ({
-  rows: [{index, text: String(index), startSeconds:index, endSeconds:index+1, speaker:0, words:[]}],
+  rows: [{index, text: String(index), startSeconds:index, endSeconds:index+1, speaker:0, moved:false, words:[]}],
   speakers: [{id:"speaker_0",name:"Åsa"}],
   continuation,
 });

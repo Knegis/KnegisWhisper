@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use kw_meeting_core::diarization::Turn;
 use kw_notes_core::speaker_labels::{self as jobs, Job, SpeakerLabelState};
-use kw_notes_core::transcript::Segment;
+use kw_notes_core::transcript::{Attribution, Segment};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::AppState;
@@ -25,7 +25,8 @@ pub const EVENT: &str = "note-speaker-labels-changed";
 ///
 /// A passage runs to its own end, or else to the next passage from the same
 /// source, or else to `duration`: a live transcript records only where each
-/// passage starts. A name somebody typed is left alone.
+/// passage starts. A name somebody typed is left alone, and so is the speaker
+/// of a line somebody moved.
 pub(crate) fn apply_turns(segments: &mut [Segment], turns: &[Turn], duration: f64) -> usize {
     let spans: Vec<(f64, f64)> = segments
         .iter()
@@ -52,25 +53,36 @@ pub(crate) fn apply_turns(segments: &mut [Segment], turns: &[Turn], duration: f6
     for ((saved, speaker), (start, end)) in segments.iter_mut().zip(assigned).zip(spans) {
         saved.end_timestamp.get_or_insert(end);
         let Some(speaker) = speaker else {
-            unattributed = unattributed.saturating_add(1);
+            // A line a person moved has a speaker, whatever was found.
+            if saved.detected.is_none() {
+                unattributed = unattributed.saturating_add(1);
+            }
             continue;
         };
-        if saved.speaker_name.is_some() && !saved.speaker_is_placeholder {
-            continue;
-        }
-        saved.speaker = Some(format!("speaker_{speaker}"));
         // A generated placeholder, and flagged as one so a name somebody
         // types later wins over it. `Speaker 1` is not a name and this is
         // the field that says so.
-        saved.speaker_name = Some(
-            Turn {
-                start_seconds: start,
-                end_seconds: end,
-                speaker,
+        let found = Attribution {
+            speaker: Some(format!("speaker_{speaker}")),
+            speaker_name: Some(
+                Turn {
+                    start_seconds: start,
+                    end_seconds: end,
+                    speaker,
+                }
+                .label(),
+            ),
+            speaker_is_placeholder: true,
+        };
+        // A line a person moved (KNEG-578) keeps the speaker they gave it, and
+        // what was found is what it can be put back to.
+        if let Some(before) = &mut saved.detected {
+            if !before.typed() {
+                *before = found;
             }
-            .label(),
-        );
-        saved.speaker_is_placeholder = true;
+        } else if !saved.attribution().typed() {
+            saved.attribute(found);
+        }
     }
     unattributed
 }
@@ -350,6 +362,29 @@ mod tests {
     }
 
     #[test]
+    fn a_line_a_person_moved_keeps_its_speaker_and_learns_what_was_found() {
+        // KNEG-578. Labels can be added after a person moved lines, when the
+        // first attempt failed or was put aside. The first line was moved to
+        // someone new, the second from a name typed on it, and no voice covers
+        // the third.
+        let saved = r#"[{"text":"a","timestamp":0.0,"endTimestamp":1.0,"speaker":"added_1","detected":{}},{"text":"b","timestamp":1.0,"endTimestamp":2.0,"speaker":"added_1","detected":{"speakerName":"Grace"}},{"text":"c","timestamp":5.0,"endTimestamp":6.0,"speaker":"added_1","detected":{}}]"#;
+        let (labelled, detail) = label(saved, &[turn(0.0, 2.0, 2)], 6.0).unwrap();
+        let segments: Vec<Segment> = serde_json::from_str(&labelled).unwrap();
+        for segment in &segments {
+            assert_eq!(segment.speaker.as_deref(), Some("added_1"));
+            assert_eq!(segment.speaker_name, None);
+        }
+        let before = |index: usize| segments[index].detected.clone().unwrap();
+        assert_eq!(before(0).speaker.as_deref(), Some("speaker_2"));
+        assert_eq!(before(0).speaker_name.as_deref(), Some("Speaker 3"));
+        assert!(before(0).speaker_is_placeholder);
+        assert_eq!(before(1).speaker_name.as_deref(), Some("Grace"));
+        assert_eq!(before(2).speaker, None);
+        // It carries a speaker, so it is not counted among those that don't.
+        assert!(detail.is_none());
+    }
+
+    #[test]
     fn a_transcript_that_cannot_be_read_is_an_error_not_an_empty_one() {
         assert!(label("not json", &[], 1.0).is_err());
     }
@@ -392,6 +427,81 @@ mod tests {
         let segments: Vec<Segment> = serde_json::from_str(&labelled).unwrap();
         assert_eq!(segments[0].speaker.as_deref(), Some("speaker_0"));
         assert!(detail.is_none());
+
+        // KNEG-578. Run the installed model again after an actual line move.
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        use kw_notes_core::notes;
+        use kw_notes_core::speaker_moves::{move_lines, MoveTarget, MovedLine};
+        let id = notes::create_with_voices(
+            db.pool(),
+            &notes::NewNote {
+                title: "Test speech".into(),
+                note_type: Some("meeting".into()),
+                transcript: Some(labelled),
+                ..Default::default()
+            },
+            Some(("meeting.wav", duration)),
+            &kw_notes_core::known_voices::Analysis::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        let line = |id: &str| MovedLine {
+            index: 0,
+            text: "speech".into(),
+            speaker_id: Some(id.into()),
+        };
+        move_lines(
+            db.pool(),
+            id,
+            &[line("speaker_0")],
+            &MoveTarget::New {
+                name: "Anna".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let moved = notes::get(db.pool(), id)
+            .await
+            .unwrap()
+            .unwrap()
+            .transcript
+            .unwrap();
+        jobs::retry(db.pool(), id).await.unwrap();
+        let job = jobs::claim(db.pool()).await.unwrap().unwrap();
+        let (rerun, _) = crate::diarization::turns(&wav, duration)
+            .await
+            .unwrap()
+            .unwrap();
+        let (after, _) = label(&moved, &rerun, duration).unwrap();
+        let parsed: Vec<Segment> = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed[0].speaker.as_deref(), Some("added_1"));
+        assert_eq!(
+            parsed[0].detected.as_ref().unwrap().speaker.as_deref(),
+            Some("speaker_0")
+        );
+        jobs::finish(
+            db.pool(),
+            &job,
+            &moved,
+            &after,
+            None,
+            &kw_notes_core::known_voices::Analysis::default(),
+        )
+        .await
+        .unwrap();
+        move_lines(db.pool(), id, &[line("added_1")], &MoveTarget::Detected)
+            .await
+            .unwrap();
+        let restored = notes::get(db.pool(), id)
+            .await
+            .unwrap()
+            .unwrap()
+            .transcript
+            .unwrap();
+        let parsed: Vec<Segment> = serde_json::from_str(&restored).unwrap();
+        assert_eq!(parsed[0].speaker.as_deref(), Some("speaker_0"));
+        assert!(parsed[0].detected.is_none());
     }
 
     #[tokio::test]

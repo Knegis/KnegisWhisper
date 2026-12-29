@@ -28,6 +28,7 @@ const positionalArgs = ({ url, out }) => [url, out];
 export const CHECKS = [
   { name: "activity", args: sharedArgs },
   { name: "calendar-settings", args: sharedArgs },
+  { name: "change-speaker", args: sharedArgs },
   { name: "chip-menus", args: sharedArgs },
   { name: "destructive-confirms", args: sharedArgs },
   { name: "dictation-cut-short", args: sharedArgs },

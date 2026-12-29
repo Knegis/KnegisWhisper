@@ -205,6 +205,10 @@ No installer release is claimed by this entry. See
 - Dictation no longer types or saves `[BLANK_AUDIO]` when the local model hears no words. The
   Dictation page says "Nothing was heard, so nothing was inserted." and no history row is
   written (KNEG-576).
+- Select transcript lines and choose **Change speaker** or press Shift+F2 to correct
+  a speaker, add someone new, or merge two labels. Search and exports use the correction.
+  Existing summaries show when they are out of date. **Use the detected speaker**
+  restores the previous attribution (KNEG-578).
 - Search finds what a named speaker said: a speaker's name, alone or with a word, opens the
   note at their line, and the result says who (KNEG-538).
 - The live transcript of a meeting on the local windowed model no longer repeats the words

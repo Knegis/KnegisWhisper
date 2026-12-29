@@ -29,6 +29,7 @@ function row(index: number, start: number | null, end: number | null, opts: Opts
     endSeconds: end,
     speaker: opts.speaker ?? null,
     speakerId: opts.speakerId ?? null,
+    moved: false,
     text: opts.text ?? `line ${index}`,
     words: [],
   };

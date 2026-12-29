@@ -174,6 +174,8 @@ fn render() -> String {
             kw_notes_core::write_error::WriteError,
             kw_notes_core::note_error::NoteReadError,
             kw_notes_core::speaker_labels::SpeakerLabelState,
+            kw_notes_core::speaker_moves::MovedLine,
+            kw_notes_core::speaker_moves::MoveTarget,
             crate::summaries::SummarySetupTarget,
             crate::summaries::SummaryReadiness,
             crate::reasoning::CleanupSettings,

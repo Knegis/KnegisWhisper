@@ -41,6 +41,9 @@ test("a speaker is named only when they show something other than that label", (
 
 test("Save is on only when it would change something", () => {
   const unnamed = { current: "Speaker 1", speakerId: "speaker_0" };
+  // Someone lines were given to, whose name was then removed (KNEG-578).
+  assert.equal(canSaveSpeakerName("", { current: "Added speaker 2", speakerId: "added_2" }), false);
+  assert.equal(canSaveSpeakerName("", { current: "Anna", speakerId: "added_2" }), true);
   assert.equal(canSaveSpeakerName("", unnamed), false);
   assert.equal(canSaveSpeakerName("   ", unnamed), false);
   assert.equal(canSaveSpeakerName(" Speaker  1 ", unnamed), false);

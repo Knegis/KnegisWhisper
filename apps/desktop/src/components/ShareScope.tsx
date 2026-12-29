@@ -37,6 +37,7 @@ export function ShareScope({ preview, options, selection, pending, selected, set
       <div className="folder-sharing-count" role="status">
         <p>{ids.length} of {preview.notes.length} {preview.notes.length === 1 ? "note" : "notes"} · approximately {sharingBytes(bytes)}</p>
         {contents.length > 0 && <p>{contents.join(" · ")}</p>}
+        {effective.transcripts && <p>Recipients can restore earlier speaker labels in shared transcripts, including names.</p>}
         {(effective.personalNotes || effective.recordings) &&
           <p className="sharing-private">This copy includes {[effective.personalNotes && "personal notes", effective.recordings && "recordings"].filter(Boolean).join(" and ")}.</p>}
       </div>

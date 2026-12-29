@@ -6,7 +6,7 @@ import { fixtureSearch, type FixtureSearchNote } from "../src/lib/fixtureSearch.
 const note = (id: number, content = "", title = "Meeting"): FixtureSearchNote => ({ id, title, content });
 const row = (index: number, speaker: string | null, text: string): TranscriptRow => ({
   index, startSeconds: index * 5, endSeconds: index * 5 + 4,
-  speaker, speakerId: null, text, words: [],
+  speaker, speakerId: null, moved: false, text, words: [],
 });
 const rows = [
   row(0, "Anna Berg", "Let us begin."),

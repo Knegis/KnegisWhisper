@@ -539,6 +539,24 @@ async fn stale_jobs_cannot_restore_forgotten_or_disabled_voices() {
     assert!(list(db.pool()).await.unwrap().is_empty());
 }
 #[tokio::test]
+async fn a_voice_is_not_remembered_from_a_speaker_whose_lines_were_moved() {
+    // KNEG-578. The sample is cut at the analysis's turns, so it still holds
+    // the person whose lines were moved away.
+    let db = enabled_db().await;
+    let a = note(&db).await;
+    save(&db, a, &[sample("speaker_0", 0)]).await;
+    sqlx::query("UPDATE notes SET transcript=? WHERE id=?")
+        .bind(r#"[{"text":"Hi","speaker":"added_1","detected":{"speaker":"speaker_0"}}]"#)
+        .bind(a)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let refused = remember(&db, a, "Ada", None, 5.0).await.unwrap_err();
+    assert!(refused.to_string().contains("Lines were moved"));
+    assert!(list(db.pool()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn enrollment_rechecks_recording_metadata_and_repeated_manual_corrections() {
     let db = enabled_db().await;
     let a = note(&db).await;
@@ -589,4 +607,31 @@ async fn enrollment_rechecks_recording_metadata_and_repeated_manual_corrections(
         .unwrap();
     assert!(remember(&db, a, "Ada", None, 5.0).await.is_err());
     assert!(list(db.pool()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mixed_speakers_cannot_be_automatically_matched_after_a_correction() {
+    let db = enabled_db().await;
+    let source = note(&db).await;
+    save(&db, source, &[sample("speaker_0", 0)]).await;
+    remember(&db, source, "Ada", None, 5.0).await.unwrap();
+    let edited = note(&db).await;
+    sqlx::query("UPDATE notes SET transcript=? WHERE id=?")
+        .bind(r#"[{"text":"First","speaker":"speaker_0"},{"text":"Reassigned","speaker":"added_1","detected":{"speaker":"speaker_0"}},{"text":"Unaffected","speaker":"speaker_2"}]"#)
+        .bind(edited)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    save(
+        &db,
+        edited,
+        &[sample("speaker_0", 0), sample("speaker_2", 0)],
+    )
+    .await;
+    let names = speakers::mappings(db.pool(), edited).await.unwrap();
+    assert_eq!(names.get("speaker_2").map(String::as_str), Some("Ada"));
+    assert!(
+        !names.contains_key("speaker_0"),
+        "mixed source received a match: {names:?}"
+    );
 }

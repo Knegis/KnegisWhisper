@@ -152,6 +152,10 @@ Now the note is saved first, with its transcript unlabelled, and
   bounded output, and ends it if the job is dismissed or the note goes to Trash.
 - **Applied only to the transcript they were worked out from.** A note whose
   transcript changed meanwhile is left alone and the job fails saying so.
+  Wait for a queued or running job to finish before moving a line (KNEG-578).
+- **Manual corrections survive speaker analysis.** The line keeps its corrected
+  speaker. Restore uses the latest detection, with any previously typed name
+  taking priority.
 - **Never restarted on its own.** A job that was running when the application
   ended is marked interrupted at the next launch. If analysing that recording
   is what ended the application, starting it again would end it again.

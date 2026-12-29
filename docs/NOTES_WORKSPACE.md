@@ -11,10 +11,11 @@ validation remains open.
 ### Sharing a folder
 
 Use a folder's **…** actions button or context menu and choose **Share folder…**.
-Select the notes and whether to include personal notes, summaries, transcripts and
-recordings. Everything starts checked. Save the `.knegis` file and send it through
-your usual file-transfer channel. This is a snapshot; later edits are not shared
-automatically. Packages have no password protection.
+**Summary only** is the default. Choose which notes to share and whether to include
+transcripts, personal notes or recordings. Recipients of a transcript can restore
+earlier speaker labels, including names. Save the `.knegis` file and send it through
+your usual file-transfer channel. Later edits stay local. Packages have no password
+protection.
 
 The recipient chooses **Import**, then **Shared folder…**, checks the preview and folder name,
 then imports a separate, editable local copy. Existing notes stay intact. A duplicate
@@ -86,6 +87,35 @@ the player is at, playing or paused, so Tab into the transcript lands where the 
 The arrow keys, Home and End move between the lines, including untimed lines with a speaker,
 and skip closed sections. F2 renames the focused line's speaker; speaker names also remain
 clickable, without adding a Tab stop for every turn. Closing Rename returns focus to the line.
+
+**Change speaker** (KNEG-578) moves selected lines to another speaker in the note or to
+someone new. Select lines and use the button beside Find, or press Shift+F2 on a line.
+F2 alone still renames the speaker everywhere. When all the selected lines belong to
+one speaker, choose **Every line** to merge that speaker with another. The selection
+stays in place and focus returns to a transcript line.
+
+For example, the fictional meeting below has three lines by Bodil under Jonas's name.
+Select those lines, type Bodil's name and choose **Move 3 lines**. The other lines
+stay with Jonas. Selecting a different line resets **Every line** to the new selection.
+
+| Before moving the lines | After moving the lines |
+| --- | --- |
+| [![Three lines selected under Jonas with the correction form open](assets/change-speaker-before.png)](assets/change-speaker-before.png) | [![The three selected lines now belong to Bodil Ek](assets/change-speaker-after.png)](assets/change-speaker-after.png) |
+
+**Use the detected speaker** restores the earlier attribution. If speaker analysis runs
+again, it keeps manual corrections and updates the detected speaker available to restore.
+Replacing the entire transcript through Re-transcribe discards the old line assignments
+after confirmation. A correction invalidates a pending replacement.
+
+Search and exports use the corrected speaker. A shared transcript carries both the
+correction and the attribution needed for Restore. Sharing still starts with summaries
+only. A saved summary is marked out of date until regenerated or the original source
+is restored. Known Voices skips mixed samples for enrollment and matching.
+
+Moves are blocked while speaker analysis or whole-recording transcription is pending.
+Restore a trashed note before editing. If the selected text or speaker has changed,
+review the current lines before trying again. A move keeps each line intact so that
+summary source links still point to the same words.
 
 Playback, seeking and skip controls are disabled until the recording's metadata is usable and
 again if the recording fails to load. Transcript playback requests cannot advance a failed player's clock.

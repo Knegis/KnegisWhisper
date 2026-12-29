@@ -141,6 +141,7 @@ export type Commands = {
   microphone_check: { args: {  }; result: Wire.MicrophoneCheck };
   note_export: { args: { id: number; format: Wire.Format }; result: Wire.ExportedTranscript };
   note_export_to_file: { args: { id: number; format: Wire.Format }; result: string | null };
+  note_lines_set_speaker: { args: { id: number; lines: Array<Wire.MovedLine>; target: Wire.MoveTarget }; result: void };
   note_recording_attach_from_dialog: { args: { id: number }; result: Wire.NoteRecording | null };
   note_recording_get: { args: { id: number }; result: Wire.NoteRecording | null };
   note_recording_retry_deletion: { args: { id: number }; result: Wire.NoteRecordingState };

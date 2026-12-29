@@ -16,11 +16,14 @@ export function suggestionsFor(current: string, suggestions: readonly string[]):
 
 /**
  * What a speaker shows with nobody having named them, as Rust resolves it (`speaker_name`,
- * crates/notes-core/src/transcript.rs): `speaker_0` is "Speaker 1", anything else its own label.
+ * crates/notes-core/src/transcript.rs): `speaker_0` is "Speaker 1", `added_1` -- someone a person
+ * gave lines to (KNEG-578) -- is "Added speaker 1", and anything else its own label.
  */
 export function defaultSpeakerName(speakerId: string): string {
   const number = /^speaker_(\d+)$/.exec(speakerId)?.[1];
-  return number === undefined ? speakerId : `Speaker ${Number(number) + 1}`;
+  if (number !== undefined) return `Speaker ${Number(number) + 1}`;
+  const added = /^added_(\d+)$/.exec(speakerId)?.[1];
+  return added === undefined ? speakerId : `Added speaker ${Number(added)}`;
 }
 
 /**
