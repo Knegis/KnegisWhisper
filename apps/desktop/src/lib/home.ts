@@ -1,7 +1,8 @@
+import { recordingFileLine } from "./meetingView.js";
 import type { MeetingState, RecordingFile, UpcomingMeetings } from "../generated/ipc-types.js";
 
 export function homeMeeting(state: MeetingState | null, file?: RecordingFile) {
-  const unsaved = (file?.failing ?? null) !== null ? "The audio isn’t being saved" : null;
+  const unsaved = (file?.failing ?? null) !== null ? recordingFileLine(file) : null;
   switch (state) {
     case "idle": return { label: "Record a meeting", detail: "Check audio and language" };
     case "recording": return { label: "Return to meeting", detail: unsaved ?? "Recording in progress" };

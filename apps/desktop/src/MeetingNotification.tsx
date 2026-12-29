@@ -54,7 +54,7 @@ import {
   type Sources,
 } from "./lib/ipc";
 import { meetingIsLive, offerReason } from "./lib/labels";
-import { captionInterruption, liveElapsed, lostSourcesLine, recordingFileLine } from "./lib/meetingView";
+import { captionInterruption, liveElapsed, lostSourcesLine, recordingFileLine, recordingFileLoss } from "./lib/meetingView";
 import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
 
@@ -263,12 +263,15 @@ export function MeetingNotification() {
     const lost = lostSourcesLine(calendarStatus?.lostSources);
     const file = calendarStatus?.recordingFile;
     const unsaved = !stalled && (file?.failing ?? null) !== null;
-    // Meetings says when there is room for ten minutes or more. Here it would hide for an hour who
-    // is recorded, or that the captions ended, and a screen reader would read out every minute.
-    const disk = recordingFileLine(file && (file.minutesLeft ?? 0) >= 10 ? { ...file, minutesLeft: null } : file);
+    // With no write failure, keep routine space warnings under ten minutes so
+    // they don't hide who is recorded or that captions ended.
+    const disk = unsaved
+      ? file?.failing === "disk-full" ? "Disk full. Free some space." : "Disk write failed. Retrying."
+      : recordingFileLine(file && (file.minutesLeft ?? 0) >= 10 ? { ...file, minutesLeft: null } : file);
     // One line, so the loss that takes everything goes first.
     const trouble = unsaved ? disk : lost ?? disk;
     return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled} unsaved={unsaved}
+      loss={unsaved && file ? recordingFileLoss(file) : ""}
       detail={stalled ? "recording stopped — press Stop to keep what was captured" : trouble ?? (transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources))}
       alert={transcriptEnded || stalled || trouble !== null} transcriptAllowed={notificationCaptureExcluded}
       rows={rows} initialNotes={notes} onProblem={setProblem} calendarStatus={calendarStatus} />;

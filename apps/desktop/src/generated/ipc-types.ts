@@ -871,7 +871,7 @@ export type RecordingFile = {
  */
 failing: WriteFailure | null,
 /**
- * Seconds lost before saving worked again.
+ * Total seconds lost to failed writes, including the current failure.
  */
 unwrittenSeconds: number,
 /**

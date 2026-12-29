@@ -163,7 +163,7 @@ pub struct RecordingFile {
     /// Why nothing is being saved, while nothing is. Each new second is tried
     /// all the same, so saving goes on by itself once the disk takes it.
     pub failing: Option<WriteFailure>,
-    /// Seconds lost before saving worked again.
+    /// Total seconds lost to failed writes, including the current failure.
     pub unwritten_seconds: f64,
     /// Minutes of recording there is room for, once that is under an hour.
     pub minutes_left: Option<u64>,
@@ -902,40 +902,31 @@ fn record<D: Devices>(
             changed
         });
         let before = *file.borrow();
-        let after = match &written {
-            // The amount waits until saving works again, so the windows are
-            // told when it stops and when it resumes, not at every second lost.
-            Err(error) => RecordingFile {
-                failing: Some(WriteFailure::from(error)),
-                ..before
-            },
-            // Nothing was recorded, so nothing is being lost.
-            Ok(()) if mixed.is_empty() => RecordingFile {
-                failing: None,
-                ..before
-            },
-            Ok(()) => {
-                let minutes_left = if look_in == 0 || before.failing.is_some() {
-                    look_in = LOOK_EVERY;
-                    devices
-                        .minutes_of_room(directory)
-                        .filter(|minutes| *minutes < LOW_ROOM)
-                } else {
-                    before.minutes_left
-                };
-                look_in -= 1;
-                RecordingFile {
-                    failing: None,
-                    unwritten_seconds: unwritten_seconds(writer),
-                    minutes_left,
-                }
-            }
+        let failing = written.as_ref().err().map(WriteFailure::from);
+        let minutes_left = if look_in == 0 || before.failing != failing {
+            look_in = LOOK_EVERY;
+            devices
+                .minutes_of_room(directory)
+                .filter(|minutes| *minutes < LOW_ROOM)
+        } else {
+            before.minutes_left
         };
-        // Before the captions are told: a window that reads the status because
-        // they ended must find the reason there.
-        if after != before {
-            file.send_replace(after);
-        }
+        // Status reads (including /v1/status) see every loss. Wake the windows
+        // immediately on transitions, then about every five seconds as it grows.
+        // Publish before the captions stop so a reader can already see why.
+        file.send_if_modified(|held| {
+            let lost = unwritten_seconds(writer);
+            let notify = held.failing != failing
+                || held.minutes_left != minutes_left
+                || (held.unwritten_seconds != lost && look_in.is_multiple_of(5));
+            *held = RecordingFile {
+                failing,
+                unwritten_seconds: lost,
+                minutes_left,
+            };
+            notify
+        });
+        look_in -= 1;
         if let Err(error) = written {
             keep_first_error(&error, write_error);
             audio.write_failed();

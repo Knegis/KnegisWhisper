@@ -280,7 +280,7 @@ export function Meetings({
   };
 
   const lost = recording && !stalled ? lostSourcesLine(status.lostSources) : null;
-  const disk = recording && !stalled ? recordingFileLine(status.recordingFile) : null;
+  const disk = recording && !stalled ? recordingFileLine(status.recordingFile, lost !== null) : null;
   const unsaved = recording && !stalled && status.recordingFile.failing !== null;
   // Audio that isn't saved goes before a lost device. Room that is running out goes after it.
   const fileCaveat = disk ? (

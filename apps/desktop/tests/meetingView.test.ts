@@ -507,6 +507,7 @@ test("a recording that can't be saved says why and what to do", () => {
   assert.match(recordingFileLine({ ...file, failing: "disk-full" }) ?? "", /disk is full.*isn’t being saved.*Free some space/);
   assert.match(recordingFileLine({ ...file, failing: "other" }) ?? "", /isn’t being saved.*keeps trying/);
   assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3.2 }) ?? "", /Saving again.*About 3 seconds of audio are missing/);
+  assert.doesNotMatch(recordingFileLine({ ...file, unwrittenSeconds: 3 }, true) ?? "", /Saving again/);
   assert.match(recordingFileLine({ ...file, unwrittenSeconds: 0.3 }) ?? "", /About 1 second of audio is missing/);
   assert.match(recordingFileLine({ ...file, unwrittenSeconds: 2400 }) ?? "", /About 40 minutes of audio are missing/);
   assert.match(recordingFileLine({ ...file, minutesLeft: 12 }) ?? "", /about 12 more minutes\. Free some space/);

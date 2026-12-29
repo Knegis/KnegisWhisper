@@ -131,7 +131,7 @@ maintained in place rather than appended to, because its purpose is to be curren
 - **A full disk was first mentioned at Stop.** A failed write was logged and counted, and nothing on
   screen said so while the meeting ran. The page even said "Recording continues". The recorder now
   publishes whether the file can be written, beside the captures that stopped: why it fails, how
-  much was lost once it works again, and how many minutes there is room for when that is under an
+  much has been lost so far, and how many minutes there is room for when that is under an
   hour. The meeting window, Meetings and Home say it.
   - Recording goes on after a failed write, which answers KNEG-626. Each second is tried again, so
     freeing space is enough. Stopping would lose what could still be recorded.
@@ -141,9 +141,11 @@ maintained in place rather than appended to, because its purpose is to be curren
     because tao shows this window without activating it (the KNEG-298 entry). It may take it from
     KnegisWhisper's own main window, so its minimise button gives up the keyboard. Otherwise the
     next space typed there could hide the window again.
-  - A meeting doesn't start with room for less than five minutes. The windows warn when there is
-    room for less than an hour, the small one only under ten minutes: its one line would hide who is
-    recorded, and a screen reader would read out every minute. The three limits are judgements.
+  - A meeting doesn't start with room for less than five minutes. During a write failure all three
+    views show the reason, the loss and any space estimate under an hour. The API counts every failed
+    write. The windows refresh the loss about every five seconds, with the changing figures outside
+    the panel's live announcement. When saving works, the small window warns only under ten minutes
+    so the warning leaves room for the capture and caption status (KNEG-783).
   - A start that fails after Record was pressed on a meeting offer now leaves the offer on screen,
     which says why. It used to hide the window with the reason in it.
   - *Checked* with made-up write errors and made-up free space, through the recorder's own thread.

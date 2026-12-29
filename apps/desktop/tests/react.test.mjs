@@ -474,7 +474,8 @@ test("Meetings says that the audio isn't being saved, and never beside \"Recordi
   await update({ recordingFile: file, state: "recording-without-transcript", transcriptFailure: "The transcriber stopped accepting audio." });
   assert.match(host.textContent, /Recording continues/);
 
-  await update({ recordingFile: { ...file, failing: "disk-full" }, lostSources: { microphone: null, systemAudio: 40 } });
+  await update({ recordingFile: { ...file, failing: "disk-full", unwrittenSeconds: 3, minutesLeft: 0 }, lostSources: { microphone: null, systemAudio: 40 } });
+  assert.match(host.querySelector(".live-caveats").textContent, /3 seconds lost.*less than a minute/);
   assert.match(host.querySelector(".live-caveats").textContent, /The disk is full, so the audio isn’t being saved\. Free some space/);
   assert.match(host.querySelector(".notice").textContent, /Not saving/);
   assert.equal(host.querySelector(".tile-label").textContent, "not saving");
@@ -502,8 +503,19 @@ test("the meeting window says that the audio isn't being saved", async t => {
   await mount(MeetingNotification);
   const sign = () => host.querySelector("[data-recording-indicator]");
   assert.match(sign().textContent, /^Not saving 1:0/);
-  assert.match(sign().textContent, /The disk is full, so the audio isn’t being saved/);
   assert.ok(sign().querySelector(".notify-alert"));
+  const reason = () => sign().querySelector('[role="status"]').textContent;
+  const initial = reason();
+  assert.match(initial, /Disk full/);
+  await update({ recordingFile: { ...file, unwrittenSeconds: 1, minutesLeft: 0 } });
+  assert.match(sign().textContent, /1 second lost.*less than a minute/);
+  assert.equal(reason(), initial);
+  await update({ recordingFile: { ...file, unwrittenSeconds: 2, minutesLeft: 45 } });
+  assert.match(sign().textContent, /2 seconds lost.*45 minutes/);
+  assert.equal(reason(), initial);
+  await update({ recordingFile: { ...file, failing: "other", unwrittenSeconds: 3, minutesLeft: 1 } });
+  assert.match(reason(), /Disk write failed/);
+  assert.match(sign().textContent, /3 seconds lost.*1 minute\./);
   await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3 }, lostSources: { microphone: null, systemAudio: null } });
   assert.match(sign().textContent, /^Recording 1:0/);
   assert.match(sign().textContent, /About 3 seconds of audio are missing/);

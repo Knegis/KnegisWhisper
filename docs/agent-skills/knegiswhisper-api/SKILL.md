@@ -93,7 +93,10 @@ While a meeting is recording, `/v1/status`'s `meeting.plan` says what it will be
 saved as: `title` and `folderId` (null for none) and `deleteRecording`, whether
 its recording is deleted once its transcript is saved. It is `null` otherwise.
 `meeting.recordingFile.failing` is `disk-full` or `other` while the meeting's
-audio can't be saved, and `null` while it can.
+audio can't be saved, and `null` otherwise. `unwrittenSeconds` counts all audio
+lost to failed writes in this meeting, including an ongoing failure. `minutesLeft`
+estimates remaining recording time under one hour, or is `null` when there is more
+room or no estimate. It is checked on write state changes and about every 30 seconds.
 
 ### Bodies
 

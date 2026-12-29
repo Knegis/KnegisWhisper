@@ -499,19 +499,38 @@ export function lostSourcesAdvice(lost: import("../generated/ipc-types.js").Lost
   return "The output may have been disconnected, or another program may be using it alone. The app keeps trying.";
 }
 
+function lossAmount(lost: number) {
+  const seconds = Math.max(1, Math.round(lost));
+  const amount = seconds < 120 ? `${seconds} second${seconds === 1 ? "" : "s"}` : `${Math.round(seconds / 60)} minutes`;
+  return { seconds, amount };
+}
+
+/** During a failure the totals change more often than the reason read aloud. */
+export function recordingFileLoss(file: import("../generated/ipc-types.js").RecordingFile): string {
+  const lost = file.unwrittenSeconds > 0 ? `About ${lossAmount(file.unwrittenSeconds).amount} lost.` : null;
+  const left = file.minutesLeft;
+  const room = left === null ? null : left === 0 ? "Room for less than a minute."
+    : `Room for about ${left} minute${left === 1 ? "" : "s"}.`;
+  return [lost, room].filter(Boolean).join(" ");
+}
+
 /**
  * Whether a running meeting reaches the disk, and what to do when it doesn't, or null while there
  * is nothing to say. Short, like `lostSourcesLine`: the floating panel shows at most three lines.
  */
-export function recordingFileLine(file: import("../generated/ipc-types.js").RecordingFile | null | undefined): string | null {
+export function recordingFileLine(file: import("../generated/ipc-types.js").RecordingFile | null | undefined, sourceLost = false): string | null {
   if (!file) return null;
-  if (file.failing === "disk-full") return "The disk is full, so the audio isn’t being saved. Free some space and saving resumes.";
-  if (file.failing !== null) return "The audio isn’t being saved: writing to the disk failed. The app keeps trying.";
-  // A failed write ends the captions for good, so they are gone by now.
-  const seconds = Math.max(1, Math.round(file.unwrittenSeconds));
-  const amount = seconds < 120 ? `${seconds} second${seconds === 1 ? "" : "s"}` : `${Math.round(seconds / 60)} minutes`;
+  if (file.failing !== null) {
+    const reason = file.failing === "disk-full"
+      ? "The disk is full, so the audio isn’t being saved. Free some space and saving resumes."
+      : "The audio isn’t being saved because writing to the disk failed. The app keeps trying.";
+    return [reason, recordingFileLoss(file)].filter(Boolean).join(" ");
+  }
+  // An empty drain clears the write error without proving that saving resumed.
+  const resumed = sourceLost ? "Captions stopped." : "Saving again, without captions.";
+  const { seconds, amount } = lossAmount(file.unwrittenSeconds);
   const missing = file.unwrittenSeconds > 0
-    ? `Saving again, without captions. About ${amount} of audio ${seconds === 1 ? "is" : "are"} missing.`
+    ? `${resumed} About ${amount} of audio ${seconds === 1 ? "is" : "are"} missing.`
     : null;
   const left = file.minutesLeft;
   const room = left === null ? null
@@ -519,7 +538,7 @@ export function recordingFileLine(file: import("../generated/ipc-types.js").Reco
     : `The disk has room for about ${left} more minute${left === 1 ? "" : "s"}.`;
   // Both at once have to fit on three lines where the panel is narrowest.
   if (missing && left !== null) {
-    return `Saving again, without captions. About ${amount} lost. The disk has room for ${
+    return `${resumed} About ${amount} lost. The disk has room for ${
       left === 0 ? "less than a minute" : `about ${left} minute${left === 1 ? "" : "s"}`}.`;
   }
   return missing ?? (room && `${room} Free some space to record longer.`);

@@ -175,6 +175,63 @@ async fn audio_that_cannot_be_saved_is_said_until_saving_works_again() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_counts_loss_and_checks_space_through_repeated_write_failures() {
+    let h = Harness::new().await;
+    h.rig.edit(|s| s.minutes_of_room = Some(12));
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig.edit(|s| {
+        s.write_error = Some(ErrorKind::StorageFull);
+        s.minutes_of_room = Some(0);
+    });
+    h.drain(3).await;
+    let status = serde_json::to_value(h.runtime.status().await).unwrap();
+    assert_eq!(
+        status["recordingFile"],
+        serde_json::json!({
+            "failing": "disk-full", "unwrittenSeconds": 3.0, "minutesLeft": 0
+        })
+    );
+
+    h.rig.edit(|s| s.minutes_of_room = Some(18));
+    h.drain(28).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(file.minutes_left, Some(18));
+    assert!((file.unwritten_seconds - 31.0).abs() < 1e-9);
+    h.rig.edit(|s| {
+        s.write_error = Some(ErrorKind::Other);
+        s.minutes_of_room = None;
+    });
+    h.drain(1).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(
+        (file.failing, file.minutes_left),
+        (Some(WriteFailure::Other), None)
+    );
+    h.rig.edit(|s| {
+        s.write_error = None;
+        s.minutes_of_room = Some(60);
+    });
+    h.drain(1).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!((file.failing, file.minutes_left), (None, None));
+    assert!((file.unwritten_seconds - 32.0).abs() < 1e-9);
+    h.rig.edit(|s| {
+        s.write_error = Some(ErrorKind::StorageFull);
+        s.minutes_of_room = Some(1);
+    });
+    h.drain(2).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(
+        (file.failing, file.minutes_left),
+        (Some(WriteFailure::DiskFull), Some(1))
+    );
+    assert!((file.unwritten_seconds - 34.0).abs() < 1e-9);
+    h.rig.edit(|s| s.write_error = None);
+    within(h.runtime.stop()).await.unwrap();
+}
+
 /// Nothing is lost while nothing is recorded, and then the screens have to say
 /// that the microphone is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -196,8 +253,9 @@ async fn a_full_disk_is_not_said_while_nothing_is_recorded() {
     });
     h.drain(2).await;
     let status = h.runtime.status().await;
-    // Nor that saving works again: nothing has been saved since.
-    assert_eq!(status.recording_file, RecordingFile::default());
+    // The earlier loss is still part of the total.
+    assert_eq!(status.recording_file.failing, None);
+    assert!((status.recording_file.unwritten_seconds - 1.0).abs() < 1e-9);
     assert!(status.lost_sources.microphone.is_some());
     h.rig.edit(|script| script.write_error = None);
     within(h.runtime.stop()).await.unwrap();
