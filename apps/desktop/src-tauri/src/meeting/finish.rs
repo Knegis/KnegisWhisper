@@ -298,7 +298,7 @@ impl MeetingRuntime {
                 .await
                 .resume_after_failed_discard(generation);
             self.emit_state(MeetingState::Recording);
-            return Err(format!("Still recording. Could not record the discard request: {error}. Press Stop and save to keep the meeting."));
+            return Err(format!("The meeting was not discarded. The request could not be saved: {error}. Press Stop and save to keep the meeting."));
         }
         // Before the recorder: once its audio ends, an uncancelled transcriber
         // finishes normally and waits for words that are being thrown away.

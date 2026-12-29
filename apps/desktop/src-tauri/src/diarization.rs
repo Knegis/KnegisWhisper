@@ -19,7 +19,7 @@
 //! `Speaker 1` in one meeting and `Speaker 3` in the next. Nothing here reaches
 //! for `contacts`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -86,10 +86,10 @@ enum InstallProgress {
     Done,
 }
 
-fn models_root() -> PathBuf {
+fn models_root() -> Result<PathBuf, String> {
     kw_storage::paths::model_cache_dir()
-        .path
-        .join("diarization")
+        .map(|cache| cache.path.join("diarization"))
+        .map_err(|e| e.to_string())
 }
 
 fn cli_root() -> PathBuf {
@@ -135,12 +135,28 @@ fn deadline(duration_seconds: f64) -> std::time::Duration {
 ///
 /// The Windows archive is the shared build: `onnxruntime.dll` is a file of
 /// its own. Started without it, the process shows a system dialog and waits.
-fn missing_runtime(executable: &std::path::Path) -> Option<PathBuf> {
+fn missing_runtime(executable: &Path) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
     let library = executable.parent()?.join("onnxruntime.dll");
     (!library.is_file()).then_some(library)
+}
+
+/// How the diarizer is given `recording`: the folder to start it in, if that is
+/// needed, and the path to pass.
+///
+/// On Windows it can't open a path with a letter such as å
+/// ([`kw_storage::paths::is_native_readable`]), and recordings are in the
+/// profile (KNEG-737). A program can be started in such a folder, and the
+/// application's own names for recordings are ASCII.
+fn reachable(recording: &Path) -> (Option<&Path>, &Path) {
+    match (recording.parent(), recording.file_name()) {
+        (Some(folder), Some(name)) if !kw_storage::paths::is_native_readable(recording) => {
+            (Some(folder), Path::new(name))
+        }
+        _ => (None, recording),
+    }
 }
 
 async fn read_bounded(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>, String> {
@@ -168,17 +184,14 @@ async fn read_bounded(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<V
 ///
 /// # Errors
 ///
-/// A string, when the process was run and did not produce turns. Distinguished
-/// from `Ok(None)` because a failure the user could act on must not read as a
-/// feature that is simply off.
-pub async fn turns(
-    wav: &std::path::Path,
-    duration_seconds: f64,
-) -> Result<Option<(Vec<Turn>, bool)>, String> {
+/// A string, when the folder for the models can't be used, or when the process
+/// was run and did not produce turns. Distinguished from `Ok(None)` because a
+/// failure the user could act on must not read as a feature that is simply off.
+pub async fn turns(wav: &Path, duration_seconds: f64) -> Result<Option<(Vec<Turn>, bool)>, String> {
     let Some(executable) = installed_cli() else {
         return Ok(None);
     };
-    let Some(models) = diarization_models::installed_for_labels(&models_root(), shipped()?) else {
+    let Some(models) = diarization_models::installed_for_labels(&models_root()?, shipped()?) else {
         return Ok(None);
     };
 
@@ -197,6 +210,7 @@ pub async fn turns(
                 .as_ref()
                 .is_some_and(|file| models.embedding.ends_with(file))
     });
+    let (folder, wav) = reachable(wav);
     let args = diarization::build_args(
         &models,
         wav,
@@ -210,6 +224,9 @@ pub async fn turns(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     // No console window: the application is a GUI process, so the child
     // would open one of its own for as long as it runs.
     #[cfg(windows)]
@@ -278,7 +295,9 @@ pub async fn diarization_status(
     state: State<'_, crate::state::AppState>,
     asr: State<'_, Arc<crate::local_asr::LocalAsr>>,
 ) -> Result<DiarizationStatus, String> {
-    let root = models_root();
+    // No folder for models means that none is installed; installing one says
+    // what is wrong.
+    let root = models_root().ok();
     let models: Vec<DiarizationModelStatus> = shipped()?
         .iter()
         .map(|m| DiarizationModelStatus {
@@ -286,21 +305,26 @@ pub async fn diarization_status(
             name: m.name.clone(),
             role: m.role,
             size_mb: m.size_mb,
-            installed: diarization_models::is_installed(&root, m),
+            installed: root
+                .as_ref()
+                .is_some_and(|root| diarization_models::is_installed(root, m)),
         })
         .collect();
 
     let cli_installed = installed_cli().is_some();
+    let both_models = match &root {
+        Some(root) => diarization_models::installed_for_labels(root, shipped()?).is_some(),
+        None => false,
+    };
     Ok(DiarizationStatus {
         availability: crate::local_model::Availability::of(&asr.catalog, SIDECAR),
         cli_installed,
         // Both models and the binary. Asked of the same function the save path
         // asks, so the screen cannot say ready while `turns` returns `None`.
-        ready: cli_installed
-            && diarization_models::installed_for_labels(&root, shipped()?).is_some(),
+        ready: cli_installed && both_models,
         models,
         enabled: is_enabled(state.db()).await,
-        models_dir: root.display().to_string(),
+        models_dir: root.map_or_else(String::new, |root| root.display().to_string()),
     })
 }
 
@@ -316,6 +340,8 @@ pub async fn diarization_install_model(
         .find(|m| m.id == model_id)
         .cloned()
         .ok_or_else(|| format!("{model_id} is not a diarization model in the registry"))?;
+    // First, so nothing is downloaded that has nowhere to go.
+    let root = models_root()?;
 
     let download = crate::activity::Download::begin(&app, "speakers", &model_id).await?;
     let result = async {
@@ -353,7 +379,7 @@ pub async fn diarization_install_model(
             .map_err(|err| err.to_string())?;
         }
 
-        diarization_models::install(&asr.policy, &model, &models_root(), &mut |p| {
+        diarization_models::install(&asr.policy, &model, &root, &mut |p| {
             emit(match p {
                 diarization_models::Progress::Downloading { written, total } => {
                     InstallProgress::Model {
@@ -395,7 +421,7 @@ pub async fn diarization_set_enabled(
                     .to_owned(),
             );
         }
-        if diarization_models::installed_for_labels(&models_root(), shipped()?).is_none() {
+        if diarization_models::installed_for_labels(&models_root()?, shipped()?).is_none() {
             return Err(
                 "Speaker labels need both models: the segmentation model and the speaker \
                  embedding model. Install whichever is missing."
@@ -409,7 +435,7 @@ pub async fn diarization_set_enabled(
 }
 
 pub(crate) fn voice_model() -> Result<PathBuf, String> {
-    diarization_models::installed(&models_root(), shipped()?)
+    diarization_models::installed(&models_root()?, shipped()?)
         .map(|m| m.embedding)
         .ok_or_else(|| "Install the ResNet34 LM speaker label model first".into())
 }
@@ -450,12 +476,23 @@ mod tests {
         assert_eq!(deadline(f64::MAX).as_secs(), 600 + 24 * 3600);
     }
 
+    /// KNEG-737: on an account with å in its name every job failed, because the
+    /// diarizer got the recording's own path.
+    #[test]
+    fn a_recording_the_diarizer_cannot_open_by_its_path_is_given_by_its_name() {
+        let folder = Path::new("/home/Håkan/meetings");
+        let name = Path::new("20261228-090000-a.wav");
+        assert_eq!(reachable(&folder.join(name)), (Some(folder), name));
+        let plain = Path::new("/home/Ann Marie/meetings/a.wav");
+        assert_eq!(reachable(plain), (None, plain));
+    }
+
     #[test]
     fn the_models_live_apart_from_the_asr_models() {
         // Same cache root, different subdirectory. `sherpa_models::install`
         // extracts with an empty payload prefix, so two model families sharing
         // one directory would be two archives writing into the same place.
-        let root = models_root();
+        let root = models_root().unwrap();
         assert!(root.ends_with("diarization"), "{root:?}");
     }
 }

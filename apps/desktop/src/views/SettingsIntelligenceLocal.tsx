@@ -435,8 +435,13 @@ export function SettingsIntelligenceLocal() {
             <LearnMore summary="Technical details">
               <p>
                 The text engine is llama.cpp's server
-                {running ? `, running on 127.0.0.1:${data.port}` : ""}. Models are
-                kept in <code>{data.installDir}</code>.
+                {running ? `, running on 127.0.0.1:${data.port}` : ""}.
+                {data.installDir ? (
+                  <>
+                    {" "}
+                    Models are kept in <code>{data.installDir}</code>.
+                  </>
+                ) : null}
               </p>
               <p>
                 These are the builds that run on the processor. A build for a

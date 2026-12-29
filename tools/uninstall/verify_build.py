@@ -58,6 +58,9 @@ def verify(directory):
                      'WriteRegDWORD SHCTX "${UNINSTKEY}" "NoElevateOnModify" 1',
                      '!insertmacro CheckMachineRoot "$4" "--check-installed-root"',
                      '!insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"',
+                     'CopyFiles /SILENT "$4\\uninstall.exe" "$MachineStage"',
+                     'StrCpy $R1 \'"$MachineStage\\uninstall.exe"\'',
+                     'CreateFileW(w "$INSTDIR\\uninstall.exe", i 0x00010000',
                      'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)',
                      'uninstall_entry_points_rollback:',
                      'Rename "$R8" "$INSTDIR\\uninstall.exe"']:

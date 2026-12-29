@@ -10,8 +10,8 @@
 //!
 //! 1. **Models are gigabytes, not megabytes.** The largest whisper model is
 //!    3 GB and the default is 148 MB; the recommended Qwen here is 5.9 GB. So
-//!    the install path reports bytes and can be cancelled, and the screen shows
-//!    a size before anyone starts.
+//!    the install path reports bytes, and the screen shows a size before anyone
+//!    starts.
 //! 2. **It stops itself.** A whisper server holding 148 MB while idle is not
 //!    worth a timer. A llama server holding 6 GB is. Five minutes, per the
 //!    porting matrix.
@@ -113,7 +113,7 @@ impl LocalEndpoint {
         self.waiting.try_lock().is_err()
     }
 
-    /// The running server's port, key and verified identity. Reading records a use.
+    /// The running server's port, model, key and verified identity. Reading records a use.
     #[must_use]
     pub fn server(&self) -> Option<LocalServer> {
         let server = self.server.read().ok().and_then(|held| held.clone());
@@ -168,6 +168,10 @@ impl std::fmt::Debug for LocalLlm {
     }
 }
 
+/// Why nothing can be started without the engine. Installing any model brings it.
+const NO_ENGINE: &str =
+    "The text engine is not installed. Install a model under Local text models to get it.";
+
 impl LocalLlm {
     /// Parse the catalogue and prepare the runtime. Starts nothing.
     pub fn new(policy: NetworkPolicy) -> Result<Self, String> {
@@ -216,15 +220,6 @@ impl LocalLlm {
         }
     }
 
-    /// Whether a server is up, whatever its model.
-    async fn is_up(&self) -> bool {
-        let mut running = self.running.lock().await;
-        match running.as_mut() {
-            Some(child) => self.running_port().is_some() && child.is_running().await,
-            None => false,
-        }
-    }
-
     /// Clear bookkeeping left before startup. Only the launcher owns process lifetime.
     pub async fn reap_stale(&self) {
         kw_sidecar::reap::discard_stale_record(&self.pids, SIDECAR);
@@ -244,7 +239,8 @@ impl LocalLlm {
         }
     }
 
-    /// Read-only preflight shared with summary setup. Never starts, downloads or hashes assets.
+    /// Read-only preflight shared with the summary and cleanup settings, which show its sentences.
+    /// Never starts, downloads or hashes assets.
     pub(crate) fn check_startable(&self, model_id: &str) -> Result<(), String> {
         let (_, asset) = self
             .catalog
@@ -261,17 +257,33 @@ impl LocalLlm {
             &kw_sidecar::RealFs,
         );
         if installation.executable().is_none() {
-            return Err(installation.explain("the local text-generation server"));
+            return Err(NO_ENGINE.to_owned());
         }
         let registry = kw_provider_registry::registry().map_err(|error| error.to_string())?;
-        let model = find_model(registry, model_id)?;
-        if !gguf_path(&model.file_name).is_file() {
+        let Ok(model) = find_model(registry, model_id) else {
+            return Err("The chosen model can't run here. Choose another one.".to_owned());
+        };
+        if !gguf_path(&model.file_name)?.is_file() {
             return Err(format!(
-                "{} is not installed. Install it under Local text models.",
+                "{} is not installed. Install it under Local text models, or choose another.",
                 model.name
             ));
         }
         Ok(())
+    }
+
+    /// The models [`Self::check_startable`] accepts, by id.
+    pub(crate) fn startable_models(
+        &self,
+        registry: &kw_provider_registry::Registry,
+    ) -> Vec<String> {
+        registry
+            .local_llm
+            .iter()
+            .flat_map(|p| p.models.iter())
+            .filter(|m| self.check_startable(&m.id).is_ok())
+            .map(|m| m.id.clone())
+            .collect()
     }
 
     /// Start the server for one model, or return the port if it is already up.
@@ -279,7 +291,7 @@ impl LocalLlm {
         let mut held = self.running.lock().await;
         let health = HttpHealth::new(self.policy.clone(), "/health").require_success();
         if let Some(cached) = self.endpoint.server() {
-            if health.is_ready_for(cached.port, &cached.peer).await {
+            if cached.model == model_id && health.is_ready_for(cached.port, &cached.peer).await {
                 return Ok(cached.port);
             }
             self.stop_running(&mut held).await;
@@ -305,7 +317,7 @@ impl LocalLlm {
 
         let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
         let model = find_model(registry, model_id)?;
-        let path = gguf_path(&model.file_name);
+        let path = gguf_path(&model.file_name)?;
 
         if !path.exists() {
             // Checked here rather than left to the server, whose failure for a
@@ -340,7 +352,7 @@ impl LocalLlm {
         let draft_path = model
             .draft
             .as_ref()
-            .map(|draft| gguf_path(&draft.file_name))
+            .and_then(|draft| gguf_path(&draft.file_name).ok())
             .filter(|draft| draft.exists());
 
         let launch = Launch {
@@ -357,6 +369,7 @@ impl LocalLlm {
         self.endpoint.set(Some(LocalServer {
             peer: running.peer(),
             port: chosen,
+            model: model_id.to_owned(),
             key: secret,
         }));
         if let Ok(mut held) = self.model.write() {
@@ -451,8 +464,10 @@ fn load_warning(integrity: &GgufIntegrity) -> Option<String> {
 
 /// A model's place on disk. One flat directory, keyed by the publisher's
 /// filename, which is already unique across the registry.
-fn gguf_path(file_name: &str) -> std::path::PathBuf {
-    paths::model_cache_dir().path.join(file_name)
+fn gguf_path(file_name: &str) -> Result<std::path::PathBuf, String> {
+    paths::model_cache_dir()
+        .map(|cache| cache.path.join(file_name))
+        .map_err(|e| e.to_string())
 }
 
 fn find_model<'a>(
@@ -551,8 +566,7 @@ pub(crate) async fn start_and_watch(
 /// `local_model::Revive` is for speech.
 #[async_trait::async_trait]
 pub trait StartText: Send + Sync + std::fmt::Debug {
-    /// Return once a server is up. One that is up already is left alone,
-    /// whatever its model.
+    /// The caller holds the request lease. Return when the requested model is up.
     async fn start(&self, model: &str) -> Result<(), String>;
 }
 
@@ -578,7 +592,7 @@ impl std::fmt::Debug for StartForCleanup {
 #[async_trait::async_trait]
 impl StartText for StartForCleanup {
     async fn start(&self, model: &str) -> Result<(), String> {
-        if self.llm.is_up().await {
+        if self.llm.model_running(model).await {
             return Ok(());
         }
         start_and_watch(&self.llm, self.app.clone(), model)
@@ -754,9 +768,15 @@ pub enum LocalLlmProgress {
 /// row report `NotInstalled` was the only one of eighteen that no test caught.
 fn model_status(
     provider_id: &str,
-    dir: &std::path::Path,
+    dir: Option<&std::path::Path>,
     m: &kw_provider_registry::LocalLlmModel,
 ) -> LocalLlmModelStatus {
+    // Without a folder for models nothing is installed.
+    let integrity = |file_name: &str| {
+        dir.map_or(GgufIntegrity::NotInstalled, |dir| {
+            gguf_check::integrity(&dir.join(file_name))
+        })
+    };
     LocalLlmModelStatus {
         id: m.id.clone(),
         name: m.name.clone(),
@@ -768,7 +788,7 @@ fn model_status(
         supports_thinking: m.supports_thinking,
         // Two stat calls and, for an installed model, one small read of the
         // record beside it. No hashing: see `GgufIntegrity`.
-        integrity: gguf_check::integrity(&dir.join(&m.file_name)),
+        integrity: integrity(&m.file_name),
         verified_by: verified_by(
             SizeCheck::of(m.size_bytes, m.size_measured),
             &DigestCheck::of(m.sha256.as_deref(), m.sha256_measured),
@@ -776,7 +796,7 @@ fn model_status(
         draft: m.draft.as_ref().map(|d| DraftStatus {
             file_name: d.file_name.clone(),
             size_bytes: d.size_bytes.map(|b| b as f64),
-            integrity: gguf_check::integrity(&dir.join(&d.file_name)),
+            integrity: integrity(&d.file_name),
             verified_by: verified_by(
                 SizeCheck::of(d.size_bytes, d.size_measured),
                 &DigestCheck::of(d.sha256.as_deref(), d.sha256_measured),
@@ -843,14 +863,16 @@ pub async fn local_llm_status(llm: State<'_, Arc<LocalLlm>>) -> Result<LocalLlmS
     let sidecars = paths::sidecar_dir();
     let (server_installed, server_freshness) = server_state(&llm.catalog, &sidecars.path);
 
-    let dir = paths::model_cache_dir().path;
+    // No folder for models means that none is installed; installing one says
+    // what is wrong.
+    let dir = paths::model_cache_dir().ok().map(|cache| cache.path);
     let models = registry
         .local_llm
         .iter()
         .flat_map(|p| {
             p.models
                 .iter()
-                .map(|m| model_status(&p.id, &dir, m))
+                .map(|m| model_status(&p.id, dir.as_deref(), m))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -865,7 +887,7 @@ pub async fn local_llm_status(llm: State<'_, Arc<LocalLlm>>) -> Result<LocalLlmS
         // screen is open.
         port: llm.running_port().map(f64::from),
         running_model: llm.running_model(),
-        install_dir: dir.display().to_string(),
+        install_dir: dir.map_or_else(String::new, |dir| dir.display().to_string()),
         idle_stop_minutes: (IDLE_STOP.as_secs() / 60) as f64,
     })
 }
@@ -883,6 +905,8 @@ pub async fn local_llm_install(
     let (spec, asset) = llm.catalog.resolve(SIDECAR).map_err(|e| e.to_string())?;
     let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
     let model = find_model(registry, &model_id)?;
+    // First, so nothing is downloaded that has nowhere to go.
+    let dir = paths::model_cache_dir().map_err(|e| e.to_string())?.path;
 
     let download = crate::activity::Download::begin(&app, "text", &model_id).await?;
     let result = async {
@@ -914,13 +938,12 @@ pub async fn local_llm_install(
         }
 
         // --- the weights ---
-        let dir = paths::model_cache_dir().path;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
         let checked = download_gguf(
             &llm.policy,
             &gguf_url(&model.hf_repo, &model.revision, &model.file_name),
-            &gguf_path(&model.file_name),
+            &dir.join(&model.file_name),
             SizeCheck::of(model.size_bytes, model.size_measured),
             &DigestCheck::of(model.sha256.as_deref(), model.sha256_measured),
             &mut |written, total| {
@@ -944,7 +967,7 @@ pub async fn local_llm_install(
             let draft_checked = download_gguf(
                 &llm.policy,
                 &gguf_url(&draft.hf_repo, &draft.revision, &draft.file_name),
-                &gguf_path(&draft.file_name),
+                &dir.join(&draft.file_name),
                 SizeCheck::of(draft.size_bytes, draft.size_measured),
                 &DigestCheck::of(draft.sha256.as_deref(), draft.sha256_measured),
                 &mut |written, total| {
@@ -1240,6 +1263,22 @@ pub(crate) async fn download_gguf(
         return Ok(None);
     }
 
+    // The same file, kept by an earlier version where every account could
+    // write, saves the download once a private copy of it matches the pin.
+    if let (SizeCheck::Exact(bytes), Some(sha256)) = (size, digest.pinned()) {
+        if crate::earlier_models::reuse(destination, bytes, sha256, verifying).await {
+            let verdict = verified_by(size, digest);
+            settle_record(
+                destination,
+                digest,
+                &RecheckOutcome::Matched {
+                    verified_by: verdict,
+                },
+            );
+            return Ok(Some(verdict));
+        }
+    }
+
     // Downloaded beside the destination and renamed on success, so an
     // interrupted six-gigabyte download never looks like an installed model.
     let parent = destination
@@ -1288,7 +1327,7 @@ pub(crate) async fn download_gguf(
 
     let verdict = verified_by(size, digest);
     // After the rename, never before: the record stores the length and mtime of
-    // the file at its final path, and a record written against the `.partial`
+    // the file at its final path, and a record written against the staged copy
     // would describe something that no longer exists.
     //
     // A failure here is logged and not returned. The model is installed and
@@ -1493,7 +1532,7 @@ pub async fn local_llm_recheck_model(model_id: String) -> Result<RecheckOutcome,
     let registry = kw_provider_registry::registry().map_err(|e| e.to_string())?;
     let model = find_model(registry, &model_id)?;
 
-    let path = gguf_path(&model.file_name);
+    let path = gguf_path(&model.file_name)?;
     if !path.exists() {
         return Ok(RecheckOutcome::NotInstalled);
     }
@@ -1512,7 +1551,7 @@ pub async fn local_llm_recheck_model(model_id: String) -> Result<RecheckOutcome,
     // the check nor weakens the verdict.
     let mut verdict = model_verdict;
     if let Some(draft) = &model.draft {
-        let draft_path = gguf_path(&draft.file_name);
+        let draft_path = gguf_path(&draft.file_name)?;
         if draft_path.exists() {
             let draft_digest = DigestCheck::of(draft.sha256.as_deref(), draft.sha256_measured);
             match recheck_one(&draft_path, &draft.file_name, &draft_digest).await? {
@@ -1840,6 +1879,7 @@ mod tests {
             .map(|response| response.status().as_u16());
         llm.stop().await;
 
+        assert_eq!(engine.model, MODEL, "requests go by the loaded model");
         assert_eq!(without_key.unwrap(), 401, "chat must need the key");
         assert_eq!(slots.unwrap(), 501, "the slots monitor must be off");
         assert_eq!(health.unwrap(), 200, "the readiness poll sends no key");
@@ -1974,6 +2014,7 @@ mod tests {
             peer: kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
                 .unwrap(),
             port,
+            model: "qwen2.5-1.5b-instruct-q5_k_m".to_owned(),
             key: Secret::new("a-test-key".to_owned()),
         }
     }
@@ -1986,7 +2027,10 @@ mod tests {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let llm = LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap();
-        llm.endpoint.set(Some(a_server(port)));
+        llm.endpoint.set(Some(LocalServer {
+            model: "fixture".to_owned(),
+            ..a_server(port)
+        }));
         let service = tokio::spawn(async move {
             let (mut connection, _) = listener.accept().await.unwrap();
             let mut request = [0; 512];
@@ -2001,6 +2045,30 @@ mod tests {
         service.await.unwrap();
         assert!(llm.start_model("fixture").await.is_err());
         assert_eq!(llm.running_port(), None);
+    }
+
+    #[tokio::test]
+    async fn a_healthy_cached_server_cannot_stand_in_for_another_model() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let llm = LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap();
+        llm.endpoint.set(Some(a_server(port)));
+        let healthy = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        // There is no such model, even on a developer machine with assets.
+        let result = llm.start_model("missing-fixture").await;
+        healthy.abort();
+        assert!(result.is_err());
     }
 
     /// An endpoint with nothing running answers `None`, not a default port.
@@ -2067,6 +2135,10 @@ mod tests {
     #[async_trait::async_trait]
     impl StartText for FakeStart {
         async fn start(&self, model: &str) -> Result<(), String> {
+            assert!(
+                self.endpoint.free_lease().is_none() || self.port.is_none(),
+                "switching models requires the request lease"
+            );
             self.started.lock().unwrap().push(model.to_owned());
             if let Some(port) = self.port {
                 self.endpoint.set(Some(a_server(port)));
@@ -2110,6 +2182,78 @@ mod tests {
             *starter.started.lock().unwrap(),
             ["qwen2.5-1.5b-instruct-q5_k_m"]
         );
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_a_provider_change_only_sends_to_the_selected_model() {
+        use kw_app_core::dictation::Cleanup as _;
+        use kw_reasoning_core::ChatRoute;
+        let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        old.set_nonblocking(true).unwrap();
+        let endpoint = LocalEndpoint::default();
+        endpoint.set(Some(LocalServer {
+            model: "gpt-oss-20b-mxfp4".to_owned(),
+            ..a_server(old.local_addr().unwrap().port())
+        }));
+        let (port, request) = one_tidy_reply();
+        let starter = Arc::new(FakeStart {
+            endpoint: endpoint.clone(),
+            port: Some(port),
+            ..Default::default()
+        });
+        let config = Arc::new(RwLock::new(Some((
+            ChatRoute::SelfHosted {
+                base_url: "http://127.0.0.1:1/v1".to_owned(),
+                key_ref: None,
+            },
+            "other".to_owned(),
+        ))));
+        let cleanup = crate::dictation::ModelCleanup::new(
+            NetworkPolicy::new().unwrap(),
+            Arc::new(kw_security::MemoryCredentialStore::new()),
+            Arc::clone(&config),
+            endpoint.clone(),
+            starter.clone(),
+        );
+        let selected = "qwen2.5-1.5b-instruct-q5_k_m";
+        *config.write().unwrap() = Some((ChatRoute::Local, selected.to_owned()));
+        cleanup.prepare();
+        assert_eq!(cleanup.clean("um tidy this").await, "Tidied text.");
+        let seen = request.join().unwrap();
+        let (_, body) = seen.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["model"], selected);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(
+            old.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(starter
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|model| model == selected));
+    }
+
+    #[tokio::test]
+    async fn cleanup_rejects_a_stale_endpoint_even_if_the_starter_reports_success() {
+        use kw_app_core::dictation::Cleanup as _;
+        let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        old.set_nonblocking(true).unwrap();
+        let endpoint = LocalEndpoint::default();
+        endpoint.set(Some(LocalServer {
+            model: "gpt-oss-20b-mxfp4".to_owned(),
+            ..a_server(old.local_addr().unwrap().port())
+        }));
+        let cleanup = cleanup_with(&endpoint, Arc::new(FakeStart::default()));
+        let raw = "um tidy this";
+        let result = tokio::time::timeout(Duration::from_secs(2), cleanup.clean(raw)).await;
+        assert_eq!(
+            old.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(result.unwrap(), raw);
     }
 
     /// The other half of KNEG-724: a dictation waited for a summary without a
@@ -2805,8 +2949,12 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
 
+        // 0. No folder for models at all.
+        let row = model_status(&provider.id, None, model);
+        assert_eq!(row.integrity, GgufIntegrity::NotInstalled);
+
         // 1. Nothing on disk.
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(row.id, model.id);
         assert_eq!(row.integrity, GgufIntegrity::NotInstalled);
         assert_eq!(
@@ -2818,7 +2966,7 @@ mod tests {
         //    state of every GGUF installed before this existed.
         let path = dir.path().join(&model.file_name);
         std::fs::write(&path, b"weights").expect("write");
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(row.integrity, GgufIntegrity::Unrecorded);
         assert_ne!(
             row.integrity,
@@ -2833,7 +2981,7 @@ mod tests {
         //    which is the point of tracking them apart.
         gguf_check::write_record(&path, Some(&"a".repeat(64)), VerifiedBy::StatedDigest)
             .expect("record");
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(
             row.integrity,
             GgufIntegrity::UnchangedSinceInstall {
@@ -2853,7 +3001,7 @@ mod tests {
         // 4. Truncated behind the application's back.
         std::fs::write(&path, b"w").expect("truncate");
         assert!(matches!(
-            model_status(&provider.id, dir.path(), model).integrity,
+            model_status(&provider.id, Some(dir.path()), model).integrity,
             GgufIntegrity::Changed { .. }
         ));
 
@@ -2862,7 +3010,7 @@ mod tests {
         //    isolation, and a `model_status` that ignored the verdict would pass
         //    all of them while the screen said nothing.
         gguf_check::write_failed_record(&path, &"1".repeat(64), &"2".repeat(64)).expect("verdict");
-        let row = model_status(&provider.id, dir.path(), model);
+        let row = model_status(&provider.id, Some(dir.path()), model);
         assert_eq!(
             row.integrity,
             GgufIntegrity::FailedRecheck {

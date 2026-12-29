@@ -1,14 +1,81 @@
 //! Private scratch directories. Creation is restrictive from the first instant;
-//! existing objects are verified, never chmod'ed or taken over.
+//! existing objects are verified, never chmod'ed or taken over. One exception:
+//! an export may go to a place that can't limit who opens it.
 
 #[cfg(windows)]
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+/// What [`model_staging`] calls its folders, before some random characters.
+const MODEL_STAGING: &str = ".model-download-";
+/// Only mark a newly created stage while holding its download or installation
+/// lock. The name alone cannot distinguish older stages from unrelated folders.
+pub const DOWNLOAD_MARKER: &str = ".knegiswhisper-download-v1";
+
+/// The folder one model is downloaded into and checked in. Dropping it removes
+/// the folder with everything in it.
+///
+/// Quitting and a crash end the process without dropping anything.
+/// [`abandoned_model_staging`] finds what they left.
+#[derive(Debug)]
+pub struct ModelStaging {
+    // Dropped in this order: the folder is gone before the lock is released.
+    directory: tempfile::TempDir,
+    _lock: DownloadsLock,
+}
+
+impl ModelStaging {
+    pub fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// The lock on `model-downloads.lock` in a folder models are downloaded into.
+///
+/// Every download holds it, shared with the others, for as long as its own
+/// folder is there. The file is never deleted: another copy of the application
+/// may have it open, and would then hold a lock nobody else can see.
+#[derive(Debug)]
+struct DownloadsLock(std::fs::File);
+
+impl DownloadsLock {
+    fn open(parent: &Path) -> std::io::Result<Self> {
+        let path = parent.join("model-downloads.lock");
+        // For reading too: over NFS a shared lock needs that, and taking the
+        // lock alone needs writing.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            // Two accounts can share the models through a link, and only the
+            // one that made the file may write it. Reading is enough to lock it.
+            .or_else(|error| match error.kind() {
+                std::io::ErrorKind::PermissionDenied => {
+                    std::fs::File::open(&path).map_err(|_| error)
+                }
+                _ => Err(error),
+            })
+            .map(Self)
+            .map_err(|error| {
+                std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            })
+    }
+}
+
+impl Drop for DownloadsLock {
+    fn drop(&mut self) {
+        // By hand, because closing the file is not always enough: a program
+        // that is being started can have it open too for a moment.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Isolate one model installation while downloading and verifying its files.
-pub fn model_staging(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+pub fn model_staging(parent: &Path) -> std::io::Result<ModelStaging> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".model-download-");
+    builder.prefix(MODEL_STAGING);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -16,10 +83,98 @@ pub fn model_staging(parent: &Path) -> std::io::Result<tempfile::TempDir> {
     }
     #[cfg(target_os = "macos")]
     verify_publication_parent(&std::path::absolute(parent)?).map_err(std::io::Error::other)?;
-    let dir = builder.tempdir_in(parent)?;
+    let lock = DownloadsLock::open(parent)?;
+    // A drive without locks can still install models. Leave such a stage
+    // unmarked so another process cannot claim it while it is active.
+    let locked = lock.0.lock_shared().is_ok();
+    let directory = builder.tempdir_in(parent)?;
     #[cfg(target_os = "macos")]
-    crate::macos_acl::private(&open_acl_directory(dir.path())?, true)?;
-    Ok(dir)
+    crate::macos_acl::private(&open_acl_directory(directory.path())?, true)?;
+    if locked {
+        std::fs::File::create_new(directory.path().join(DOWNLOAD_MARKER))?;
+    }
+    Ok(ModelStaging {
+        directory,
+        _lock: lock,
+    })
+}
+
+/// The folders a [`model_staging`] left in `parent` because its process ended.
+///
+/// None while a download into `parent` is running, also in another copy of the
+/// application: two profiles can use the same models through a link.
+#[must_use]
+pub fn abandoned_model_staging(parent: &Path) -> Vec<PathBuf> {
+    let mut left = staging_folders(parent, MODEL_STAGING);
+    left.retain(|dir| plain_entry(&dir.join(DOWNLOAD_MARKER)).is_some_and(|kind| kind.is_file()));
+    if left.is_empty() {
+        return left;
+    }
+    // Tried after the listing. A download takes the lock before it makes its
+    // folder, so one that began in the meantime is not in the list.
+    match DownloadsLock::open(parent) {
+        Ok(lock) if lock.0.try_lock().is_ok() => left,
+        _ => Vec::new(),
+    }
+}
+
+/// Only the six random alphanumerics used by tempfile after the exact prefix.
+/// A prefix alone can also name a person's backup.
+#[must_use]
+pub fn staging_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|tail| tail.len() == 6 && tail.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Check the entry itself. Windows has reparse points other than symlinks.
+#[must_use]
+pub fn plain_entry(path: &Path) -> Option<std::fs::FileType> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return None;
+        }
+    }
+    (!meta.is_symlink()).then(|| meta.file_type())
+}
+
+/// Candidate staging directories. Callers must also check their contents.
+#[must_use]
+pub fn staging_folders(parent: &Path, prefix: &str) -> Vec<PathBuf> {
+    if !plain_entry(parent).is_some_and(|kind| kind.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| staging_name(name, prefix))
+        })
+        .map(|entry| entry.path())
+        .filter(|path| plain_entry(path).is_some_and(|kind| kind.is_dir()))
+        .collect()
+}
+
+mod download_entry;
+pub use download_entry::DownloadEntry;
+
+/// What a private folder is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Temporary audio. Nothing may be moved into it.
+    Audio,
+    /// Models. A finished download is moved into it.
+    Models,
+    /// An export, on its way to where a person wants it.
+    Export,
 }
 
 #[derive(Debug)]
@@ -55,7 +210,7 @@ impl PrivateDirectory {
         }
         let mut current = PathBuf::from(prefix.as_os_str());
         current.push(Component::RootDir);
-        let mut pins = vec![pin_windows_directory(&current, false)?];
+        let mut pins = vec![pin_windows_directory(&current, false).map_err(|e| e.to_string())?];
         let mut parts = components.peekable();
         while let Some(component) = parts.next() {
             let Component::Normal(name) = component else {
@@ -76,7 +231,7 @@ impl PrivateDirectory {
             }
             // A nested WebView profile can pin the database directory a
             // second time. Every such handle must allow child renames.
-            let directory = pin_windows_directory(&current, true)?;
+            let directory = pin_windows_directory(&current, true).map_err(|e| e.to_string())?;
             if missing || parts.peek().is_none() {
                 crate::file_acl::verify_private_directory_handle(&directory)?;
             }
@@ -90,17 +245,23 @@ impl PrivateDirectory {
 
     /// Create one private child of an existing trusted directory.
     pub fn create(parent: &Path, name: &str) -> Result<Self, String> {
-        Self::create_inner(parent, name, false)
+        Self::create_inner(parent, name, Purpose::Audio)
+    }
+
+    /// The same for models: a finished download can be moved into it.
+    pub fn create_for_models(parent: &Path, name: &str) -> Result<Self, String> {
+        Self::create_inner(parent, name, Purpose::Models)
     }
 
     /// Hold the destination ancestry against replacement while allowing an atomic file rename.
+    /// On Windows the directory is private only where the chosen place can make it so.
     pub fn create_for_publication(parent: &Path, name: &str) -> Result<Self, String> {
-        Self::create_inner(parent, name, true)
+        Self::create_inner(parent, name, Purpose::Export)
     }
 
-    fn create_inner(parent: &Path, name: &str, publication: bool) -> Result<Self, String> {
+    fn create_inner(parent: &Path, name: &str, purpose: Purpose) -> Result<Self, String> {
         #[cfg(not(windows))]
-        let _ = publication;
+        let _ = purpose;
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err("invalid private directory name".into());
         }
@@ -117,31 +278,10 @@ impl PrivateDirectory {
             if !parent.is_absolute() {
                 return Err("private directory parent must be absolute".into());
             }
-            let mut pins = Vec::new();
-            let mut cumulative = PathBuf::new();
-            for component in parent.components() {
-                cumulative.push(component);
-                match component {
-                    Component::Prefix(_) => continue,
-                    Component::ParentDir | Component::CurDir => {
-                        return Err("invalid private directory parent".into())
-                    }
-                    _ => {}
-                }
-                // The scratch parent may also be the live profile. Windows
-                // needs write sharing on the destination directory to rename
-                // a verified database backup into place. Keep denying delete
-                // sharing on the directory itself and keep the scratch pin strict.
-                pins.push(pin_windows_directory(
-                    &cumulative,
-                    publication || cumulative == parent,
-                )?);
-            }
+            let mut pins =
+                pin_path(parent, purpose == Purpose::Export).map_err(|e| e.to_string())?;
             let path = parent.join(name);
-            crate::file_acl::create_private_directory(&path)?;
-            let leaf = pin_windows_directory(&path, publication)?;
-            crate::file_acl::verify_private_directory_handle(&leaf)?;
-            pins.push(leaf);
+            pins.push(create_windows_directory(&path, purpose)?);
             Ok(Self { path, _pins: pins })
         }
         #[cfg(not(any(unix, windows)))]
@@ -409,11 +549,65 @@ fn create_unix_leaf(parent: &Path, name: &str) -> Result<PrivateDirectory, Strin
     })
 }
 
+/// Hold `path` and every folder above it open, so that none of them is renamed
+/// or replaced while something in it is used by its path.
+///
+/// Files may still be renamed in them, which Windows refuses in a folder that is
+/// held more strictly. These are the profile, where a checked backup gets its
+/// name, and folders other programs use as well, such as the home folder.
+///
+/// With `chosen`, a person chose the place, and [`hold_above_chosen`] holds the
+/// folders above it.
 #[cfg(windows)]
-pub(crate) fn pin_windows_directory(
-    path: &Path,
-    publication: bool,
-) -> Result<std::fs::File, String> {
+pub(crate) fn pin_path(path: &Path, chosen: bool) -> std::io::Result<Vec<std::fs::File>> {
+    use std::io::{Error, ErrorKind};
+    let mut pins = Vec::new();
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        match component {
+            Component::Prefix(_) => continue,
+            Component::ParentDir | Component::CurDir => {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "a folder in its path is given as . or ..",
+                ))
+            }
+            _ => {}
+        }
+        if chosen && current != path {
+            pins.extend(hold_above_chosen(&current)?);
+        } else {
+            pins.push(pin_windows_directory(&current, true)?);
+        }
+    }
+    Ok(pins)
+}
+
+/// Hold a folder above a place that a person chose. `None` if it is closed to
+/// them: many company shares only let people pass through it to their own.
+///
+/// Windows doesn't rename such a folder while one in it is held, nor does Samba
+/// with `strict rename` on. A link can be pointed elsewhere at any time, so a
+/// closed one is refused like any other, unless it lies in a closed folder and
+/// can't be seen.
+#[cfg(windows)]
+fn hold_above_chosen(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    match pin_windows_directory(path, true) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) =>
+        {
+            Ok(None)
+        }
+        held => held.map(Some),
+    }
+}
+
+/// Hold one folder open, so that it is neither renamed nor replaced. Files can
+/// be renamed in it only when `renames` allows that.
+#[cfg(windows)]
+fn pin_windows_directory(path: &Path, renames: bool) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -421,15 +615,102 @@ pub(crate) fn pin_windows_directory(
     };
     let file = std::fs::OpenOptions::new()
         .access_mode(FILE_GENERIC_READ.0)
-        .share_mode(FILE_SHARE_READ.0 | if publication { FILE_SHARE_WRITE.0 } else { 0 })
+        .share_mode(FILE_SHARE_READ.0 | if renames { FILE_SHARE_WRITE.0 } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err("scratch ancestor is not a directory or is a reparse point".into());
+        return Err(std::io::Error::other(
+            "a folder in its path is a link, or isn't a folder",
+        ));
     }
     Ok(file)
+}
+
+/// Create one directory with an access list for this account, the system and
+/// administrators, and hold it open.
+///
+/// For an export, the person chose the place. Where that can't limit who opens
+/// a file, the directory gets the access of the folder around it.
+#[cfg(windows)]
+pub(crate) fn create_windows_directory(
+    path: &Path,
+    purpose: Purpose,
+) -> Result<std::fs::File, String> {
+    let private = purpose != Purpose::Export || access_can_be_restricted(path);
+    if private {
+        crate::file_acl::create_private_directory(path)?;
+    } else {
+        std::fs::create_dir(path).map_err(|e| e.to_string())?;
+    }
+    let directory =
+        pin_windows_directory(path, purpose != Purpose::Audio).map_err(|e| e.to_string())?;
+    if private {
+        crate::file_acl::verify_private_directory_handle(&directory)?;
+    }
+    Ok(directory)
+}
+
+/// Limit an exported file to this account, where the chosen place can do that.
+#[cfg(windows)]
+pub(crate) fn restrict_export(path: &Path) -> Result<(), String> {
+    if access_can_be_restricted(path) {
+        crate::file_acl::apply(path, crate::PathKind::File)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the place a path leads to can limit an export to this account.
+///
+/// FAT32 and exFAT, the usual formats of a USB stick, store no access lists. A
+/// network share is kept by another computer, which may not know this account,
+/// and a list that names it can shut out whoever made the file. A drive that
+/// gives no answer counts as one that can, so that the result is still checked.
+#[cfg(windows)]
+fn access_can_be_restricted(path: &Path) -> bool {
+    use std::path::Prefix;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+    const DRIVE_REMOTE: u32 = 4;
+    #[cfg(test)]
+    if NO_ACCESS_LISTS.get() {
+        return false;
+    }
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return true;
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return false,
+        _ => return true,
+    };
+    let root = [u16::from(drive), 58, 92, 0];
+    let name = PCWSTR(root.as_ptr());
+    // SAFETY: the UTF-16 drive root has a trailing NUL and lives through the query.
+    if unsafe { GetDriveTypeW(name) } == DRIVE_REMOTE {
+        return false;
+    }
+    let mut flags = 0_u32;
+    // SAFETY: as above, and flags is writable through the call. No other answer is asked for.
+    let answer = unsafe { GetVolumeInformationW(name, None, None, None, Some(&mut flags), None) };
+    answer.is_err() || flags & FILE_PERSISTENT_ACLS != 0
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static NO_ACCESS_LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a test as if the chosen place stored no access lists. No computer that
+/// runs the tests is sure to have such a drive.
+#[cfg(all(test, windows))]
+pub(crate) fn without_access_lists<T>(run: impl FnOnce() -> T) -> T {
+    NO_ACCESS_LISTS.set(true);
+    let result = run();
+    NO_ACCESS_LISTS.set(false);
+    result
 }
 
 /// Open a local regular file before inspecting its length or passing it to an async reader.
@@ -496,7 +777,12 @@ fn open_input(path: &Path, from_picker: bool) -> std::io::Result<std::fs::File> 
                 _ => return Err(invalid()),
             }
             if parts.peek().is_some() {
-                pins.push(pin_windows_directory(&current, true).map_err(Error::other)?);
+                let held = if from_picker {
+                    hold_above_chosen(&current)
+                } else {
+                    pin_windows_directory(&current, true).map(Some)
+                };
+                pins.extend(held.map_err(Error::other)?);
             }
         }
         let sharing = if from_picker {
@@ -611,6 +897,87 @@ mod tests {
 
     use super::*;
 
+    /// Ends in the middle of a download, as Quit does: nothing is dropped.
+    #[test]
+    fn interrupted_download_child() {
+        let Some(folder) = std::env::var_os("KW_MODEL_STAGING_EXIT_TEST_FOLDER") else {
+            return;
+        };
+        let staging = model_staging(Path::new(&folder)).unwrap();
+        std::fs::write(staging.path().join("model"), b"unfinished").unwrap();
+        std::process::exit(71);
+    }
+
+    /// KNEG-743: Quit drops nothing, so up to 20 GB stayed on the disk for good.
+    #[test]
+    fn a_download_its_process_left_is_abandoned_once_none_is_running_beside_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "private_directory::tests::interrupted_download_child",
+                "--nocapture",
+            ])
+            .env("KW_MODEL_STAGING_EXIT_TEST_FOLDER", parent.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71));
+
+        let running = model_staging(parent.path()).unwrap();
+        assert!(abandoned_model_staging(parent.path()).is_empty());
+        let downloading = running.path().to_owned();
+        drop(running);
+        assert!(!downloading.exists());
+
+        let left = abandoned_model_staging(parent.path());
+        assert_eq!(left.len(), 1);
+        assert!(left.iter().all(|folder| folder.join("model").is_file()));
+    }
+
+    #[test]
+    fn a_lock_file_only_another_account_may_write_stops_no_download() {
+        let parent = tempfile::tempdir().unwrap();
+        drop(model_staging(parent.path()).unwrap());
+        let file = parent.path().join("model-downloads.lock");
+        let mut permissions = file.metadata().unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+
+        let abandoned = parent.path().join(".model-download-a1B2c3");
+        std::fs::create_dir(&abandoned).unwrap();
+        std::fs::write(abandoned.join(DOWNLOAD_MARKER), b"").unwrap();
+        let running = model_staging(parent.path()).unwrap();
+        assert!(abandoned_model_staging(parent.path()).is_empty());
+        drop(running);
+        assert_eq!(abandoned_model_staging(parent.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_file_or_a_link_with_such_a_name_is_not_one_of_the_folders() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = parent.path().join(".staged-a1B2c3");
+        let installed = parent.path().join("installed");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::write(parent.path().join(".staged-f1B2c3"), b"keep").unwrap();
+        let link = parent.path().join(".staged-l1B2c3");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&installed, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&installed)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert_eq!(staging_folders(parent.path(), ".staged-"), [folder]);
+        assert!(staging_folders(&parent.path().join("none"), ".staged-").is_empty());
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+    }
+
     #[test]
     fn local_input_reads_the_selected_regular_file_handle() {
         use std::io::Read as _;
@@ -657,6 +1024,34 @@ mod tests {
             let error = open_local_input(Path::new(path)).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_export_is_restricted_on_this_computers_drives_and_not_on_a_network_share() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(access_can_be_restricted(&temp.path().join("a.md")));
+        for path in [r"\\server\share\a.md", r"\\?\UNC\server\share\a.md"] {
+            assert!(!access_can_be_restricted(Path::new(path)), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_an_export_may_go_where_nothing_limits_who_opens_it() {
+        let parent = tempfile::tempdir().unwrap();
+        without_access_lists(|| {
+            let export = PrivateDirectory::create_for_publication(parent.path(), "export").unwrap();
+            let models = PrivateDirectory::create_for_models(parent.path(), "models").unwrap();
+            let audio = PrivateDirectory::create(parent.path(), "audio").unwrap();
+            let private = |directory: &PrivateDirectory| {
+                crate::file_acl::verify(directory.path(), crate::PathKind::Directory).is_confirmed()
+            };
+            assert_eq!(
+                [private(&export), private(&models), private(&audio)],
+                [false, true, true]
+            );
+        });
     }
 
     #[cfg(unix)]
@@ -913,6 +1308,29 @@ mod tests {
             parent.path().join("replacement"),
         )
         .unwrap();
+    }
+
+    /// Other programs use the folders above the profile, such as the home
+    /// folder, and an export can go there.
+    #[cfg(windows)]
+    #[test]
+    fn files_beside_the_profile_can_be_renamed_while_its_audio_folder_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        let audio = PrivateDirectory::create(&profile, "audio").unwrap();
+        for folder in [home.path(), profile.as_path()] {
+            let draft = folder.join("settings.new");
+            std::fs::write(&draft, b"fixture").unwrap();
+            std::fs::rename(&draft, folder.join("settings")).unwrap();
+        }
+        crate::private_export::write(&home.path().join("export.md"), b"fixture", false).unwrap();
+
+        assert!(std::fs::rename(&profile, home.path().join("moved")).is_err());
+        let settings = home.path().join("settings");
+        assert!(std::fs::rename(&settings, audio.path().join("settings")).is_err());
+        drop(audio);
+        std::fs::rename(&profile, home.path().join("moved")).unwrap();
     }
 
     #[cfg(unix)]

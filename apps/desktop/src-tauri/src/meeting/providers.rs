@@ -13,7 +13,7 @@ impl MeetingRuntime {
     pub(super) async fn provider(
         &self,
         client: Client,
-        events: mpsc::UnboundedSender<TranscriptEvent>,
+        events: kw_meeting_core::live::Sender,
     ) -> Result<ProviderBuild, String> {
         match client {
             Client::LocalWindow => {

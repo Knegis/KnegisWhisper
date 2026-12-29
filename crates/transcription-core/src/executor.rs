@@ -15,7 +15,8 @@
 //! **A 2xx is not a success.** As in `kw_provider_probe`, a 200 with no `text`
 //! field means the route worked and the model did not. Reporting that as an
 //! empty transcript would silently insert nothing at the user's cursor and look
-//! like a microphone problem.
+//! like a microphone problem. A 200 whose text fills the model's output limit
+//! lacks the end of the recording, so that audio is sent again in halves.
 //!
 //! **Nothing here logs audio, a transcript, or a credential.** Byte counts and
 //! provider ids only.
@@ -75,6 +76,14 @@ pub enum TranscriptionError {
          provider and the model produced nothing usable."
     )]
     NoTranscript { provider: String },
+
+    /// The text filled the model's output limit, so it stops before the
+    /// recording does.
+    #[error(
+        "the text from {provider} was cut off before the end. Try again, or choose another \
+         speech model."
+    )]
+    CutOff { provider: String },
 
     #[error("network policy refused the request: {0}")]
     Policy(#[from] kw_network_policy::PolicyError),
@@ -190,12 +199,17 @@ impl<'a> Executor<'a> {
             .enter_when_ready(transport.on_device())
             .await?;
 
-        // A recording over the limit goes in parts rather than being refused
-        // after it was spoken (KNEG-706).
+        // A recording over the upload limit goes in parts rather than being
+        // refused after it was spoken (KNEG-706), and so does one with more
+        // speech than the model can write out. A shorter one for such a model
+        // is a single part, so that it can still be halved.
         let pcm = Pcm::parse(&wav);
         let parts = transport
             .max_upload_bytes()
             .filter(|limit| wav.len() as u64 > *limit)
+            .into_iter()
+            .chain(max_answerable_bytes(transport))
+            .min()
             .and_then(|limit| pcm?.split_to_fit(limit));
         if let (Some(pcm), Some(parts)) = (pcm, parts) {
             return self.send_parts(transport, pcm, parts).await;
@@ -204,14 +218,18 @@ impl<'a> Executor<'a> {
     }
 
     /// Send each part and join the answers. A part that fails fails the whole:
-    /// a transcript with a hole in it must not look complete.
+    /// a transcript with a hole in it must not look complete. A part whose
+    /// answer was cut off is sent again in halves, for as long as it can be
+    /// halved.
     async fn send_parts(
         &self,
         transport: &Transport,
         pcm: Pcm<'_>,
         parts: Vec<Span>,
     ) -> Result<Transcript, TranscriptionError> {
-        tracing::info!(parts = parts.len(), "over the upload limit, sending parts");
+        if parts.len() > 1 {
+            tracing::info!(parts = parts.len(), "sending the recording in parts");
+        }
         let mut whole = Transcript {
             text: String::new(),
             provider: String::new(),
@@ -219,8 +237,18 @@ impl<'a> Executor<'a> {
             // Any timings would be from a part's start, not the recording's.
             segments: Vec::new(),
         };
-        for part in parts {
-            let heard = self.send(transport, pcm.slice(part)).await?;
+        let mut waiting = std::collections::VecDeque::from(parts);
+        while let Some(part) = waiting.pop_front() {
+            let answer = self.send(transport, pcm.slice(part)).await;
+            if matches!(answer, Err(TranscriptionError::CutOff { .. })) {
+                if let Some([first, second]) = pcm.halve(part) {
+                    tracing::info!("the answer was cut off, sending that part in halves");
+                    waiting.push_front(second);
+                    waiting.push_front(first);
+                    continue;
+                }
+            }
+            let heard = answer?;
             if !whole.text.is_empty() && !heard.text.is_empty() {
                 whole.text.push(' ');
             }
@@ -591,6 +619,25 @@ fn client_form(
     Ok(form.part("file", part))
 }
 
+/// Tokens allowed for each second of speech, to keep an answer under the
+/// model's limit. People report that the text ends after 8 to 10 minutes,
+/// which is 3 or 4 a second. Twice that leaves room for fast speech and for
+/// languages that need more tokens for a word. Speech that is denser still is
+/// caught by the count in the answer: see [`TranscriptionError::CutOff`].
+const TOKENS_PER_SECOND: u64 = 8;
+
+/// The largest recording, as the size of its WAV, whose text the route's model
+/// can write in one answer. `None` for a model without such a limit.
+fn max_answerable_bytes(transport: &Transport) -> Option<u64> {
+    const HEADER: u64 = 44;
+    const BYTES_PER_SECOND: u64 = 16_000 * 2;
+    let Transport::HttpBatch { model, .. } = transport else {
+        return None;
+    };
+    let seconds = crate::route::max_output_tokens(model)? / TOKENS_PER_SECOND;
+    Some(HEADER + seconds * BYTES_PER_SECOND)
+}
+
 /// Turn a provider's response into a transcript or an error.
 ///
 /// Separated out so every rule is testable without a network — which is where
@@ -620,6 +667,20 @@ pub fn interpret_response(
             provider: provider.to_owned(),
         });
     };
+
+    // A model at its output limit stops in the middle of the recording, and
+    // this count is the only sign of it.
+    let written = parsed
+        .pointer("/usage/output_tokens")
+        .and_then(serde_json::Value::as_u64);
+    let full = crate::route::max_output_tokens(model)
+        .zip(written)
+        .is_some_and(|(limit, written)| written >= limit);
+    if full {
+        return Err(TranscriptionError::CutOff {
+            provider: provider.to_owned(),
+        });
+    }
 
     Ok(Transcript {
         // No timings: every batch provider on this path answers with prose. A
@@ -990,6 +1051,152 @@ mod tests {
             matches!(err, TranscriptionError::MissingCredential { .. }),
             "expected the size check to pass, got {err:?}"
         );
+    }
+
+    /* -------------------------------------------------- a model's output limit */
+
+    /// What OpenAI is reported to answer when a model reaches its limit.
+    const FULL: &str =
+        r#"200 {"text":"it stops here","usage":{"type":"tokens","output_tokens":2048}}"#;
+
+    /// A server running `model`, with OpenAI's upload limit.
+    fn running(model: &str, endpoint: String) -> Transport {
+        Transport::HttpBatch {
+            provider: "self-hosted".into(),
+            endpoint,
+            model: model.into(),
+            auth: Auth::none(),
+            max_upload_bytes: Some(26_214_400),
+            language: None,
+        }
+    }
+
+    fn silence(seconds: usize) -> Vec<u8> {
+        kw_audio_core::wav::wrap_pcm(&vec![0_u8; seconds * 32_000], 16_000, 1)
+    }
+
+    /// The text stopped at the limit in an ordinary 200, and what was said
+    /// after that was lost with the recording.
+    #[test]
+    fn an_answer_as_long_as_the_model_can_write_is_not_taken_as_complete() {
+        let answer = |model: &str, usage: &str| {
+            let body = format!(r#"{{"text":"and then we","usage":{usage}}}"#);
+            interpret_response("openai", model, 200, &body)
+        };
+        for model in ["gpt-4o-mini-transcribe", "gpt-4o-transcribe"] {
+            for usage in [r#"{"output_tokens":2000}"#, r#"{"output_tokens":2048}"#] {
+                let result = answer(model, usage);
+                assert!(
+                    matches!(result, Err(TranscriptionError::CutOff { .. })),
+                    "{model}, {usage}: {result:?}"
+                );
+            }
+        }
+        // Complete, as far as anyone can tell: under the limit, no count, or a
+        // model without a limit.
+        for (model, usage) in [
+            ("gpt-4o-mini-transcribe", r#"{"output_tokens":1999}"#),
+            ("gpt-4o-mini-transcribe", "null"),
+            ("whisper-1", r#"{"type":"duration","seconds":819}"#),
+            ("voxtral-mini-latest", r#"{"output_tokens":9000}"#),
+            ("acme-gpt-4o-replacement", r#"{"output_tokens":2500}"#),
+        ] {
+            let result = answer(model, usage);
+            assert!(result.is_ok(), "{model}, {usage}: {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_with_an_output_limit_gets_about_four_minutes_at_a_time() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let executor = Executor::new(&policy, &creds);
+
+        // Five minutes, far under the upload limit.
+        let (endpoint, served) = replying(vec![
+            r#"200 {"text":"the first minutes"}"#,
+            r#"200 {"text":"and the last"}"#,
+        ]);
+        let route = running("gpt-4o-mini-transcribe", endpoint);
+        let heard = executor.transcribe(&route, silence(300)).await.unwrap();
+        assert_eq!(heard.text, "the first minutes and the last");
+        let sizes = served.join().unwrap();
+        // The form around the audio is well under a kilobyte.
+        let most = 250 * 32_000 + 1_068;
+        assert!(sizes.iter().all(|size| *size < most), "{sizes:?}");
+        assert!(sizes.iter().sum::<usize>() > 300 * 32_000, "{sizes:?}");
+
+        // whisper-1 has no such limit, so it gets the recording whole.
+        let (endpoint, served) = replying(vec![r#"200 {"text":"all of it"}"#]);
+        let route = running("whisper-1", endpoint);
+        let heard = executor.transcribe(&route, silence(300)).await.unwrap();
+        assert_eq!(heard.text, "all of it");
+        let sizes = served.join().unwrap();
+        assert!(sizes[0] > 300 * 32_000, "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_gpt_4o_name_keeps_one_request_and_its_long_answer() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let (endpoint, served) = replying(vec![
+            r#"200 {"text":"all of it","usage":{"output_tokens":2500}}"#,
+        ]);
+        let route = running("acme-gpt-4o-replacement", endpoint);
+        let heard = Executor::new(&policy, &creds)
+            .transcribe(&route, silence(300))
+            .await
+            .unwrap();
+        assert_eq!(heard.text, "all of it");
+        let sizes = served.join().unwrap();
+        assert_eq!(sizes.len(), 1);
+        assert!(sizes[0] > 300 * 32_000, "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_part_whose_answer_was_cut_off_is_sent_again_in_halves() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        // The whole is cut off, and then its first half is too.
+        let (endpoint, served) = replying(vec![
+            FULL,
+            FULL,
+            r#"200 {"text":"one"}"#,
+            r#"200 {"text":"two"}"#,
+            r#"200 {"text":"three"}"#,
+        ]);
+        let route = running("gpt-4o-transcribe", endpoint);
+        let heard = Executor::new(&policy, &creds)
+            .transcribe(&route, silence(130))
+            .await
+            .unwrap();
+        assert_eq!(heard.text, "one two three");
+        let sizes = served.join().unwrap();
+        // Two halves are what was cut off and nothing less. Only a header and
+        // a form more are sent, well under a kilobyte.
+        let same = |whole: usize, halves: usize| (whole..whole + 1_024).contains(&halves);
+        assert!(same(sizes[1], sizes[2] + sizes[3]), "{sizes:?}");
+        assert!(same(sizes[0], sizes[1] + sizes[4]), "{sizes:?}");
+    }
+
+    /// Nobody says 2,000 tokens in forty seconds, so smaller parts won't help.
+    /// As a failure, a dictation keeps its recording.
+    #[tokio::test]
+    async fn a_cut_off_answer_to_a_short_recording_is_a_failure_and_not_a_transcript() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        for recording in [silence(40), b"not a recording".to_vec()] {
+            let (endpoint, served) = replying(vec![FULL]);
+            let route = running("gpt-4o-transcribe", endpoint);
+            let result = Executor::new(&policy, &creds)
+                .transcribe(&route, recording)
+                .await;
+            assert!(
+                matches!(result, Err(TranscriptionError::CutOff { .. })),
+                "{result:?}"
+            );
+            served.join().unwrap();
+        }
     }
 
     /* ------------------------------------------------------- credential handling */

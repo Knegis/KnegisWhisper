@@ -8,13 +8,16 @@
 //! method is the call the runtime made directly before this seam existed,
 //! unchanged.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use kw_meeting_core::TranscriptEvent;
 use tauri::{AppHandle, Emitter as _, Manager as _};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::finalisation::FinalisationUpdate;
-use super::recorder::Levels;
+use super::recorder::{Levels, LostSources, RecordingFile};
 use super::{
     MeetingOutcome, MeetingState, Offer, OFFER_EVENT, OUTCOME_EVENT, PLAN_CHANGED_EVENT,
     STATE_EVENT, TRANSCRIPT_EVENT,
@@ -30,6 +33,9 @@ pub(super) enum WindowChange {
     Reconcile(bool),
     /// Whether it may take focus.
     Activatable(bool),
+    /// Bring it back if it was minimised: it has something to say that can't
+    /// wait.
+    Restore,
 }
 
 /// What the platform says about the meeting window, for `meeting_status`.
@@ -57,8 +63,8 @@ pub(super) trait MeetingShell: Send + Sync + std::fmt::Debug {
     fn offer(&self, offer: Option<&Offer>) -> Result<(), String>;
     /// Where Stop or recovery has got to.
     fn progress(&self, update: FinalisationUpdate);
-    /// The running meeting's plan was edited, or a capture stopped: every
-    /// window reads the status again.
+    /// The running meeting's plan was edited, a capture stopped, or saving the
+    /// audio stopped or resumed: every window reads the status again.
     fn plan_changed(&self);
     /// A note was completed: its speakers and summary may now be worked on.
     fn note_completed(&self, note_id: i64);
@@ -149,6 +155,7 @@ impl MeetingShell for TauriShell {
             WindowChange::Activatable(activatable) => {
                 crate::meeting_window::set_activatable(&self.app, activatable);
             }
+            WindowChange::Restore => crate::meeting_window::unminimize(&self.app),
         }
     }
 
@@ -158,8 +165,7 @@ impl MeetingShell for TauriShell {
 
     fn meters(&self, levels: Levels) {
         // "You", and "Others" when system audio opened. Each publisher ends by
-        // itself when the recorder thread drops its capture, however the
-        // meeting ends.
+        // itself once its capture is closed, however the meeting ends.
         crate::audio_level::publish(
             &self.app,
             LevelSession::Meeting,
@@ -201,11 +207,111 @@ impl MeetingShell for TauriShell {
     }
 }
 
+/// Have every window read the status again when a capture stops (KNEG-708), and
+/// when saving the audio stops or resumes (KNEG-736), and bring back a minimised
+/// meeting window when it stops. Ends with the recorder thread, which holds the
+/// other halves.
+pub(super) async fn tell_windows(
+    shell: Arc<dyn MeetingShell>,
+    mut lost: watch::Receiver<LostSources>,
+    mut file: watch::Receiver<RecordingFile>,
+    pause: Duration,
+) {
+    let mut back = WindowReturn::new(pause);
+    loop {
+        let changed = tokio::select! {
+            changed = lost.changed() => changed,
+            changed = file.changed() => changed,
+            () = tokio::time::sleep_until(back.next), if back.put_off => Ok(()),
+        };
+        if changed.is_err() {
+            return;
+        }
+        let failing = file.borrow().failing.is_some();
+        if back.is_due(failing, Instant::now()) {
+            shell.window(WindowChange::Restore);
+        }
+        shell.plan_changed();
+    }
+}
+
+/// When a minimised meeting window comes back because the audio isn't being
+/// saved, which it can't say while it is minimised.
+///
+/// Coming back covers what the person is doing, and may take the keyboard, so
+/// there is a pause before it does that again. If saving stops again sooner than
+/// that, the window comes back after the pause, unless saving works by then.
+#[derive(Debug)]
+struct WindowReturn {
+    pause: Duration,
+    failing: bool,
+    put_off: bool,
+    /// Not before this.
+    next: Instant,
+}
+
+impl WindowReturn {
+    fn new(pause: Duration) -> Self {
+        Self {
+            pause,
+            failing: false,
+            put_off: false,
+            next: Instant::now(),
+        }
+    }
+
+    fn is_due(&mut self, failing: bool, now: Instant) -> bool {
+        self.put_off = failing && (self.put_off || !self.failing);
+        self.failing = failing;
+        let due = self.put_off && now >= self.next;
+        if due {
+            self.put_off = false;
+            self.next = now + self.pause;
+        }
+        due
+    }
+}
+
 /// Deliver a meeting event to the two windows that show meetings.
 fn deliver_meeting_event(app: &AppHandle, name: &'static str, payload: &impl serde::Serialize) {
     for label in ["main", crate::meeting_window::LABEL] {
         if let Err(err) = crate::window_ipc::deliver(app, label, name, payload) {
             tracing::warn!(error = %err, event = name, window = label, "could not deliver a meeting event");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_came_back_does_so_again_only_after_the_pause() {
+        let pause = Duration::from_secs(300);
+        let mut back = WindowReturn::new(pause);
+        let start = back.next;
+        let at = |seconds| start + Duration::from_secs(seconds);
+
+        assert!(!back.is_due(false, at(10)));
+        assert!(back.is_due(true, at(20)));
+        assert!(!back.is_due(true, at(400)), "said once for each failure");
+        // Saving works again, and stops again long after that.
+        assert!(!back.is_due(false, at(410)));
+        assert!(back.is_due(true, at(420)));
+
+        // Again within the pause: put off, and still due once it is over.
+        assert!(!back.is_due(false, at(430)));
+        assert!(!back.is_due(true, at(440)));
+        assert!(back.put_off);
+        assert!(!back.is_due(true, at(719)));
+        assert!(back.is_due(true, at(720)));
+        assert!(!back.put_off);
+
+        // Saving works by then: there is nothing left to say.
+        assert!(!back.is_due(false, at(730)));
+        assert!(!back.is_due(true, at(740)));
+        assert!(!back.is_due(false, at(750)));
+        assert!(!back.put_off);
+        assert!(!back.is_due(false, at(1100)));
     }
 }

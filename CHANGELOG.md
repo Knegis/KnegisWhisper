@@ -25,6 +25,65 @@ No installer release is claimed by this entry. See
 - The header and Notes search fields match nearby buttons and keep the
   existing motion. Reduced motion also keeps menus and transcripts usable.
 
+- A model or tool can take as long to download as your connection needs. Before, every download was
+  cut off after five minutes, so the larger models could not be installed on an ordinary connection.
+  A download that receives nothing for two minutes stops and says so (KNEG-731).
+- Quitting or a crash during a model download no longer leaves the unfinished file, up to 20 GB, on
+  the disk for good. The next start removes it, and also what an earlier version left in the same
+  folder. An unfinished Parakeet or Nemotron model goes when you install that model again
+  (KNEG-743).
+- Uninstalling from Windows' list of installed apps finishes. In v0.2.0 it removed the application,
+  then stopped with an error and left the entry and the shortcuts. If that happened to you, start
+  `uninstall.exe` in the folder where KnegisWhisper was installed, normally
+  `C:\Program Files\KnegisWhisper`. If you want to keep using KnegisWhisper, install this version
+  over it instead (KNEG-732).
+- Setup no longer installs into a folder that ordinary users can change, because a program there can
+  be replaced. If your earlier version is in one, Setup says how to go on. The old program then
+  stays in its folder until you delete it.
+- On Windows, a meeting goes on recording the other participants when Windows changes its default
+  sound output, for instance to headphones you connect. Before, it only recorded the output that was
+  the default at the start, and nothing said so. A call app that plays on another output than the
+  default is still not followed (KNEG-733).
+- A long dictation or import sent to OpenAI's GPT-4o Transcribe or GPT-4o Mini Transcribe is no
+  longer cut off at the model's limit. These models stop writing after about 8 to 10 minutes of
+  speech without saying so, and the text was saved as complete. They now get about four minutes at
+  a time, and an answer that still reaches the limit is asked for again in smaller parts. This
+  hasn't been tried with a real key (KNEG-734).
+- Cleanup and summaries on this computer work with models that reason before they answer, such as
+  Qwen3.5 9B, the first one offered. They are now asked to answer at once. GPT-OSS 20B and LFM2.5
+  8B MoE can't do that, so they get room to reason first. Before, the reasoning used up the reply:
+  the dictation was inserted as you said it after a long wait, and a summary could fail. Only
+  cleanup with two small Qwen models has been tried, and not in the application itself (KNEG-735).
+- When a meeting's audio can't be saved, the meeting window and Meetings say so at once. If the
+  disk is full, freeing space is enough: saving goes on by itself, and they say how much is
+  missing. A meeting also warns when the disk has room for less than an hour more, and doesn't
+  start with room for less than five minutes (KNEG-736).
+- On a Windows account whose folder name has a letter such as å, ä or ö, models are now in a
+  private folder instead of one that all accounts share. Press **Install** once more for each. A
+  Whisper or text model from 0.2.0 is then checked and copied instead of downloaded again. The old
+  files stay in `%ProgramData%\KnegisWhisper\cache\models`, because other accounts may use them.
+  Delete them only when no account on the computer needs them. One that ends in `.partial` is an
+  unfinished download, and can go when nobody is downloading. If the private folder can't be used,
+  the application still opens, and says why when a local model is needed. Speaker labels, which
+  always failed on such an account, now work there too (KNEG-737).
+- Live captions from Deepgram no longer stop after 10,000 messages. In a long meeting they could
+  end for good, and nothing on screen said so (KNEG-745).
+- After you copy a file in Explorer, dictation types the text directly and leaves the file on the
+  clipboard. The same goes for other content that is neither text nor a picture. In v0.2.0 the
+  dictated text took the file's place there. Text with line breaks can't be typed this way, so it
+  is kept for copying. This hasn't been tried in the application itself (KNEG-740).
+- On Windows, only your account, the system and this computer's administrators can open an exported
+  transcript or summary. A USB stick formatted as FAT32 or exFAT can't store that limit, and a
+  network share may not know your account. A file saved there gets the access of the folder you
+  choose. This hasn't been tried with a real stick, or a share on another computer (KNEG-741).
+- While KnegisWhisper runs, other programs can rename files that are directly in your home folder.
+  Before, Windows refused that until you quit (KNEG-741).
+- A recording, video or OpenWhispr database you choose for import is kept open, so that the file
+  imported is the one you chose. It is closed when it has been imported, when you choose another,
+  when you leave the page, or when you close the window while nothing is being imported. Until then
+  a USB stick it is on can't be ejected. This hasn't been tried with a real one (KNEG-742).
+- A long transcript is shown a page at a time, with **Previous** and **Next** above it. **Find**
+  still searches all of it, and turns to the page the match is on (KNEG-744).
 - A dictation whose transcription fails is no longer lost. The recording stays in memory and the
   window offers **Try again** and **Discard**, also after you change service or key. Quitting still
   loses it (KNEG-706).
@@ -42,9 +101,9 @@ No installer release is claimed by this entry. See
   (KNEG-709).
 - Clear history, deleting a dictation, Delete forever and Forget voice remove the text from the
   database file too, and remove the copies made before an upgrade. Those copies are otherwise
-  removed after 14 days. The first start rewrites the database once, which can take a moment with
-  a large one. The database moves to version 30, which older builds cannot open
-  (KNEG-710, KNEG-711).
+  removed after 14 days. SQLite can still leave a copy of a deleted line in an unused part of the
+  file (KNEG-751). The first start rewrites the database once, which can take a moment with a large
+  one. The database moves to version 31, which older builds cannot open (KNEG-710, KNEG-711).
 - Audio left on the disk by a crash is removed at the next start (KNEG-712). A temporary file or
   an unfinished folder import that can't be removed no longer keeps the application from opening
   (KNEG-713, KNEG-714).
@@ -63,6 +122,13 @@ No installer release is claimed by this entry. See
   few seconds. The box also stays while the text is being written (KNEG-721).
 - Cleanup with the local model works after a pause too. The model starts when you start dictating.
   If it isn't ready within ten seconds, the text is inserted as you said it (KNEG-724).
+- **This computer** can be chosen for cleanup as soon as a text model is installed, and the
+  installed models come first in the list. Before, the choice was greyed out, and Dictation said
+  that Tidy up needed setup, whenever the model wasn't running (KNEG-747).
+- Cleanup saves the model its menu shows. Before, a change of provider kept the old provider's
+  model, and cleanup could quietly do nothing. If you use cleanup, check the model in the menu once
+  and press **Turn cleanup on**. With **This computer**, choose one that is installed: 0.2.0 could
+  save one that isn't (KNEG-747).
 - When the computer sleeps during a meeting, the message says so. The meeting still ends there, and
   what was recorded before is kept (KNEG-725).
 - Search finds words that begin with what you type, so "budget" finds "budgeten". Exported files
@@ -92,8 +158,7 @@ No installer release is claimed by this entry. See
   stopped, and **Recover** finishes that same note (KNEG-599). That now also holds for a meeting
   with nothing to save before its whole recording is transcribed. Until **Recover** is pressed,
   such a note has no summary or speaker labels (KNEG-625).
-- Importing a database works while the application it belongs to is writing to it. Before, a busy
-  one could stop the import with "The selected file changed during import" (KNEG-703).
+- Importing a database works while the application it belongs to is writing to it (KNEG-703).
 - Renaming a speaker marks the note's summary out of date, as changing its people does. A summary
   could keep the old name and read as current. The database moves to version 23, which older
   builds cannot open (KNEG-605).
@@ -114,7 +179,8 @@ No installer release is claimed by this entry. See
   page, 500. A client asking for 500 at a time could stop one record short, and the
   transcriptions list now gives the cursor to the rest (KNEG-588).
 - Search by meaning shows the time of the line it found. It builds its index reading each
-  transcript once, not once for every 32 lines (KNEG-589, KNEG-590).
+  transcript once, not once for every 32 lines, and its clean-up doesn't make other saves wait
+  (KNEG-589, KNEG-590, KNEG-738).
 - Search by meaning: with it turned on under Settings > Local text models, the title bar's search
   also lists the transcript lines closest in meaning to what you type, in Swedish, English and other
   languages. Off by default; it needs a 635 MB model you install, runs on this computer and sends

@@ -88,17 +88,10 @@ features = [
     "CFMachPort",
 ]
 
-# The XDG global-shortcuts portal client in `portal_shortcuts`. Already in
-# `Cargo.lock` -- Tauri's Linux dependencies pull it -- so this is a feature
-# selection rather than a new crate, the same argument the macOS block makes.
-#
-# `tokio` rather than zbus's default `async-io`: this crate already depends on
-# tokio, and two executors in one process is a way to deadlock that nothing in
-# here would be able to diagnose.
-[target.'cfg(target_os = "linux")'.dependencies.zbus]
-workspace = true
-default-features = false
-features = ["tokio"]
+# The OpenURI and GlobalShortcuts portal clients run on the app's Tokio runtime.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures.workspace = true
+zbus = { workspace = true, features = ["tokio"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
@@ -114,6 +107,7 @@ kw-audio-core.workspace = true
 [target.'cfg(windows)'.dev-dependencies.windows]
 workspace = true
 features = [
+    "Win32_System_DataExchange",
     "Win32_System_StationsAndDesktops",
     "Win32_Security",
     "Win32_Foundation",

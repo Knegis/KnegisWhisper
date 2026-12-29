@@ -18,7 +18,7 @@ pub mod ownership;
 use std::path::{Path, PathBuf};
 
 use crate::note_error::NoteError;
-use kw_storage::StorageError;
+use kw_storage::{erase::Indexes, StorageError};
 use serde::Serialize;
 use sqlx::{Connection, FromRow, SqliteConnection, SqlitePool};
 use ts_rs::TS;
@@ -139,7 +139,7 @@ pub async fn delete_forever(
 ///    and the error says so.
 /// 2. One transaction per confirmed note, holding SQLite's write lock from
 ///    its start (`BEGIN IMMEDIATE`), rechecks Trash, reads the attachment and
-///    deletes that note's rows.
+///    deletes that note's rows and purges both search indexes.
 /// 3. Its file is removed inside the transaction. A missing file counts as
 ///    removed; another failure rolls back this note and stops the operation.
 /// 4. Commit and yield before the next note, repeating the checkpoint too.
@@ -161,7 +161,7 @@ pub async fn empty_trash(
 ) -> Result<u64, PurgeError> {
     let result = purge_each(pool, ids, directory).await;
     if matches!(result, Ok(1..) | Err(PurgeError::Partial { .. })) {
-        kw_storage::erase::finish(pool).await;
+        kw_storage::erase::finish(pool, Some(Indexes::Notes)).await;
     }
     result
 }
@@ -311,6 +311,12 @@ async fn purge_one(
         .await
         .map_err(StorageError::from)?
         .rows_affected();
+    if deleted != 0 {
+        Indexes::Notes
+            .erase(&mut tx)
+            .await
+            .map_err(StorageError::from)?;
+    }
     for path in &targets {
         if let Err(error) = companions::remove_if_present(path) {
             tracing::warn!(%error, "could not delete a recording in Trash");
@@ -1432,6 +1438,54 @@ mod tests {
         held.rollback().await.unwrap();
         assert!(delete_forever(&pool, id, dir.path()).await.unwrap());
         assert!(!dir.path().join("owned.wav").exists());
+    }
+
+    #[tokio::test]
+    async fn index_cleanup_precedes_the_recording_unlink_and_the_note_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        let db = Db::open(&path).await.unwrap();
+        let pool = db.pool();
+        let id = trashed(pool, dir.path(), "zebrafish", Some("owned.wav")).await;
+        sqlx::query("UPDATE notes SET transcript='[{\"text\":\"quagmire\"}]' WHERE id=?")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        note(pool, "keepsake").await;
+        sqlx::query(
+            "CREATE TRIGGER reject_merge BEFORE DELETE ON note_segments_fts_data
+                     WHEN old.id > 10 BEGIN SELECT RAISE(ABORT, 'merge failed'); END",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            delete_forever(pool, id, dir.path()).await,
+            Err(PurgeError::Storage(_))
+        ));
+        db.close().await;
+
+        let db = Db::open(&path).await.unwrap();
+        let pool = db.pool();
+        assert!(crate::trash::is_trashed(pool, id).await.unwrap());
+        assert!(dir.path().join("owned.wav").exists());
+        sqlx::query("DROP TRIGGER reject_merge")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(delete_forever(pool, id, dir.path()).await.unwrap());
+        assert!(!dir.path().join("owned.wav").exists());
+        db.close().await;
+        let db = Db::open(&path).await.unwrap();
+        for index in ["notes_fts_data", "note_segments_fts_data"] {
+            let remains: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM {index} WHERE instr(block, CAST('zebrafish' AS BLOB)) > 0
+                   OR instr(block, CAST('quagmire' AS BLOB)) > 0)"))
+                .fetch_one(db.pool()).await.unwrap();
+            assert!(!remains, "{index}");
+        }
+        db.close().await;
     }
 
     #[tokio::test]

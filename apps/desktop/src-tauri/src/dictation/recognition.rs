@@ -8,6 +8,12 @@ use super::*;
 /// moment after the server came up sees it.
 pub type LocalPort = Arc<RwLock<Option<u16>>>;
 
+/// How long a finished dictation waits while the speech engine changes its model
+/// or is replaced. A model loads within a minute. Replacing the engine takes as
+/// long as its download, which has no limit on its time (KNEG-731), so the
+/// recording is then kept for another try.
+const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Executes a resolved route.
 pub struct RouteTranscriber {
     db: Option<Db>,
@@ -67,6 +73,9 @@ impl RouteTranscriber {
     /// gigabytes or start a new server on the hotkey path.
     pub(super) async fn check_local_choice(&self, db: &Db) -> Result<(), String> {
         if let Some(selected) = crate::local_asr::resolve(&self.local_sherpa) {
+            if kw_storage::paths::model_cache_dir().is_err() {
+                return Err(crate::local_model::NO_MODEL_FOLDER.into());
+            }
             return selected.map(|_| ());
         }
         if self
@@ -89,15 +98,16 @@ impl RouteTranscriber {
     ///
     /// With the dictation's use of the server, which the caller holds until the
     /// answer is back (KNEG-414). Taken before the port is read: a model change
-    /// that is running is waited for, so the port is the new model's, and none
-    /// can begin until this dictation is done.
+    /// that is running is waited for, up to [`CHANGE_WAIT`], so the port is the
+    /// new model's, and none can begin until this dictation is done.
     pub(super) async fn whisper_server(
         &self,
     ) -> Result<(WhisperServer, crate::local_model::ServerUse), String> {
         let using = self
             .users
-            .begin(crate::local_model::ServerUser::Dictation)
-            .await;
+            .begin_within(crate::local_model::ServerUser::Dictation, CHANGE_WAIT)
+            .await
+            .ok_or("The speech engine was still being replaced after five minutes.")?;
         let recorded = self.local_port.read().ok().and_then(|held| *held);
         let port = crate::local_model::ensure_whisper(&self.policy, recorded, self.revive.as_ref())
             .await?;

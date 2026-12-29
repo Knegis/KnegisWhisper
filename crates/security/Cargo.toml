@@ -14,7 +14,6 @@ workspace = true
 [dependencies]
 tempfile.workspace = true
 same-file = "1.0.6"
-keyring.workspace = true
 subtle.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
@@ -23,6 +22,15 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 sha2.workspace = true
+
+# The keyring 3 crypto feature also locks its unused async backend to zbus 4.
+# Use the standalone adapter for the same encrypted, synchronous Secret Service.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+dbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+keyring-core = "1"
+
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))'.dependencies]
+keyring.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

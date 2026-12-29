@@ -12,6 +12,400 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-29 — The Linux desktop shares one patched D-Bus client
+
+The weekly audit flagged both copies of `zbus` for [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+The desktop portals and Tauri's single-instance plugin now share `zbus` 5.19.2.
+
+Updating the portals alone left `zbus` 4 in the lockfile. The `crypto-rust` feature of
+`keyring` 3 also pulls in its unused async backend during dependency resolution. Dropping
+that feature would have disabled session encryption. The standalone Secret Service adapter
+keeps the same synchronous `dbus-secret-service` client and encryption. Specifying
+`target=default` preserves the identity of entries the app wrote with `keyring` 3.
+
+In a disposable GNOME Keyring, the old and new builds could read and delete each other's
+synthetic credentials, including split values. Updating a slot left a second entry with the
+same service and username under a different target untouched. The weekly audit passed
+locally with the existing exceptions unchanged.
+
+## 2026-12-28 — The faults the full review ranked highest (KNEG-731 to KNEG-751)
+
+- **A download ended after five minutes in total.** The limit meant for ordinary requests also ran
+  while a file was still arriving, so a 6.2 GB model needed 165 Mbit/s and every new try was cut off
+  after the same five minutes. Each download request now has two minutes to connect and receive
+  headers, including after a redirect, and two minutes for each further chunk. Separate clients
+  built with the same network rules avoid inheriting the ordinary ten-second connection timeout
+  (KNEG-788). Giving up costs the whole download because nothing resumes. Sleep or a closed
+  connection can still interrupt it. Local tests cover stalled TLS, steady transfers and mid-body
+  silence. No real model was downloaded on a slow line.
+  - The old limit also ended the wait of a dictation while the speech engine is replaced, which
+    takes as long as its download. That wait now has its own five minutes. The recording is then
+    kept for another try.
+- **Uninstalling from Windows removed the application and then failed.** An NSIS program keeps its own
+  file open until it ends. The helper started the installed `uninstall.exe` in place, so it could not
+  move itself, and stopped after the application was gone but before the entry and the shortcuts
+  were. The helper now runs a copy, beside the original in the folder that only administrators can
+  change. A new folder under Program Files was rejected: it adds ways to fail after the person's
+  data has been deleted. The installer does the same with an older version's uninstaller, from its
+  protected staging folder. Going back to v0.2.0 with its own installer still starts ours in place,
+  so the script now checks that it can move before it deletes anything. *Checked* with real
+  uninstallers built from the generated script, in temporary folders: the old script fails there in
+  the way people met. The tests before used a dummy file, which nothing holds open. *Not tried* on
+  an installed copy, or with the administrator prompt.
+  - Setup won't use the older version's folder when it is missing, or when ordinary users can change
+    it, which v0.1.x and v0.2.0 allowed. Its message says which choice to make, and to pick a new
+    folder under Program Files, since the next page starts with the refused one. Someone who goes on
+    from there has installed it, so Setup then ends with exit code 0. *Checked* by running those
+    lines of the script with a stand-in for the check. The old program stays in its folder.
+- **The other participants went missing when the sound output changed.** A meeting listened to the
+  output that was the default at Start. Windows leaves it there when the default moves, and an idle
+  output delivers nothing, so nothing reported an error. After each drain the recorder now looks
+  whether it records the output that is the default, and opens that one as well if it doesn't.
+  - Added, not swapped: a call can stay on the output that was chosen in the call app. The cost is
+    that sound on two recorded outputs at once is in the recording twice. For the same reason an
+    earlier output is opened again when its capture has ended, after a reset for instance. It is
+    known by its ID, which the vendored cpal now gives. Its name won't do: two monitors of the same
+    make can share one.
+  - Each output has a thread of its own that opens it, keeps it and looks a few times a second which
+    output is the default. The first version asked the sound system from the recorder's thread, which
+    also writes the file and answers Stop. A driver that never answers would have stopped all of it,
+    the microphone included, while the screen still said that it was recording. The recorder now
+    waits two seconds for an output to open, and one for it to close. At Start both devices get eight
+    seconds together, and the output at least one of them. Then it goes on, and the thread does the
+    rest when the driver answers. Nothing is recorded from an output after Stop, open or not.
+  - An output whose driver hasn't answered isn't asked again, so that threads don't pile up. Other
+    outputs can still open. On Windows the recorder registers the endpoint ID before reading its
+    friendly name and before looking up a known output again (KNEG-781). A test stalls the name
+    lookup while another output opens. A real driver hang has not been observed.
+    Once it has opened it is recorded too, whichever output is the default by then. A second version
+    forgot it when the default had moved on. One that was asked for at Start is let go instead: that
+    meeting records only the microphone.
+  - Sound on a new output is placed where the microphone is (`MixFeed::due`). The mixer alone does
+    that only after a whole silent second.
+  - An output that can't be opened is tried again after each of the first three drains, then after
+    every fifth, and reported as lost from the third on. One that is opened counts as missing until
+    the drain after, because only then it shows whether it really started. The screens say that the
+    current output isn't being recorded, not that system audio stopped, since an earlier one may
+    still be. They take it back when it works again, and the note keeps the times.
+  - An idle capture gets no signal, so it might never learn that its device has gone. The vendored
+    cpal now asks once a second.
+  - Rejected: Windows' own notifications about devices. They need new unsafe code, and the recorder
+    thread would still have to act on them.
+  - *Not done:* an output that was never the default. Windows can capture everything the computer
+    plays, whichever output it is on (process loopback), which needs new unsafe code. *Checked* with
+    simulated outputs through the recorder's own thread, and by opening this computer's real output
+    twice without starting it. *Not tried* with devices that come and go, nor with a driver that
+    really hangs.
+- **OpenAI's answers stopped before the recording did.** OpenAI gives GPT-4o Transcribe and GPT-4o
+  Mini Transcribe 2,000 output tokens per answer, and people report that the text just ends there,
+  after 8 to 10 minutes of speech, in an ordinary 200. Recordings were only cut at 25 MiB, which is
+  13.7 minutes, so a long one could lose the end of every full part and still be saved as complete.
+  - These models now get 250 seconds at a time: 2,000 tokens at 8 a second. The reports come to 3 or
+    4 a second. Twice that leaves room for fast speech and for languages that need more tokens for a
+    word. The 8 is a judgement, not a measurement.
+  - OpenAI says how many tokens an answer holds. One at the limit isn't taken as complete: that part
+    is sent again in halves, cut in a pause. If a stretch under a minute still fills the limit, the
+    whole fails and the recording is kept.
+  - More parts also mean more places to go wrong. People report that these models stop at a pause or
+    invent words where nobody speaks, and nothing in the answer shows it. A part without speech is
+    still sent: a wrong guess about silence would lose four minutes of speech.
+  - `route.rs` recognises `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` at any address, including
+    the `openai/` namespace and `-YYYY-MM-DD` snapshots. Private deployment names have no inferred
+    limit (KNEG-784). A registry entry would miss snapshots and alternate addresses. OpenAI's own
+    `chunking_strategy` is unused because the documentation leaves the per-part limit unclear.
+  - *Rests on* OpenAI's pages and other people's reports. *Not tried* with a key.
+  - OpenAI shuts down both models and Whisper on 26 February 2027, according to its page of
+    [deprecations](https://developers.openai.com/api/docs/deprecations). Nothing here replaces them
+    yet (KNEG-749).
+- **Local models that reason first left cleanup without an answer.** `llama-server` lets a model
+  reason whenever its chat template can, and the reasoning counts against the reply's limit. Cleanup
+  and summaries ask for no reasoning, but the local route dropped that. It affects 18 of the 35
+  local models, judged by their templates and model cards.
+  - *Measured* on the pinned b9763 with the application's own cleanup request, sent by a script, one
+    run each: Qwen3.5 2B and Qwen3 1.7B lost 6 of 6 cleanups after 12 to 21 seconds, the whole limit
+    spent on reasoning. With `enable_thinking: false` all 6 were answered in 1 to 4 seconds. Not
+    every answer was good: Qwen3 1.7B left one sentence almost as it was and dropped the last word
+    of another. *Read, not run:* summaries, anything inside the application, the larger Qwen models,
+    Gemma 4, GPT-OSS 20B and LFM2.5 8B MoE.
+  - Each local request now carries one word in `chat_template_kwargs`: `reasoning_effort: "low"` for
+    the two models that can't stop, `enable_thinking: false` for all others, so Qwen gets exactly
+    the request that was measured. The registry's `supportsThinking` isn't used: it misses nine of
+    the 18. The two that can't stop also get 1,024 tokens more, which is a judgement. It goes by the
+    selected model. Cleanup switches to it while holding the request lease and checks the server's
+    model again before sending text (KNEG-780). If switching fails or exceeds the preparation
+    deadline the dictation keeps its original wording. The menu names the two reasoning models.
+  - It is said in the request and not when the server starts. A later `llama-server` that doesn't
+    know the option wouldn't start. The price is that a field a later one ignores fails silently.
+    `thinking_budget_tokens` was rejected: it does nothing for GPT-OSS, and unfinished thoughts could
+    then be inserted as the cleaned text.
+  - LFM2 2.6B reasons for some prompts, according to its model card, and writes that into the answer.
+    Cleanup now throws such a reply away and inserts the text as it was said. *Read, not tried.*
+  - *Not changed:* Google's Gemini 3 models, Groq's GPT-OSS models and a server the person runs. All
+    can fail the same way (KNEG-748).
+- **A full disk was first mentioned at Stop.** A failed write was logged and counted, and nothing on
+  screen said so while the meeting ran. The page even said "Recording continues". The recorder now
+  publishes whether the file can be written, beside the captures that stopped: why it fails, how
+  much has been lost so far, and how many minutes there is room for when that is under an
+  hour. The meeting window, Meetings and Home say it.
+  - Recording goes on after a failed write, which answers KNEG-626. Each second is tried again, so
+    freeing space is enough. Stopping would lose what could still be recorded.
+  - A minimised meeting window comes back when saving stops. It lies on top of everything else, so
+    it waits five minutes before it does so again, and then only if the audio still isn't being
+    saved. *Read, not tried:* on Windows it shouldn't take the keyboard from another application,
+    because tao shows this window without activating it (the KNEG-298 entry). It may take it from
+    KnegisWhisper's own main window, so its minimise button gives up the keyboard. Otherwise the
+    next space typed there could hide the window again.
+  - A meeting doesn't start with room for less than five minutes. During a write failure all three
+    views show the reason, the loss and any space estimate under an hour. The API counts every failed
+    write. A gap without samples keeps the warning until a real write succeeds or the recorder
+    confirms that the microphone is missing. The latter gets its own warning.
+    The windows refresh the loss about every five seconds, with the changing figures outside
+    the panel's live announcement. When saving works, the small window warns only under ten minutes
+    so the warning leaves room for the capture and caption status (KNEG-783).
+  - A start that fails after Record was pressed on a meeting offer now leaves the offer on screen,
+    which says why. It used to hide the window with the reason in it.
+  - *Checked* with made-up write errors and made-up free space, through the recorder's own thread.
+    *Not tried* on a disk that is really full.
+- **Accounts with å, ä or ö in the folder name.** Their models are in a private folder in
+  `%ProgramData%`, which the application holds open so that nobody can replace it. The handle also
+  refused writing, and Windows then refuses to move a file into the folder, the application's own
+  finished download included: error 32, after the last byte. It now allows writing, as the handle
+  for the database copy already did. The access list still decides who may write, and the folder
+  still can't be replaced.
+  - The models of 0.2.0 are in a folder every account can write to, so nothing there is trusted.
+    **Install** copies one and uses the copy only if it matches the pin. That covers Whisper and
+    text models. The others are downloaded again. Parakeet and Nemotron are four files each, up to
+    about 680 MB a model. The speaker models are 27 and 6 MB, and the larger one isn't the one 0.2.0
+    used. Another account can hold a file there so that opening it never returns, so after 30
+    seconds the model is downloaded instead.
+  - A folder that can't be used no longer ends the start. Each use of a local model gets the reason
+    instead, and Diagnostics shows it. Only success is remembered, so a repaired folder works
+    without a restart.
+  - The folder for temporary audio no longer ends the start on Windows either, and is tried again
+    each time it's needed. Until it works, nothing can be imported, Parakeet and the streaming
+    model don't work, and long recordings are sent to Whisper whole. macOS and Linux still refuse
+    to start without it.
+  - Recordings stay in the profile, and the speaker program couldn't open them there, so speaker
+    labels never worked on such an account, in 0.2.0 either. It is now started in the recordings
+    folder and gets only the file's name. *Measured* with the program itself and a recording of six
+    seconds, in folders named `Håkan` and `Ωμέγα 日本`: the full path fails, and the name gives the
+    same answer as in a plain folder. The application's own code gave that answer too, in a test
+    that is run by hand. A temporary copy was rejected: it takes 115 MB for an hour, and it is the
+    whole meeting a second time.
+  - *Checked* with tests that use such a profile name in temporary folders. *Not tried* on a real
+    account with such a name.
+- **Search by meaning held the write lock for seconds, every minute.** Its clean-up was one `DELETE`
+  whose condition read a note's whole transcript again for each of its rows, and a `DELETE` takes
+  SQLite's only write lock before it knows whether there is anything to remove. A read that measures
+  each transcript once now finds what is stale, and the lock is taken only when there is something to
+  remove, for at most 500 vectors a pass.
+  - *Measured* with the application's SQLite 3.46.0 and nothing to remove, one run each: a meeting of
+    3,600 lines went from 1.1 seconds to 3 ms, and one of 7,200 lines from 7.8 seconds to 6 ms.
+    Removing 500 vectors took 6 to 20 ms. The meetings were invented. *Not tried* with a real
+    library.
+  - Several rounds in one pass were rejected. SQLite has no queue for the lock, and a waiting save
+    may ask only every tenth of a second, so rounds back to back hold it up like one long write.
+  - Skipping the clean-up while no `updated_at` has moved was rejected too: moving a note to Trash
+    leaves `updated_at` alone.
+  - A note that comes back from Trash between the read and the delete can lose its vectors. The pass
+    that follows makes them again.
+- **Naming a speaker was slow, and a search could stop working: one cause.** Migration 0030, which
+  is in no release, turned on the option `secure-delete` in the search indexes, so that deleted
+  words leave them at once. Every later change to a note then cost many times more, and the bundled
+  SQLite, 3.46.0, can misread the option once the places of one word in one row take 128 bytes: when
+  the row is written again, the old entry stays. That was *measured* from 64 times in a long
+  meeting, and from 126 when the word comes every few words. After a generated meeting of an hour was
+  renamed and then deleted, every search for "the" failed with "database disk image is malformed"
+  (KNEG-750). SQLite's check also calls a sound index damaged with this option. The copy made before
+  an upgrade must pass that check, so one deleted dictation was enough for the next upgrade to
+  refuse to open the database. Migration 0031 turns the option off and makes the indexes again. A
+  permanent deletion now merges the affected indexes before the row deletion commits (KNEG-779).
+  If that fails the row remains, along with any recording, and the caller gets an error. Emptying
+  Trash does this per note. The checkpoint and removal of pre-upgrade copies still follow commit.
+  A damaged search index no longer stops an upgrade.
+  - *Measured* before the transaction change with generated meetings of 9,000 words, comparing
+    schemas 30 and 31 in a library of 60 hours, naming a speaker 84 and 8 ms, saving a note 33 and 3 ms, 24 names at
+    once 3.1 and 0.2 s, Delete forever 66 and 78 ms. With 200 hours, Delete forever took 101 and
+    192 ms.
+  - *Checked* also with random edits and deletions, comparing each search with an index made anew.
+    With the option, both runs on a small library gave wrong answers. Without it none did.
+  - The first version only merged, and that isn't enough. FTS5 drops the marks only when it writes
+    the last level of an index. After a save or a deletion larger than what was indexed before it, a
+    long meeting or Clear history for instance, it writes a lower one and copies the marks with their
+    words. The next merge finds one part and does nothing. Such an index is now made again. So is a
+    damaged one, which ended the merge before the others had their turn. Comparing searches couldn't
+    show any of this, because a marked word isn't found.
+  - *Measured* in the application's code by looking for each deleted word in the file, in 24 runs of
+    random use: words stayed after 44 of 499 deletions with a merge alone, and after none now.
+    Making both note indexes again took 1 s in a library of 200 hours. That is rare there: in 142
+    deletions from generated libraries of 20 and 200 hours, no index with anything in it needed it.
+  - Keeping the option and writing the old and the new row in separate steps was rejected. It passed
+    the same test, but every trigger would need it, the cost would stay, and SQLite has corrected
+    more faults in the option since.
+  - Text that an edit replaces can now stay in the index, marked, until something is deleted for
+    good. SQLite's own merges mostly copy it along.
+  - *Found* on the way, and older than this change: SQLite can leave a copy of a deleted line in the
+    unused part of a page (KNEG-751).
+- **After a file was copied, no dictation was inserted.** Since 26 November the clipboard isn't
+  borrowed when it holds something that can't be copied aside. Some pictures are like that, and for
+  them the text is typed directly. A copied file only got a refusal, with a message that the
+  clipboard was busy. The text is now typed whenever the contents can't be copied aside, also when a
+  program announces text but doesn't hand it over. Copying the file's formats aside was rejected:
+  several belong to Explorer, and nothing says that they mean the same when another program puts
+  them back. So was pasting anyway, as v0.2.0 did: the dictated text then took the file's place.
+  *Still refused:* text with line breaks or tabs, because a typed Enter can send a message, text of
+  more than 16,384 characters, and any text while Ctrl, Alt, Shift or the Windows key is down or
+  when another window has taken the focus. The message now says that the clipboard had to be kept and
+  that typing wasn't possible, in general terms, because the formats don't tell what was copied.
+  *Not changed:* a clipboard with text is still borrowed, so a file or formatting beside the text is
+  lost. *Checked* on a private clipboard with a list of files: the contents stay, and typing is
+  asked for once. A stand-in takes that call, so no key is sent. *Not tried:* a file copied in
+  Explorer itself, or the typing in another program. If the cursor isn't in a text field there, the
+  typed letters can work as shortcuts, which a paste doesn't do.
+  - The clipboard test makes a hidden window station of its own and refuses one that exists. A
+    running browser can hold that one, as Edge did here in the background. The checks above used a
+    temporary copy of the test that joined it while its clipboard was empty.
+- **An export to a USB stick was refused, and each try left an empty folder there.** On Windows an
+  export is written in a folder limited to the person's account, and the limit is read back. FAT32
+  and exFAT store no access lists, so that could never succeed, and the way out skipped the
+  clean-up. Windows is now asked whether the drive stores them. Where it doesn't, the file gets the
+  access of its folder. The clean-up now also runs when making the folder fails, on every system.
+  - Replacing a file there had two more faults behind the first. FAT makes a file's number from its
+    place in a folder, so the file that was moved aside looked like another one. When the number no
+    longer matches, the handle from the selection is now asked for the new one. A deleted file also
+    keeps its name there until the last handle to it closes, and the last one was ours. It is now
+    closed before the file is deleted.
+  - *Seen* on the share that WSL offers, the one real place without access lists that was at hand.
+    It deletes by the name a handle was opened with. With our handle still open, the old file
+    stayed and the new export was deleted, though the export was reported as saved. The first
+    version of this fix did that, and every ordinary test passed.
+  - Every network share is treated the same way. The computer behind it may not know this account,
+    and then the list can shut out whoever made the file. Trying the list first and going on without
+    it was rejected: it can leave a folder there that the person may not remove, and on this
+    computer's own drives it would turn a refusal into an open file. The price: on a share that does
+    know the account, as inside a domain, the file is now as open as its folder, as in v0.2.0.
+  - Windows is asked by drive letter. A folder that is a link or a mounted drive is refused already,
+    so the letter names the right drive.
+  - Every folder above the chosen one was held open too. On many company shares a person may only
+    pass through those to reach their own, so the export failed there. Such a folder is now left
+    out, unless it is seen to be a link. A first version left a closed link out as well, and whoever
+    made it could have pointed it elsewhere while the export was written. A link inside a closed
+    folder can't be seen, and refusing whatever can't be seen would refuse two closed folders in a
+    row. Windows doesn't rename a folder while one in it is held. A Samba server before 4.22, as in
+    many NAS boxes, does unless `strict rename` is on.
+  - The same goes for a file chosen for import. Some shares also can't give its resolved path below
+    such a folder, Windows Server 2016 and older according to Microsoft. The chosen path is used
+    then.
+  - *Not changed:* on macOS and Linux such a folder still stops an import, and an export from the
+    dialog, because each folder above is opened for reading there (KNEG-771).
+  - The application holds the folders above its own data as well, and that refused writing. While it
+    ran, no program could rename a file directly in the home folder, and since `f34f231` an export
+    there failed for the same reason. Those handles now allow writing. The folder for temporary
+    audio still refuses it.
+  - *Rests on* Microsoft's pages for FAT32, exFAT and shares. *Checked* with tests that stand in for
+    a drive without access lists and for a number that no longer matches, and on WSL's share with new
+    and replaced files, from the dialog and from the command line, also below a folder closed to the
+    person, where it gives no resolved path either. *Not tried* with a real stick, or a share on
+    another computer. The ignored test in `kw-security` does that, see `DEVELOPMENT.md`.
+- **A file chosen for import stayed open until the application quit.** What lets an import read a
+  path also holds the file open, so that the file imported is the one that was chosen. Only a 33rd
+  choice ever ended that, so a USB stick couldn't be ejected and a deleted recording kept its space.
+  It now ends when the import has succeeded, when another file is chosen in its place, or when the
+  page or the window closes. A failed import keeps it for the next try. Not in v0.2.0: the open file
+  came with `f34f231`.
+  - Nothing told Rust that the page had closed, so there is one new command, `release_import_files`.
+    An import that is running has its own hold until it has made its private copy, so leaving the
+    page doesn't disturb it.
+  - Closing the window only hides it. Each pick has a release ID so the page can let go of an
+    unused recording or database while keeping the one being imported available for retry. A late
+    release cannot close a new selection of the same file (KNEG-786). The dialog
+    now belongs to the window, which on Windows can't be closed or used while a file is being chosen.
+  - Remembering the file's identity and opening it again was rejected. An identity is only certain
+    while the file is open, as the notes in the `same-file` crate say, so another file could pass as
+    the chosen one. A time limit was rejected in the KNEG-80 entry, for reasons that still hold.
+  - A reload of the page runs no clean-up, and the installed application reloads with F5. So the main
+    window also lets go when it starts.
+  - *Not done:* a shared folder with recordings. Its file stays open from the preview until the
+    person imports or cancels, also while the window is closed, because the recordings are copied
+    only after the confirmation.
+  - The tests look at the hold itself. *Not tried* with a real USB stick.
+- **Quitting during a download left its file for good.** Each download has a folder of its own and
+  removes it when it ends, but Quit and a crash end the process first. A folder can hold 19.8 GB,
+  each new try made another, and nothing looked for them. The start now finds them while it holds
+  the lock on the data folder, before anything can begin a download, and removes them in the
+  background.
+  - That lock covers one profile, and a test profile often borrows the installed application's
+    models through a link. So a download also holds a lock in the folder it downloads into,
+    `model-downloads.lock`, and nothing is removed there while one does. Another account that uses
+    the folder may only read that file, which is enough for the lock. Going by age was rejected,
+    because a download may now take hours.
+  - Startup resolves a shared models folder once and skips links under it. It checks generated
+    names and contents for models and Known voices. Both require a marker written in a new
+    folder under the download or installation lock. Unmarked folders stay, including older
+    Known voices stages, development downloads and downloads on drives without locking.
+    The background job checks that the folder, marker and files are still the ones found at
+    startup before removing any payload. It checks each file again at removal and deletes
+    only individual files and empty folders (KNEG-778).
+  - For 0.1.1 and 0.2.0 it recognizes only the exact partial filenames in the folders those
+    releases used. The Sherpa archives and Pyannote partial date from 0.1.1. On Windows an
+    open file stays. An account with å, ä or ö in its folder name had its files in the shared
+    folder, where they stay, like its models.
+  - Parakeet, Nemotron and Pyannote Segmentation keep their unfinished folder until the same model
+    is installed again, as before: its name is fixed, so a late removal could hit a new download.
+    The same goes for tools such as ffmpeg.
+  - *Checked* with small files, one test ending a real process. *Not tried* with a real download, or
+    with 20 GB on a slow disk.
+- **Live captions stopped after 10,000 messages.** The live limit counted every message a cloud
+  service had sent, previews included, and gave nothing back, while the page still said that the
+  captions were running. *Estimated* at about one message a word: an hour of talk with OpenAI, hours
+  with Deepgram. The recording and the saved note don't go through that limit. In v0.2.0 only
+  Deepgram had it. The others got it with `f34f231`.
+  - The limit is now on what waits. `kw_meeting_core::live` charges an event when it is sent and
+    gives the charge back when it is taken, so neither a client nor the pump can forget to. The
+    numbers are the same, 10,000 events and 16 MiB, and the local clients now have them too.
+  - The warning in the log comes once until everything waiting was taken. Before, the next event let
+    in ended a stretch (KNEG-109). A full stream lets one in for each one taken, so that rule would
+    log every time.
+  - No new notice. A pump that stands still takes no audio either, so the audio feed is full within
+    seconds, long before 10,000 ordinary captions wait. When the pump runs again, the feed ends the
+    cloud captions with its own notice.
+  - Given up: the old total also limited how much a service could push on to the two windows. The
+    pump hands each caption straight to `window.eval`, which has no limit of its own. The local
+    clients have always reached the windows that way.
+  - Rejected: a channel with a fixed number of places, because it counts events, not bytes, and one
+    message may be 1 MiB. Letting every final through a full channel, because a service that sends
+    only finals then has no limit. A notice at 10,000, because it announces the fault and keeps it.
+  - *Rests on* tests with invented messages. No meeting of that length was run against a service.
+- **Find in a long transcript often went back to its first match.** Where a new query starts is
+  found by halving the matches, which needs every match after the right one to answer yes. Since
+  `f34f231` a long transcript is drawn a page at a time, and a match on a later page has no line to
+  measure, so it answered no. The search ran off the end and fell back to the first match. A match on
+  another page now goes by its row, and only lines on the drawn page are measured. Asking the matches
+  one by one was rejected: it still finds nothing when the next one is on a later page. Not in v0.2.0,
+  which has no pages. Turning a page by hand or clearing Find starts the next query from the
+  visible lines. Stepping through matches and refining the query keep the current match.
+  While a new search is pending, Enter and the step buttons cannot jump to a match from the
+  previous search (KNEG-785).
+  The mounted panel test uses simulated pages. A recording stored as one long line still starts at
+  the first match within that line.
+- **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
+  only when something else was wrong too, such as captions that had stopped. Only the function that
+  writes the sentence had a test. The page itself has one now.
+- **Local cleanup looked as if it wasn't set up.** The status asked whether a text model was
+  running, which was the right question until a dictation could start one (KNEG-724). After each
+  start of the application and each idle stop it said "needs setup", greyed out **This computer**
+  and turned a fully local setup into "Unknown". It now asks what summaries ask: are the text
+  engine and the chosen model installed? If another model happens to be running while the chosen
+  one is missing, the running model cannot substitute for the one the person chose. The
+  installed models come first in the list, since the first one is used until somebody chooses.
+  *Not tried* in the window.
+- **The cleanup menu could show one model and save another**, the old provider's after a change. The
+  shown one is now saved, also for pairs that v0.2.0 stored. It matters more than before, because the
+  stored model is now the one a dictation starts. A provider without a list keeps the stored name:
+  Azure goes by its deployment, and Rust refuses a setting without a model. A name typed for the
+  person's own server goes when the address does. What isn't repaired is a local model that v0.2.0
+  stored because it was first in the list, installed or not: the CHANGELOG asks people to check.
+
 ## 2026-12-25 — Smaller faults a person would notice (KNEG-721, KNEG-724 to KNEG-726)
 
 - **A failure nobody saw.** With the floating microphone off, the dictation box closed when the
@@ -55,7 +449,8 @@ maintained in place rather than appended to, because its purpose is to be curren
   xAI's documentation moved to `docs.grok.com` and names `api.grok.com`; both hosts answer, and
   ours stays `api.x.ai`, the one `NETWORK_BOUNDARY.md` lists. *Not tried* with a key.
 - **Deepgram.** `KeepAlive` goes out after four seconds without audio, also in a paused meeting.
-  Deepgram closes at about 12. *Reused* from their page, *not tried* live. No client reconnects.
+  Deepgram closes at about 12. *Reused* from their page, *not tried* live. OpenAI's
+  connection is renewed before its time limit; no client opens one again after an unexpected drop.
 - **Panics.** The release profile aborted, so the recorder recovery of KNEG-116 only worked in
   builds nobody runs. It now unwinds. *Measured:* the Windows program grows from 15.0 to 25.8 MB,
   and from 5.4 to 7.3 MB compressed with LZMA. That was judged worth a meeting that survives. A build
@@ -342,11 +737,12 @@ it (X-3).
   no local engine as `NothingTranscribed`, which is what a quiet room gets. Failing such a meeting
   explicitly instead would change finalisation in `meeting.rs`, which belongs to plan 2. So that
   stricter outcome waits for plan 2.
-* **Two budgets.** The live stream keeps `TranscriptBudget`, unchanged: cumulative, 16 MiB and
-  10,000 events, and admission before forwarding. It no longer counts gaps; its refusals are
-  counted for the debug line only. The retained store has its own ceilings, the same numbers. A
-  slot costs one event plus its text, speaker and key bytes, and a revision refunds the old charge,
-  so a long meeting of revisions no longer fills it. A refused revision changes nothing.
+* **Two budgets.** The live stream keeps `TranscriptBudget`: 16 MiB and 10,000 events, and
+  admission before forwarding. It was cumulative until 2026-12-28 and now counts what waits to be
+  shown. It no longer counts gaps; its refusals are counted for the debug line only. The retained
+  store has its own ceilings, the same numbers. A slot costs one event plus its text, speaker and
+  key bytes, and a revision refunds the old charge, so a long meeting of revisions no longer fills
+  it. A refused revision changes nothing.
 * **Gaps are unresolved losses, decided at `finish`.** A key's refused revision that nothing
   superseded (for OpenAI only a final supersedes a refused delta, because the missing words sit
   inside the text). A refused new key that never got a slot. An anonymous stretch on an identified
@@ -1186,9 +1582,10 @@ fills partway can't shift every later sample by a byte. The recorder keeps the f
 The note's recording details and the Stop outcome say how much is missing. The note also says
 when the transcript, made from the recording, is missing it too.
 
-- *Not changed.* Recording goes on after a failed write. That keeps the live transcript, and a
-  full disk fails every later write too, so it is a decision for later, not part of this fix:
-  KNEG-626.
+- *Not changed.* Recording goes on after a failed write, which since KNEG-736 is the decision
+  (KNEG-626). Each second is tried again, so saving resumes by itself once the disk has room, and
+  stopping would lose what could still be recorded. It doesn't keep the live transcript: a failed
+  write ends the captions, because their times no longer match the file.
 - *Not verified.* The partial write is tested through an injected write that lands three bytes.
   No disk was filled.
 
@@ -4628,14 +5025,15 @@ not evidence of a native dialog or playback check.
 > not *obtain* a path (`capabilities/default.json` is `["core:default"]` and nothing else) but
 > nothing *checked* that, so a compromised renderer could name any readable file and, with a cloud
 > transcription provider configured, watch it leave the machine. `commands::DialogGrants` now
-> records the canonical form of every dialog-returned path for the life of the process and those
-> three commands — **the only three in the application that accept a path**, enumerated rather than
-> assumed — refuse anything else. Session-lifetime because retry-after-failure exists today,
-> count-bounded rather than timed for `meeting::Watcher::offered`'s reason, and keyed on
-> `canonicalize` because `display()` is lossy — the cost being that a path whose name does not
-> survive `display()` is refused outright. Four unit tests assert the policy; **only a real call
-> against the running application proves it is consulted**, which is still open as item 1 under
-> `BENCH_CHECK.md`'s Task 12 heading. See "a path the renderer could invent" below.
+> records the exact string of every dialog-returned path, and holds its file open, for as long as
+> the screen can import it. Those three commands — **the only three in the application that accept a
+> path**, enumerated rather than assumed — refuse any other string, and any other file. A failed
+> import keeps the grant because retry-after-failure exists today, and no time limit ends it for
+> `meeting::Watcher::offered`'s reason. A path whose name does not survive `display()` is refused
+> outright, because `display()` is lossy. Tests assert the policy, and one of them calls all three
+> commands through a mock window (KNEG-108). **The same call in the running application** is still
+> open as item 1 under `BENCH_CHECK.md`'s Task 12 heading. See "a path the renderer could invent"
+> below.
 >
 > **Task 19 audited every manifest entry whose `status` asserts a working implementation exists**
 > (`verify-parity.mjs`'s `ACTIVE` set) and found three more instances of the same overclaim
@@ -8742,8 +9140,9 @@ Two details make that more than a detail:
 
 - **A refusal is not final.** The byte ceiling is a total, so a short event can still be admitted
   after a long one was turned away. Two holes with transcript between them are two holes, so the
-  flag has to close when something gets through. (The *event* ceiling is final once reached, since
-  every event costs one.)
+  flag had to close when something got through. (The *event* ceiling was final once reached, since
+  every event cost one for good.) Since 2026-12-28 both limits are on what waits, and the flag
+  closes when everything waiting was taken (KNEG-745).
 - **One flag per capture, not one per session.** The microphone can be dropping while the system
   audio is still being admitted. A single shared flag would end the microphone's stretch on the
   strength of somebody else's frame, and the two captures are not the same hole.
@@ -9396,6 +9795,14 @@ Three implementation choices, each of which had a plausible alternative that is 
   that had already lost information. Both the insert and the check go through `std::fs::canonicalize`
   — which on Windows returns the verbatim `\\?\C:\...` form, so both sides must canonicalise or a
   canonical path gets compared against a raw one and never matches.
+
+> **Superseded 2026-12-28.** The first two points describe a grant that lasted until the
+> application quit. It has since come to hold the chosen file open, which kept a USB stick from
+> being ejected. It now ends when the import has succeeded, when another file is chosen in its
+> place, or when the page or the window closes, and the bound of 32 is gone. The arguments against
+> single-use and against a time limit still hold. The third point had ended before: since 2026-11-12
+> the exact string is recorded, and since 2026-11-26 the file it leads to is compared with the one
+> that is held open. See the 2026-12-28 entry.
 
 ### What the lossy path costs, stated rather than buried
 

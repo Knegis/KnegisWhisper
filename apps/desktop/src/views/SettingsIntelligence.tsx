@@ -281,7 +281,7 @@ export function SettingsIntelligence({
             {dispatch.more ? <p>{dispatch.more}</p> : null}
             <p>
               {local ? (
-                "It runs on this computer and needs no key. Start a model under Local text models."
+                "It runs on this computer and needs no key. Install models under Local text models. They start by themselves when needed."
               ) : p.credentialSlot ? (
                 <>
                   Its key is in the credential slot <code>{p.credentialSlot}</code>.
@@ -333,9 +333,8 @@ export function SettingsIntelligence({
               value={provider}
               onChange={(e) => {
                 setDraftProvider(e.target.value);
-                // The previous provider's model does not exist on the new one.
-                // Rust would refuse the pair; clearing it here means the user
-                // sees the new provider's list rather than an error.
+                // The previous provider's model does not exist on the new one, so
+                // the new one's first is filled in (`cleanupFields`).
                 setDraftModel(null);
               }}
             >
@@ -438,7 +437,7 @@ export function SettingsIntelligence({
         {usable.length === 0 ? (
           <p className="caveat">
             No provider can be used yet. Choose one above and add its key, or
-            start a model under Local text models.
+            install a model under Local text models.
           </p>
         ) : null}
       </section>

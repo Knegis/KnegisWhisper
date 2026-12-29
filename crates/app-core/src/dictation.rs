@@ -100,8 +100,8 @@ pub enum InsertionFailure {
     Unsupported,
     #[error("The clipboard was busy or couldn’t be restored safely.")]
     Clipboard,
-    #[error("The image was left on the clipboard. Direct text input was unavailable.")]
-    PreservedImage,
+    #[error("The clipboard had to be kept, and typing wasn’t possible.")]
+    PreservedClipboard,
     #[error(
         "The destination couldn’t accept the text. Check for a partial insertion before copying."
     )]

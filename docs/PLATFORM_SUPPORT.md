@@ -171,7 +171,7 @@ And one that is this project's own, recorded 2026-09-08 (KNEG-221):
 | Capability | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Microphone | `cpal` | `cpal` | `cpal` |
-| System audio | Default output through WASAPI loopback using `cpal` | Unsupported | PulseAudio or PipeWire monitor input, unverified |
+| System audio | Default output through WASAPI loopback using `cpal`. A changed default is followed, tested with simulated devices only | Unsupported | PulseAudio or PipeWire monitor input, unverified |
 | Acoustic echo cancellation | None | None | None |
 
 There is no echo cancellation. The WebRTC APM helper is deferred (`platform:aec` in
@@ -185,7 +185,7 @@ the answer names the device that would be captured rather than describing the pl
 
 | Platform | Mechanism | State |
 | --- | --- | --- |
-| Windows | WASAPI loopback on the default output device, through `cpal` | **verified** — 97 920 samples at 48 kHz stereo, peak 1.0, captured from a real playback |
+| Windows | WASAPI loopback on the default output device, through `cpal` | **verified** — 97 920 samples at 48 kHz stereo, peak 1.0, captured from a real playback. Going on with another output when the default changes is tested with simulated devices only |
 | Linux | a PulseAudio or PipeWire `.monitor` source, which `cpal` lists as an ordinary input | ⚠️ written, **unverified** — reported as `unverified: true` so no screen can present it as tested |
 | macOS | none available | ⚠️ **unsupported**, and it says why: `AudioHardwareCreateProcessTap` (14.4+) or a user-installed virtual device, neither exposed by `cpal` |
 
@@ -598,7 +598,7 @@ registers, and the screen says why.
 
 | Platform | Implementation state | What the application does |
 | --- | --- | --- |
-| Windows | **Built and verified** | Borrows the clipboard, sends `Ctrl+V` with `SendInput`, then restores the previous clipboard value only if the user has not replaced it in the meantime. The non-activating overlay leaves the target application focused; there is no separate foreground-window restore step. |
+| Windows | **Built and verified** | Borrows the clipboard, sends `Ctrl+V` with `SendInput`, then restores the previous clipboard value only if the user has not replaced it in the meantime. With a copied file, or anything else that is neither text nor a picture that can be put back, the clipboard is left alone and `SendInput` types the text instead. Text with line breaks or tabs, text of more than 16,384 characters, and any text while Ctrl, Alt, Shift or the Windows key is down or after the focus has moved isn't typed. It is kept for copying. A test on a private clipboard checks that the contents are left alone and that typing is asked for once. The typing itself has not been tried in another program. The non-activating overlay leaves the target application focused; there is no separate foreground-window restore step. |
 | macOS | **Not implemented** | `kw_platform::paste_keystroke()` returns `None`, so the application reports text insertion as unsupported. No `CGEvent` or Accessibility path is written. |
 | Linux X11 | **Not implemented** | `kw_platform::paste_keystroke()` returns `None`. No XTEST or `xdotool` path is written. |
 | Linux Wayland | **Not implemented** | `kw_platform::paste_keystroke()` returns `None`. No RemoteDesktop portal, `ydotool`, or `wtype` path is written. |
@@ -1161,8 +1161,14 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
 - **A non-ASCII character in the path of a file the native ASR binaries open** stops them opening
   it. Both `whisper-server` and `sherpa-onnx-offline` exit 127; whisper says nothing at all past
   `loading model from ...`, sherpa says `Errors in config!` for a model and `Failed to read '...'`
-  for audio. The model cache and the audio scratch directory relocate to `%ProgramData%` when the
-  user data path is affected, which any Windows account with a non-ASCII username will be.
+  for audio. The model cache and the audio scratch directory relocate to private folders in
+  `%ProgramData%` when the user data path is affected, which any Windows account with a non-ASCII
+  username will be. Recordings stay in the profile, so the speaker program is started in their
+  folder and given only the file's name. If the folder for models can't be used, the application
+  opens without local
+  models and says why when one is needed. A Whisper or text model that version 0.2.0 kept in the
+  shared `%ProgramData%\KnegisWhisper\cache` is copied when it is installed again, if it still
+  matches its pin.
 
   **Measured 2026-08-31, and it is narrower than this section claimed until then.** The rule was
   carried from upstream as "non-ASCII **or space**", applied to the binaries' own directory as well
@@ -1181,5 +1187,7 @@ the repository is public. See `docs/COMPLETION_PLAN.md` phase 9 for remaining ch
 
   Re-runnable: `cargo run -p kw-storage --example native_path_probe`. **Still unmeasured:** a real
   Windows account whose *own name* is non-ASCII, as opposed to a directory underneath an ASCII one.
-  The relocation is what that would exercise, and nobody has an account like it.
+  The relocation is what that would exercise, and nobody has an account like it. Installing into
+  the relocated folder, the copy from 0.2.0 and a folder that can't be used are covered by tests
+  only.
 - Upstream uses `tauri-nspanel`. KnegisWhisper does not currently include that dependency.

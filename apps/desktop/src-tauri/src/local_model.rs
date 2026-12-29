@@ -264,6 +264,15 @@ impl ServerUsers {
         }
     }
 
+    /// [`Self::begin`], or `None` when a change is still running after `limit`.
+    pub async fn begin_within(
+        &self,
+        user: ServerUser,
+        limit: std::time::Duration,
+    ) -> Option<ServerUse> {
+        tokio::time::timeout(limit, self.begin(user)).await.ok()
+    }
+
     fn counted(&self, user: ServerUser) -> Counted {
         if let Some(count) = self.counts.get(user.index()) {
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -320,6 +329,12 @@ impl std::fmt::Debug for LocalTranscription {
     }
 }
 
+/// What a refused dictation says when the folder for local models can't be
+/// used. Short: the dictation box shows four lines for a few seconds. Also
+/// shown when a kept recording is tried again, so it doesn't say that nothing
+/// was recorded. Diagnostics has the reason and what to do about it.
+pub(crate) const NO_MODEL_FOLDER: &str = "Local dictation doesn't work now. The app can't use its folder for models. Settings > Diagnostics says why and what to do.";
+
 pub(crate) async fn check_remembered(db: &kw_storage::Db) -> Result<(), String> {
     const SETUP: &str = "Choose and install a local model in Dictation setup before recording. Nothing was recorded.";
     let Resume::Model(id) = model_to_resume(db).await else {
@@ -332,7 +347,8 @@ pub(crate) async fn check_remembered(db: &kw_storage::Db) -> Result<(), String> 
         .iter()
         .find(|m| m.id == id)
         .ok_or(SETUP)?;
-    let path = models::model_path(&paths::model_cache_dir().path, model);
+    let cache = paths::model_cache_dir().map_err(|_| NO_MODEL_FOLDER)?;
+    let path = models::model_path(&cache.path, model);
     let meta = std::fs::metadata(path).map_err(|_| SETUP)?;
     let catalog = Catalog::shipped().map_err(|_| SETUP)?;
     if !meta.is_file()
@@ -355,11 +371,7 @@ impl LocalTranscription {
         policy: kw_network_policy::NetworkPolicy,
         vad_model: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
-        Self::with_scratch(
-            policy,
-            vad_model,
-            paths::audio_temp_dir().map_err(|e| e.to_string())?,
-        )
+        Self::with_scratch(policy, vad_model, None)
     }
 
     /// Run once at startup, before any consumer tries to locate a binary.
@@ -374,13 +386,13 @@ impl LocalTranscription {
 
     /// For tests elsewhere in the crate, such as the meeting runtime harness:
     /// scratch audio and process records in `dir`, and nothing under the
-    /// real data directory, which [`Self::new`] prepares on construction.
+    /// real data directory, which [`Self::new`] uses.
     #[cfg(all(test, feature = "tauri-test"))]
     pub(crate) fn in_directory(
         policy: kw_network_policy::NetworkPolicy,
         dir: &std::path::Path,
     ) -> Result<Self, String> {
-        let mut local = Self::with_scratch(policy, None, dir.join("audio"))?;
+        let mut local = Self::with_scratch(policy, None, Some(dir.join("audio")))?;
         local.pids = PidStore::new(dir);
         Ok(local)
     }
@@ -388,7 +400,7 @@ impl LocalTranscription {
     fn with_scratch(
         policy: kw_network_policy::NetworkPolicy,
         vad_model: Option<std::path::PathBuf>,
-        scratch: std::path::PathBuf,
+        scratch: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
         let catalog = Catalog::shipped().map_err(|err| err.to_string())?;
         Ok(Self {
@@ -510,7 +522,9 @@ pub fn bundled_vad_model(resource_dir: Option<&std::path::Path>) -> Option<std::
 pub struct SpeechTools {
     model: Option<std::path::PathBuf>,
     tool: std::path::PathBuf,
-    scratch: std::path::PathBuf,
+    /// Where recordings are staged for the finder. `None` is the application's
+    /// own folder for temporary audio, asked for when a recording needs it.
+    scratch: Option<std::path::PathBuf>,
 }
 
 impl SpeechTools {
@@ -520,7 +534,7 @@ impl SpeechTools {
     pub fn new(
         model: Option<std::path::PathBuf>,
         sidecars: &std::path::Path,
-        scratch: std::path::PathBuf,
+        scratch: Option<std::path::PathBuf>,
     ) -> Self {
         Self {
             model,
@@ -550,11 +564,24 @@ impl SpeechTools {
         if !self.tool.is_file() {
             return None;
         }
+        let scratch = match &self.scratch {
+            Some(dir) => dir.clone(),
+            // Not asked for at the start: one that can't be used now may work
+            // later, and without it the recording is still sent whole.
+            None => paths::audio_temp_dir()
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        %error,
+                        "no folder for temporary audio; this recording is sent whole"
+                    );
+                })
+                .ok()?,
+        };
         Some(Arc::new(kw_transcription_core::speech::SpeechFinder::new(
             self.tool.clone(),
             model,
             VadConfig::default(),
-            self.scratch.clone(),
+            scratch,
         )))
     }
 }
@@ -941,7 +968,9 @@ pub async fn local_model_status(
     local: State<'_, Arc<LocalTranscription>>,
 ) -> Result<LocalStatus, String> {
     let cache = paths::sidecar_dir();
-    let models_dir = paths::model_cache_dir();
+    // No folder for models means that none is installed. The rest of this
+    // answer is still true, and installing one says what is wrong.
+    let models_dir = paths::model_cache_dir().ok();
 
     let availability = Availability::of(&local.catalog, SIDECAR);
 
@@ -951,7 +980,7 @@ pub async fn local_model_status(
     let server_installed = !matches!(freshness, kw_sidecar::Freshness::NotInstalled);
 
     let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-    let root = models_dir.path.clone();
+    let fell_back = models_dir.as_ref().is_some_and(|dir| dir.fell_back);
     let models = tokio::task::spawn_blocking(move || {
         registry
             .local_asr
@@ -962,7 +991,9 @@ pub async fn local_model_status(
                 name: model.name.clone(),
                 size_mb: model.size_mb,
                 recommended: model.recommended,
-                installed: models::is_installed(&root, model),
+                installed: models_dir
+                    .as_ref()
+                    .is_some_and(|dir| models::is_installed(&dir.path, model)),
                 verified_by: VerifiedBy::declared_for(model),
             })
             .collect()
@@ -989,7 +1020,7 @@ pub async fn local_model_status(
             None
         },
         install_dir: cache.path.display().to_string(),
-        install_dir_fell_back: cache.fell_back || models_dir.fell_back,
+        install_dir_fell_back: cache.fell_back || fell_back,
     })
 }
 
@@ -1064,7 +1095,8 @@ pub async fn local_model_install(
         .ok_or_else(|| format!("{model_id:?} is not a model this build knows about"))?;
 
     let sidecars = paths::sidecar_dir();
-    let models_dir = paths::model_cache_dir();
+    // First, so nothing is downloaded that has nowhere to go.
+    let models_dir = paths::model_cache_dir().map_err(|err| err.to_string())?;
 
     let download = crate::activity::Download::begin(&app, "speech", &model_id).await?;
     let result = async {
@@ -1151,6 +1183,22 @@ pub async fn local_model_install(
             let verified_by = VerifiedBy::declared_for(model);
             emit(InstallProgress::Done { verified_by });
             return Ok(verified_by.as_str().to_owned());
+        }
+        // The same file, kept by an earlier version where every account could
+        // write, saves the download once a private copy of it matches the pin.
+        if let models::Integrity::Pinned { digest, size_bytes } = models::integrity_for(model) {
+            let reused = crate::earlier_models::reuse(
+                &models::model_path(&models_dir.path, model),
+                size_bytes,
+                digest.as_str(),
+                &mut || emit(InstallProgress::Verifying),
+            )
+            .await;
+            if reused {
+                let verified_by = VerifiedBy::declared_for(model);
+                emit(InstallProgress::Done { verified_by });
+                return Ok(verified_by.as_str().to_owned());
+            }
         }
         let installed = models::install(&local.policy, model, &models_dir.path, &mut |p| {
             emit(match p {
@@ -1498,7 +1546,7 @@ impl Revive for ReviveForMeeting {
             .await
             .ok()
             .flatten();
-        let models_dir = paths::model_cache_dir();
+        let models_dir = paths::model_cache_dir().map_err(|err| err.to_string())?;
         let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
         let installed: Vec<String> = registry
             .local_asr
@@ -1933,7 +1981,8 @@ impl LocalTranscription {
             .find(|m| m.id == model_id)
             .ok_or_else(|| format!("{model_id:?} is not a model this build knows about"))?;
 
-        let model_path = models::model_path(&paths::model_cache_dir().path, model);
+        let models_dir = paths::model_cache_dir().map_err(|err| err.to_string())?;
+        let model_path = models::model_path(&models_dir.path, model);
         if !local::model_is_present(&model_path.display().to_string()) {
             // Checked here rather than left to the server, whose failure for a
             // missing model is an exit during startup with the reason buried in
@@ -2163,7 +2212,7 @@ mod tests {
         let mut local = LocalTranscription::with_scratch(
             kw_network_policy::NetworkPolicy::new().unwrap(),
             None,
-            records.path().join("audio"),
+            Some(records.path().join("audio")),
         )
         .unwrap();
         local.pids = PidStore::new(records.path());
@@ -2198,7 +2247,7 @@ mod tests {
             )
             .unwrap();
         }
-        let tools = SpeechTools::new(model, &sidecars, dir.path().join("scratch"));
+        let tools = SpeechTools::new(model, &sidecars, Some(dir.path().join("scratch")));
         (dir, tools)
     }
 
@@ -2261,11 +2310,24 @@ mod tests {
         assert!(no_finder.finder(Context::Meeting).is_none());
     }
 
+    /// The folder for temporary audio can be out of reach, and that is no
+    /// reason not to open. Only built here: nothing is reaped or started.
+    #[test]
+    fn the_start_does_not_ask_for_the_folder_for_temporary_audio() {
+        let local = LocalTranscription::new(
+            kw_network_policy::NetworkPolicy::new().unwrap(),
+            Some("silero.bin".into()),
+        )
+        .unwrap();
+        assert_eq!(local.speech.scratch, None);
+        assert!(local.speech.model.is_some());
+    }
+
     #[test]
     fn the_finder_is_looked_for_beside_the_installed_server() {
         // `kw_sidecar::locate` finds the server at <sidecars>/whisper/, and the
         // finder is extracted from the same archive into the same directory.
-        let tools = SpeechTools::new(None, std::path::Path::new("C:/sidecars"), "s".into());
+        let tools = SpeechTools::new(None, std::path::Path::new("C:/sidecars"), None);
         assert_eq!(
             tools.tool,
             std::path::Path::new("C:/sidecars")
@@ -2592,6 +2654,22 @@ mod tests {
         assert_eq!(counted(&users, ServerUser::Meeting), 0);
         drop(change);
         assert!(users.try_change().is_ok());
+    }
+
+    /// KNEG-731: replacing the speech engine takes as long as its download.
+    #[tokio::test]
+    async fn a_dictation_does_not_wait_for_a_change_without_end() {
+        let users = ServerUsers::default();
+        let limit = std::time::Duration::from_millis(20);
+        let change = users.try_change().unwrap();
+        let waiting = users.begin_within(ServerUser::Dictation, limit);
+        let waited = tokio::time::timeout(limit * 250, waiting).await;
+        assert!(waited.expect("the wait ends by itself").is_none());
+        assert_eq!(counted(&users, ServerUser::Dictation), 0);
+        drop(change);
+        let using = users.begin_within(ServerUser::Dictation, limit).await;
+        assert!(using.is_some());
+        assert!(users.try_change().is_err());
     }
 
     /// Starting the model that is already running stops nothing, so it is
@@ -3469,7 +3547,7 @@ mod tests {
 
         // The model directory is a different question and keeps the rule: a
         // path reported as usable has to actually be one.
-        let models = paths::model_cache_dir();
+        let models = paths::model_cache_dir().unwrap();
         if !models.fell_back {
             assert!(kw_storage::paths::is_native_readable(&models.path));
         }

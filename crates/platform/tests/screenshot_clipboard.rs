@@ -161,7 +161,8 @@ async fn private_station_image_and_text_round_trip() {
     // process. No clipboard access until we have switched both station and desktop.
     unsafe {
         let prior = GetProcessWindowStation().unwrap();
-        let private = CreateWindowStationW(PCWSTR::null(), 1, STATION_ACCESS, None).unwrap();
+        let private = CreateWindowStationW(PCWSTR::null(), 1, STATION_ACCESS, None)
+            .expect("this session has a hidden station already, which a running browser can hold");
         assert_ne!(prior, private);
         SetProcessWindowStation(private).unwrap();
         let desktop = CreateDesktopW(
@@ -218,9 +219,10 @@ async fn private_station_image_and_text_round_trip() {
             }
         }
     }
-    // Image plus opaque owner data cannot be represented by the clipboard
-    // snapshot. Verify that only direct input is attempted, once, and that
-    // the private station still contains both original formats even on error.
+    // An image beside opaque owner data, a file as Explorer copies it and opaque
+    // data alone can't be represented by the clipboard snapshot. Verify that
+    // only direct input is attempted, once, and that the private station still
+    // contains every original format even on error.
     #[derive(Debug)]
     struct Direct<'a>(&'a AtomicUsize, bool);
     impl PasteKeystroke for Direct<'_> {
@@ -244,14 +246,27 @@ async fn private_station_image_and_text_round_trip() {
             "direct input probe"
         }
     }
-    for reject in [false, true] {
-        let custom = raw::register_format("KnegisWhisper.MixedFixture")
-            .unwrap()
-            .get();
+    let custom = raw::register_format("KnegisWhisper.MixedFixture")
+        .unwrap()
+        .get();
+    let opaque = (custom, b"opaque".to_vec());
+    // DROPFILES: the list of files starts after these 20 bytes. Explorer adds
+    // formats of its own, which the opaque data stands for.
+    let mut files = vec![20];
+    files.resize(20, 0);
+    files.extend_from_slice(b"C:\\report.pdf\0\0");
+    let fixtures = [
+        vec![(CF_DIB, dib), opaque.clone()],
+        vec![(clipboard_win::formats::CF_HDROP, files), opaque.clone()],
+        vec![opaque],
+    ];
+    for (fixture, reject) in fixtures.iter().flat_map(|f| [(f, false), (f, true)]) {
         {
             let _guard = Clipboard::new().unwrap();
-            raw::set(CF_DIB, &dib).unwrap();
-            raw::set_without_clear(custom, b"opaque").unwrap();
+            raw::empty().unwrap();
+            for (format, bytes) in fixture {
+                raw::set_without_clear(*format, bytes).unwrap();
+            }
         }
         let count = AtomicUsize::new(0);
         let inserter = TextInserter::new(SystemClipboard, Direct(&count, reject), Duration::ZERO);
@@ -259,11 +274,69 @@ async fn private_station_image_and_text_round_trip() {
         assert_eq!(result.is_err(), reject);
         assert_eq!(count.load(Ordering::SeqCst), 1);
         let _guard = Clipboard::new().unwrap();
-        let mut stored = vec![0; dib.len()];
-        assert_eq!(raw::get(CF_DIB, &mut stored).unwrap(), dib.len());
-        assert_eq!(stored, dib);
-        let mut original = [0; 6];
-        raw::get(custom, &mut original).unwrap();
-        assert_eq!(&original, b"opaque");
+        for (format, bytes) in fixture {
+            let mut stored = vec![0; bytes.len()];
+            assert_eq!(raw::get(*format, &mut stored).unwrap(), bytes.len());
+            assert_eq!(stored, *bytes);
+        }
     }
+    // An empty clipboard can be given back, so the text is still pasted.
+    {
+        let _guard = Clipboard::new().unwrap();
+        raw::empty().unwrap();
+    }
+    let count = AtomicUsize::new(0);
+    let inserter = TextInserter::new(
+        SystemClipboard,
+        Receiver {
+            count: &count,
+            replace: false,
+        },
+        Duration::ZERO,
+    );
+    let result = inserter.insert("Åäö").await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(result.clipboard, ClipboardRestore::Restored);
+    {
+        let _guard = Clipboard::new().unwrap();
+        assert_eq!(raw::EnumFormats::new().next(), None);
+    }
+    // Text that its owner announces but doesn't hand over when asked for it.
+    // The hidden control ignores that request.
+    let owner = {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::DataExchange::SetClipboardData;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+        // SAFETY: the control belongs to this thread and stays open through
+        // process exit. The null handle announces text without passing any data.
+        unsafe {
+            let owner = CreateWindowExW(
+                Default::default(),
+                windows::core::w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _guard = Clipboard::new_for(owner.0).unwrap();
+            raw::empty().unwrap();
+            // Returns null, which the binding reads as an error, on success too.
+            let _ = SetClipboardData(clipboard_win::formats::CF_UNICODETEXT, HANDLE::default());
+            owner
+        }
+    };
+    let count = AtomicUsize::new(0);
+    let inserter = TextInserter::new(SystemClipboard, Direct(&count, false), Duration::ZERO);
+    inserter.insert("Åäö 🦊").await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(raw::get_owner().map(|o| o.as_ptr()), Some(owner.0));
+    let _guard = Clipboard::new().unwrap();
+    raw::empty().unwrap();
 }

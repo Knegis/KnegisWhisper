@@ -7,7 +7,7 @@ use clipboard_win::{formats::*, raw};
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
 
 fn unsupported() -> PlatformError {
-    PlatformError::PreserveImage
+    PlatformError::PreserveClipboard
 }
 
 fn registered(id: u32) -> Option<String> {
@@ -73,7 +73,7 @@ pub(super) fn snapshot() -> Result<Option<ClipboardSnapshot>, PlatformError> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| unsupported())?;
         bytes.resize(size, 0);
-        if raw::get(id, &mut bytes).map_err(clipboard_error)? != size {
+        if raw::get(id, &mut bytes).map_err(|_| unsupported())? != size {
             return Err(unsupported());
         }
         blocks.push((id, bytes));

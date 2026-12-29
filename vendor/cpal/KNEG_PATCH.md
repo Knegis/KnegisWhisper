@@ -4,12 +4,23 @@ Source: crates.io `cpal` 0.15.3, archive SHA-256
 `873dab07c8f743075e57f524c583985fbaf745602acbe916a01539364369a779`.
 Upstream's Apache-2.0 license is preserved in `LICENSE`.
 
-The functional change is confined to `src/host/wasapi/device.rs`:
-create an owned `IMMDeviceEnumerator` per call instead of caching the first
-thread's apartment-bound interface for the process lifetime. Initialize COM
-on each calling thread and release the enumerator before that thread exits.
+The functional changes are in two files under `src/host/wasapi`.
+
+`device.rs`: create an owned `IMMDeviceEnumerator` per call instead of caching
+the first thread's apartment-bound interface for the process lifetime. Initialize
+COM on each calling thread and release the enumerator before that thread exits.
 Enumerator creation errors become normal device-enumeration errors or an
-unavailable default device, rather than an unwrap panic.
+unavailable default device, rather than an unwrap panic. A property store that
+can't be opened is an error from `Device::name`, not a panic, because a meeting
+opens outputs while devices come and go (KNEG-733). `Device::id` is new. It gives
+the endpoint's ID as text, because the object itself must not outlive the COM
+apartment of the thread that made it.
+
+`stream.rs`: a running capture that gets no signal for a second asks for its
+next packet. A loopback of an output that plays nothing gets no signal at all,
+so its thread might never learn that the output was unplugged or given another
+format (KNEG-733).
+
 The existing MutexGuard return type also spells out its elided lifetime to
 avoid the Rust 1.98 lifetime-syntax warning; this has no runtime effect.
 The unlimited buffer-size range writes `u32::MAX` for upstream's deprecated

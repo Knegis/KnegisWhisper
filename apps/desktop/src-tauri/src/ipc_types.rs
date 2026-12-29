@@ -202,6 +202,8 @@ fn render() -> String {
             crate::meeting::Sources,
             crate::meeting::Delivered,
             crate::meeting::LostSources,
+            crate::meeting::WriteFailure,
+            crate::meeting::RecordingFile,
             crate::meeting::MeetingPlan,
             crate::meeting::LinkedEvent,
             crate::meeting::CalendarLinkChoice,
@@ -263,6 +265,7 @@ fn render() -> String {
             kw_storage::import::RelocatedCredential,
             kw_storage::import::ImportReport,
             crate::commands::ImportPickKind,
+            crate::commands::ImportSelection,
         ],
         "dictation" => [
             kw_app_core::dictation::SessionState,

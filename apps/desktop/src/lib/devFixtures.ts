@@ -150,10 +150,11 @@ const DIAGNOSTICS: Diagnostics = {
     "model-download",
   ],
   modelCache: {
-    path: "C:\\ProgramData\\KnegisWhisper\\models",
+    path: "C:\\ProgramData\\knegiswhisper-models-v1-9b2e4c7f",
     // Varied on purpose: this is the interesting branch, and the sentence the
     // screen has for it is otherwise never seen in dev.
     fellBack: true,
+    problem: null,
   },
   logFile: "C:\\Users\\dev\\AppData\\Roaming\\KnegisWhisper\\logs\\knegiswhisper.log",
   modifierOnlyShortcuts: {
@@ -488,14 +489,11 @@ const REASONING: ReasoningStatus = {
       id: "local",
       name: "This computer",
       credentialSlot: null,
-      // As Rust reports it: `configured` is whether a model is running, the
-      // same fact `needs-sidecar` says is not true.
+      // As Rust reports it: `configured` is whether a model is running. One
+      // that is stopped can still be chosen, because cleanup starts it.
       configured: false,
       enterprise: false,
-      dispatch: {
-        state: "needs-sidecar",
-        reason: "no local model is running. Start one under Settings > Local text models.",
-      },
+      dispatch: { state: "ready" },
       models: [
         {
           id: "qwen2.5-7b-instruct",
@@ -661,6 +659,7 @@ let meetingStatus: MeetingStatus = {
   elapsedSeconds: 0,
   sources: null,
   lostSources: { microphone: null, systemAudio: null },
+  recordingFile: { failing: null, unwrittenSeconds: 0, minutesLeft: null },
   systemAudio: DIAGNOSTICS.systemAudio,
   // What this machine reported on 2026-09-01, so the harness shows the state a
   // Windows user actually has rather than an invented one.
@@ -1022,7 +1021,7 @@ let diarization: DiarizationStatus = {
   ],
   enabled: false,
   ready: false,
-  modelsDir: "C:\\ProgramData\\KnegisWhisper\\models\\diarization",
+  modelsDir: "C:\\ProgramData\\knegiswhisper-models-v1-9b2e4c7f\\diarization",
 };
 
 /* -------------------------------------------------------------- dictation */
@@ -1254,7 +1253,7 @@ const SHERPA: SherpaStatus = {
   selectedStream: "nemotron-speech-streaming-en-0.6b",
   // A server that can be kept to this computer, so the fixtures' local streaming stays startable.
   streamBindsLoopback: true,
-  modelsDir: "C:\\ProgramData\\KnegisWhisper\\models\\sherpa",
+  modelsDir: "C:\\ProgramData\\knegiswhisper-models-v1-9b2e4c7f\\sherpa",
 };
 
 const LOCAL_LLM: LocalLlmStatus = {
@@ -2282,15 +2281,23 @@ const HANDLERS: FixtureHandlers = {
             leavesDevice: !fixtureEndpointStaysOnDevice(url),
             caveat: null,
           }
-        : {
-            state: "ready",
-            destination: provider!.id,
-            model: settings.model ?? "",
-            leavesDevice: true,
-            caveat: provider!.configured
-              ? null
-              : `no key is stored for ${provider!.credentialSlot ?? provider!.id}. Cleanup will leave the transcript as it is until one is, on the Providers screen.`,
-          };
+        : provider!.id === "local"
+          ? {
+              state: "ready",
+              destination: "local model",
+              model: settings.model ?? "",
+              leavesDevice: false,
+              caveat: null,
+            }
+          : {
+              state: "ready",
+              destination: provider!.id,
+              model: settings.model ?? "",
+              leavesDevice: true,
+              caveat: provider!.configured
+                ? null
+                : `no key is stored for ${provider!.credentialSlot ?? provider!.id}. Cleanup will leave the transcript as it is until one is, on the Providers screen.`,
+            };
     }
     if (localOnly && route.state === "ready" && route.leavesDevice) throw new Error("Local only is on.");
     REASONING.settings = { ...settings };
@@ -3225,7 +3232,11 @@ A fixture summary of "${note.title}", written without a model.
   media_import_status: () => SIDECARS,
   media_import_snapshot: () => latestImportSnapshot,
   media_import_install_sidecar: () => null,
-  pick_import_file: () => "C:\\Users\\dev\\Music\\interview.m4a",
+  pick_import_file: ({ kind }) => ({
+    id: crypto.randomUUID(),
+    path: kind === "open-whispr-database" ? "C:\\Users\\dev\\transcriptions.db" : "C:\\Users\\dev\\Music\\interview.m4a",
+  }),
+  release_import_files: () => null,
   media_import_audio: () =>
     fixtureImport({
       text: "So the localisation pass is the blocker, and Anna owns it.",

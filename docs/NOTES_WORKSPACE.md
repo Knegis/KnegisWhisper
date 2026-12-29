@@ -115,11 +115,13 @@ column is visible.
 
 The header's search button opens **Find** in place of the label: what is typed is marked in the
 lines, case ignored and accents kept ("mote" does not find "möte"), with a count such as 2/5,
-read out as "Match 2 of 5". Typing goes to the first match from the reader's place, and Enter
-and Shift+Enter, or the up and down buttons beside the field, move to the next and previous
-match, opening a closed section and centring its line. Find never selects or plays a line;
-while something plays, moving to a match turns Follow off. A playing line with matches shows
-them rather than its words until Find closes. Escape or Close ends it and clears the query.
+read out as "Match 2 of 5". Typing goes to the first match from the reader's place or, once Find
+has gone to a match, from that one. Enter and Shift+Enter, or the up and down buttons beside the
+field, move to the next and previous match, opening a closed section and centring its line. A
+long transcript is shown a page at a time; Find looks through all of it and turns to the page
+the match is on. Find never selects or plays a line; while something plays, moving to a match
+turns Follow off. A playing line with matches shows them rather than its words until Find closes.
+Escape or Close ends it and clears the query.
 Ctrl+F or Cmd+F opens Find when the transcript is visible and focus is in the note workspace.
 Editable fields and dialogs keep their shortcuts; inside Find, the shortcut selects its query.
 

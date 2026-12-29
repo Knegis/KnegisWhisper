@@ -48,7 +48,7 @@ try {
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       trace.push({command, args});
       if (command === "activity_snapshot" && window.refuse) throw Error("synthetic read fault");
-      if (command === "pick_import_file") return "C:\\\\fixture.wav";
+      if (command === "pick_import_file") return { id: "retry-pick", path: "C:\\\\fixture.wav" };
       const result = await invoke(command, args);
       if (command !== "activity_snapshot" || window.empty) return result;
       const item = {noteId:null, title:null, destination:null, completed:null, total:null, updatedAt:"2026-09-01 10:15:00"};

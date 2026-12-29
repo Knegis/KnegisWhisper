@@ -44,11 +44,11 @@
 //!
 //! # What is retained, and what it costs
 //!
-//! The live stream keeps its own cumulative limit ([`TranscriptBudget`]). The
-//! retained store has its own pair of ceilings, the same numbers: a slot costs
-//! one event plus its text, speaker and key bytes, and a revision refunds the
-//! old charge and reserves the new one. A revision the store refuses leaves the
-//! slot and the counters exactly as they were.
+//! The live stream has a limit of its own, on what waits to be shown
+//! ([`crate::live`]). The retained store has its own pair of ceilings, the same
+//! numbers: a slot costs one event plus its text, speaker and key bytes, and a
+//! revision refunds the old charge and reserves the new one. A revision the
+//! store refuses leaves the slot and the counters exactly as they were.
 //!
 //! # Gaps
 //!
@@ -84,9 +84,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
-use crate::transcript_budget::{TranscriptBudget, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_EVENTS};
+use crate::transcript_budget::{MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_EVENTS};
 use crate::{AudioSource, TranscriptEvent};
 
 /// The longest provider identity treated as one. A longer key counts as none.
@@ -154,10 +154,8 @@ pub(crate) struct Reader {
     pub(crate) source: AudioSource,
     /// This socket's generation in the session, from [`Utterances::generation`].
     pub(crate) generation: u32,
-    /// The live stream's own cumulative limit.
-    pub(crate) budget: Arc<TranscriptBudget>,
     pub(crate) store: Arc<Utterances>,
-    pub(crate) live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    pub(crate) live: Option<crate::live::Sender>,
 }
 
 impl Reader {
@@ -165,9 +163,8 @@ impl Reader {
     /// its best text.
     ///
     /// The live stream is unchanged: the same payload, order and whitespace
-    /// filter, and the same admission before forwarding. The retained store is
-    /// separate, so it may keep a final that fits after the live limit is
-    /// reached.
+    /// filter. The retained store is separate, so it may keep a final that the
+    /// live stream had no room for.
     pub(crate) fn receive(&self, frame: Frame, at: f64) {
         if !frame.text.trim().is_empty() {
             let event = TranscriptEvent {
@@ -177,14 +174,12 @@ impl Reader {
                 speaker: frame.speaker.clone(),
                 source: self.source,
             };
-            if self.budget.admit(&event) {
-                if let Some(sink) = &self.live {
-                    // A closed receiver is not a reason to stop reading: the
-                    // transcript is still being kept.
-                    let _ = sink.send(event);
+            if let Some(sink) = &self.live {
+                // A closed receiver is not a reason to stop reading: the
+                // transcript is still being kept.
+                if let Err(TrySendError::Full(_)) = sink.send(event) {
+                    self.store.live_refused(self.source);
                 }
-            } else {
-                self.store.live_refused(self.source);
             }
         }
         self.store.apply(self.source, self.generation, frame, at);

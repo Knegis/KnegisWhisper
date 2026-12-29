@@ -79,6 +79,29 @@ pub const MISTRAL_STT_LANGUAGES: [&str; 13] = [
     "en", "zh", "hi", "es", "ar", "fr", "pt", "ru", "de", "ja", "ko", "it", "nl",
 ];
 
+/// The most `model` writes in one answer, in tokens, when it has a limit.
+///
+/// OpenAI's gpt-4o speech models have one: "2,000 max output tokens", as read
+/// on <https://developers.openai.com/api/docs/models/gpt-4o-mini-transcribe>
+/// and <https://developers.openai.com/api/docs/models/gpt-4o-transcribe> on
+/// 2026-12-28. People report that the text then just ends, in an ordinary 200.
+///
+/// Match these two IDs at any provider, optionally under the OpenAI namespace
+/// and with a YYYY-MM-DD snapshot suffix. A private alias can name any model.
+#[must_use]
+pub fn max_output_tokens(model: &str) -> Option<u64> {
+    let id = model.strip_prefix("openai/").unwrap_or(model);
+    let suffix = id
+        .strip_prefix("gpt-4o-transcribe")
+        .or_else(|| id.strip_prefix("gpt-4o-mini-transcribe"))?;
+    let dated = suffix.len() == 11
+        && suffix.bytes().enumerate().all(|(i, byte)| match i {
+            0 | 5 | 8 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    (suffix.is_empty() || dated).then_some(2_000)
+}
+
 /// How a credential is presented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1289,6 +1312,40 @@ mod tests {
                 assert_eq!(max_upload_bytes, Some(26_214_400));
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// A limit on any other model would cut its recordings for nothing.
+    #[test]
+    fn only_openais_gpt_4o_speech_models_have_an_output_limit() {
+        let limited: Vec<&str> = registry()
+            .transcription
+            .iter()
+            .flat_map(|provider| &provider.models)
+            .map(|model| model.id.as_str())
+            .filter(|id| max_output_tokens(id).is_some())
+            .collect();
+        assert_eq!(limited, ["gpt-4o-mini-transcribe", "gpt-4o-transcribe"]);
+
+        for same in [
+            "gpt-4o-mini-transcribe-2025-12-15",
+            "openai/gpt-4o-transcribe",
+            "openai/gpt-4o-mini-transcribe-2025-12-15",
+            "gpt-4o-transcribe-2025-03-20",
+        ] {
+            assert_eq!(max_output_tokens(same), Some(2_000), "{same}");
+        }
+        for other in [
+            "acme-gpt-4o-replacement",
+            "company-gpt-4o-transcribe",
+            "custom/gpt-4o-mini-transcribe",
+            "openai/gpt-4o",
+            "gpt-4o-transcribe-diarize",
+            "gpt-4o-mini-transcribe-2025-12-15-custom",
+            "gpt-4o-transcribe-2xxx-03-20",
+            "gpt-4o-transcribe-2025-3-2",
+        ] {
+            assert_eq!(max_output_tokens(other), None, "{other}");
         }
     }
 

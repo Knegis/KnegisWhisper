@@ -98,9 +98,8 @@ fn anonymous(text: &str, revision: Revision) -> Frame {
 /// Two readers on one store, as a session has.
 struct Session {
     store: Arc<Utterances>,
-    budget: Arc<TranscriptBudget>,
-    live: Option<mpsc::UnboundedReceiver<TranscriptEvent>>,
-    sink: mpsc::UnboundedSender<TranscriptEvent>,
+    live: Option<crate::live::Receiver>,
+    sink: crate::live::Sender,
     mic: Reader,
     system: Reader,
     clock: f64,
@@ -109,12 +108,10 @@ struct Session {
 impl Session {
     fn new() -> Self {
         let store = Arc::new(Utterances::default());
-        let budget = Arc::new(TranscriptBudget::default());
-        let (sink, live) = mpsc::unbounded_channel();
+        let (sink, live) = crate::live::channel();
         let reader = |source| Reader {
             source,
             generation: store.generation(),
-            budget: Arc::clone(&budget),
             store: Arc::clone(&store),
             live: Some(sink.clone()),
         };
@@ -122,7 +119,6 @@ impl Session {
         let system = reader(SYSTEM);
         Self {
             store,
-            budget,
             live: Some(live),
             sink,
             mic,
@@ -136,7 +132,6 @@ impl Session {
         let reader = Reader {
             source,
             generation: self.store.generation(),
-            budget: Arc::clone(&self.budget),
             store: Arc::clone(&self.store),
             live: Some(self.sink.clone()),
         };
@@ -505,12 +500,9 @@ fn a_live_only_refusal_is_not_a_gap() {
         speaker: None,
         source: MIC,
     };
-    assert!(session.budget.admit(&full));
+    session.sink.send(full).unwrap();
     session.send(MIC, assemblyai_frame(&aai(0, "saved anyway", true)));
-    assert!(
-        session.live().is_empty(),
-        "admission comes before forwarding"
-    );
+    assert_eq!(session.live().len(), 1, "there was no room");
     assert_eq!(session.counts(MIC).live_refusals, 1);
     let finished = session.finish();
     assert_eq!(rows(&finished), vec![(MIC, "saved anyway", true)]);
@@ -833,9 +825,36 @@ fn an_undrained_live_stream_stays_bounded_while_the_saved_note_keeps_the_final()
         "the live stream stops at its own limit"
     );
     assert_eq!(session.counts(MIC).live_refusals, 6);
+
+    // Taking what waited makes room, so the captions go on.
+    session.send(MIC, assemblyai_frame(&aai(1, "the next", true)));
+    let live: Vec<_> = session.live().into_iter().map(|e| e.text).collect();
+    assert_eq!(live, ["the next"]);
+
     let finished = session.finish();
-    assert_eq!(rows(&finished), vec![(MIC, "the final", true)]);
+    assert_eq!(
+        rows(&finished),
+        vec![(MIC, "the final", true), (MIC, "the next", true)]
+    );
     assert_eq!(finished.gaps, 0);
+}
+
+#[test]
+fn a_long_meeting_never_runs_out_of_live_captions() {
+    // One delta for each word is an estimate. Both captures count, and the
+    // meeting window is sent each one as it comes.
+    let mut session = Session::new();
+    for item in 0..MAX_TRANSCRIPT_EVENTS / 10 {
+        let word = openai_frame(&oa_delta(&format!("item_{item}"), " word"));
+        for _ in 0..10 {
+            for source in [MIC, SYSTEM] {
+                session.send(source, word.clone());
+                assert_eq!(session.live().len(), 1, "{source:?} in item {item}");
+            }
+        }
+    }
+    assert_eq!(session.counts(MIC).live_refusals, 0);
+    assert_eq!(session.counts(SYSTEM).live_refusals, 0);
 }
 
 /* --------------------------------------------- sessions and the readers */
@@ -849,19 +868,18 @@ fn every_cloud_reader_forwards_and_keeps_through_one_reader_per_socket() {
     ] {
         // Frames are limited before decoding.
         assert!(source.contains("Some(websocket_config())"));
-        // Every transcript frame goes through `Reader::receive`, which admits
-        // before forwarding; no reader forwards around it.
+        // Every transcript frame goes through `Reader::receive`; no reader
+        // forwards around it.
         assert!(source.contains("reader.receive("));
         assert!(!source.contains("sink.send(event"));
         // Each socket takes its own generation from the session's store.
         assert!(source.contains("generation: self.utterances.generation()"));
-        // A fresh store and live budget belong to a fresh session, and only
-        // `connect` makes them: OpenAI's rotation keeps both.
+        // A fresh store belongs to a fresh session, and only `connect` makes
+        // it: OpenAI's rotation keeps it.
         assert_eq!(
             source.matches("self.utterances = Arc::default();").count(),
             1
         );
-        assert_eq!(source.matches("self.budget = Arc::new(").count(), 1);
         // Cancelling forgets what was kept.
         assert!(source.contains("self.utterances.clear()"));
     }

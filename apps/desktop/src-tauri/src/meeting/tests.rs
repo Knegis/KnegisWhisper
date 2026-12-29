@@ -7,7 +7,7 @@ fn the_live_local_view_searches_each_window_for_speech_when_it_can() {
     // KNEG-410. Without it, every silent window of a meeting is a whisper
     // request for nothing.
     let policy = NetworkPolicy::new().unwrap();
-    let (events, _receiver) = mpsc::unbounded_channel();
+    let (events, _receiver) = kw_meeting_core::live::channel();
     let server = || kw_transcription_core::local::WhisperServer::new(policy.clone(), 8178, None);
     let finder: Arc<dyn kw_transcription_core::speech::FindSpeech> =
         Arc::new(kw_transcription_core::speech::SpeechFinder::new(
@@ -1734,6 +1734,7 @@ fn finished() -> Finished {
         system_delivered: Delivered::Nothing,
         unwritten: None,
         lost: recorder::LostSources::default(),
+        system_gaps: Vec::new(),
     }
 }
 
@@ -1766,7 +1767,7 @@ fn a_note_says_when_a_capture_stopped_before_the_meeting_did() {
     .unwrap();
     let details = note.recording_details.unwrap();
     assert!(details.contains(sentence), "{details}");
-    assert!(!details.contains("System audio stopped"), "{details}");
+    assert!(!details.contains("sound output"), "{details}");
     let provisional = compose_provisional(
         &save_as(false, "typed"),
         &recording,
@@ -1775,6 +1776,37 @@ fn a_note_says_when_a_capture_stopped_before_the_meeting_did() {
     )
     .unwrap();
     assert!(provisional.recording_details.unwrap().contains(sentence));
+}
+
+/// KNEG-733: the screen takes it back once the sound output is recorded again.
+/// The note is where somebody looks for what the others said meanwhile.
+#[test]
+fn a_note_says_when_the_sound_output_could_not_be_recorded() {
+    let details = |system_gaps: &[(f64, f64)], still: Option<f64>| {
+        let mut recording = finished();
+        recording.system_gaps = system_gaps.to_vec();
+        recording.lost.system_audio = still;
+        let (note, _) = compose_stopped(
+            &save_as(false, ""),
+            &recording,
+            &chosen(true, false, false),
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        note.recording_details.unwrap()
+    };
+    let said = details(&[(600.0, 1500.4)], None);
+    let sentence = "(The computer's sound output could not be recorded from about 10:00 to 25:00. \
+        Anything played on it then, such as the other participants, is missing.)";
+    assert!(said.contains(sentence), "{said}");
+    // The recording's clock stands still while the microphone is gone as well.
+    let said = details(&[(61.0, 61.2), (70.0, 80.0)], Some(90.0));
+    let sentence =
+        "recorded at about 1:01 and from about 1:10 to 1:20 and from about 1:30 to the end.";
+    assert!(said.contains(sentence), "{said}");
+    assert!(!details(&[], None).contains("sound output"));
 }
 
 /// KNEG-603: a recording that lost audio to a failed write was saved as

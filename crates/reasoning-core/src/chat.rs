@@ -16,11 +16,11 @@ use kw_security::{CredentialStore, Secret};
 use serde_json::{json, Value};
 
 use crate::enterprise::{self, EnterpriseConfig};
-use crate::params::{build_body, shape_for, Intent, ModelShape, RequestOptions};
+use crate::params::{build_body, build_local_body, shape_for, Intent, ModelShape, RequestOptions};
 use crate::route::ChatRoute;
 
-/// The llama.cpp server this application manages: where it listens, and the key
-/// it was started with.
+/// The llama.cpp server this application manages: where it listens, the model
+/// it has loaded, and the key it was started with.
 ///
 /// The key changes with every start. It reaches the server through its
 /// environment and comes back here, and [`ChatRoute::Local`] is the only route
@@ -29,6 +29,7 @@ use crate::route::ChatRoute;
 pub struct LocalServer {
     pub peer: kw_network_policy::managed_peer::ManagedPeer,
     pub port: u16,
+    pub model: String,
     pub key: Secret,
 }
 
@@ -161,6 +162,12 @@ impl<'a> Chat<'a> {
             .complete(registry, route, model, messages, &options)
             .await
         {
+            // LFM2 2.6B can write its reasoning into the answer, and the server
+            // leaves it there. That is never the person's text.
+            Ok(cleaned) if cleaned.trim_start().starts_with("<think>") => {
+                tracing::warn!("cleanup returned reasoning; keeping the raw transcript");
+                text.to_owned()
+            }
             Ok(cleaned) if !cleaned.trim().is_empty() => cleaned,
             Ok(_) => {
                 tracing::warn!("cleanup returned nothing; keeping the raw transcript");
@@ -247,6 +254,14 @@ impl<'a> Chat<'a> {
                     provider: "local".to_owned(),
                     detail: "the local text-generation server is not running".to_owned(),
                 })?;
+                // Never send text to a stale endpoint, even if a starter
+                // reported success without publishing the requested model.
+                if server.model != model {
+                    return Err(ChatError::Transport {
+                        provider: "local".to_owned(),
+                        detail: "the selected local text model is not running".to_owned(),
+                    });
+                }
 
                 (
                     "local".to_owned(),
@@ -312,7 +327,11 @@ impl<'a> Chat<'a> {
             (_, _, None) => None,
         };
 
-        let body = build_body(&shape, model, messages, options);
+        let body = if matches!(route, ChatRoute::Local) {
+            build_local_body(&shape, model, messages, options)
+        } else {
+            build_body(&shape, model, messages, options)
+        };
 
         if matches!(route, ChatRoute::SelfHosted { .. }) && credential.is_none() {
             use kw_security::endpoint_credential::TranscriptUse;
@@ -1195,15 +1214,20 @@ mod tests {
     /// One canned HTTP answer on a loopback port. Joining the handle gives the
     /// request exactly as it arrived.
     fn answer_once(status: &str, body: &str) -> (u16, std::thread::JoinHandle<String>) {
+        let body = body.to_owned();
+        answer_with(status, move |_| body)
+    }
+
+    /// The same, with a reply that depends on the request.
+    fn answer_with(
+        status: &str,
+        reply: impl FnOnce(&str) -> String + Send + 'static,
+    ) -> (u16, std::thread::JoinHandle<String>) {
         use std::io::{Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let response = format!(
-            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-             connection: close\r\n\r\n{body}",
-            body.len()
-        );
+        let status = status.to_owned();
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut seen = Vec::new();
@@ -1229,8 +1253,15 @@ mod tests {
                     }
                 }
             }
+            let seen = String::from_utf8_lossy(&seen).into_owned();
+            let body = reply(&seen);
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(response.as_bytes()).unwrap();
-            String::from_utf8_lossy(&seen).into_owned()
+            seen
         });
         (port, handle)
     }
@@ -1240,8 +1271,32 @@ mod tests {
             peer: kw_network_policy::managed_peer::ManagedPeer::register(port, std::process::id())
                 .unwrap(),
             port,
+            model: "m".to_owned(),
             key: Secret::new(LOCAL_KEY.to_owned()),
         }
+    }
+
+    /// The JSON a request carried.
+    fn sent(request: &str) -> Value {
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    /// What is left of a reply when its whole limit went to reasoning.
+    const CUT_SHORT: &str = r#"{"choices":[{"finish_reason":"length","message":{"content":""}}]}"#;
+
+    /// As llama-server answers for a model that reasons unless told not to.
+    fn reasons_unless_told_not_to(request: &str) -> String {
+        let told = sent(request)["chat_template_kwargs"]["enable_thinking"] == json!(false);
+        let body = if told { A_REPLY } else { CUT_SHORT };
+        body.to_owned()
+    }
+
+    /// As it answers when the reply takes 500 tokens, reasoning included.
+    fn takes_500_tokens(request: &str) -> String {
+        let limit = sent(request)["max_tokens"].as_u64().unwrap();
+        let body = if limit >= 500 { A_REPLY } else { CUT_SHORT };
+        body.to_owned()
     }
 
     #[tokio::test]
@@ -1284,6 +1339,7 @@ mod tests {
             r#"{"choices":[{"finish_reason":"length","message":{"content":"First we ship it"}}]}"#,
             r#"{"choices":[{"finish_reason":"content_filter","message":{"content":"First"}}]}"#,
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"No.","refusal":"No."}}]}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"<think>The user"}}]}"#,
         ] {
             let (port, request) = answer_once("200 OK", body);
             let cleaned = Chat::new(&policy, &creds)
@@ -1301,6 +1357,66 @@ mod tests {
             .await;
         request.join().unwrap();
         assert_eq!(cleaned, "a reply", "a whole reply is still used");
+    }
+
+    /// llama-server lets Qwen and Gemma reason unless the request says not to,
+    /// and the reasoning alone is longer than the limit.
+    #[tokio::test]
+    async fn a_local_model_that_would_reason_first_still_answers() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+
+        let (port, request) = answer_with("200 OK", reasons_unless_told_not_to);
+        let cleaned = Chat::new(&policy, &creds)
+            .with_local_server(Some(local_server(port)))
+            .cleanup(registry(), &ChatRoute::Local, "m", "um so we ship it")
+            .await;
+        request.join().unwrap();
+        assert_eq!(cleaned, "a reply");
+
+        let (port, request) = answer_with("200 OK", reasons_unless_told_not_to);
+        let summary = Chat::new(&policy, &creds)
+            .with_local_server(Some(local_server(port)))
+            .for_summary()
+            .complete(
+                registry(),
+                &ChatRoute::Local,
+                "m",
+                vec![json!({"role": "user", "content": "hi"})],
+                &RequestOptions {
+                    disable_thinking: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+        request.join().unwrap();
+        assert_eq!(summary.unwrap(), "a reply");
+    }
+
+    /// GPT-OSS and LFM2.5 8B can't be told to stop, so they get room for it.
+    #[tokio::test]
+    async fn a_local_model_that_cannot_stop_reasoning_gets_room_for_it() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let raw = "um so we ship it";
+        for (loaded, expected) in [
+            ("gpt-oss-20b-mxfp4", "a reply"),
+            ("lfm2.5-8b-a1b-q4_k_m", "a reply"),
+            // Any other model keeps the limit that stops a runaway reply.
+            ("qwen3.5-9b-q4_k_m", raw),
+        ] {
+            let (port, request) = answer_with("200 OK", takes_500_tokens);
+            let server = LocalServer {
+                model: loaded.to_owned(),
+                ..local_server(port)
+            };
+            let cleaned = Chat::new(&policy, &creds)
+                .with_local_server(Some(server))
+                .cleanup(registry(), &ChatRoute::Local, loaded, raw)
+                .await;
+            request.join().unwrap();
+            assert_eq!(cleaned, expected, "{loaded}");
+        }
     }
 
     /// A server the person runs themselves on this machine is not ours, so it
@@ -1334,6 +1450,46 @@ mod tests {
         assert!(
             !seen.to_ascii_lowercase().contains("authorization:"),
             "{seen}"
+        );
+    }
+
+    /// A server the person runs may refuse a field it doesn't know, so the words
+    /// for our own server stay out of its requests.
+    #[tokio::test]
+    async fn a_server_the_person_runs_is_sent_the_plain_request() {
+        let (port, request) = answer_once("200 OK", A_REPLY);
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        kw_security::endpoint_credential::TranscriptUse::Cleanup
+            .approve(&creds, &format!("http://127.0.0.1:{port}"))
+            .unwrap();
+
+        Chat::new(&policy, &creds)
+            .with_local_server(Some(local_server(1)))
+            .complete(
+                registry(),
+                &ChatRoute::SelfHosted {
+                    base_url: format!("http://127.0.0.1:{port}/v1"),
+                    key_ref: None,
+                },
+                "gpt-oss-20b-mxfp4",
+                vec![json!({"role": "user", "content": "hi"})],
+                &RequestOptions {
+                    disable_thinking: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            sent(&request.join().unwrap()),
+            json!({
+                "model": "gpt-oss-20b-mxfp4",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 2_048,
+                "temperature": 0.0,
+            })
         );
     }
 

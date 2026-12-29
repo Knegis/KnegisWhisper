@@ -60,6 +60,8 @@ webview must establish its own indicator. The synthetic Windows test in
 exercises movement, live updates and the recording across two minimize cycles.
 Losing captions leaves capture active. A stalled recorder clears the Windows
 recording badge and restores the panel so the user can save the available audio.
+Audio that can't be written restores the panel too. The badge stays, because the
+microphone is still open.
 
 **React owns** rendering, local UI state, forms, settings, transcript display, meeting controls,
 notes, model selection, and provider configuration.
@@ -211,6 +213,8 @@ Dictation button / overlay / global shortcut
    There is no transaction spanning SQLite and another application's editor.
    Windows [screenshot handling](../crates/platform/src/insertion/screenshot.rs)
    restores supported image data only while the clipboard is still ours.
+   With a copied file, or an image it can't restore, insertion leaves the
+   clipboard alone and types the text directly.
 4. Failed paste with a history row points back to Dictation. Without a saved
    row the main window shows [PendingPaste](../apps/desktop/src/components/PendingPaste.tsx)
    across pages. Each dismissal names the item. These copies live in memory

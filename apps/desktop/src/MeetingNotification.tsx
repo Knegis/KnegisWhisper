@@ -54,7 +54,7 @@ import {
   type Sources,
 } from "./lib/ipc";
 import { meetingIsLive, offerReason } from "./lib/labels";
-import { captionInterruption, liveElapsed, lostSourcesLine } from "./lib/meetingView";
+import { captionInterruption, liveElapsed, lostSourcesLine, recordingFileLine, recordingFileLoss } from "./lib/meetingView";
 import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
 
@@ -195,6 +195,8 @@ export function MeetingNotification() {
       onMeetingOffer((next) => {
         // Invalidate any pending snapshot which may contain a withdrawn offer.
         ++revision;
+        // Why an earlier recording couldn't start says nothing about this one.
+        setProblem(null);
         setOffer(next);
         refresh();
       }).then(keepListener),
@@ -259,9 +261,19 @@ export function MeetingNotification() {
 
   if (recording) {
     const lost = lostSourcesLine(calendarStatus?.lostSources);
-    return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled}
-      detail={stalled ? "recording stopped — press Stop to keep what was captured" : lost ?? (transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources))}
-      alert={transcriptEnded || stalled || lost !== null} transcriptAllowed={notificationCaptureExcluded}
+    const file = calendarStatus?.recordingFile;
+    const unsaved = !stalled && (file?.failing ?? null) !== null;
+    // With no write failure, keep routine space warnings under ten minutes so
+    // they don't hide who is recorded or that captions ended.
+    const disk = unsaved
+      ? file?.failing === "disk-full" ? "Disk full. Free some space." : "Disk write failed. Retrying."
+      : recordingFileLine(file && (file.minutesLeft ?? 0) >= 10 ? { ...file, minutesLeft: null } : file);
+    // One line, so the loss that takes everything goes first.
+    const trouble = unsaved ? disk : lost ?? disk;
+    return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled} unsaved={unsaved}
+      loss={unsaved && file ? recordingFileLoss(file) : ""}
+      detail={stalled ? "recording stopped — press Stop to keep what was captured" : trouble ?? (transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources))}
+      alert={transcriptEnded || stalled || trouble !== null} transcriptAllowed={notificationCaptureExcluded}
       rows={rows} initialNotes={notes} onProblem={setProblem} calendarStatus={calendarStatus} />;
   }
 
@@ -288,7 +300,7 @@ export function MeetingNotification() {
         <span className={offer.signal === "call-process" ? "indicator indicator-recording" : "indicator indicator-offer"} aria-hidden="true" />
         <span className="notify-body">
           <strong>{offer.name} meeting in progress</strong>
-          <span className="notify-detail">{problem ?? offerReason(offer)}</span>
+          <span className="notify-detail">{problem === null ? offerReason(offer) : <span role="alert">{problem}</span>}</span>
         </span>
         <span className="notify-actions">
         <button

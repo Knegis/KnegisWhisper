@@ -31,6 +31,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { TauriEvent } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { importActive, importProgressText, importStages, pollImport } from "../lib/importProgress";
 import { ProcessingDisclosure } from "../components/ProcessingDisclosure";
@@ -51,6 +53,9 @@ import {
   installMediaImportSidecar,
   onMediaImportProgress,
   pickImportFile,
+  releaseImportFiles,
+  type ImportPickKind,
+  type ImportSelection,
   type ImportReport,
   type SidecarStatus,
 } from "../lib/ipc";
@@ -67,6 +72,13 @@ import {
 import { message, useRefresh } from "../lib/useRefresh";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
+/** Rust keeps a chosen file open until it has been imported or the page says it won't be. */
+const letGoOfFiles = (id?: string) => { void releaseImportFiles(id).catch(() => {}); };
+
+/** The person closes the window. It is only hidden: this page goes on behind it. */
+const onWindowClosing = (handler: () => void) =>
+  getCurrentWindow().listen(TauriEvent.WINDOW_CLOSE_REQUESTED, () => handler());
+
 export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   onOpenNote: (id: number) => void;
   retryOf: string | null;
@@ -75,10 +87,12 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   const [submittedRetry, setSubmittedRetry] = useState(false);
   const [retryResultId, setRetryResultId] = useState<number | null>(null);
   const mounted = useRef(true);
-  const importPending = useRef(false);
+  const closing = useRef(0);
+  const importingMedia = useRef<string | null>(null);
+  const importingDatabase = useRef<string | null>(null);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => { mounted.current = false; letGoOfFiles(); };
   }, []);
   const load = useCallback(async () => {
     const [sidecars, route, processing] = await Promise.all([
@@ -97,7 +111,7 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
 
   // Audio/video import.
   const [localPick, setLocalPick] = useState<
-    { kind: "audio" | "video"; path: string } | null
+    (ImportSelection & { kind: "audio" | "video" }) | null
   >(null);
   const [pending, setPending] = useState(false);
   const [snapshot, setSnapshot] = useState<ImportSnapshot | null>(null);
@@ -113,59 +127,85 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
   const mediaResult = result ? { noteId: result.noteId, result } : null;
 
   // OpenWhispr database import.
-  const [dbPath, setDbPath] = useState<string | null>(null);
+  const [dbPick, setDbPick] = useState<ImportSelection | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
 
+  // A hidden window keeps its page. Only the exact picks being imported
+  // stay open for retry, even if a dialog supplied another pick meanwhile.
+  useTauriEvent<void>(onWindowClosing, () => {
+    closing.current++;
+    if (localPick && localPick.id !== importingMedia.current) {
+      letGoOfFiles(localPick.id);
+      setLocalPick(null);
+    }
+    if (dbPick && dbPick.id !== importingDatabase.current) {
+      letGoOfFiles(dbPick.id);
+      setDbPick(null);
+    }
+  });
+
+  const pick = async (kind: ImportPickKind) => {
+    const opened = closing.current;
+    const selection = await pickImportFile(kind);
+    if (!selection || (mounted.current && opened === closing.current)) return selection;
+    letGoOfFiles(selection.id); // The window or page closed with the dialog open.
+    return null;
+  };
+
   const chooseLocalFile = async (kind: "audio" | "video") => {
-    const path = await pickImportFile(kind);
-    if (path !== null) {
-      setLocalPick({ kind, path });
+    const selection = await pick(kind);
+    if (selection !== null) {
+      setLocalPick({ kind, ...selection });
       setMediaError(null);
     }
   };
 
   const runLocalImport = async () => {
-    if (!localPick || importPending.current || submittedRetry) return;
+    if (!localPick || importingMedia.current !== null || submittedRetry) return;
     if (retryOf) setSubmittedRetry(true);
-    importPending.current = true;
+    importingMedia.current = localPick.id;
     setPending(true);
     setMediaError(null);
     try {
       const saved = localPick.kind === "audio" ? await importAudioFile(localPick.path, retryOf)
         : await importVideoFile(localPick.path, retryOf);
       if (mounted.current) {
-        setLocalPick(null);
+        // Not a file that was chosen in the meantime.
+        setLocalPick((current) => (current === localPick ? null : current));
         if (retryOf) setRetryResultId(saved.noteId);
       }
     } catch (e) {
       if (mounted.current) setMediaError(message(e));
     } finally {
-      importPending.current = false;
+      importingMedia.current = null;
       if (mounted.current) setPending(false);
     }
   };
 
   const chooseDatabaseFile = async () => {
-    const path = await pickImportFile("open-whispr-database");
-    if (path !== null) {
-      setDbPath(path);
+    const selection = await pick("open-whispr-database");
+    if (selection !== null) {
+      setDbPick(selection);
       setImportReport(null);
       setImportError(null);
     }
   };
 
   const runDatabaseImport = async () => {
-    if (!dbPath) return;
+    if (!dbPick || importingDatabase.current !== null) return;
+    importingDatabase.current = dbPick.id;
     setImportBusy(true);
     setImportError(null);
     setImportReport(null);
     try {
-      setImportReport(await importOpenWhispr(dbPath));
+      setImportReport(await importOpenWhispr(dbPick.path));
+      setDbPick((current) => (current === dbPick ? null : current));
     } catch (e) {
       setImportError(message(e));
     } finally {
+      importingDatabase.current = null;
       setImportBusy(false);
     }
   };
@@ -394,10 +434,10 @@ export function NotesUpload({ onOpenNote, retryOf, onActivity }: {
             </button>
           </span>
         </div>
-        {dbPath ? <Row label="Selected" value={dbPath} /> : null}
+        {dbPick ? <Row label="Selected" value={dbPick.path} /> : null}
         <button
           type="button"
-          disabled={!dbPath || importBusy}
+          disabled={!dbPick || importBusy}
           onClick={() => {
             void runDatabaseImport();
           }}

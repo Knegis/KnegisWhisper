@@ -96,7 +96,7 @@ impl Languages {
                 .as_ref()
                 .is_some_and(|writer| writer.failed.load(std::sync::atomic::Ordering::Relaxed))
             {
-                Some("Could not save the language changes for crash recovery. The recording continues.".into())
+                Some("Could not save the language changes for crash recovery.".into())
             } else {
                 None
             },

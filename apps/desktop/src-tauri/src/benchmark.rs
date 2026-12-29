@@ -105,7 +105,7 @@ fn cold_launch() {
         .unwrap()
         .unwrap();
     assert!(!kw_storage::paths::database_path().exists());
-    kw_storage::paths::prepare_model_cache().unwrap();
+    kw_storage::paths::model_cache_dir().unwrap();
     context.config_mut().build.dev_url = None;
     context.set_assets(Box::new(Bundle::load()));
     let main = context

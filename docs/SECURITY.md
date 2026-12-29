@@ -101,11 +101,15 @@ in the window. macOS and Linux refuse to start instead. This does not cover the 
 application is installed in, the webview's own folder, or an account that may change the folder
 *above*: that account can't read the data folder but can move it aside.
 
-**What is deleted.** Clearing dictation history, deleting one dictation, Delete forever and Forget
-voice remove the text from the database file and the search indexes, empty the write-ahead log, and
-remove the copies made before an upgrade (`crates/storage/src/erase.rs`, KNEG-710). A database from
-an earlier version is rewritten once, at its first start. Until then, text deleted earlier is still
-in it. The drive itself is not overwritten: only disk encryption protects against somebody reading
+**What is deleted.** Clearing dictation history, deleting one dictation and Delete forever remove
+the rows and their indexed words in the same transaction. If an affected index cannot be cleaned,
+the deletion fails and can be retried. Forget voice removes the profile and keeps the names already
+in notes. After commit these operations try to empty the write-ahead log, remove pre-upgrade copies
+and merge unrelated indexes (KNEG-710, KNEG-779). An open reader, an error or an exit can delay
+those steps. Words you edit away can stay in a search index until a later permanent deletion.
+SQLite can also leave a copy of a deleted line in an unused part of the file (KNEG-751). A database
+from an earlier version is rewritten once, at its first start. Until then, text deleted earlier is
+still in it. The drive itself is not overwritten. Disk encryption protects against somebody reading
 the raw drive.
 
 **Temporary audio.** Recordings prepared for a speech model are removed when the work ends. If the
@@ -121,8 +125,14 @@ refused, never taken over. Windows ancestor handles remain pinned while native
 tools write audio and logs. WAV staging uses exclusive creation and Unix mode
 0600. The stable ASCII directory name separates users and profiles and supports
 restart cleanup. Non-ASCII profiles use a private child of ProgramData or
-/var/tmp; model caches are unchanged. Legacy shared scratch directories are not
-reused or recursively removed because they can contain other users' files.
+/var/tmp, and a second one for their models. On Windows that one is held open in
+the same way, so that it can't be replaced. On macOS and Linux an open folder can
+still be moved. There, the sticky bit on /var/tmp keeps other accounts from doing
+that. Legacy shared directories are not reused or recursively
+removed because they can contain other users' files, with one exception: a
+Whisper or text model that version 0.2.0 or earlier left in
+`%ProgramData%\KnegisWhisper\cache\models` is used when the person installs that
+model, and only after a private copy has the pinned size and SHA-256.
 This protection does not retroactively remove recordings left there by older builds.
 
 Every request declares a purpose; there is no unlabelled path. The webview has no HTTP capability
@@ -347,9 +357,9 @@ except `GET` and `HEAD`.
 rather than folding into the paragraph above.** `pick_import_file` opens a real OS dialog and
 returns the chosen path *to the renderer*, which holds it in React state and passes it as a plain
 string to a separate command — `media_import_audio`, `media_import_video`, or `import_openwhispr` —
-on a later click. **`commands::DialogGrants` records every exact picker-returned
-string and retains the opened regular file, and those three commands — the only three in the application that
-accept a path at all — refuse anything that set does not hold.** A compromised renderer calling
+on a later click. **`commands::DialogGrants` records the exact string the picker returned and keeps
+the chosen file open, and those three commands — the only three in the application that accept a path
+at all — refuse anything that set does not hold.** A compromised renderer calling
 `media_import_audio` directly with an arbitrary local path is refused before the file is opened,
 which is what stops that file's contents from reaching a configured cloud transcription provider.
 
@@ -358,8 +368,21 @@ holds the selected parent directory and asks for native confirmation before repl
 existing file. Publication checks the identity of the entry moved aside and requires an
 empty destination name for the new file. If a concurrent writer claims the name during
 replacement, its file stays in place and the error identifies the preserved previous file
-inside the private `kw-export-…` directory. An interrupted replacement can also leave
+inside the temporary `kw-export-…` directory. An interrupted replacement can also leave
 the previous file there under the name `previous`.
+
+On Windows, that directory and the exported file are limited to the current account, SYSTEM and
+this computer's administrators, and the directory's access list is read back before anything is
+written in it. In two kinds of places the application sets no limit, and an export gets the access
+of the folder the person chose. A drive formatted as FAT32 or exFAT, as most USB sticks are, stores
+no access lists. On a network share another computer keeps the list. If it doesn't know this
+account, the list can shut the person out, and the application can't tell beforehand. So no share
+gets one, not even a share inside a company domain, which could keep it. The other protections are
+the same. The chosen folder is held open, so that it can't be replaced, and so are the folders above
+it. One of those that the person may not open is left out, unless it is seen to be a link, which is
+refused. An export can then still end up elsewhere in two cases. Some Samba servers let another
+computer rename a folder that was left out. And a link inside such a folder can't be seen, so
+whoever made it can point it elsewhere. `notes export --output` follows the same rule.
 
 After authorization, ffmpeg reads a private copy made from the retained handle. For a SQLite
 selection, a source read transaction holds the snapshot while the application copies the
@@ -369,17 +392,21 @@ the profile lock holder removes private database snapshots left by an interrupte
 
 Four properties of that set, each a deliberate choice. Unknown strings are refused by exact
 in-memory lookup before any canonicalization or metadata access, including remote filesystem
-access. Known strings are resolved again and must still name the recorded canonical target.
-Non-UTF-8 picker names are refused before returning a lossy string. Each explicitly picked alias
-has its own bounded grant. It lasts until the application exits, because single-use would break
-retry-after-failure, which the screen relies on today. It is not time-bounded, because the review
-step can legitimately sit open across a sidecar install of tens of megabytes. And it is bounded by
-count (32) so a renderer calling the picker in a loop cannot grow it without limit.
+access. Known strings are opened again and must still lead to the file that was chosen.
+Non-UTF-8 picker names are refused before returning a lossy string. And a grant lasts as long as the
+screen can use the pick. It ends when the import has succeeded, when another file is chosen in its
+place, when the page closes, or when the window closes while nothing is being imported. It has to
+end, because the file is held open: until then its drive can't be ejected, and a deleted file keeps
+its space. A failed import keeps the grant, because the screen offers the same file for another try.
+No time limit ends it, because the review step can legitimately sit open across a sidecar install of
+tens of megabytes. At most one recording and one database are held, so a renderer calling the picker
+in a loop cannot grow the set.
 
-**What is asserted and what is not.** Unit tests in `apps/desktop/src-tauri/src/media.rs` cover the
-refusal, the retry, eviction past the bound, and an ungranted credential-file path. Only a real
-call against the running application proves the policy is consulted on this path; that check is
-still open as item 1 under `docs/BENCH_CHECK.md`'s Task 12 heading.
+**What is asserted and what is not.** Tests in `apps/desktop/src-tauri/src/media/tests.rs` and
+`apps/desktop/src-tauri/src/commands/import_dialog.rs` cover the refusal, the retry, when a grant
+ends, and an ungranted credential-file path. One of them calls all three import commands through a
+mock window and checks that each refuses a path nobody chose. The same call in the running
+application hasn't been tried. It is item 1 under `docs/BENCH_CHECK.md`'s Task 12 heading.
 
 ## Sidecars and downloaded models
 

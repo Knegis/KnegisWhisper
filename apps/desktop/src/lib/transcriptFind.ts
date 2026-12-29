@@ -162,9 +162,9 @@ export function sameMatchesOver(
 
 /**
  * The first of `matches` that `test` passes, for a test that, once it passes, passes every later
- * match too -- "drawn below the top of the view", "at or after this place". Found by halving,
- * so a test that reads the page is asked about log n times, not once per match. `null` when no
- * match passes.
+ * match too -- "at or after this place". Measuring lines alone is not such a test: a line on
+ * another page is not drawn (`matchFromPage`). Found by halving, so a test that measures is asked
+ * about log n times, not once per match. `null` when no match passes.
  */
 export function firstMatchWhere(
   matches: readonly FindMatch[],
@@ -205,6 +205,27 @@ export function matchFrom(
     return position > at || (position === at && match.start >= from.start);
   });
   return reached ?? 0;
+}
+
+/**
+ * Where a query starts when no match was current (KNEG-448): the first of `matches` at or after
+ * the reader, in a transcript drawn a page at a time. `page` is the first and last row of the page
+ * drawn, numbered in reading order (`transcriptWindows`). A match before it is behind the reader
+ * and one after it is ahead, so `reached` is asked only about matches on it, whose lines are there
+ * to measure. Once it passes a match, it has to pass every later one on the page
+ * (`firstMatchWhere`). The first match when none is that far on, or when no page is drawn; `null`
+ * when there are no matches.
+ */
+export function matchFromPage(
+  matches: readonly FindMatch[],
+  page: { first: number; last: number } | undefined,
+  reached: (match: FindMatch) => boolean,
+): number | null {
+  if (matches.length === 0) return null;
+  if (page === undefined) return 0;
+  const start = firstMatchWhere(matches, (match) =>
+    match.row > page.last || (match.row >= page.first && reached(match)));
+  return start ?? 0;
 }
 
 /** Next or previous match, wrapping; `null` when there is nothing to step to. */

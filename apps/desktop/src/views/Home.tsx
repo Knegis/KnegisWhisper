@@ -50,7 +50,7 @@ export function Home({ onGoTo, onOpenNote }: { onGoTo: (view: ViewId) => void; o
   const [now, setNow] = useState(() => new Date());
   // An excluded notification does not prove that the dashboard is excluded.
   const verified = session.fresh && !session.problem && session.status?.state === session.state;
-  const meeting = homeMeeting(verified ? session.state : null);
+  const meeting = homeMeeting(verified ? session.state : null, session.status?.recordingFile);
   const idle = verified && session.state === "idle";
   // Finishing a recording does not mean the person stopped sharing.
   // Keep the current visit covered until they choose to reveal the titles.

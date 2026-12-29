@@ -22,12 +22,18 @@ def generate():
     # elevated installer must never launch a prerequisite from the user's TEMP.
     text = text.replace("Var WixMode", r'''Var WixMode
 Var MachineStage
-!macro CheckMachineRoot PATH MODE
+!macro CheckMachineRoot PATH MODE NEXT
   ClearErrors
   ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" ${MODE} "${PATH}\."' $R9
   ${If} ${Errors}
   ${OrIf} $R9 <> 0
     SetErrorLevel 2
+    ; The page that asks about the old version has hidden the window by now, and Abort shows
+    ; its text only while files are being installed.
+    BringToFront
+    ${If} $PassiveMode <> 1
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Setup can't use this folder:$\n${PATH}$\n$\nIt is missing, isn't on a local drive, or can be changed by people who are not administrators.$\n$\n${NEXT}" /SD IDOK
+    ${EndIf}
     Abort "Choose an administrator-protected local installation directory. Check the folder, its parent directories and installed executables."
   ${EndIf}
 !macroend''', 1)
@@ -68,6 +74,7 @@ Function CleanupMachineStage
   Delete "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
   Delete "$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe"
   Delete "$MachineStage\knegiswhisper-uninstall.exe"
+  Delete "$MachineStage\uninstall.exe"
   ${If} $OUTDIR == $MachineStage
     SetOutPath "$PROGRAMFILES64"
   ${EndIf}
@@ -85,8 +92,9 @@ FunctionEnd
 
 Function .onInit
   Call CreateMachineStage''', 1)
-    text = text.replace("Function .onInstSuccess\n", "Function .onInstSuccess\n  Call CleanupMachineStage\n")
-    text = text.replace("Section EarlyChecks\n", 'Section EarlyChecks\n  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"\n')
+    # A refused folder has set exit code 2, and the person can go on from there.
+    text = text.replace("Function .onInstSuccess\n", "Function .onInstSuccess\n  SetErrorLevel 0\n  Call CleanupMachineStage\n")
+    text = text.replace("Section EarlyChecks\n", 'Section EarlyChecks\n  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Start Setup again and choose a new folder under $PROGRAMFILES64."\n')
     for exe in ("MicrosoftEdgeWebview2Setup.exe", "MicrosoftEdgeWebView2RuntimeInstaller.exe"):
         text = text.replace("$TEMP\\" + exe, "$MachineStage\\" + exe)
     text = text.replace(r'StrCpy $6 "$MachineStage\MicrosoftEdgeWebview2Setup.exe"', 'StrCpy $6 "bootstrapper"')
@@ -133,6 +141,16 @@ Function .onInit
     SetErrorLevel 2
     Quit
     uninstall_image_idle:
+  ${EndIf}
+
+  ; Delete nothing unless uninstall.exe can be moved at the end. It can't when it was started
+  ; in place with _?=, as the v0.2.0 installer does to go back to that version.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\uninstall.exe", i 0x00010000, i 7, p 0, i 3, i 0, p 0)p.r0'
+  ${If} $0 <> -1
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${Else}
+    SetErrorLevel 2
+    Quit
   ${EndIf}''')
     # Check each known packaged file immediately after removal. Leave the
     # registration in place when a file remains, so the user can retry.
@@ -158,13 +176,19 @@ Function .onInit
   WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\knegiswhisper-uninstall.exe$\" --quiet"
   WriteRegStr SHCTX "${UNINSTKEY}" "NSISUninstallString" "$\"$INSTDIR\uninstall.exe$\""''')
     old = 'ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"'
-    # Upgrades invoke only the checked uninstaller under the registered root.
+    # Upgrades invoke only a copy of the checked uninstaller under the registered root.
     # A historical command string need not point to that file.
     prior = 'ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""\n      ' + old
     assert text.count(prior) == 1
     text = text.replace(prior, r'''ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      !insertmacro CheckMachineRoot "$4" "--check-installed-root"
-      StrCpy $R1 '"$4\uninstall.exe"'
+      StrCpy $R8 "$(dontUninstall)"
+      ${IfThen} $R0 = 0 ${|} StrCpy $R8 "$(addOrReinstall)" ${|} ; the same version has other choices
+      !insertmacro CheckMachineRoot "$4" "--check-installed-root" "Choose $\"$R8$\" and, on the next page, a new folder under $PROGRAMFILES64."
+      ; An NSIS program keeps its own file open until it ends, so the installed
+      ; uninstaller can't remove itself. Run a copy from the protected stage.
+      Delete "$MachineStage\uninstall.exe"
+      CopyFiles /SILENT "$4\uninstall.exe" "$MachineStage"
+      StrCpy $R1 '"$MachineStage\uninstall.exe"'
 '''.rstrip())
     assert text.count(old) == 1
     text = text.replace(old, '''ReadRegStr $R1 SHCTX "${UNINSTKEY}" "NSISUninstallString"

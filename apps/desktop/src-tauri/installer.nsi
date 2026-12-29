@@ -76,12 +76,18 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var MachineStage
-!macro CheckMachineRoot PATH MODE
+!macro CheckMachineRoot PATH MODE NEXT
   ClearErrors
   ExecWait '"$MachineStage\knegiswhisper-uninstall.exe" ${MODE} "${PATH}\."' $R9
   ${If} ${Errors}
   ${OrIf} $R9 <> 0
     SetErrorLevel 2
+    ; The page that asks about the old version has hidden the window by now, and Abort shows
+    ; its text only while files are being installed.
+    BringToFront
+    ${If} $PassiveMode <> 1
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Setup can't use this folder:$\n${PATH}$\n$\nIt is missing, isn't on a local drive, or can be changed by people who are not administrators.$\n$\n${NEXT}" /SD IDOK
+    ${EndIf}
     Abort "Choose an administrator-protected local installation directory. Check the folder, its parent directories and installed executables."
   ${EndIf}
 !macroend
@@ -367,8 +373,14 @@ Function PageLeaveReinstall
       ExecWait '$R1' $0
     ${Else}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      !insertmacro CheckMachineRoot "$4" "--check-installed-root"
-      StrCpy $R1 '"$4\uninstall.exe"'
+      StrCpy $R8 "$(dontUninstall)"
+      ${IfThen} $R0 = 0 ${|} StrCpy $R8 "$(addOrReinstall)" ${|} ; the same version has other choices
+      !insertmacro CheckMachineRoot "$4" "--check-installed-root" "Choose $\"$R8$\" and, on the next page, a new folder under $PROGRAMFILES64."
+      ; An NSIS program keeps its own file open until it ends, so the installed
+      ; uninstaller can't remove itself. Run a copy from the protected stage.
+      Delete "$MachineStage\uninstall.exe"
+      CopyFiles /SILENT "$4\uninstall.exe" "$MachineStage"
+      StrCpy $R1 '"$MachineStage\uninstall.exe"'
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
@@ -491,6 +503,7 @@ Function CleanupMachineStage
   Delete "$MachineStage\MicrosoftEdgeWebview2Setup.exe"
   Delete "$MachineStage\MicrosoftEdgeWebView2RuntimeInstaller.exe"
   Delete "$MachineStage\knegiswhisper-uninstall.exe"
+  Delete "$MachineStage\uninstall.exe"
   ${If} $OUTDIR == $MachineStage
     SetOutPath "$PROGRAMFILES64"
   ${EndIf}
@@ -558,7 +571,7 @@ FunctionEnd
 
 
 Section EarlyChecks
-  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root"
+  !insertmacro CheckMachineRoot "$INSTDIR" "--check-install-root" "Start Setup again and choose a new folder under $PROGRAMFILES64."
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -784,6 +797,7 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
+  SetErrorLevel 0
   Call CleanupMachineStage
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
@@ -835,6 +849,16 @@ Section Uninstall
     SetErrorLevel 2
     Quit
     uninstall_image_idle:
+  ${EndIf}
+
+  ; Delete nothing unless uninstall.exe can be moved at the end. It can't when it was started
+  ; in place with _?=, as the v0.2.0 installer does to go back to that version.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\uninstall.exe", i 0x00010000, i 7, p 0, i 3, i 0, p 0)p.r0'
+  ${If} $0 <> -1
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${Else}
+    SetErrorLevel 2
+    Quit
   ${EndIf}
 
   ; Delete the app directory and its content from disk

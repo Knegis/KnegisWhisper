@@ -96,7 +96,7 @@ pub const DETECTION_SECONDS: f64 = 30.0;
 const RATE: u32 = 16_000;
 const SAMPLE_BYTES: usize = 2;
 
-/// How far back from an upload limit a cut may move to find a pause.
+/// How much of the recording a cut is searched for in: half a minute.
 const CUT_SEARCH_SAMPLES: usize = 30 * RATE as usize;
 
 /// The stretch a cut looks for the quietest of: a tenth of a second.
@@ -390,6 +390,20 @@ impl<'a> Pcm<'a> {
         Some(parts)
     }
 
+    /// `span` in two, cut at the quietest tenth of a second within fifteen
+    /// seconds of its middle, or `None` when it is shorter than a minute.
+    #[must_use]
+    pub fn halve(&self, span: Span) -> Option<[Span; 2]> {
+        let length = self.bytes(span).len() / SAMPLE_BYTES;
+        if length < 2 * CUT_SEARCH_SAMPLES {
+            return None;
+        }
+        let middle = sample_at(span.start) + length / 2;
+        let reach = CUT_SEARCH_SAMPLES / 2;
+        let cut = seconds_at(self.quietest(middle - reach, middle + reach));
+        Some([Span::new(span.start, cut), Span::new(cut, span.end)])
+    }
+
     /// The middle of the quietest [`CUT_WINDOW`] between two samples, the
     /// latest of equals.
     fn quietest(&self, from: usize, to: usize) -> usize {
@@ -671,6 +685,22 @@ mod tests {
         // One that fits is one part, and an absurd limit is an answer.
         assert_eq!(pcm.split_to_fit(100 * 32_000 + 44).unwrap().len(), 1);
         assert!(pcm.split_to_fit(100).is_none());
+    }
+
+    #[test]
+    fn a_part_is_halved_in_a_pause_near_its_middle_and_loses_nothing() {
+        let wav = tone(100, &[(30.0, 30.4), (52.0, 52.4)]);
+        let pcm = Pcm::parse(&wav).unwrap();
+        // The middle is at 55 seconds. The pause at 30 is too far from it.
+        let part = Span::new(10.0, 100.0);
+        let [first, second] = pcm.halve(part).unwrap();
+
+        assert!((52.0..52.4).contains(&first.end), "{first:?}");
+        assert!(close(first.start, 10.0) && close(second.end, 100.0));
+        let joined = [pcm.bytes(first), pcm.bytes(second)].concat();
+        assert!(joined == pcm.bytes(part), "every sample once, in order");
+        // Under a minute, it stays whole.
+        assert!(pcm.halve(Span::new(10.0, 69.0)).is_none());
     }
 
     /* -------------------------------------------- what the tool printed */

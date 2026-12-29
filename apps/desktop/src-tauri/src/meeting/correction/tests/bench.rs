@@ -139,6 +139,7 @@ async fn first_dictation() {
     );
     db.close().await;
     let model = kw_storage::paths::model_cache_dir()
+        .unwrap()
         .path
         .join("ggml-base.bin");
     println!(

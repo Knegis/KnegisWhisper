@@ -30,6 +30,7 @@
 )]
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as sync_mpsc;
@@ -41,13 +42,15 @@ use kw_meeting_core::{
     AudioChunk, AudioSource, Client, MeetingError, MeetingProviderCapabilities,
     MeetingProviderConfig, MeetingTranscript, MeetingTranscriptionProvider, TranscriptEvent,
 };
+use kw_platform::meeting_detect::{CallSignal, Detected};
 use kw_storage::Db;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 
 use super::finalisation::{FinalisationUpdate, Stage};
 use super::notes::WholePass;
 use super::recorder::{
-    self, Devices, Levels, LostSources, PendingRecorder, RecorderCommand, Source,
+    self, Devices, Levels, LostSources, PendingRecorder, RecorderCommand, RecordingFile, Source,
+    WriteFailure,
 };
 use super::seams::{BuildProvider, OpenRecorder, Seams, TranscribeWhole};
 use super::shell::{MeetingShell, WindowChange, WindowReport};
@@ -97,12 +100,516 @@ async fn a_microphone_lost_mid_meeting_is_said_while_recording_and_in_the_note()
         h.runtime.status().await.lost_sources,
         LostSources::default()
     );
-    let details: Option<String> = sqlx::query_scalar("SELECT recording_details FROM notes")
-        .fetch_one(h.db.pool())
-        .await
-        .unwrap();
-    let details = details.unwrap();
+    let details = h.recording_details().await;
     assert!(details.contains("(The microphone stopped 0:0"), "{details}");
+}
+
+/// A full disk loses every further second, and once the captions had ended
+/// nothing said so before Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn audio_that_cannot_be_saved_is_said_until_saving_works_again() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| script.fail_on_send = Some(1));
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig
+        .until("captions stopped", |steps| {
+            steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
+        })
+        .await;
+    assert_eq!(
+        h.runtime.status().await.recording_file,
+        RecordingFile::default()
+    );
+    assert_eq!(h.rig.count(|step| *step == Step::PlanChanged), 0);
+
+    let full = Some(ErrorKind::StorageFull);
+    h.rig.edit(|script| script.write_error = full);
+    h.drain(3).await;
+    h.rig
+        .until("the windows to be told", |steps| {
+            steps.contains(&Step::PlanChanged)
+        })
+        .await;
+    assert_eq!(
+        h.runtime.status().await.recording_file.failing,
+        Some(WriteFailure::DiskFull)
+    );
+    assert_eq!(
+        h.rig.count(|step| *step == Step::PlanChanged),
+        1,
+        "told once, not at every second lost"
+    );
+    let restored = Step::Window(WindowChange::Restore);
+    assert_eq!(
+        h.rig.count(|step| *step == restored),
+        1,
+        "a minimised window can't say it"
+    );
+
+    h.rig.edit(|script| script.write_error = None);
+    h.drain(1).await;
+    h.rig
+        .until("the windows to be told again", |steps| {
+            steps.iter().filter(|s| **s == Step::PlanChanged).count() == 2
+        })
+        .await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(file.failing, None);
+    assert!((file.unwritten_seconds - 3.0).abs() < 1e-9, "{file:?}");
+
+    let outcome = within(h.runtime.stop()).await.unwrap();
+    let MeetingOutcome::Saved {
+        duration_seconds,
+        unwritten_seconds,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!((duration_seconds - 4.0).abs() < 1e-9, "{duration_seconds}");
+    assert!((unwritten_seconds - 3.0).abs() < 1e-9);
+    assert_eq!(
+        h.runtime.status().await.recording_file,
+        RecordingFile::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_counts_loss_and_checks_space_through_repeated_write_failures() {
+    let h = Harness::new().await;
+    h.rig.edit(|s| s.minutes_of_room = Some(12));
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig.edit(|s| {
+        s.write_error = Some(ErrorKind::StorageFull);
+        s.minutes_of_room = Some(0);
+    });
+    h.drain(3).await;
+    let status = serde_json::to_value(h.runtime.status().await).unwrap();
+    assert_eq!(
+        status["recordingFile"],
+        serde_json::json!({
+            "failing": "disk-full", "unwrittenSeconds": 3.0, "minutesLeft": 0
+        })
+    );
+
+    h.rig.edit(|s| s.minutes_of_room = Some(18));
+    h.drain(28).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(file.minutes_left, Some(18));
+    assert!((file.unwritten_seconds - 31.0).abs() < 1e-9);
+    h.rig.edit(|s| {
+        s.write_error = Some(ErrorKind::Other);
+        s.minutes_of_room = None;
+    });
+    h.drain(1).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(
+        (file.failing, file.minutes_left),
+        (Some(WriteFailure::Other), None)
+    );
+    h.rig.edit(|s| {
+        s.write_error = None;
+        s.minutes_of_room = Some(60);
+    });
+    h.drain(1).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!((file.failing, file.minutes_left), (None, None));
+    assert!((file.unwritten_seconds - 32.0).abs() < 1e-9);
+    h.rig.edit(|s| {
+        s.write_error = Some(ErrorKind::StorageFull);
+        s.minutes_of_room = Some(1);
+    });
+    h.drain(2).await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!(
+        (file.failing, file.minutes_left),
+        (Some(WriteFailure::DiskFull), Some(1))
+    );
+    assert!((file.unwritten_seconds - 34.0).abs() < 1e-9);
+    h.rig.edit(|s| s.write_error = None);
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// A device can stop supplying audio before it signals a loss. Until we have
+/// samples to write again, an empty drain cannot establish that the disk works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_drains_do_not_announce_recovery_after_a_failed_write() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig.edit(|s| s.write_error = Some(ErrorKind::StorageFull));
+    h.drain(1).await;
+    let failed = h.runtime.status().await.recording_file;
+    assert_eq!(failed.failing, Some(WriteFailure::DiskFull));
+    assert!((failed.unwritten_seconds - 1.0).abs() < 1e-9);
+
+    h.rig.edit(|s| {
+        s.mic_per_drain = 0;
+        s.system_per_drain = 0;
+    });
+    h.drain(2).await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.lost_sources.microphone, None);
+    assert_eq!(status.recording_file, failed);
+
+    // Freeing space cannot be confirmed until a nonempty write succeeds.
+    h.rig.edit(|s| s.write_error = None);
+    h.drain(2).await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.lost_sources.microphone, None);
+    assert_eq!(status.recording_file, failed);
+    h.rig.edit(|s| s.mic_per_drain = SECOND);
+    h.drain(1).await;
+    let recovered = h.runtime.status().await.recording_file;
+    assert_eq!(recovered.failing, None);
+    assert!((recovered.unwritten_seconds - 1.0).abs() < 1e-9);
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// Nothing is lost while nothing is recorded, and then the screens have to say
+/// that the microphone is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_disk_is_not_said_while_nothing_is_recorded() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig
+        .edit(|script| script.write_error = Some(ErrorKind::StorageFull));
+    h.drain(1).await;
+    assert_eq!(
+        h.runtime.status().await.recording_file.failing,
+        Some(WriteFailure::DiskFull)
+    );
+    h.rig.edit(|script| {
+        script.mic_lost = true;
+        script.mic_per_drain = 0;
+        script.system_per_drain = 0;
+    });
+    h.drain(2).await;
+    let status = h.runtime.status().await;
+    // The earlier loss is still part of the total.
+    assert_eq!(status.recording_file.failing, None);
+    assert!((status.recording_file.unwritten_seconds - 1.0).abs() < 1e-9);
+    assert!(status.lost_sources.microphone.is_some());
+    h.rig.edit(|script| script.write_error = None);
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// Bringing the window back can take the keyboard, so a disk that hovers at
+/// full doesn't do it at every change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_hovers_at_full_brings_the_window_back_once() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    let full = Some(ErrorKind::StorageFull);
+    for (told, error) in (1..).zip([full, None, full]) {
+        h.rig.edit(|script| script.write_error = error);
+        h.drain(1).await;
+        h.rig
+            .until("the windows to be told", |steps| {
+                steps.iter().filter(|s| **s == Step::PlanChanged).count() == told
+            })
+            .await;
+    }
+    let restored = Step::Window(WindowChange::Restore);
+    assert_eq!(h.rig.count(|step| *step == restored), 1);
+    h.rig.edit(|script| script.write_error = None);
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// The disk fills again soon after the window came back, and stays full: the
+/// window can't stay away for the rest of the meeting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_fills_again_brings_the_window_back_after_the_pause() {
+    let rig = Arc::new(Rig::default());
+    let (lost, losses) = watch::channel(LostSources::default());
+    let (file, files) = watch::channel(RecordingFile::default());
+    let telling = tokio::spawn(super::shell::tell_windows(
+        Arc::new(FakeShell(Arc::clone(&rig))),
+        losses,
+        files,
+        Duration::from_millis(400),
+    ));
+    let full = RecordingFile {
+        failing: Some(WriteFailure::DiskFull),
+        ..RecordingFile::default()
+    };
+    for (told, state) in (1..).zip([full, RecordingFile::default(), full]) {
+        file.send_replace(state);
+        rig.until("the windows to be told", |steps| {
+            steps.iter().filter(|s| **s == Step::PlanChanged).count() >= told
+        })
+        .await;
+    }
+    let restored = Step::Window(WindowChange::Restore);
+    rig.until("the window to come back again", |steps| {
+        steps.iter().filter(|s| **s == restored).count() == 2
+    })
+    .await;
+    drop((lost, file));
+    within(telling).await.unwrap();
+}
+
+/// The place in the file, which lacks what could not be written, and not the
+/// time since the meeting began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_microphone_lost_after_a_failed_write_is_placed_where_the_file_has_it() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig
+        .edit(|script| script.write_error = Some(ErrorKind::StorageFull));
+    h.drain(6).await;
+    h.rig.edit(|script| script.write_error = None);
+    h.drain(1).await;
+    h.rig.edit(|script| {
+        script.mic_lost = true;
+        script.mic_per_drain = 0;
+    });
+    h.drain(1).await;
+    let status = h.runtime.status().await;
+    let at = status.lost_sources.microphone.expect("lost");
+    assert!((1.0..=3.0).contains(&at), "{at}");
+    within(h.runtime.stop()).await.unwrap();
+    let details = h.recording_details().await;
+    // The captions ended with the first failed write, and the transcript was
+    // then made from a recording that lacks six seconds.
+    assert!(details.contains("About 6 seconds"), "{details}");
+    assert!(!details.contains("complete audio"), "{details}");
+}
+
+/// A failed write ends the captions, and the reason given is the write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn captions_ended_by_a_failed_write_do_not_blame_the_connection() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    let broken = Some(ErrorKind::Other);
+    h.rig.edit(|script| script.write_error = broken);
+    h.drain(1).await;
+    h.rig
+        .until("captions stopped", |steps| {
+            steps.contains(&Step::State(MeetingState::RecordingWithoutTranscript))
+        })
+        .await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.recording_file.failing, Some(WriteFailure::Other));
+    assert_eq!(
+        status.caption_interruption,
+        Some(kw_meeting_core::feed::CaptionInterruption::Write)
+    );
+    let said = status.transcript_failure.unwrap();
+    assert!(
+        said.starts_with("Some audio could not be written."),
+        "{said}"
+    );
+    assert!(
+        !said.contains("connection") && !said.ends_with(".."),
+        "{said}"
+    );
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// While there is still time to free some.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_running_out_is_said_while_recording_and_taken_back() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| script.minutes_of_room = Some(12));
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig
+        .until("the windows to be told", |steps| {
+            steps.contains(&Step::PlanChanged)
+        })
+        .await;
+    let file = h.runtime.status().await.recording_file;
+    assert_eq!((file.failing, file.minutes_left), (None, Some(12)));
+    let restored = Step::Window(WindowChange::Restore);
+    assert_eq!(h.rig.count(|step| *step == restored), 0);
+
+    h.rig.edit(|script| script.minutes_of_room = Some(500));
+    h.drain(30).await;
+    assert_eq!(h.runtime.status().await.recording_file.minutes_left, None);
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// Before the microphone opens, and without advice about the microphone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_meeting_does_not_start_on_a_nearly_full_disk() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| script.minutes_of_room = Some(4));
+    let refusal = within(h.start(true)).await.unwrap_err();
+    assert_eq!(refusal, recorder::NO_ROOM);
+    assert!(!h.rig.steps().contains(&Step::MicOpened));
+    assert!(h.files().is_empty(), "{:?}", h.files());
+    assert_eq!(h.runtime.state().await, MeetingState::Idle);
+
+    h.rig.edit(|script| script.minutes_of_room = Some(5));
+    within(h.start(true)).await.unwrap();
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// Record was pressed there, so that window says why nothing is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_refused_from_an_offer_keeps_the_offer_on_screen() {
+    let h = Harness::new().await;
+    h.rig.edit(|script| script.minutes_of_room = Some(4));
+    let call = Detected::new(
+        "zoom",
+        "Zoom",
+        "Zoom.exe".to_owned(),
+        CallSignal::CallProcess,
+    );
+    let mut held = h.runtime.watch.lock().await;
+    held.watcher.consider(&[call], true);
+    drop(held);
+    let refusal = within(h.start(true)).await.unwrap_err();
+    assert_eq!(refusal, recorder::NO_ROOM);
+    let steps = h.rig.steps();
+    assert!(steps.contains(&Step::Window(WindowChange::Show(Mode::Compact))));
+    assert!(!steps.contains(&Step::Window(WindowChange::Hide)));
+}
+
+/// The loopback stayed on the output that was the default at Start, so whoever
+/// talked after the headphones were connected was missing from the recording.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_default_output_is_recorded_from_where_it_took_over() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+
+    // Headphones are connected a quarter into this second.
+    h.rig.edit(|script| {
+        script.output = "headphones";
+        script.earlier_per_drain = SECOND / 4;
+    });
+    h.drain(1).await;
+    // Somebody talks from the middle of the next one, and goes on.
+    h.rig.edit(|script| {
+        script.earlier_per_drain = 0;
+        script.system_per_drain = SECOND / 2;
+    });
+    h.drain(1).await;
+    h.rig.edit(|script| script.system_per_drain = SECOND);
+    h.drain(1).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+
+    // Stop drains one second more.
+    within(h.runtime.stop()).await.unwrap();
+    let (speakers, neither, headphones) = (pcm(0.25 + 0.1), pcm(0.25), pcm(0.25 + 0.2));
+    assert_eq!(
+        h.runs(),
+        [
+            (speakers, 2 * SECOND + SECOND / 4),
+            (neither, SECOND + SECOND / 4),
+            (headphones, 2 * SECOND + SECOND / 2),
+        ]
+    );
+    assert_eq!(h.rig.count(|step| *step == Step::SystemOpened), 2);
+    assert_eq!(h.rig.count(|step| *step == Step::SystemReleased), 2);
+    assert_eq!(h.rig.count(|step| *step == Step::PlanChanged), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_output_that_cannot_be_opened_is_said_until_it_is_recorded() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.output = "headphones";
+        script.system_error = Some("in use by another program");
+    });
+    h.drain(4).await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.state, MeetingState::Recording, "the rest goes on");
+    assert_eq!(status.lost_sources.microphone, None);
+    // Missing after the second drain, said from the sixth on.
+    assert_eq!(status.lost_sources.system_audio, Some(2.0));
+    let told = |steps: &[Step]| {
+        steps
+            .iter()
+            .filter(|step| matches!(step, Step::PlanChanged))
+            .count()
+    };
+    h.rig
+        .until("the windows to be told", |steps| told(steps) == 1)
+        .await;
+
+    // Opened after the first of these three, heard from the second on.
+    h.rig.edit(|script| script.system_error = None);
+    h.drain(3).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    h.rig
+        .until("the windows to be told again", |steps| told(steps) == 2)
+        .await;
+
+    within(h.runtime.stop()).await.unwrap();
+    assert_eq!(
+        h.runs(),
+        [
+            (pcm(0.25 + 0.1), 2 * SECOND),
+            (pcm(0.25), 5 * SECOND),
+            (pcm(0.25 + 0.2), 3 * SECOND),
+        ]
+    );
+    let details = h.recording_details().await;
+    let gap = "sound output could not be recorded from about 0:02 to 0:07.";
+    assert!(details.contains(gap), "{details}");
+}
+
+/// While nothing can be written the place in the file stands still, however much
+/// each drain brings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_missing_while_the_disk_is_full_is_placed_where_the_file_stands() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.write_error = Some(ErrorKind::StorageFull);
+        script.mic_per_drain = 4 * SECOND;
+        script.system_per_drain = 4 * SECOND;
+    });
+    h.drain(1).await;
+    h.rig.edit(|script| {
+        script.mic_per_drain = SECOND;
+        script.system_per_drain = SECOND;
+        script.output = "headphones";
+        script.system_error = Some("in use by another program");
+    });
+    h.drain(4).await;
+    h.rig.edit(|script| script.system_error = None);
+    h.drain(3).await;
+    h.rig.edit(|script| script.write_error = None);
+    within(h.runtime.stop()).await.unwrap();
+    let details = h.recording_details().await;
+    let gap = "sound output could not be recorded at about 0:02.";
+    assert!(details.contains(gap), "{details}");
+}
+
+/// The default can move to a docked screen while the call stays on the output
+/// that was chosen in the call app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_that_stays_on_the_first_output_is_still_recorded() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.output = "screen";
+        script.system_per_drain = 0;
+        script.earlier_per_drain = SECOND;
+    });
+    h.drain(3).await;
+    within(h.runtime.stop()).await.unwrap();
+    assert_eq!(h.rig.count(|step| *step == Step::SystemOpened), 2);
+    assert_eq!(h.runs(), [(pcm(0.25 + 0.1), 6 * SECOND)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -172,6 +679,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// One second of audio at the recorder's rate, which is what each scripted
 /// capture delivers per drain unless a test says otherwise.
 const SECOND: usize = 16_000;
+
+/// The computer's default output, unless a test moves it.
+const SPEAKERS: &str = "speakers";
 
 /// Bytes the recorder allocates for one drain's two blocks of `f32` samples,
 /// at one second from each capture.
@@ -405,7 +915,18 @@ struct Script {
     mic_level: f32,
     /// The microphone's stream has ended.
     mic_lost: bool,
+    /// What the default output delivers per drain, once captured.
     system_per_drain: usize,
+    /// Every write to the recording fails this way.
+    write_error: Option<ErrorKind>,
+    /// Minutes of recording the disk has room for, when it says.
+    minutes_of_room: Option<u64>,
+    /// The computer's default output.
+    output: &'static str,
+    /// What an output delivers per drain once it is no longer the default.
+    earlier_per_drain: usize,
+    /// System audio fails to open, with these words.
+    system_error: Option<&'static str>,
     /// The provider accepts these words as a final after its nth send
     /// (counted from 1, across both captures).
     finals: Vec<(usize, &'static str)>,
@@ -430,6 +951,11 @@ impl Default for Script {
             mic_level: 0.25,
             mic_lost: false,
             system_per_drain: SECOND,
+            write_error: None,
+            minutes_of_room: None,
+            output: SPEAKERS,
+            earlier_per_drain: 0,
+            system_error: None,
             finals: Vec::new(),
             fail_on_send: None,
             live_switch: false,
@@ -575,6 +1101,8 @@ struct FakeDevices {
 struct FakeCapture {
     rig: Arc<Rig>,
     source: AudioSource,
+    /// The output it records; empty for the microphone.
+    output: &'static str,
     meter: LevelMeter,
 }
 
@@ -597,7 +1125,15 @@ impl Source for FakeCapture {
         let script = self.rig.script();
         let (samples, level) = match self.source {
             AudioSource::Mic => (script.mic_per_drain, script.mic_level),
-            AudioSource::System => (script.system_per_drain, 0.1),
+            AudioSource::System => {
+                let samples = if self.output == script.output {
+                    script.system_per_drain
+                } else {
+                    script.earlier_per_drain
+                };
+                let level = if self.output == SPEAKERS { 0.1 } else { 0.2 };
+                (samples, level)
+            }
         };
         Track::mono(vec![level; samples])
     }
@@ -612,6 +1148,14 @@ impl Source for FakeCapture {
 
     fn device_name(&self) -> Option<&str> {
         matches!(self.source, AudioSource::Mic).then_some("Harness microphone")
+    }
+
+    fn on_default_output(&self) -> bool {
+        self.output == self.rig.script().output
+    }
+
+    fn same_output(&self, other: &Self) -> bool {
+        self.output == other.output
     }
 }
 
@@ -642,18 +1186,43 @@ impl Devices for FakeDevices {
         Ok(FakeCapture {
             rig: Arc::clone(&self.rig),
             source: AudioSource::Mic,
+            output: "",
             meter: LevelMeter::new(),
         })
     }
 
-    fn system(&mut self, _permit: kw_audio_core::CapturePermit) -> Result<FakeCapture, String> {
+    fn system(
+        &mut self,
+        _permit: kw_audio_core::CapturePermit,
+        meter: LevelMeter,
+    ) -> Result<FakeCapture, String> {
         self.rig.gates.system_open.pass();
         self.rig.note(Step::SystemOpened);
+        let script = self.rig.script();
+        if let Some(error) = script.system_error {
+            return Err(error.to_owned());
+        }
         Ok(FakeCapture {
             rig: Arc::clone(&self.rig),
             source: AudioSource::System,
-            meter: LevelMeter::new(),
+            output: script.output,
+            meter,
         })
+    }
+
+    /// No output of this harness ever ends.
+    fn system_again(
+        &mut self,
+        ended: &FakeCapture,
+        _permit: kw_audio_core::CapturePermit,
+        _meter: LevelMeter,
+    ) -> Result<FakeCapture, String> {
+        Err(format!("{} never ended", ended.output))
+    }
+
+    /// Nor does one open late.
+    fn late(&mut self) -> Vec<FakeCapture> {
+        Vec::new()
     }
 
     fn next(
@@ -694,6 +1263,17 @@ impl Devices for FakeDevices {
                 return Err(sync_mpsc::RecvTimeoutError::Timeout);
             }
         }
+    }
+
+    fn write(&mut self, file: &mut std::fs::File, pcm: &[u8]) -> std::io::Result<()> {
+        match self.rig.script().write_error {
+            Some(kind) => Err(kind.into()),
+            None => std::io::Write::write_all(file, pcm),
+        }
+    }
+
+    fn minutes_of_room(&mut self, _directory: &Path) -> Option<u64> {
+        self.rig.script().minutes_of_room
     }
 
     fn before_ready(&mut self) {
@@ -747,7 +1327,7 @@ impl OpenRecorder for FakeRecorder {
 /// A provider that answers as its script says, once its gates let it.
 struct FakeProvider {
     rig: Arc<Rig>,
-    events: mpsc::UnboundedSender<TranscriptEvent>,
+    events: kw_meeting_core::live::Sender,
     capabilities: &'static MeetingProviderCapabilities,
     sends: usize,
     rotation: Option<(Instant, kw_meeting_core::openai::SessionClock)>,
@@ -882,7 +1462,7 @@ impl BuildProvider for FakeProviders {
     async fn build(
         &self,
         client: Client,
-        events: mpsc::UnboundedSender<TranscriptEvent>,
+        events: kw_meeting_core::live::Sender,
     ) -> Result<ProviderBuild, String> {
         let id = self.0.script().provider;
         assert_eq!(kw_meeting_core::client(id), Some(client));
@@ -1168,6 +1748,14 @@ impl Harness {
         .collect()
     }
 
+    /// What the one note says about its recording.
+    async fn recording_details(&self) -> String {
+        sqlx::query_scalar("SELECT recording_details FROM notes")
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+    }
+
     /// What is in the recordings directory, by name.
     fn files(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&self.root)
@@ -1189,6 +1777,16 @@ impl Harness {
         wavs[0].clone()
     }
 
+    /// The recording, as how long each level lasts.
+    fn runs(&self) -> Vec<(i16, usize)> {
+        let reader = hound::WavReader::open(self.root.join(self.recording())).unwrap();
+        let samples: Vec<i16> = reader.into_samples::<i16>().map(Result::unwrap).collect();
+        samples
+            .chunk_by(|a, b| a == b)
+            .map(|run| (run[0], run.len()))
+            .collect()
+    }
+
     fn stats(&self) -> kw_meeting_core::feed::Stats {
         self.rig.feed.lock().unwrap().as_ref().unwrap().clone()
     }
@@ -1198,6 +1796,12 @@ impl Drop for Harness {
     fn drop(&mut self) {
         self.rig.abandon();
     }
+}
+
+/// `level` as the recording holds it.
+fn pcm(level: f32) -> i16 {
+    let bytes = kw_audio_core::wav::encode_pcm(&[level]);
+    i16::from_le_bytes([bytes[0], bytes[1]])
 }
 
 fn outcome_of(value: &serde_json::Value) -> &str {

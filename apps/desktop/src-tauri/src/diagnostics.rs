@@ -109,6 +109,26 @@ pub struct ModelCacheStatus {
     /// A space no longer counts. It never did; see
     /// `kw_storage::paths`'s module documentation for the measurement.
     pub fell_back: bool,
+    /// Why local models can't be used now, and what to do about it.
+    pub problem: Option<String>,
+}
+
+impl ModelCacheStatus {
+    fn of(cache: std::io::Result<kw_storage::paths::ModelCache>) -> Self {
+        match cache {
+            Ok(cache) => Self {
+                path: cache.path.display().to_string(),
+                fell_back: cache.fell_back,
+                problem: None,
+            },
+            // No path: the profile's own folder is one the programs can't read.
+            Err(error) => Self {
+                path: String::new(),
+                fell_back: true,
+                problem: Some(error.to_string()),
+            },
+        }
+    }
 }
 
 /// Name of the credential backend on this platform, for display only.
@@ -161,8 +181,6 @@ fn overlay_status(app: &AppHandle) -> OverlayStatus {
 
 #[tauri::command]
 pub fn diagnostics(app: AppHandle) -> Diagnostics {
-    let cache = kw_storage::paths::model_cache_dir();
-
     Diagnostics {
         recent: Incidents::for_app(&app).recent(),
         app_version: env!("CARGO_PKG_VERSION"),
@@ -179,10 +197,7 @@ pub fn diagnostics(app: AppHandle) -> Diagnostics {
         // Enumerates devices, which is the point: "this platform can" and "this
         // machine has one" are different claims and only the second is useful.
         system_audio: kw_audio_core::system_audio::support(),
-        model_cache: ModelCacheStatus {
-            path: cache.path.display().to_string(),
-            fell_back: cache.fell_back,
-        },
+        model_cache: ModelCacheStatus::of(kw_storage::paths::model_cache_dir()),
         log_file: crate::logging::log_path().display().to_string(),
         data_folder_warning: data_folder_warning(&kw_storage::paths::data_dir()),
     }
@@ -253,11 +268,8 @@ mod tests {
 
     #[test]
     fn the_model_cache_status_agrees_with_the_path_rule() {
-        let cache = kw_storage::paths::model_cache_dir();
-        let status = ModelCacheStatus {
-            path: cache.path.display().to_string(),
-            fell_back: cache.fell_back,
-        };
+        let status = ModelCacheStatus::of(kw_storage::paths::model_cache_dir());
+        assert_eq!(status.problem, None);
         assert!(!status.path.is_empty());
         if !status.fell_back {
             assert!(
@@ -265,6 +277,16 @@ mod tests {
                 "a path reported as usable must actually be usable"
             );
         }
+    }
+
+    #[test]
+    fn a_model_folder_that_cannot_be_used_is_a_reason_and_never_a_path() {
+        let status = ModelCacheStatus::of(Err(std::io::Error::other("refused")));
+        assert_eq!(status.problem.as_deref(), Some("refused"));
+        assert!(
+            status.path.is_empty(),
+            "a path here would read as the one in use"
+        );
     }
 
     #[test]

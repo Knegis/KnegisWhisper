@@ -124,7 +124,7 @@ metadata the API stated:
 
 That is the whole of what was measured. None of the three has been installed
 through the app, started on its server, or given a recording: installing each,
-timing a Swedish import with each, and cancelling Large's 1.1 GB download midway
+timing a Swedish import with each, and quitting midway through Large's download
 are by-hand checks for the owner. The registry test now checks all five KB models
 are present, pinned, labelled Swedish, and have unique cache filenames, and the
 weekly *Sidecar pin verification* job re-downloads and re-hashes all three.

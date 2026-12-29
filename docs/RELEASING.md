@@ -133,12 +133,15 @@ Include a non-ASCII Windows test account to exercise the real fallback paths.
 | Launch interactive helper already elevated | Refuses to select a personal profile; no deletion. Normal unelevated launch works. |
 | Reinstall after checked and unchecked cases | Kept data reopens; removed data does not reappear. Also reinstall before reboot and verify the NEW helper survives that reboot. |
 | Upgrade from v0.1.1 and helper-based build, including `/UPDATE` | No helper choices or personal/shared deletion. Notes/settings/recordings/credentials survive. Check reinstall UI and updater-style arguments separately. |
+| Upgrade from v0.2.0 by hand with the preselected **Uninstall before installing**; repeat on a v0.2.0 whose uninstall from Windows already stopped with exit code 2. The new build needs a version above 0.2.0, or the old uninstaller is never started | The old uninstaller finishes without an error and the installation continues. One entry and one set of shortcuts afterwards. No `ns*.tmp.dir` folder stays under Program Files. |
+| Run the v0.2.0 installer over the new version and keep the preselected choice | It says that it can't uninstall. KnegisWhisper still starts. |
+| The registered folder is missing, or ordinary users can change it; run the new installer and keep the preselected choice | A message names the folder and says how to go on. The installer's window stays visible. Following the message installs the new version, and Setup ends with exit code 0. |
 | Helper `--quiet`, direct NSIS `/S`, `/P`, ordinary direct NSIS | All personal/shared data retained. Direct UI explains retention and has no delete-data checkbox. |
 | Active app/recording, model server, locked file, read-only file, denied ACL | Stop/retry or explicit failure; no false success or forced termination. Unlocking then retrying completes cleanup. Cancel may leave partial deletion and says so. |
 | Lock `uninstall.exe` without delete-sharing; repeat with the helper locked | Failure preserves both registered entry-point files and registration. After releasing the lock, retry from Installed apps/Programs and Features completes. Record original and restored file hashes. |
 | Junction at app root, child or ancestor; redirected folder and non-ASCII account | Reparse points rejected without touching target sentinel. Ordinary non-ASCII paths work. Shared fallback follows only the separate choice. |
 | Broker exits/crashes, pipe spoof, connection timeout, app relaunch during uninstall | Explicit failure, never a success message for unfinished cleanup. Authenticate exact peer process and retain unrelated sentinels. |
-| Installer/helper file removal requires reboot | Explicit restart-required result (3010); no automatic restart. Record leftovers before/after reboot and uninstall registration/shortcuts. |
+| Installer/helper file removal requires reboot | Explicit restart-required result (3010); no automatic restart. No `uninstall-copy.exe` is left. Record leftovers before/after reboot and uninstall registration/shortcuts. |
 
 Compare filesystem hashes and credential presence before/after each case, then
 open the reinstalled app for the reinstall cases. Verify external exports and

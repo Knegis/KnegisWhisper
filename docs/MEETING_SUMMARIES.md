@@ -121,6 +121,10 @@ is unloaded before releasing the request lease. Cloud and enterprise routes reus
 network policy. No generation API/CLI/MCP endpoint, custom templates or version history
 was added.
 
+A local model is asked to answer without reasoning first, because its reasoning counts
+against the 2,048 tokens a summary may use. GPT-OSS 20B and LFM2.5 8B MoE can't do that,
+so they get 1,024 tokens more.
+
 ## Verification
 
 Passed locally:

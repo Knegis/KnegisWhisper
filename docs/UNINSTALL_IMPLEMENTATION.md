@@ -1,7 +1,7 @@
 # Windows uninstall implementation (KNEG-545)
 
 Implemented on `codex/kneg-545`, based on documentation commit `44fa669` and
-runtime source `26220ba`. This is an unreleased change. The installed-machine
+runtime source `26220ba`. It was first published in v0.2.0. The installed-machine
 acceptance matrix remains pending in [KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-545).
 The [earlier audit](UNINSTALL_AUDIT.md) describes v0.1.1 and the pre-helper code.
 
@@ -21,6 +21,9 @@ from a caller's arguments or the administrator's environment. Scope:
 - `%APPDATA%\KnegisWhisper`, including the database, voice data, recordings,
   recovery files, runtimes, downloads and scratch audio.
 - `%APPDATA%\com.knegis.knegiswhisper` and its LocalAppData equivalent.
+- This profile's own `knegiswhisper-audio-v1-…` and `knegiswhisper-models-v1-…`,
+  directly under `%ProgramData%`. They exist when the path of the user folder has
+  a letter such as å, and their names are derived from the account and that path.
 - Only `local-api.json` inside `%USERPROFILE%\.knegiswhisper`.
 - Generic Credential Manager entries whose target is exactly
   `<slot>.com.knegis.knegiswhisper` and whose username is that valid slot. This
@@ -29,7 +32,7 @@ from a caller's arguments or the administrator's environment. Scope:
 - Only the `KnegisWhisper` value in this user's Run and StartupApproved/Run keys.
 
 The elevated broker performs separately selected cleanup of
-`%ProgramData%\KnegisWhisper\cache`, then runs the installed NSIS uninstaller.
+`%ProgramData%\KnegisWhisper\cache`, then runs a copy of the installed NSIS uninstaller.
 It never removes an administrator's personal folders or credentials on behalf
 of another user. Other users' personal data, exports and original imports are
 outside the cleanup scope. Unchecked options, `--quiet`, direct NSIS invocation
@@ -60,13 +63,31 @@ uninstall section also refuses an active desktop app rather than killing it.
 ## Installer integration
 
 `tools/uninstall/generate.py` verifies the pristine Tauri CLI 2.11.4 template
-hash and locked CLI version, then emits the customized template. Upgrades read
-`NSISUninstallString`, falling back to the legacy entry for older installations.
+hash and locked CLI version, then emits the customized template. An installer
+reads `NSISUninstallString`, or the legacy entry, only to see that a version is
+installed. It runs a copy of `uninstall.exe` from the registered installation
+folder, never the command in that entry.
 Direct NSIS uninstall offers no data-deletion checkbox and says it retains data.
 There is no elevated HKCU data cleanup in the generated script.
 
-Running helper/uninstaller images are renamed to unique temporary filenames
-before delayed deletion. The helper stays at its registered path until the
+NSIS keeps the file it runs from open, without delete sharing, until it ends. An
+`uninstall.exe` started in place with `_?=` therefore cannot move itself. In v0.2.0
+the broker did that: the application was deleted, the uninstaller stopped with exit
+code 2, and the entry and the shortcuts stayed. The broker now runs a copy,
+`uninstall-copy.exe`, from the installation folder, which only administrators can
+change, and deletes it afterwards. It makes the copy before the chosen personal data
+is deleted. If that fails, it says why and offers to try again. An installer that
+replaces an older version does the same from its protected staging folder, because
+every uninstaller from v0.2.0 on stops in this way when it is started in place.
+
+Before it deletes anything, the uninstall section checks that `uninstall.exe` can be
+moved. The v0.2.0 installer starts it in place when someone goes back to v0.2.0. It
+then gets exit code 2, and the application is still there. None of this has been
+tried on an installed machine yet.
+
+The installed uninstaller and helper are renamed to unique temporary filenames
+before they are deleted. A running helper is deleted at the next restart. The
+helper stays at its registered path until the
 uninstaller has moved. If moving the helper fails, the uninstaller is restored;
 neither temporary image is deleted or scheduled for deletion before both moves
 succeed. A separate rollback failure returns an explicit repair error and keeps

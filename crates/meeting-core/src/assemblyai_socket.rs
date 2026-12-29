@@ -31,18 +31,17 @@ use std::time::Instant;
 
 use futures::{SinkExt as _, StreamExt as _};
 use kw_security::CredentialStore;
-use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::assemblyai::{self, Incoming, AUTH_HEADER, PROVIDER_ID, PURPOSE};
 use crate::capabilities::MeetingProviderCapabilities;
 use crate::fault::{close_reason, socket_error, SessionFault};
-use crate::transcript_budget::{websocket_config, TranscriptBudget};
+use crate::transcript_budget::websocket_config;
 use crate::utterances::{Reader, Utterances};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
-    MeetingTranscriptionProvider, TranscriptEvent,
+    MeetingTranscriptionProvider,
 };
 
 type Socket =
@@ -63,12 +62,10 @@ pub struct AssemblyAiRealtime {
     /// One best text per utterance from both sockets. See
     /// [`crate::utterances`].
     utterances: Arc<Utterances>,
-    /// The live stream's own limit.
-    budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`].
     fault: SessionFault,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    live: Option<crate::live::Sender>,
     started: Option<Instant>,
     paused: bool,
 }
@@ -122,7 +119,6 @@ impl AssemblyAiRealtime {
             mic: None,
             system: None,
             utterances: Arc::default(),
-            budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
             started: None,
@@ -132,7 +128,7 @@ impl AssemblyAiRealtime {
 
     /// Deliver each event as it arrives, as well as keeping it.
     #[must_use]
-    pub fn with_live_events(mut self, sink: mpsc::UnboundedSender<TranscriptEvent>) -> Self {
+    pub fn with_live_events(mut self, sink: crate::live::Sender) -> Self {
         self.live = Some(sink);
         self
     }
@@ -210,7 +206,6 @@ impl AssemblyAiRealtime {
             Reader {
                 source,
                 generation: self.utterances.generation(),
-                budget: Arc::clone(&self.budget),
                 store: Arc::clone(&self.utterances),
                 live: self.live.clone(),
             },
@@ -337,7 +332,6 @@ impl MeetingTranscriptionProvider for AssemblyAiRealtime {
         self.config = Some(config);
         self.started = Some(Instant::now());
         self.utterances = Arc::default();
-        self.budget = Arc::new(TranscriptBudget::default());
         self.fault = SessionFault::new();
 
         // Both, before returning. A session with only the microphone open

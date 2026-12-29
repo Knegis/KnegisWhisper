@@ -399,7 +399,7 @@ export function outcomeLabel(outcome: DictationOutcome): string {
   switch (outcome.outcome) {
     case "inserted": {
       const inserted = outcome.clipboardRestored
-        ? `Inserted ${outcome.text.length} characters; your clipboard was put back.`
+        ? `Inserted ${outcome.text.length} characters.`
         : `Inserted ${outcome.text.length} characters. Your clipboard was left as you changed it.`;
       // The limit was reached or the microphone went away; what was said after that wasn't kept.
       return outcome.cutShort === null ? inserted : `${inserted} ${cutShortNote(outcome.cutShort)}`;
@@ -753,7 +753,7 @@ export function progressLabel(progress: InstallProgress, nameOf: (id: string) =>
     case "model":
       return `Downloading ${nameOf(progress.id)} — ${bytes(progress.written, progress.total)}`;
     case "verifying":
-      return "Checking the download…";
+      return "Checking the file…";
     case "extracting":
       return "Unpacking…";
     case "done": {

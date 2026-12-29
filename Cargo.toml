@@ -99,9 +99,7 @@ getrandom = "0.2"
 hmac = "0.12"
 base64 = "0.22"
 rsa = { version = "0.10", features = ["encoding", "getrandom", "pkcs1v15"] }
-keyring = { version = "3", features = [
-    "apple-native", "windows-native", "sync-secret-service", "crypto-rust",
-] }
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 # HTTP. Several crates depend on reqwest to name its request and response
 # types, but only crates/network-policy may build a client. clippy.toml's
@@ -176,10 +174,9 @@ tauri-plugin-single-instance = "2"
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 objc2-core-foundation = { version = "0.3.2", default-features = false }
 
-# The Linux desktop portal, for `kw_platform::portal_shortcuts`. Pinned to the
-# version Tauri's Linux tree already resolves, for the same reason the two
-# objc2 crates are.
-zbus = { version = "4.4", default-features = false }
+# The desktop portals share zbus with Tauri's Linux single-instance plugin.
+# 5.19.2 includes the RUSTSEC-2026-0724 fix and the patched zvariant.
+zbus = { version = "5.19.2", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

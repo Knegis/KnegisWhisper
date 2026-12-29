@@ -90,6 +90,8 @@ pub(super) fn live_transcript_ended(
             "the recording thread stopped, so nothing further is being recorded or transcribed."
                 .to_owned()
         }
+        // A whole sentence already, and not about a connection.
+        (Err(MeetingError::LiveAudio(reason)), _) => reason.to_string(),
         (Err(err), _) => format!("{err}."),
     }
 }
@@ -218,7 +220,7 @@ pub(super) async fn pump(
     mut provider: Box<dyn MeetingTranscriptionProvider>,
     session_rate: u32,
     audio: kw_meeting_core::feed::Receiver,
-    mut events: mpsc::UnboundedReceiver<TranscriptEvent>,
+    mut events: kw_meeting_core::live::Receiver,
     shell: Arc<dyn MeetingShell>,
     cancellation: oneshot::Receiver<()>,
     language_updates: Option<tokio::sync::watch::Sender<bool>>,

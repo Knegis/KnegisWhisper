@@ -144,6 +144,13 @@ Upgrades, the helper's `--quiet` mode and direct NSIS `/S` or `/P` uninstall
 retain all personal and shared data. These are local deletions, not secure erasure
 or revocation of access at a remote provider.
 
+In v0.2.0, uninstalling from Windows removes the application, then stops with
+`Application removal failed with exit code: 2`. KnegisWhisper stays in the list of
+installed apps, and trying again ends the same way. To finish, open the installation
+folder, normally `C:\Program Files\KnegisWhisper`, and start `uninstall.exe`. If you
+want to keep using KnegisWhisper, install a newer version over it instead. Notes and
+recordings are kept unless you chose to delete them.
+
 This flow has build and fixture-test evidence. The full disposable-machine
 acceptance matrix, including alternate-administrator elevation, is still pending
 under [KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-545).
@@ -152,7 +159,7 @@ See [the implementation record](UNINSTALL_IMPLEMENTATION.md).
 ### Published v0.1.1 and older uninstallers
 
 **These uninstallers keep your notes, recordings and saved credentials,
-even if you select ?Delete app data?.** That checkbox removes different folders
+even if you select “Delete app data”.** That checkbox removes different folders
 from the ones used for the main application data. This is tracked in
 [KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-545).
 
@@ -208,10 +215,16 @@ that a folder was removed.
    example, `openai.com.knegis.knegiswhisper`. Remove only entries matching that
    exact app suffix and username convention. Do not clear all saved credentials.
    Local deletion does not revoke keys or account access at the remote provider.
-6. Treat `%ProgramData%\KnegisWhisper\cache` separately. It can hold shared models
-   and temporary audio when a Windows path contains non-ASCII characters. Review
-   it with the PC's owner and other app users before removing identified files;
-   do not delete the shared cache just because one account uninstalled the app.
+6. Treat `%ProgramData%\KnegisWhisper\cache` separately. Versions up to 0.2.0 kept
+   shared models there, and older ones temporary audio too, when the path of a user
+   folder has a letter such as å or é. Review it with the PC's owner and other app
+   users before removing identified files; do not delete the shared cache just
+   because one account uninstalled the app. Newer versions keep such an account's
+   models and temporary audio in two private folders in `%ProgramData%`:
+   `knegiswhisper-models-v1-…` and `knegiswhisper-audio-v1-…`. Each such account has
+   its own two, and their names end in the same characters. **Settings > Diagnostics**
+   shows the first under **Model cache**, so note the name before you uninstall.
+   Leave the folders of other accounts alone.
 
 If elevation asks for another administrator's credentials, that administrator's
 AppData folders may be targeted by the checkbox instead of yours. Check cleanup

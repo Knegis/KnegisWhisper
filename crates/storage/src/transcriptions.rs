@@ -311,20 +311,26 @@ pub async fn get(pool: &SqlitePool, id: i64) -> Result<Option<Transcription>, St
 /// Deleting means deleting: the row goes, rather than gaining a flag. A
 /// "deleted" transcript still on disk is not what anyone means by deleted.
 pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
-    let result = sqlx::query("DELETE FROM transcriptions WHERE id = ?")
-        .bind(id)
-        .execute(pool)
-        .await?;
-    crate::erase::finish(pool).await;
-    Ok(result.rows_affected() > 0)
+    Ok(erase_history(pool, Some(id)).await? != 0)
 }
 
 /// Delete every entry. Returns how many were removed.
 pub async fn clear(pool: &SqlitePool) -> Result<u64, StorageError> {
-    let result = sqlx::query("DELETE FROM transcriptions")
-        .execute(pool)
-        .await?;
-    crate::erase::finish(pool).await;
+    erase_history(pool, None).await
+}
+
+async fn erase_history(pool: &SqlitePool, id: Option<i64>) -> Result<u64, StorageError> {
+    use crate::erase::Indexes;
+    let mut tx = pool.begin().await?;
+    let query = match id {
+        Some(id) => sqlx::query("DELETE FROM transcriptions WHERE id = ?").bind(id),
+        None => sqlx::query("DELETE FROM transcriptions"),
+    };
+    let result = query.execute(&mut *tx).await?;
+    // Clearing an already empty history still removes pre-upgrade copies.
+    Indexes::Dictations.erase(&mut tx).await?;
+    tx.commit().await?;
+    crate::erase::finish(pool, Some(Indexes::Dictations)).await;
     Ok(result.rows_affected())
 }
 

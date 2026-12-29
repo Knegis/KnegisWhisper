@@ -38,6 +38,7 @@ pub mod diarization_models;
 pub mod fault;
 pub mod feed;
 pub mod language;
+pub mod live;
 pub mod local;
 pub mod nemotron;
 pub mod nemotron_socket;

@@ -145,7 +145,6 @@ pub(super) fn compose_provisional(
     } else {
         "(Saved when the meeting was stopped, before the whole recording had been transcribed. The transcript is the running one from during the meeting. If this note still says so once the meeting has finished saving, the application closed first: press Recover on this recording under Meetings to transcribe the whole recording into this note.)"
     }.to_owned();
-    // The running transcript was sent the audio the file lost.
     let languages = language::describe(&save.languages, finished.duration_seconds);
     if let Some(notice) = &save.language_notice {
         details.push_str(&format!("\n\n{notice}"));
@@ -154,8 +153,9 @@ pub(super) fn compose_provisional(
         details.push_str("\n\n");
         details.push_str(&languages);
     }
+    // The captions ended at the first failed write, so their times are right.
     append_unwritten(&mut details, finished.unwritten.as_ref(), false);
-    append_lost_sources(&mut details, finished.lost);
+    append_lost_sources(&mut details, finished);
     append_delivery_facts(
         &mut details,
         finished.mic_delivered,
@@ -297,13 +297,15 @@ pub(super) fn compose_stopped(
     if let Some(reason) = live_failure.filter(|_| !segments.is_empty()) {
         // Said in the note rather than only in a log, for the same reason
         // `from_partials` is: a transcript that came about differently from
-        // how the reader expects should say so. This one is the good case --
-        // the whole-recording pass ran afterwards over the complete audio,
+        // how the reader expects should say so. The last one is the good case
+        // -- the whole-recording pass ran afterwards over the complete audio,
         // so nothing is missing from what follows.
         let recovery = if saved.partial_note.is_some() {
             "The recording was only partially transcribed."
         } else if from_partials {
             "The whole-recording recovery also failed; the saved live transcript may be incomplete."
+        } else if finished.unwritten.is_some() {
+            "This note is the whole-recording pass, which ran afterwards over the recording."
         } else {
             "This note is the whole-recording pass, which ran afterwards over the complete audio."
         };
@@ -329,7 +331,7 @@ pub(super) fn compose_stopped(
         finished.unwritten.as_ref(),
         !segments.is_empty() && !from_partials,
     );
-    append_lost_sources(&mut recording_details, finished.lost);
+    append_lost_sources(&mut recording_details, finished);
     append_delivery_facts(
         &mut recording_details,
         finished.mic_delivered,
@@ -747,22 +749,44 @@ pub(super) fn append_unwritten(
     ));
 }
 
-/// Say in the note which capture stopped before the meeting did (KNEG-708).
-/// The mix holds silence for it from then on, which reads as a quiet room.
-pub(super) fn append_lost_sources(content: &mut String, lost: LostSources) {
-    for (name, at) in [
-        ("The microphone", lost.microphone),
-        ("System audio", lost.system_audio),
-    ] {
-        let Some(at) = at else { continue };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let at = at.max(0.0) as u64;
+/// Say in the note when the microphone stopped before the meeting did
+/// (KNEG-708), and when the sound output could not be recorded (KNEG-733).
+/// Silence in the recording would otherwise read as a quiet room.
+pub(super) fn append_lost_sources(content: &mut String, finished: &Finished) {
+    if let Some(at) = finished.lost.microphone {
         content.push_str(&format!(
-            "\n\n({name} stopped {}:{:02} into the recording, as it does when its device is disconnected. What it would have heard after that is missing.)",
-            at / 60,
-            at % 60,
+            "\n\n(The microphone stopped {} into the recording, as it does when its device is disconnected. What it would have heard after that may be missing.)",
+            clock(at)
         ));
     }
+    let mut stretches: Vec<String> = finished
+        .system_gaps
+        .iter()
+        .map(|&(from, to)| (clock(from), clock(to)))
+        .map(|(from, to)| {
+            if from == to {
+                format!("at about {from}")
+            } else {
+                format!("from about {from} to {to}")
+            }
+        })
+        .collect();
+    if let Some(from) = finished.lost.system_audio {
+        stretches.push(format!("from about {} to the end", clock(from)));
+    }
+    if !stretches.is_empty() {
+        content.push_str(&format!(
+            "\n\n(The computer's sound output could not be recorded {}. Anything played on it then, such as the other participants, is missing.)",
+            stretches.join(" and ")
+        ));
+    }
+}
+
+/// A place in the recording, in minutes and seconds.
+fn clock(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let seconds = seconds.max(0.0) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// Preserve what each capture delivered in the note that outlives the session.

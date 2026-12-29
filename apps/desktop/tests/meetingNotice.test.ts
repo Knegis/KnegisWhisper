@@ -10,6 +10,7 @@ const base = {
   microphone: "System default",
   microphoneMissing: false,
   elapsed: null,
+  unsaved: false,
   destination: "Sent to Deepgram",
 };
 
@@ -54,6 +55,19 @@ test("stalled never reads as recording: nothing is being captured", () => {
   assert.equal(status.notice.label, "Stopped unexpectedly");
   assert.equal(status.notice.value, "nothing is being recorded");
   assert.doesNotMatch(status.tile, /^recording/);
+});
+
+test("a recording that can't be saved never reads as an ordinary recording", () => {
+  for (const state of ["recording", "recording-without-transcript"] as const) {
+    const status = meetingStatus({ ...base, state, unsaved: true, elapsed: "00:01:32" });
+    // The microphone is still open, so the signal dot stays.
+    assert.equal(status.tone, "recording");
+    assert.equal(status.notice.label, "Not saving");
+    assert.equal(status.notice.value, "the audio isn’t being saved");
+    assert.equal(status.notice.extra, "00:01:32");
+    assert.equal(status.tile, "not saving");
+  }
+  assert.equal(meetingStatus({ ...base, state: "stalled", unsaved: true }).tile, "stopped");
 });
 
 test("finishing is work under way, and a page opened during it has no clock to show", () => {

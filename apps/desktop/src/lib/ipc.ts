@@ -114,6 +114,7 @@ import type {
   HotkeyMode,
   HotkeyReport,
   ImportPickKind,
+  ImportSelection,
   ImportReport,
   InputDevice,
   InstallProgress,
@@ -276,6 +277,7 @@ export type {
   HotkeyMode,
   HotkeyReport,
   ImportPickKind,
+  ImportSelection,
   ImportReport,
   InputDevice,
   InstallProgress,
@@ -1311,17 +1313,18 @@ export async function importOpenWhispr(path: string): Promise<ImportReport> {
 
 /**
  * Open a native "choose a file" dialog for one of the files `Notes > Upload`
- * needs, and return the path picked, or `null` if the user cancelled.
+ * needs, and return the path and its selection ID, or `null` if cancelled.
  *
  * The renderer has no independent way to obtain a path here -- there is no
  * filesystem or dialog capability, so the only path this screen can ever
  * hold is one a real OS dialog returned from this call. **And that is now
- * checked rather than assumed.** Rust records each exact returned string and
- * its canonical target for as long as the app runs, and the three
- * commands that take a path -- `importAudioFile`, `importVideoFile` and
- * `importOpenWhispr` -- refuse a path that is not in that set. So a path this
- * screen holds can be imported, re-imported after a failure, and imported
- * again; a path invented anywhere else cannot.
+ * checked rather than assumed.** Rust records the exact returned string and
+ * keeps the file open, and the three commands that take a path --
+ * `importAudioFile`, `importVideoFile` and `importOpenWhispr` -- refuse a path
+ * that is not in that set. So a path this screen holds can be imported, and
+ * tried again after a failure; a path invented anywhere else cannot. A path
+ * leaves the set when it has been imported, when another file is chosen in its
+ * place, or with `releaseImportFiles`.
  *
  * Two consequences worth knowing on this side. The string returned is the
  * display form, which is what to show the user and what to derive a note
@@ -1336,8 +1339,19 @@ export async function importOpenWhispr(path: string): Promise<ImportReport> {
  */
 export async function pickImportFile(
   kind: ImportPickKind,
-): Promise<string | null> {
+): Promise<ImportSelection | null> {
   return invoke("pick_import_file", { kind });
+}
+
+/**
+ * Let go of the files chosen on `Notes > Upload`, because its page or its window has closed.
+ *
+ * Rust keeps a chosen file open so that what is imported is what was chosen. It lets go by itself
+ * when the file has been imported or another is chosen in its place, but it can't see that the page
+ * gave one up. A file left open keeps its drive from being ejected.
+ */
+export async function releaseImportFiles(selectionId?: string): Promise<void> {
+  return invoke("release_import_files", { selectionId: selectionId ?? null });
 }
 
 /* ---------------------------------------------------------------- dictation */

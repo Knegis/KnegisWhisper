@@ -111,7 +111,11 @@ export type ModelCacheStatus = { path: string,
  * A space no longer counts. It never did; see
  * `kw_storage::paths`'s module documentation for the measurement.
  */
-fellBack: boolean, };
+fellBack: boolean,
+/**
+ * Why local models can't be used now, and what to do about it.
+ */
+problem: string | null, };
 
 /**
  * Whether a low-level keyboard hook is available.
@@ -607,7 +611,11 @@ export type ReasoningModelSummary = { id: string, name: string,
  * `max_tokens` or `max_completion_tokens`. Shown because getting it wrong
  * is a 400 that reads as a broken integration rather than a wrong field.
  */
-tokenParam: string, supportsThinking: boolean, supportsVision: boolean, };
+tokenParam: string,
+/**
+ * For a model on this computer: it reasons even when told not to.
+ */
+supportsThinking: boolean, supportsVision: boolean, };
 
 /**
  * One reasoning provider, and whether it could be used.
@@ -847,6 +855,31 @@ export type Delivered = "not-captured" | "nothing" | "silence" | "audio";
 export type LostSources = { microphone: number | null, systemAudio: number | null, };
 
 /**
+ * Why the recording can't be written right now.
+ */
+export type WriteFailure = "disk-full" | "other";
+
+/**
+ * Whether the running meeting reaches its file. Each second is written as it
+ * is recorded, and one that can't be written is lost, so the screens say so
+ * while there is still something to do about it.
+ */
+export type RecordingFile = {
+/**
+ * Why nothing is being saved, while nothing is. Each new second is tried
+ * all the same, so saving goes on by itself once the disk takes it.
+ */
+failing: WriteFailure | null,
+/**
+ * Total seconds lost to failed writes, including the current failure.
+ */
+unwrittenSeconds: number,
+/**
+ * Minutes of recording there is room for, once that is under an hour.
+ */
+minutesLeft: number | null, };
+
+/**
  * What a meeting is saved as, chosen before it starts (KNEG-365).
  *
  * Held by the session and written beside the recording
@@ -995,6 +1028,10 @@ plan: MeetingPlan | null, elapsedSeconds: number, sources: Sources | null,
  * Captures of the running meeting that have stopped.
  */
 lostSources: LostSources,
+/**
+ * Whether the running meeting reaches its file.
+ */
+recordingFile: RecordingFile,
 /**
  * What this platform can do about system audio, whether or not a meeting is
  * running.
@@ -1662,6 +1699,11 @@ ftsRows: number, };
  * by this command, not invented by whoever calls it.
  */
 export type ImportPickKind = "audio" | "video" | "open-whispr-database";
+
+/**
+ * Only the exact picker path authorises an import. The ID is for release only.
+ */
+export type ImportSelection = { id: string, path: string, };
 
 /* -------------------------------------------------------------- dictation */
 /**

@@ -159,8 +159,16 @@ pub enum PolicyError {
     )]
     PrivateHttpsTarget { host: String },
 
-    #[error("failed to build the http client: {0}")]
+    #[error("connection error: {0}")]
     Client(#[from] reqwest::Error),
+
+    // reqwest calls this "error decoding response body", which doesn't say that
+    // the connection was lost. What it said is kept as the source.
+    #[error("The download broke off before it was complete.")]
+    DownloadInterrupted(#[source] reqwest::Error),
+
+    #[error("The download stopped because nothing arrived for {seconds} seconds.")]
+    DownloadStalled { seconds: u64 },
 
     #[error(
         "{url} redirected more than {limit} times. A redirect chain that long is a          misconfiguration or a loop, not a download."
@@ -600,6 +608,13 @@ pub fn validate_websocket(url: &str, purpose: RequestPurpose) -> Result<Url, Pol
 pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// OAuth token replies carry credentials and a small set of metadata.
 pub const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+/// How long a download may receive nothing before it is given up. Its total
+/// time has no limit: a model can be 20 GB, and the person's connection decides
+/// how long that takes. Two minutes, because a download that is given up starts
+/// over, and after a break in the connection the server can wait about as long
+/// again before it sends more. On macOS and Linux reqwest's keepalive settings
+/// end a lost connection sooner, after about 60 and 30 seconds.
+const DOWNLOAD_SILENCE: Duration = Duration::from_secs(120);
 
 /// Read a successful response without trusting the server's declared size.
 /// Error response bodies may contain credentials or speech and are discarded.
@@ -626,12 +641,38 @@ pub async fn read_success_text(
     String::from_utf8(body).map_err(|_| PolicyError::InvalidResponseEncoding)
 }
 
+/// Both timeout policies route loopback requests directly and pin localhost.
+#[derive(Debug, Clone)]
+struct Clients {
+    remote: reqwest::Client,
+    direct: reqwest::Client,
+}
+
+impl Clients {
+    fn build(builder: impl Fn() -> reqwest::ClientBuilder) -> Result<Self, reqwest::Error> {
+        let loopback = [
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+        ];
+        Ok(Self {
+            remote: builder().build()?,
+            direct: builder()
+                .no_proxy()
+                .resolve_to_addrs("localhost", &loopback)
+                .resolve_to_addrs("localhost.", &loopback)
+                .build()?,
+        })
+    }
+}
+
 /// Shared network policy for remote and local HTTP requests.
 #[derive(Debug, Clone)]
 pub struct NetworkPolicy {
     processing: ProcessingPolicy,
-    client: reqwest::Client,
-    direct: reqwest::Client,
+    ordinary: Clients,
+    downloads: Clients,
+    /// [`DOWNLOAD_SILENCE`], or less in a test.
+    download_silence: Duration,
 }
 
 impl NetworkPolicy {
@@ -640,12 +681,24 @@ impl NetworkPolicy {
         &self.processing
     }
 
-    /// Build the client.
+    /// Build the clients.
     ///
     /// No cookie store and no redirect-following by default: cookies would let a
     /// provider correlate requests across sessions, and silent redirects are how
     /// an allowed host becomes a disallowed one.
     pub fn new() -> Result<Self, PolicyError> {
+        Self::with_timeouts(
+            Duration::from_secs(10),
+            Duration::from_secs(300),
+            DOWNLOAD_SILENCE,
+        )
+    }
+
+    fn with_timeouts(
+        connect: Duration,
+        total: Duration,
+        download_silence: Duration,
+    ) -> Result<Self, PolicyError> {
         // The one place in the workspace allowed to build a client: clippy.toml
         // forbids it everywhere else (docs/NETWORK_BOUNDARY.md).
         #[allow(clippy::disallowed_methods)]
@@ -653,23 +706,14 @@ impl NetworkPolicy {
             reqwest::Client::builder()
                 .user_agent(concat!("KnegisWhisper/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(300))
         };
         Ok(Self {
             processing: ProcessingPolicy::default(),
-            client: builder().build()?,
-            direct: {
-                let loopback = [
-                    std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
-                    std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
-                ];
-                builder()
-                    .no_proxy()
-                    .resolve_to_addrs("localhost", &loopback)
-                    .resolve_to_addrs("localhost.", &loopback)
-                    .build()?
-            },
+            ordinary: Clients::build(|| builder().connect_timeout(connect).timeout(total))?,
+            // A request-level timeout cannot override a client's connect
+            // timeout. Only unless_silent bounds each download hop and chunk.
+            downloads: Clients::build(builder)?,
+            download_silence,
         })
     }
 
@@ -678,6 +722,16 @@ impl NetworkPolicy {
     /// send.
     pub fn request(
         &self,
+        purpose: RequestPurpose,
+        method: reqwest::Method,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder, PolicyError> {
+        self.request_with(&self.ordinary, purpose, method, url)
+    }
+
+    fn request_with(
+        &self,
+        clients: &Clients,
         purpose: RequestPurpose,
         method: reqwest::Method,
         url: &str,
@@ -709,7 +763,11 @@ impl NetworkPolicy {
             }
             None => false,
         };
-        let client = if local { &self.direct } else { &self.client };
+        let client = if local {
+            &clients.direct
+        } else {
+            &clients.remote
+        };
         Ok(client.request(method, validated))
     }
 
@@ -807,7 +865,7 @@ impl NetworkPolicy {
             });
         }
 
-        Ok(self.direct.request(method, url))
+        Ok(self.ordinary.direct.request(method, url))
     }
 
     /// [`Self::loopback`] with POST, so a caller outside this crate need not
@@ -880,6 +938,10 @@ impl NetworkPolicy {
     ///
     /// The body is written as it arrives rather than buffered: these files run
     /// to gigabytes.
+    ///
+    /// There is no limit on the total time, because that depends on the
+    /// person's connection. What ends a download is two minutes without a byte,
+    /// also before the answer has begun, or a connection the system gives up.
     pub async fn download_to_file(
         &self,
         purpose: RequestPurpose,
@@ -949,10 +1011,9 @@ impl NetworkPolicy {
         let mut hops: Vec<RedirectHop> = Vec::new();
 
         let response = loop {
-            let response = self
-                .request(purpose, reqwest::Method::GET, &current)?
-                .send()
-                .await?;
+            let request =
+                self.request_with(&self.downloads, purpose, reqwest::Method::GET, &current)?;
+            let response = self.unless_silent(request.send()).await??;
 
             let status = response.status();
             if !status.is_redirection() {
@@ -1005,8 +1066,9 @@ impl NetworkPolicy {
             });
         }
 
-        let written =
-            Self::stream_to_file(response, destination, max_bytes, total, progress).await?;
+        let written = self
+            .stream_to_file(response, destination, max_bytes, total, progress)
+            .await?;
         Ok(Download {
             bytes: written,
             final_url: current,
@@ -1014,8 +1076,24 @@ impl NetworkPolicy {
         })
     }
 
+    /// Wait for a server's next bytes, but give up when it stays silent.
+    ///
+    /// reqwest's own `read_timeout` can only be set for a whole client, and a
+    /// text service may need minutes before it answers.
+    async fn unless_silent<T>(
+        &self,
+        wait: impl std::future::Future<Output = T>,
+    ) -> Result<T, PolicyError> {
+        tokio::time::timeout(self.download_silence, wait)
+            .await
+            .map_err(|_| PolicyError::DownloadStalled {
+                seconds: self.download_silence.as_secs(),
+            })
+    }
+
     /// Publish a complete download atomically from a unique same-directory file.
     async fn stream_to_file(
+        &self,
         response: reqwest::Response,
         destination: &std::path::Path,
         max_bytes: Option<u64>,
@@ -1038,7 +1116,11 @@ impl NetworkPolicy {
 
         let mut written: u64 = 0;
         let mut stream = response;
-        while let Some(chunk) = stream.chunk().await? {
+        while let Some(chunk) = self
+            .unless_silent(stream.chunk())
+            .await?
+            .map_err(PolicyError::DownloadInterrupted)?
+        {
             // Before the write, so the byte that would cross the limit is
             // never written -- the bound is on what reaches disk, not on what
             // is noticed afterwards.
@@ -1442,7 +1524,17 @@ mod tests {
             )
             .await;
         interrupted.await.unwrap();
-        assert!(result.is_err());
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, PolicyError::DownloadInterrupted(_)),
+            "{error:?}"
+        );
+        // The setup screens show this text. Nothing was built or decoded.
+        let message = error.to_string();
+        assert!(
+            !message.contains("client") && !message.contains("decoding"),
+            "{message}"
+        );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
         let addr = serve_body(8192, true).await;
@@ -1595,6 +1687,198 @@ mod tests {
         assert_eq!(download.bytes, 64 * 1024);
     }
 
+    // ---------------------------------------------------------- download time
+    //
+    // How long a model takes is up to the connection, so only silence ends a
+    // download. The total limit of an ordinary request is short here as well:
+    // that is the one a download must not inherit.
+
+    /// Ordinary requests end after 300 ms in total, and downloads after
+    /// `silence` without a byte.
+    fn impatient_policy(silence: Duration) -> NetworkPolicy {
+        NetworkPolicy::with_timeouts(
+            Duration::from_millis(150),
+            Duration::from_millis(300),
+            silence,
+        )
+        .unwrap()
+    }
+
+    /// A body of `pieces` KiB that arrives one KiB at a time, `gap` apart.
+    async fn serve_steadily(pieces: usize, gap: Duration) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                pieces * 1024
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            for _ in 0..pieces {
+                tokio::time::sleep(gap).await;
+                if socket.write_all(&[b'x'; 1024]).await.is_err() {
+                    break;
+                }
+            }
+            let _ = socket.shutdown().await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_download_that_keeps_arriving_is_never_cut_off() {
+        // 35 pieces 100 ms apart take longer than both limits, but no single
+        // wait comes near the second one, also when the computer is busy.
+        let policy = impatient_policy(Duration::from_secs(3));
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model");
+
+        let addr = serve_steadily(35, Duration::from_millis(100)).await;
+        let download = policy
+            .download_to_file_bounded(
+                SELF_HOSTED,
+                &format!("http://{addr}/model"),
+                &destination,
+                35 * 1024,
+                &mut |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(download.bytes, 35 * 1024);
+        assert_eq!(destination.metadata().unwrap().len(), 35 * 1024);
+
+        // Positive control: an ordinary request for the same body still ends at
+        // its total limit.
+        let addr = serve_steadily(35, Duration::from_millis(100)).await;
+        let error = policy
+            .get_text(SELF_HOSTED, &format!("http://{addr}/model"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, PolicyError::Client(source) if source.is_timeout()),
+            "{error:?}"
+        );
+    }
+
+    /// Sends `answer` and then nothing more, with the connection left open.
+    async fn serve_then_fall_silent(answer: &str) -> std::net::SocketAddr {
+        let answer = answer.to_owned();
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket.write_all(answer.as_bytes()).await;
+            // Drain the entire ClientHello and stay open until the client hangs up.
+            while let Ok(1..) = socket.read(&mut buf).await {}
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn downloads_allow_a_slow_tls_handshake_on_every_hop() {
+        let policy = impatient_policy(Duration::from_secs(1));
+        // A TCP connection is accepted, but the server never answers the TLS
+        // handshake. The ordinary connect limit still beats a long request limit.
+        let addr = serve_then_fall_silent("").await;
+        let error = policy
+            .get(SELF_HOSTED, &format!("https://{addr}/ordinary"))
+            .unwrap()
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_timeout() && error.is_connect(), "{error:?}");
+
+        assert_silent_handshake(&policy, false).await;
+        assert_silent_handshake(&policy, true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "waits two minutes for the production download deadline"]
+    async fn production_download_deadline_covers_connection_setup() {
+        let policy = NetworkPolicy::new().unwrap();
+        assert_eq!(policy.download_silence, Duration::from_secs(120));
+        tokio::join!(
+            assert_silent_handshake(&policy, false),
+            assert_silent_handshake(&policy, true)
+        );
+    }
+
+    async fn assert_silent_handshake(policy: &NetworkPolicy, redirected: bool) {
+        let tls = serve_then_fall_silent("").await;
+        let target = format!("https://{tls}/model");
+        let url = if redirected {
+            let response =
+                format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n");
+            let redirect = serve_then_fall_silent(&response).await;
+            format!("http://{redirect}/start")
+        } else {
+            target
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let start = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            policy.download_silence + Duration::from_secs(5),
+            policy.download_to_file(SELF_HOSTED, &url, &dir.path().join("model"), &mut |_, _| {
+                panic!("the handshake never completed")
+            }),
+        )
+        .await
+        .expect("a silent handshake must be bounded")
+        .unwrap_err();
+        assert!(
+            matches!(error, PolicyError::DownloadStalled { seconds } if seconds == policy.download_silence.as_secs()),
+            "{redirected}: {error:?}"
+        );
+        assert!(start.elapsed() >= policy.download_silence);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_falls_silent_is_given_up_and_leaves_nothing() {
+        let policy = impatient_policy(Duration::from_secs(1));
+        for (answer, expected) in [
+            // No answer at all, and one that stops part way.
+            ("", 0),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\nsome", 4),
+        ] {
+            let addr = serve_then_fall_silent(answer).await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut received = 0_u64;
+            // The outer limit turns a missing one into a failure, not a hang.
+            let error = tokio::time::timeout(
+                Duration::from_secs(10),
+                policy.download_to_file_bounded(
+                    SELF_HOSTED,
+                    &format!("http://{addr}/model"),
+                    &dir.path().join("model"),
+                    8192,
+                    &mut |written, _| received = written,
+                ),
+            )
+            .await
+            .expect("a silent server must not hold a download")
+            .unwrap_err();
+
+            assert!(
+                matches!(error, PolicyError::DownloadStalled { .. }),
+                "{answer:?}: {error:?}"
+            );
+            // Positive control: the second server really stopped part way.
+            assert_eq!(received, expected);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
     // -------------------------------------------------------------- get_text
 
     #[tokio::test]
@@ -1707,11 +1991,13 @@ mod tests {
         // A test client pointed at a local stand-in proxy.
         #[allow(clippy::disallowed_methods)]
         let proxied = reqwest::Client::builder();
-        policy.client = proxied
+        policy.ordinary.remote = proxied
             .proxy(reqwest::Proxy::all(proxy_url).unwrap())
             .timeout(Duration::from_secs(1))
             .build()
             .unwrap();
+
+        policy.downloads.remote = policy.ordinary.remote.clone();
 
         let first = respond_once("HTTP/1.1 200 OK", b"direct").await;
         let request = policy
@@ -1732,9 +2018,24 @@ mod tests {
                 .unwrap(),
             "direct"
         );
+        let asset = respond_once("HTTP/1.1 200 OK", b"asset").await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model");
+        policy
+            .download_to_file(
+                SELF_HOSTED,
+                &format!("http://localhost:{}/model", asset.port()),
+                &path,
+                &mut |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"asset");
+
         // Positive control: the configured remote client really uses this proxy.
         let control = policy
-            .client
+            .ordinary
+            .remote
             .get("http://127.0.0.1:0/")
             .send()
             .await

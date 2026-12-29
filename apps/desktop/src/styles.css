@@ -888,13 +888,14 @@ section {
  * Left-aligned, where this used to be `text-align: right`.
  *
  * Right-alignment is a fine way to show a short value and a bad way to show a
- * paragraph. `.row-detail` is frequently a paragraph -- "the per-user location
- * contains a space or a non-ASCII character, which the native speech binaries
- * cannot read" is four wrapped lines -- and right-aligning it left every one of
- * those lines starting at a different x, in a monospace face, which is close to
- * the least readable thing a settings screen can do. Aligning the column left
- * also closes the gap that had a label at one edge of the window and its value
- * at the other with 700px of nothing between them.
+ * paragraph. `.row-detail` is frequently a paragraph -- "the path of your user
+ * folder has a letter such as å or é, which the speech programs can't read, so
+ * the models are in a private folder outside it" wraps over several lines --
+ * and right-aligning it left every one of those lines starting at a different
+ * x, in a monospace face, which is close to the least readable thing a settings
+ * screen can do. Aligning the column left also closes the gap that had a label
+ * at one edge of the window and its value at the other with 700px of nothing
+ * between them.
  */
 .row-value {
   text-align: left;
@@ -906,12 +907,12 @@ section {
 
 /*
  * Prose, not machine voice: this carries the paragraph a settings screen
- * writes about itself -- "the per-user location contains a space or a
- * non-ASCII character, which the native speech binaries cannot read" -- and an
- * explanation is prose regardless of what it explains. The mono face stays,
- * scoped to `.row-detail code`, for the handful of strings inside these
- * paragraphs whose characters are the point -- a path, a key, a literal the
- * reader might need to type back.
+ * writes about itself -- "the path of your user folder has a letter such as å
+ * or é, which the speech programs can't read, so the models are in a private
+ * folder outside it" -- and an explanation is prose regardless of what it
+ * explains. The mono face stays, scoped to `.row-detail code`, for the handful
+ * of strings inside these paragraphs whose characters are the point -- a path,
+ * a key, a literal the reader might need to type back.
  *
  * `max-width` is still in `ch`, because this column got wider and prose does
  * not want all of it: 76ch stops a four-line reason becoming a two-line one
@@ -1946,13 +1947,13 @@ label:has(> input[type="checkbox"]) {
 /*
  * The second line, when what it carries is not a process name but a fault.
  *
- * Every message that reaches this class today is a failure, not a caveat:
- * `MeetingNotification` and `UpdateNotification` both use it only for "state
- * unknown", when reading the live status threw; `MeetingPanel` uses it for a
- * stalled recording thread or a live transcript whose provider connection
- * died. None of them is "needs attention, nothing has failed" -- so, as
- * `.row-detail.warn` already found (above), this is `--error`, not the amber
- * it used to be.
+ * Every message that reaches this class today is a failure, or one that is
+ * minutes away: `MeetingNotification` and `UpdateNotification` both use it only
+ * for "state unknown", when reading the live status threw; `MeetingPanel` uses
+ * it for a stalled recording thread, a live transcript that ended, a capture
+ * that stopped, and a disk that is full or nearly full. None of them can wait
+ * -- so, as `.row-detail.warn` already found (above), this is `--error`, not
+ * the amber it used to be.
  *
  * The round `--signal` dot beside this text still means *recording*, and
  * stays true the whole time this line is shown -- painting the text does not

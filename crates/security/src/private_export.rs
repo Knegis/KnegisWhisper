@@ -26,7 +26,7 @@ pub fn write(destination: &std::path::Path, content: &[u8], replace: bool) -> st
     .map_err(Error::other)?;
     let mut file = tempfile::NamedTempFile::new_in(private.path())?;
     #[cfg(windows)]
-    crate::file_acl::apply(file.path(), crate::PathKind::File).map_err(Error::other)?;
+    crate::private_directory::restrict_export(file.path()).map_err(Error::other)?;
     file.write_all(content)?;
     file.as_file().sync_all()?;
     if replace {
@@ -61,5 +61,20 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_without_access_lists_gets_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("export.txt");
+        crate::private_directory::without_access_lists(|| {
+            write(&target, b"first", false).unwrap();
+            write(&target, b"second", true).unwrap();
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+        let access = crate::file_acl::read_back(&target).unwrap();
+        assert_eq!(access.protected, Some(false));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

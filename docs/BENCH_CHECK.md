@@ -634,10 +634,9 @@ local LLM and hold a chat" names a screen that does not exist. The application h
 and none of them is a chat; `config/ui-surfaces.json` has no such surface, and the chat agent is
 phase 10 (KNEG-74).
 
-The local LLM has exactly one consumer: **dictation cleanup**. The route to exercise a downloaded
-GGUF is `Settings > Local models` → *Use this model*, then `Settings > Intelligence` → the **local
-model** route, then dictate. `reasoning.rs` already wires the two screens together and says so on
-screen — *"no local model is running. Start one under Local models."* — so the path is built and
+The local LLM had one consumer then: **dictation cleanup**. To exercise a downloaded GGUF, choose
+**This computer** and that model under `Settings > Cleanup & summaries`, then dictate. The dictation
+starts the model (KNEG-724). If the model isn't installed, the page says that. The path was built and
 only its name was wrong. Both instructions are corrected.
 
 ### Still unchecked, and needs a person at the machine
@@ -1005,6 +1004,25 @@ says "seen to match". Everything else about chunk E is green tests.
     about a second; before, it was placed at the beginning. Both are tested on synthetic
     blocks only (`crates/audio-core/src/meeting.rs`). A real idle loopback, and a real stall
     of a playing one, have not been recorded.
+15. **Another sound output during a meeting (KNEG-733).** Start a meeting with system audio on
+    while a call or a video plays through the speakers. Connect headphones, so that Windows plays
+    through them instead, and go on for a minute. Disconnect them, go on for another minute, then
+    stop. The recording and the note must have the others in all three parts, with at most a second
+    or two missing at each change and everything after it in its right place, and the level for the
+    others on Meetings must move again soon after each change. Then a second meeting, started while
+    the speakers are the default in Windows and chosen by name in the call app. While it records,
+    make another output the default: the call must still be recorded, also after you change the
+    sample rate of the speakers in Windows. In a third, take the headphones out and put them back
+    while nobody talks, and change the output's sample rate in Windows while nothing plays: the
+    others must be recorded after each. In a fourth, disconnect the only output for a minute while
+    it records: the meeting window must say that the sound output isn't being recorded, take it back
+    afterwards, and the note must give the time. Tested with simulated devices only.
+16. **A full disk during a meeting (KNEG-736).** With a test profile on a small virtual disk, fill it
+    while a meeting records. The meeting window (also when it was minimised), Meetings and Home must
+    say that the audio isn't being saved. Free some space: the meeting window and Meetings must say
+    how much is missing, and after Stop the note must name it. Then press Record on a meeting offer
+    with room for less than five minutes: the offer must stay and say why. Tested with made-up write
+    errors only.
 
 ### Still unchecked, and needs a person at the machine
 
@@ -1148,24 +1166,31 @@ the renderer*, which passes it as a plain string to `media_import_audio`, `media
 called with — nothing confirmed it was the one the dialog returned.
 
 **Decided (KNEG-80), by capability rather than by fusing.** `commands::DialogGrants` records the
-canonical form of every path `pick_import_file` returns and those three commands authorise against
-it; a path no dialog produced is refused before anything opens the file. Fusing pick and import
-into one atomic command the way `note_export_to_file` fuses pick and write was the other direction
-and was not taken: it fights this screen's pick-then-review-then-confirm flow, which a single-click
-save does not need. The grant is session-lifetime and bounded by count rather than by time, for
-reasons `docs/SECURITY.md`'s Webview section and `docs/ENGINEERING_LOG.md`'s entry both give. This
-item is therefore no longer a decision to make; only the check below remains.
+exact string `pick_import_file` returns and holds its file open, and those three commands authorise
+against both; a path no dialog produced is refused before anything opens the file. Fusing pick and
+import into one atomic command the way `note_export_to_file` fuses pick and write was the other
+direction and was not taken: it fights this screen's pick-then-review-then-confirm flow, which a
+single-click save does not need. The grant lasts as long as the screen can use the file, for the
+reasons in `docs/SECURITY.md`'s Webview section. This item is therefore no longer a decision to
+make; only the checks below remain.
 
 1. **Confirm the restriction with a real compromised-renderer simulation** — from the running
    application's devtools console, call the command directly (bypassing the picker) with a path
    never returned by `pick_import_file`, e.g. a credential file or another user's document, and
-   confirm it is refused rather than read. A unit test can assert the policy; only a real call
-   against the running application proves the policy is actually consulted on this path. Four unit
-   tests in `apps/desktop/src-tauri/src/media.rs` assert it, and that is all they assert.
+   confirm it is refused rather than read. A test in `apps/desktop/src-tauri/src/media/tests.rs`
+   makes this call for all three import commands through a mock window. It hasn't been made in the
+   real one.
 2. **Confirm the picker still works end to end, and that retry does.** Pick an audio file, let the
    import run, and — separately — pick a file, cause the import to fail (an ffmpeg not yet
    installed will do), and press Import again on the same path. The second attempt must be
    accepted; a grant that did not survive a retry would break a flow that works today.
+3. **Eject a USB stick after choosing a file on it**, with the application still running: after the
+   import has finished, after choosing a file and leaving the page, after choosing a file and pressing
+   F5, after choosing a file and then closing the window, and after choosing a file on this computer in
+   its place. Windows must let the stick go each time. While its file is still selected on the page, a
+   refusal is expected. Then import a large recording, delete it for good in Explorer and check that
+   the drive's free space goes up. The tests show that the application drops its hold on the file, not
+   that a drive lets go.
 
 ### Added by chunk H (MCP and CLI screens)
 
@@ -1825,8 +1850,11 @@ reader of this file alone had no way to know any of it happened.
    **What still needs a person, and it is now the only part left:** a real Windows account whose
    *own name* is non-ASCII. Everything above was measured with awkward directory names under an
    ASCII profile, which exercises the binaries but not the relocation the profile name triggers.
-   Somebody with a `Håkan` account should confirm models land in `%ProgramData%`, that the screen
-   says so, and that a Parakeet model installed there transcribes.
+   Somebody with a `Håkan` account should confirm that a Whisper, a text, a search and a Parakeet
+   model can be installed and used, that a recorded meeting gets speaker labels, that the models
+   land in `%ProgramData%` and the screen says so, that **Install** after an upgrade from 0.2.0
+   copies the old Whisper or text model instead of downloading it, and that the application opens
+   and says why when its folder in `%ProgramData%` can't be used.
 
 ## 2026-08-25 — phases 2 and 6
 

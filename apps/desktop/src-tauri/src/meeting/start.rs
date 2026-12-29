@@ -12,6 +12,9 @@ const INDICATOR_LEASE: Duration = Duration::from_secs(2);
 /// A round of [`MeetingRuntime::watch_indicator`] takes under two seconds. One
 /// that took this long was the computer sleeping, not a slow window.
 const SLEPT: Duration = Duration::from_secs(30);
+/// How long a minimised meeting window stays away at least, once it has come
+/// back because the audio wasn't being saved.
+const WINDOW_RETURN: Duration = Duration::from_secs(300);
 
 struct Attempt {
     generation: u64,
@@ -134,7 +137,17 @@ impl MeetingRuntime {
     async fn failed_start(&self, generation: u64) {
         if self.lifecycle.lock().await.start_failed(generation) {
             self.emit_state(MeetingState::Idle);
-            self.shell.window(WindowChange::Hide);
+            // Record can be pressed on a meeting offer, which then says why
+            // nothing is recorded. It would be hidden with the window.
+            let offered = {
+                let watch = self.watch.lock().await;
+                watch.watcher.outstanding_offer().is_some()
+            };
+            self.shell.window(if offered {
+                WindowChange::Show(crate::meeting_window::Mode::Compact)
+            } else {
+                WindowChange::Hide
+            });
             self.shell.window(WindowChange::Activatable(false));
         }
     }
@@ -179,7 +192,7 @@ impl MeetingRuntime {
             })
             .await
             .map_err(provider_error)?;
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = kw_meeting_core::live::channel();
         let built = attempt
             .before_grant(15, "preparing the transcription provider", async {
                 match &self.seams.provider {
@@ -309,10 +322,11 @@ impl MeetingRuntime {
             levels,
             released,
             lost,
+            file,
         } = match prepared {
             Ok(recorder) => recorder,
             Err(error) => {
-                let error = if matches!(error.as_str(), REVOKED | CANCELLED)
+                let error = if matches!(error.as_str(), REVOKED | CANCELLED | NO_ROOM)
                     || attempt.control.permit().cancelled()
                 {
                     error
@@ -410,21 +424,17 @@ impl MeetingRuntime {
             }
         });
 
-        // Every window reads the status again when a capture stops (KNEG-708).
-        // Ends with the recorder thread, which holds the other half.
-        tokio::spawn({
-            let shell = Arc::clone(&self.shell);
-            let mut lost = lost.clone();
-            async move {
-                while lost.changed().await.is_ok() {
-                    shell.plan_changed();
-                }
-            }
-        });
+        tokio::spawn(shell::tell_windows(
+            Arc::clone(&self.shell),
+            lost.clone(),
+            file.clone(),
+            WINDOW_RETURN,
+        ));
 
         *held = Some(Live {
             languages,
             lost,
+            file,
             _processing: processing,
             provider_id: provider_id.to_owned(),
             commands,

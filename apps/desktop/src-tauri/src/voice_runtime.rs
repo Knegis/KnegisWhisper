@@ -1,5 +1,7 @@
 //! Explicit Known voices installation; never replaces the sherpa CLI directory.
 use std::path::{Path, PathBuf};
+pub(super) const DOWNLOAD: &str = ".known-voices-download-";
+pub(super) const INSTALL: &str = ".known-voices-install-";
 const VERSION: &str = "known-voices-1.13.4";
 const PREFIX: &str = "sherpa-onnx-v1.13.4-win-x64-shared-MT-Release/lib";
 pub const FILES: [&str; 3] = [
@@ -18,7 +20,7 @@ pub fn ready() -> bool {
 pub fn lease() -> Result<std::fs::File, String> {
     lease_in(&kw_storage::paths::sidecar_dir().path)
 }
-fn lease_in(root: &Path) -> Result<std::fs::File, String> {
+pub(super) fn lease_in(root: &Path) -> Result<std::fs::File, String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -31,13 +33,20 @@ fn lease_in(root: &Path) -> Result<std::fs::File, String> {
         "Known voices is in use. Wait for extraction or repair to finish, then try again.".into()
     })
 }
+/// Called under the install lease. Only stages we mark here are ours to reclaim.
+pub(super) fn staging(root: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let directory = tempfile::Builder::new().prefix(prefix).tempdir_in(root)?;
+    std::fs::File::create_new(
+        directory
+            .path()
+            .join(kw_security::private_directory::DOWNLOAD_MARKER),
+    )?;
+    Ok(directory)
+}
 fn publish(archive: &Path, asset: &kw_sidecar::Asset, root: &Path) -> Result<(), String> {
     kw_sidecar::integrity::verify(archive, asset.size_bytes, &asset.sha256)
         .map_err(|e| e.to_string())?;
-    let stage = tempfile::Builder::new()
-        .prefix(".known-voices-install-")
-        .tempdir_in(root)
-        .map_err(|e| e.to_string())?;
+    let stage = staging(root, INSTALL).map_err(|e| e.to_string())?;
     let fresh = stage.path().join("fresh");
     std::fs::create_dir(&fresh).map_err(|e| e.to_string())?;
     kw_sidecar::extract_with_limit(archive, asset.archive, PREFIX, "", &fresh, 22013440)
@@ -81,10 +90,7 @@ pub async fn install(asr: &crate::local_asr::LocalAsr) -> Result<(), String> {
     let root = kw_storage::paths::sidecar_dir().path;
     let cache = root.join("known-voices-archive.tar.bz2");
     if kw_sidecar::integrity::verify(&cache, asset.size_bytes, &asset.sha256).is_err() {
-        let stage = tempfile::Builder::new()
-            .prefix(".known-voices-download-")
-            .tempdir_in(&root)
-            .map_err(|e| e.to_string())?;
+        let stage = staging(&root, DOWNLOAD).map_err(|e| e.to_string())?;
         let download = stage.path().join("archive");
         asr.policy
             .download_to_file_bounded(

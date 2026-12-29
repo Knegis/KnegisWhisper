@@ -157,6 +157,57 @@ pub fn build_body(
     Value::Object(body)
 }
 
+/// Local models that reason whatever they are told, by how their ids begin.
+/// GPT-OSS can only reason less, and Liquid documents no switch for LFM2.5 8B.
+/// The registry's `supports_thinking` doesn't say which models can stop.
+const ALWAYS_REASON: [&str; 2] = ["gpt-oss-", "lfm2.5-8b-"];
+
+/// Whether a local model reasons before it answers although it is told not to.
+#[must_use]
+pub fn always_reasons(model: &str) -> bool {
+    ALWAYS_REASON.iter().any(|&start| model.starts_with(start))
+}
+
+/// What those may spend on reasoning, on top of what the answer needs. A
+/// judgement, not a measurement.
+const REASONING_ROOM: u32 = 1_024;
+
+/// Build the body for the llama.cpp server this application starts. `model` is
+/// the one the server has loaded.
+///
+/// That server lets a model reason whenever its chat template can, and the
+/// reasoning counts against the reply's limit. So a request that wants none
+/// says so in the word that kind of model knows: `enable_thinking` for those
+/// that can stop, such as Qwen and Gemma, and `reasoning_effort` for GPT-OSS. A
+/// template that doesn't know its word gives the same prompt as without it.
+#[must_use]
+pub fn build_local_body(
+    shape: &ModelShape,
+    model: &str,
+    messages: Vec<Value>,
+    options: &RequestOptions,
+) -> Value {
+    if !options.disable_thinking {
+        return build_body(shape, model, messages, options);
+    }
+
+    let mut options = options.clone();
+    // One word for each kind. Liquid asks to leave `enable_thinking` out for
+    // its models that always think.
+    let word = if always_reasons(model) {
+        options.max_tokens = options.max_tokens.saturating_add(REASONING_ROOM);
+        json!({"reasoning_effort": "low"})
+    } else {
+        json!({"enable_thinking": false})
+    };
+
+    let mut body = build_body(shape, model, messages, &options);
+    if let Some(map) = body.as_object_mut() {
+        map.insert("chat_template_kwargs".to_owned(), word);
+    }
+    body
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -388,6 +439,46 @@ mod tests {
         };
         let body = build_body(&thinker, "m", message(), &RequestOptions::default());
         assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn our_own_server_is_told_not_to_reason_only_when_that_is_wanted() {
+        let shape = ModelShape::default();
+        let quiet = RequestOptions {
+            disable_thinking: true,
+            ..Default::default()
+        };
+        // `enable_thinking` has to be a boolean: llama-server refuses a string.
+        for (model, word) in [
+            ("qwen3.5-9b-q4_k_m", json!({"enable_thinking": false})),
+            ("gpt-oss-20b-mxfp4", json!({"reasoning_effort": "low"})),
+        ] {
+            let body = build_local_body(&shape, model, message(), &quiet);
+            assert_eq!(body["chat_template_kwargs"], word, "{model}");
+        }
+
+        let free = RequestOptions::default();
+        assert_eq!(
+            build_local_body(&shape, "gpt-oss-20b-mxfp4", message(), &free),
+            build_body(&shape, "gpt-oss-20b-mxfp4", message(), &free)
+        );
+    }
+
+    #[test]
+    fn only_the_offered_models_that_always_reason_get_more_room() {
+        let options = RequestOptions {
+            max_tokens: 512,
+            disable_thinking: true,
+            ..Default::default()
+        };
+        let mut roomier = Vec::new();
+        for model in registry().local_llm.iter().flat_map(|p| &p.models) {
+            let body = build_local_body(&ModelShape::default(), &model.id, message(), &options);
+            if body["max_tokens"] != json!(512) {
+                roomier.push(model.id.as_str());
+            }
+        }
+        assert_eq!(roomier, ["gpt-oss-20b-mxfp4", "lfm2.5-8b-a1b-q4_k_m"]);
     }
 
     /* ------------------------------------------------------------ the body */

@@ -171,8 +171,8 @@ export async function runMeetingSpeakerLabels(options) {
 
     await check({
       id: "3",
-      claim: "A write Rust refuses is in view, and the chip doesn't read as on.",
-      expectation: "with the models removed after the page read them, pressing leaves aria-pressed false and shows the failure line",
+      claim: "A write Rust refuses is in view, and the chip says what is really there (KNEG-726).",
+      expectation: "with the models removed after the page read them, pressing shows the failure line, and the chip is read again: needs setup, not an off chip that can't be switched on",
     }, async () => {
       await freshShell(cdp);
       await cdp.evaluate("kw.speakerModels(); true");
@@ -180,8 +180,9 @@ export async function runMeetingSpeakerLabels(options) {
       await cdp.evaluate("kw.speakerModels(false); true");
       await press(cdp, LABEL);
       const after = await chip(cdp, LABEL);
+      const setup = await chip(cdp, NEEDS_SETUP);
       const failure = await cdp.evaluate("document.body.textContent.includes(\"Speaker labels couldn't be read or saved.\")");
-      return { measured: { after, failure }, matches: after?.pressed === "false" && failure };
+      return { measured: { after, setup, failure }, matches: after === null && setup !== null && failure };
     });
 
     await check({

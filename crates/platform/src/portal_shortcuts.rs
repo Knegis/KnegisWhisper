@@ -284,7 +284,7 @@ pub struct Bound {
 pub mod linux_impl {
     use std::collections::HashMap;
 
-    use zbus::export::futures_util::StreamExt as _;
+    use futures::StreamExt as _;
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
     use zbus::{proxy, Connection};
 
@@ -763,7 +763,7 @@ pub mod linux_impl {
     }
 
     async fn await_response(
-        mut stream: ResponseStream<'_>,
+        mut stream: ResponseStream,
     ) -> Result<HashMap<String, OwnedValue>, PortalError> {
         let Some(signal) = stream.next().await else {
             return Err(PortalError::Unexpected(

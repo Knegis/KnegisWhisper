@@ -11,7 +11,7 @@ bad outcome is a baseline, never a successful delivery result.
 
 | Issue | Operation and success signal | Copy or boundary on failure | Exercise and reopen check |
 |---|---|---|---|
-| KNEG-648, KNEG-697 | Dictation reaches the focused editor once | A saved history row if enabled and committed, otherwise temporary recovery until dismissal or process exit | Reject paste with history enabled, disabled and failed. Reopen to check history. Test snips in external Windows apps. |
+| KNEG-648, KNEG-697 | Dictation reaches the focused editor once | A saved history row if enabled and committed, otherwise temporary recovery until dismissal or process exit | Reject paste with history enabled, disabled and failed. Reopen to check history. Test snips and copied files in external Windows apps. |
 | KNEG-652 | Both capture devices stop before confirmation | The WAV and a session-bound draft while postprocessing continues | Hold a note write and race Stop with Quit. Check device release and listen for post-confirmation markers in the saved file. |
 | KNEG-645 | Final text or labeled fallback is visible | Retained speech and the provisional row | Complete with whitespace, disconnect the recognizer and reopen the same note. Include a truly silent meeting. |
 | KNEG-663, KNEG-649 | One recording belongs to one note | The provisional claim remains authoritative | Race attachment and recovery on independent connections. Reopen twice and count rows. |
@@ -116,8 +116,9 @@ revision 2 and the exact new Markdown after flushing.
 The recorder receives Finish before any sidecar, window or provider wait.
 The panel stages edits against the recording identity and sends its last edit
 on Stop. Main-window Stop and Quit use the latest staged revision. Recorder
-confirmation follows both device drops. If the reply is late the UI warns
-that capture may still be active and keeps ownership until release.
+confirmation follows both device drops. A sound output that doesn't close
+within a second is left to its own thread, silent. If the reply is late the UI
+warns that capture may still be active and keeps ownership until release.
 
 The runtime harness holds the notes writer past a successful SQLite save,
 races redundant Stop and exit, loses the recorder reply after a provider

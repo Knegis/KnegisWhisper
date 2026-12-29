@@ -47,18 +47,18 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, StreamExt as _};
 use kw_security::CredentialStore;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::capabilities::MeetingProviderCapabilities;
 use crate::deepgram::{self, Incoming, AUTH_HEADER, AUTH_SCHEME, PROVIDER_ID, PURPOSE};
 use crate::fault::{close_reason, socket_error, SessionFault};
-use crate::transcript_budget::{websocket_config, TranscriptBudget};
+use crate::transcript_budget::websocket_config;
 use crate::utterances::{Reader, Utterances};
 use crate::{
     AudioChunk, AudioSource, MeetingError, MeetingProviderConfig, MeetingTranscript,
-    MeetingTranscriptionProvider, TranscriptEvent,
+    MeetingTranscriptionProvider,
 };
 
 type Socket =
@@ -79,13 +79,11 @@ pub struct DeepgramRealtime {
     /// One best text per utterance from both sockets. See
     /// [`crate::utterances`].
     utterances: Arc<Utterances>,
-    /// The live stream's own limit.
-    budget: Arc<TranscriptBudget>,
     /// Why the session is over, if it is. One cell for both sockets — see
     /// [`SessionFault`]. Neither a socket nor a clock; see
     /// `no_rotation_timer_exists_on_this_struct` at the bottom of this file.
     fault: SessionFault,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    live: Option<crate::live::Sender>,
     started: Option<Instant>,
     paused: bool,
 }
@@ -184,7 +182,6 @@ impl DeepgramRealtime {
             mic: None,
             system: None,
             utterances: Arc::default(),
-            budget: Arc::new(TranscriptBudget::default()),
             fault: SessionFault::new(),
             live: None,
             started: None,
@@ -194,7 +191,7 @@ impl DeepgramRealtime {
 
     /// Deliver each event as it arrives, as well as keeping it.
     #[must_use]
-    pub fn with_live_events(mut self, sink: mpsc::UnboundedSender<TranscriptEvent>) -> Self {
+    pub fn with_live_events(mut self, sink: crate::live::Sender) -> Self {
         self.live = Some(sink);
         self
     }
@@ -278,7 +275,6 @@ impl DeepgramRealtime {
             Reader {
                 source,
                 generation: self.utterances.generation(),
-                budget: Arc::clone(&self.budget),
                 store: Arc::clone(&self.utterances),
                 live: self.live.clone(),
             },
@@ -416,7 +412,6 @@ impl MeetingTranscriptionProvider for DeepgramRealtime {
         // first one's verdict.
         self.fault = SessionFault::new();
         self.utterances = Arc::default();
-        self.budget = Arc::new(TranscriptBudget::default());
 
         // Both, before returning. A session with only the microphone open
         // would transcribe half the meeting and report success.
@@ -776,7 +771,6 @@ mod tests {
             mic,
             system,
             utterances: _,
-            budget: _,
             fault,
             live,
             started,

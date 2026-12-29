@@ -183,13 +183,6 @@ pub async fn settings_keys(state: State<'_, AppState>) -> CmdResult<Vec<String>>
 
 /* --------------------------------------------------------------------- import */
 
-/// How many dialog-returned paths [`DialogGrants`] remembers at once.
-///
-/// `Notes > Upload` holds one picked path at a time, so 32 is ample for any
-/// amount of re-picking a person does. The bound is here so a renderer calling
-/// `pick_import_file` in a loop cannot grow the set without limit.
-pub(crate) const MAX_DIALOG_GRANTS: usize = 32;
-
 /// Every command that takes a filesystem path from the renderer, with the
 /// dotted path to that argument inside the command's JSON body.
 ///

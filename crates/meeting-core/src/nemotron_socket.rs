@@ -37,7 +37,7 @@ use std::time::Instant;
 
 use futures::{SinkExt as _, StreamExt as _};
 use kw_network_policy::NetworkPolicy;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::capabilities::MeetingProviderCapabilities;
@@ -80,7 +80,7 @@ pub struct LocalStreaming {
     /// here calls `SessionFault::reported`, and there is a test that no parse
     /// result can mean the provider complained.
     fault: SessionFault,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    live: Option<crate::live::Sender>,
     started: Option<Instant>,
     paused: bool,
 }
@@ -150,7 +150,7 @@ impl LocalStreaming {
 
     /// Deliver each event as it arrives, as well as keeping it.
     #[must_use]
-    pub fn with_live_events(mut self, sink: mpsc::UnboundedSender<TranscriptEvent>) -> Self {
+    pub fn with_live_events(mut self, sink: crate::live::Sender) -> Self {
         self.live = Some(sink);
         self
     }
@@ -265,7 +265,7 @@ async fn read(
     mut stream: futures::stream::SplitStream<Socket>,
     source: AudioSource,
     events: Events,
-    live: Option<mpsc::UnboundedSender<TranscriptEvent>>,
+    live: Option<crate::live::Sender>,
     started: Instant,
     fault: SessionFault,
     finished: Arc<Notify>,

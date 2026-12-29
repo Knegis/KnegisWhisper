@@ -71,9 +71,8 @@ const FIRST_PORT: u16 = 18400;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 fn main() -> std::io::Result<()> {
-    kw_storage::paths::prepare_model_cache()?;
     let sidecars = kw_storage::paths::sidecar_dir().path;
-    let models = kw_storage::paths::model_cache_dir().path;
+    let models = kw_storage::paths::model_cache_dir()?.path;
 
     println!("sidecars: {}", sidecars.display());
     println!("models:   {}", models.display());

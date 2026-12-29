@@ -447,7 +447,7 @@ fn model_named(id: &str) -> Result<SherpaModel, String> {
 
 /// The four files, or a refusal naming what is missing.
 fn model_files(model: &SherpaModel) -> Result<ModelFiles, String> {
-    let dir = kw_transcription_core::sherpa_models::model_dir(&models_root(), model);
+    let dir = kw_transcription_core::sherpa_models::model_dir(&models_root()?, model);
     let found = kw_transcription_core::sherpa::discover_transducer_files(&dir)
         .map_err(|err| format!("the files for {} could not be read: {err}", model.id))?;
 
@@ -460,8 +460,10 @@ fn model_files(model: &SherpaModel) -> Result<ModelFiles, String> {
 }
 
 /// Where sherpa models are kept. The same root `local_asr` installs into.
-fn models_root() -> PathBuf {
-    paths::model_cache_dir().path.join("sherpa")
+fn models_root() -> Result<PathBuf, String> {
+    paths::model_cache_dir()
+        .map(|cache| cache.path.join("sherpa"))
+        .map_err(|e| e.to_string())
 }
 
 /* ------------------------------------------------------------------- health */

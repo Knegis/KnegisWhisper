@@ -3,15 +3,18 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 import { act, createElement as h, StrictMode } from "react";
-import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows, clearMocks } from "@tauri-apps/api/mocks";
 
-let vite, dom, root, host;
+let vite, dom, root, host, createRoot;
 before(async () => {
   dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
   for (const key of ["window", "document", "HTMLElement", "Node", "Event", "CustomEvent", "MutationObserver", "localStorage"]) {
     globalThis[key] = dom.window[key];
   }
+  globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  // React DOM detects native text input events at import time.
+  ({ createRoot } = await import("react-dom/client"));
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   host = document.querySelector("#root");
   vite = await createServer({
@@ -30,6 +33,30 @@ afterEach(async () => {
   clearMocks();
 });
 after(async () => { await vite?.close(); dom?.window.close(); });
+
+/** A meeting under way in the dev fixtures. The function it returns changes the status and tells the windows. */
+async function runningMeeting(t, status = {}) {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { emit } = await import("@tauri-apps/api/event");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const original = bridge.invoke;
+  // 65 seconds: a clock read a moment before the status still says 1:0x.
+  let live = { state: "recording", sessionId: "20260901-101500-3f2a9c1e", elapsedSeconds: 65, ...status };
+  bridge.invoke = async (command, ...args) => {
+    const answer = await original(command, ...args);
+    return command === "meeting_status" ? { ...answer, ...live } : answer;
+  };
+  return change => act(async () => {
+    live = { ...live, ...change };
+    await emit("meeting-plan-changed", null);
+  });
+}
 
 test("a successful retry clears the read error without erasing a failed mutation", async () => {
   const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
@@ -339,6 +366,22 @@ test("the keyboard-accessible meeting control minimizes only the current panel a
   assert.match(host.querySelector("[data-recording-indicator]").textContent, /Stopped/);
 });
 
+test("the next key doesn't hide a meeting window that came back by itself", async () => {
+  mockWindows("meeting");
+  mockIPC(command => command === "meeting_panel_register" ? "test-document" : null, { shouldMockEvents: true });
+  const { MeetingPanel } = await vite.ssrLoadModule("/src/components/MeetingPanel.tsx");
+  await mount(MeetingPanel, {
+    stalled: false, session: 7, elapsed: 3, detail: "Microphone", alert: false,
+    transcriptAllowed: false, rows: [], initialNotes: null, onProblem: () => {},
+    calendarStatus: { sessionId: "test-session" },
+  });
+  const button = host.querySelector('button[aria-label="Minimize meeting"]');
+  button.focus();
+  await act(async () => button.click());
+  assert.equal(host.querySelector('[role="alert"]'), null);
+  assert.notEqual(document.activeElement, button);
+});
+
 test("updating the floating meeting session cannot leave a previous calendar line beside Stop", async () => {
   mockWindows("meeting");
   mockIPC(() => null, { shouldMockEvents: true });
@@ -408,4 +451,423 @@ test("discarding a kept recording names it and shows the next one", async () => 
   await act(async () => discard().click());
   assert.deepEqual(discarded, [4, 7]);
   assert.equal(discard(), undefined);
+});
+
+test("Meetings says that the microphone was lost while the captions still run", async t => {
+  const update = await runningMeeting(t);
+  const { Meetings } = await vite.ssrLoadModule("/src/views/Meetings.tsx");
+  await mount(Meetings, { onGoTo: () => {}, onOpenNote: () => {}, onReviewSummary: () => {} });
+  assert.ok(host.querySelector(".meeting-live"), "the live meeting is shown");
+  assert.equal(host.querySelector(".live-caveats"), null);
+  await update({ lostSources: { microphone: 58, systemAudio: null } });
+  assert.match(host.querySelector(".live-caveats")?.textContent ?? "", /The microphone stopped\. What you say isn’t being recorded\./);
+  await update({ lostSources: { microphone: null, systemAudio: null } });
+  assert.equal(host.querySelector(".live-caveats"), null);
+});
+
+test("Meetings says that the audio isn't being saved, and never beside \"Recording continues\"", async t => {
+  const update = await runningMeeting(t);
+  const { Meetings } = await vite.ssrLoadModule("/src/views/Meetings.tsx");
+  await mount(Meetings, { onGoTo: () => {}, onOpenNote: () => {}, onReviewSummary: () => {} });
+  assert.ok(host.querySelector(".meeting-live"), "the live meeting is shown");
+  const file = { failing: null, unwrittenSeconds: 0, minutesLeft: null };
+  await update({ recordingFile: { ...file, minutesLeft: 12 } });
+  assert.match(host.querySelector(".live-caveats")?.textContent ?? "", /room for about 12 more minutes/);
+
+  await update({ recordingFile: file, state: "recording-without-transcript", transcriptFailure: "The transcriber stopped accepting audio." });
+  assert.match(host.textContent, /Recording continues/);
+
+  await update({ recordingFile: { ...file, failing: "disk-full", unwrittenSeconds: 3, minutesLeft: 0 }, lostSources: { microphone: null, systemAudio: 40 } });
+  assert.match(host.querySelector(".live-caveats").textContent, /3 seconds lost.*less than a minute/);
+  assert.match(host.querySelector(".live-caveats").textContent, /The disk is full, so the audio isn’t being saved\. Free some space/);
+  assert.match(host.querySelector(".notice").textContent, /Not saving/);
+  assert.equal(host.querySelector(".tile-label").textContent, "not saving");
+  assert.equal(host.querySelector(".live-stage").textContent, "not saving");
+  assert.match(host.querySelector(".live-caveats").textContent, /isn’t being saved.*sound output isn’t being recorded/);
+  // Nothing may say that something is still kept.
+  assert.doesNotMatch(host.textContent, /Recording continues|still being recorded|keep the available captions/);
+
+  await update({ recordingFile: { ...file, unwrittenSeconds: 3 }, lostSources: { microphone: null, systemAudio: null } });
+  assert.match(host.querySelector(".live-caveats").textContent, /About 3 seconds of audio are missing/);
+  assert.match(host.textContent, /Recording continues/);
+  assert.doesNotMatch(host.textContent, /isn’t being saved|not saving/i);
+
+  // A loss that goes on now comes before room that is running out.
+  await update({ recordingFile: { ...file, minutesLeft: 45 }, lostSources: { microphone: 58, systemAudio: null } });
+  assert.match(host.querySelector(".live-caveats").textContent, /The microphone stopped.*The disk has room/);
+});
+
+test("the meeting window says that the audio isn't being saved", async t => {
+  const file = { failing: "disk-full", unwrittenSeconds: 0, minutesLeft: null };
+  const update = await runningMeeting(t, {
+    state: "recording-without-transcript", recordingFile: file, lostSources: { microphone: null, systemAudio: 40 },
+  });
+  const { MeetingNotification } = await vite.ssrLoadModule("/src/MeetingNotification.tsx");
+  await mount(MeetingNotification);
+  const sign = () => host.querySelector("[data-recording-indicator]");
+  assert.match(sign().textContent, /^Not saving 1:0/);
+  assert.ok(sign().querySelector(".notify-alert"));
+  const reason = () => sign().querySelector('[role="status"]').textContent;
+  const initial = reason();
+  assert.match(initial, /Disk full/);
+  await update({ recordingFile: { ...file, unwrittenSeconds: 1, minutesLeft: 0 } });
+  assert.match(sign().textContent, /1 second lost.*less than a minute/);
+  assert.equal(reason(), initial);
+  await update({ recordingFile: { ...file, unwrittenSeconds: 2, minutesLeft: 45 } });
+  assert.match(sign().textContent, /2 seconds lost.*45 minutes/);
+  assert.equal(reason(), initial);
+  await update({ recordingFile: { ...file, failing: "other", unwrittenSeconds: 3, minutesLeft: 1 } });
+  assert.match(reason(), /Disk write failed/);
+  assert.match(sign().textContent, /3 seconds lost.*1 minute\./);
+  await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3 }, lostSources: { microphone: null, systemAudio: null } });
+  assert.match(sign().textContent, /^Recording 1:0/);
+  assert.match(sign().textContent, /About 3 seconds of audio are missing/);
+  // Read aloud when it changes, without the clock that changes every second.
+  assert.match(sign().querySelector('[role="status"]').textContent, /^Saving again, without captions\./);
+  // So it doesn't count down the minutes from an hour.
+  await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3, minutesLeft: 45 } });
+  assert.doesNotMatch(sign().textContent, /room for/);
+  await update({ recordingFile: { ...file, failing: null, unwrittenSeconds: 3, minutesLeft: 9 } });
+  assert.match(sign().textContent, /About 3 seconds lost\. The disk has room for about 9 minutes\./);
+});
+
+test("a new meeting offer doesn't show why an earlier recording couldn't start", async t => {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { MeetingNotification } = await vite.ssrLoadModule("/src/MeetingNotification.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const answer = bridge.invoke;
+  bridge.invoke = async (command, ...args) => {
+    if (command === "meeting_accept_offer") throw "The disk has room for less than 5 minutes of recording.";
+    return answer(command, ...args);
+  };
+  await mount(MeetingNotification);
+  await act(async () => { globalThis.kw.offer("Zoom"); });
+  await act(async () => host.querySelector(".notify-record").click());
+  assert.match(host.querySelector('[role="alert"]').textContent, /less than 5 minutes/);
+  await act(async () => { globalThis.kw.clearOffer(); });
+  await act(async () => { globalThis.kw.offer("Zoom"); });
+  assert.match(host.textContent, /it only runs during a call/);
+  assert.doesNotMatch(host.textContent, /less than 5 minutes/);
+});
+
+test("room for a while longer doesn't hide in the meeting window that the captions ended", async t => {
+  const room = minutesLeft => ({ failing: null, unwrittenSeconds: 0, minutesLeft });
+  const update = await runningMeeting(t, {
+    state: "recording-without-transcript", captionInterruption: "send-timeout", recordingFile: room(45),
+  });
+  const { MeetingNotification } = await vite.ssrLoadModule("/src/MeetingNotification.tsx");
+  await mount(MeetingNotification);
+  const sign = () => host.querySelector("[data-recording-indicator]");
+  assert.match(sign().textContent, /Captions stopped\. The transcriber didn’t respond\./);
+  await update({ recordingFile: room(9) });
+  assert.match(sign().textContent, /room for about 9 more minutes/);
+});
+
+test("Diagnostics says why the folder for models can't be used, and shows no path in its place", async t => {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { DiagnosticsView } = await vite.ssrLoadModule("/src/views/Diagnostics.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const answer = bridge.invoke;
+  const diagnostics = await answer("diagnostics");
+  const folder = diagnostics.modelCache.path;
+  const row = () => [...host.querySelectorAll(".row")].find(r => r.textContent.startsWith("Model cache"));
+  await mount(DiagnosticsView, { diagnostics });
+  assert.ok(row().textContent.includes(folder));
+  await act(async () => root.unmount());
+
+  const broken = { ...diagnostics, modelCache: { path: "", fellBack: true, problem: "Ask this computer's administrator." } };
+  bridge.invoke = (command, ...args) => command === "diagnostics" ? Promise.resolve(broken) : answer(command, ...args);
+  await mount(DiagnosticsView, { diagnostics: broken });
+  assert.match(row().textContent, /Unavailable.*local models can't be installed or used.*Ask this computer's administrator\./);
+  assert.doesNotMatch(row().textContent, /letter such as/);
+});
+
+/** The import page over the fixtures, and the calls that choose and let go of files. */
+async function mountImport(t) {
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  const { NotesUpload } = await vite.ssrLoadModule("/src/views/NotesUpload.tsx");
+  t.mock.method(console, "info", () => {});
+  installDevFixtures();
+  t.after(() => {
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const answer = bridge.invoke;
+  const calls = [];
+  bridge.invoke = (command, ...args) => {
+    if (/^(pick|release)_import_file/.test(command)) calls.push(command);
+    return answer(command, ...args);
+  };
+  await mount(NotesUpload, { onOpenNote: () => {}, retryOf: null, onActivity: () => {} });
+  const button = label => [...host.querySelectorAll("button")].find(b => b.textContent.trim().startsWith(label));
+  return { bridge, calls, button };
+}
+
+test("a file chosen for import is let go when the page closes", async t => {
+  const { calls, button } = await mountImport(t);
+  await act(async () => button("Choose an audio file").click());
+  assert.match(host.textContent, /interview\.m4a/);
+  assert.deepEqual(calls, ["pick_import_file"]);
+  await act(async () => root.unmount());
+  root = undefined;
+  assert.deepEqual(calls, ["pick_import_file", "release_import_files"]);
+});
+
+test("a file chosen after the import page has closed is let go at once", async t => {
+  const { bridge, calls, button } = await mountImport(t);
+  const chosen = Promise.withResolvers();
+  const recorded = bridge.invoke;
+  bridge.invoke = (command, ...args) =>
+    command === "pick_import_file" ? chosen.promise : recorded(command, ...args);
+  await act(async () => button("Choose a video file").click());
+  await act(async () => root.unmount());
+  root = undefined;
+  calls.length = 0;
+  await act(async () => { chosen.resolve({ id: "late", path: "C:\\fixture.mp4" }); });
+  assert.deepEqual(calls, ["release_import_files"]);
+});
+
+test("a database stays chosen when its import fails and not once it is imported", async t => {
+  const { bridge, button } = await mountImport(t);
+  const answer = bridge.invoke;
+  let refuse = true;
+  bridge.invoke = async (command, ...args) => {
+    if (command === "import_openwhispr" && refuse) throw "the import stopped";
+    return answer(command, ...args);
+  };
+  const run = () => [...host.querySelectorAll("button")].find(b => b.textContent.trim() === "Import");
+  await act(async () => button("Choose transcriptions.db").click());
+  await act(async () => run().click());
+  assert.match(host.textContent, /the import stopped/);
+  assert.equal(run().disabled, false);
+  refuse = false;
+  await act(async () => run().click());
+  assert.match(host.textContent, /Per-table detail/);
+  assert.equal(run().disabled, true);
+});
+
+test("closing the window forgets a chosen file, but not one that is being imported", async t => {
+  const { emit } = await import("@tauri-apps/api/event");
+  const { bridge, calls, button } = await mountImport(t);
+  const closeWindow = () => act(async () => { await emit("tauri://close-requested"); });
+  await act(async () => button("Choose an audio file").click());
+  assert.match(host.textContent, /interview\.m4a/);
+  await closeWindow();
+  assert.doesNotMatch(host.textContent, /interview\.m4a/);
+  assert.deepEqual(calls, ["pick_import_file", "release_import_files"]);
+
+  const running = Promise.withResolvers();
+  const recorded = bridge.invoke;
+  bridge.invoke = (command, ...args) =>
+    command === "media_import_audio" ? running.promise : recorded(command, ...args);
+  await act(async () => button("Choose an audio file").click());
+  await act(async () => button("Import and transcribe").click());
+  calls.length = 0;
+  await closeWindow();
+  assert.deepEqual(calls, []);
+  await act(async () => { running.reject("the conversion failed"); });
+  assert.match(host.textContent, /the conversion failed/);
+  assert.equal(button("Import and transcribe").disabled, false, "the same file can be tried again");
+});
+
+for (const active of ["media", "database"]) {
+  test(`closing during a ${active} import releases only the other selection`, async t => {
+    const { emit } = await import("@tauri-apps/api/event");
+    const { bridge, button } = await mountImport(t);
+    const answer = bridge.invoke;
+    const running = Promise.withResolvers();
+    const media = active === "media";
+    const released = [];
+    bridge.invoke = (command, args, ...rest) => {
+      if (command === "pick_import_file") return Promise.resolve(args.kind === "open-whispr-database"
+        ? { id: "db", path: "C:\\fixture\\second.db" } : { id: "audio", path: "C:\\fixture\\interview.m4a" });
+      if (command === (media ? "media_import_audio" : "import_openwhispr")) return running.promise;
+      if (command === "release_import_files") released.push(args?.selectionId);
+      return answer(command, args, ...rest);
+    };
+    const run = () => media ? button("Import and transcribe")
+      : [...host.querySelectorAll("button")].find(b => b.textContent.trim() === "Import");
+    await act(async () => button("Choose an audio file").click());
+    await act(async () => button("Choose transcriptions.db").click());
+    await act(async () => run().click());
+    await act(async () => { await emit("tauri://close-requested"); });
+    assert.doesNotMatch(host.textContent, media ? /second\.db/ : /interview\.m4a/);
+    assert.deepEqual(released, [media ? "db" : "audio"]);
+    await act(async () => { running.reject("try again"); });
+    assert.match(host.textContent, media ? /interview\.m4a/ : /second\.db/);
+    assert.equal(run().disabled, false);
+  });
+}
+
+test("closing the window releases a late pick without dropping an active retry", async t => {
+  const { emit } = await import("@tauri-apps/api/event");
+  const { bridge, button } = await mountImport(t);
+  const answer = bridge.invoke;
+  const [chosen, running] = [Promise.withResolvers(), Promise.withResolvers()];
+  const released = [];
+  bridge.invoke = (command, args, ...rest) => {
+    if (command === "pick_import_file" && args.kind === "open-whispr-database") return chosen.promise;
+    if (command === "media_import_audio") return running.promise;
+    if (command === "release_import_files") released.push(args?.selectionId);
+    return answer(command, args, ...rest);
+  };
+  await act(async () => button("Choose an audio file").click());
+  await act(async () => button("Import and transcribe").click());
+  await act(async () => button("Choose transcriptions.db").click());
+  await act(async () => { await emit("tauri://close-requested"); });
+  await act(async () => { chosen.resolve({ id: "late", path: "C:\\fixture\\late.db" }); });
+  assert.deepEqual(released, ["late"]);
+  assert.doesNotMatch(host.textContent, /late\.db/);
+  await act(async () => { running.reject("try again"); });
+  assert.equal(button("Import and transcribe").disabled, false);
+});
+
+test("a file chosen while another is imported is still chosen when that one is done", async t => {
+  const { bridge, button } = await mountImport(t);
+  const answer = bridge.invoke;
+  const [chosen, running] = [Promise.withResolvers(), Promise.withResolvers()];
+  await act(async () => button("Choose an audio file").click());
+  bridge.invoke = (command, ...args) => command === "pick_import_file" ? chosen.promise
+    : command === "media_import_audio" ? running.promise : answer(command, ...args);
+  // The dialog is open when the import of the first file starts.
+  await act(async () => button("Choose a video file").click());
+  await act(async () => button("Import and transcribe").click());
+  await act(async () => { chosen.resolve({ id: "second", path: "C:\\fixture\\second.mp4" }); });
+  await act(async () => { running.resolve({ noteId: 1 }); });
+  assert.match(host.textContent, /second\.mp4/);
+  assert.equal(button("Import and transcribe").disabled, false);
+});
+
+test("a new Find query goes to the next match from the page being read, and turning to it starts nothing over", async t => {
+  const { useTranscriptFind } = await vite.ssrLoadModule("/src/lib/useTranscriptFind.ts");
+  const { transcriptWindows } = await vite.ssrLoadModule("/src/lib/transcriptWindows.ts");
+  // 600 lines drawn 128 at a time, with "möte" in every seventh.
+  const rows = Array.from({ length: 600 }, (_, index) => ({ index, text: index % 7 === 0 ? "möte" : "annat", words: [] }));
+  const pages = transcriptWindows(rows);
+  // jsdom lays nothing out, so this stands in for it: the scroller's top is at 0, and of the drawn
+  // page's 20px lines `top` is the first below it. A line on another page has no element, as in the panel.
+  globalThis.getComputedStyle = () => ({ overflowY: "auto" });
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const scroller = { parentElement: null, clientTop: 0, clientHeight: 400, classList: { contains: () => true },
+    getBoundingClientRect: () => ({ top: 0 }) };
+  const asideRef = { current: { parentElement: scroller, querySelector: () => null } };
+  const reading = (page, top) => {
+    const drawn = new Map();
+    for (let row = page.first; row <= page.last; row += 1) {
+      drawn.set(row, { getClientRects: () => [{}], getBoundingClientRect: () => ({ bottom: (row - top + 1) * 20 }) });
+    }
+    return { page, rowRefs: { current: drawn } };
+  };
+  let find, shown;
+  const options = { rows, visible: false, playing: false, follow: false, onReleaseFollow: () => {}, asideRef,
+    reveal: row => { shown.push(row); } };
+  function Probe(props) { find = useTranscriptFind({ ...options, ...props }); return null; }
+  for (const [at, top, expected] of [[0, 0, 0], [0, 100, 105], [1, 128, 133], [1, 255, 259], [4, 590, 595], [4, 599, 0]]) {
+    shown = [];
+    await mount(Probe, reading(pages[at], top));
+    await act(async () => find.open());
+    await act(async () => find.setQuery("möte"));
+    assert.deepEqual(shown, [expected], `from line ${top}`);
+    // The panel then draws the page the match is on.
+    await act(async () => root.render(h(Probe, reading(pages.find(page => expected <= page.last), expected))));
+    assert.deepEqual(shown, [expected], `once line ${expected} is drawn`);
+    assert.equal(find.currentRow, expected);
+    await act(async () => root.unmount());
+    root = undefined;
+  }
+});
+
+async function openTranscriptFind(t) {
+  const { TranscriptPanel } = await vite.ssrLoadModule("/src/components/TranscriptPanel.tsx");
+  const { transcriptSections, NO_SELECTION } = await vite.ssrLoadModule("/src/lib/transcriptLayout.ts");
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const lines = { 3: "first middle", 10: "needle amber", 389: "middle", 529: "amber", 590: "needle amber" };
+  const rows = Array.from({ length: 600 }, (_, index) => ({
+    index, text: lines[index] ?? "other", startSeconds: index, endSeconds: index + 1,
+    speaker: null, speakerId: null, words: [],
+  }));
+  await mount(TranscriptPanel, {
+    rows, sections: transcriptSections(rows), recording: null, playing: false, visible: true,
+    follow: false, selection: NO_SELECTION, suggestions: [], currentIndex: null, onReleaseFollow: () => {},
+  });
+  const click = label => act(async () => host.querySelector(`button[aria-label="${label}"]`).click());
+  await click("Find in transcript");
+  const input = host.querySelector(".transcript-find-input");
+  const type = text => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const page = () => host.querySelector(".transcript-pages span").textContent;
+  const count = () => host.querySelector(".transcript-find-count")?.textContent;
+  return { click, input, type, search: text => act(async () => type(text)), page, count };
+}
+
+test("Find ignores Enter and Shift+Enter while the new query is still deferred", async t => {
+  const { flushSync } = await import("react-dom");
+  const { click, input, type, search, page, count } = await openTranscriptFind(t);
+  const buttons = () => ["Previous match", "Next match"].map(label =>
+    host.querySelector(`button[aria-label="${label}"]`).disabled);
+  const replaceAndStep = async (text, shiftKey) => {
+    let disabled;
+    await act(async () => {
+      // Commit the typed value but leave React's deferred search pending.
+      flushSync(() => type(text));
+      assert.equal(input.value, text);
+      disabled = buttons();
+      input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true }));
+    });
+    assert.equal(count(), "2/2", "the old search must not take over the starting line");
+    assert.deepEqual(disabled, [true, true]);
+    assert.deepEqual(buttons(), [false, false]);
+  };
+  await search("first");
+  for (let turn = 0; turn < 4; turn++) await click("Next transcript page");
+  await replaceAndStep("needle", false);
+  assert.equal(page(), "Lines 513–600 of 600");
+  await click("Previous transcript page");
+  await replaceAndStep("middle", true);
+  assert.equal(page(), "Lines 385–512 of 600");
+});
+
+test("Find starts at the page the reader chose and keeps automatic jumps and refinements", async t => {
+  const { click, search, page, count } = await openTranscriptFind(t);
+  await search("first");
+  assert.equal(count(), "1/1");
+  for (let turn = 0; turn < 4; turn++) await click("Next transcript page");
+  assert.equal(page(), "Lines 513–600 of 600");
+  await search("needle");
+  assert.equal(count(), "2/2");
+  assert.equal(page(), "Lines 513–600 of 600");
+  await click("Previous transcript page");
+  assert.equal(count(), "0/2");
+  await click("Next match");
+  assert.equal(page(), "Lines 513–600 of 600");
+  assert.equal(count(), "2/2");
+  await click("Next match");
+  assert.equal(page(), "Lines 1–128 of 600");
+  await click("Previous match");
+  assert.equal(page(), "Lines 513–600 of 600");
+  await search("needle a");
+  assert.equal(count(), "2/2");
+  await search("");
+  await search("amber");
+  assert.equal(count(), "2/3", "clearing starts at line 513 again");
+  await click("Previous transcript page");
+  await search("middle");
+  assert.equal(page(), "Lines 385–512 of 600");
+  assert.equal(host.querySelector(".transcript-match-current")?.textContent, "middle");
 });

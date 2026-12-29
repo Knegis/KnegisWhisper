@@ -340,6 +340,18 @@ impl MixFeed {
         self.take()
     }
 
+    /// How many samples `b` needs to end where `a` does, once `a` has
+    /// delivered `more`. Zero if `b` is ahead already. `None` after a tick in
+    /// which `b` was silent: [`Self::push_tick`] places its next block there
+    /// by itself, so nobody has to make silence for it.
+    #[must_use]
+    pub fn due(&self, more: usize) -> Option<usize> {
+        if self.b_silent {
+            return None;
+        }
+        Some((self.a.len() + more).saturating_sub(self.b.len()))
+    }
+
     /// Mix the part both streams have, leaving each remainder for next time.
     pub fn take(&mut self) -> Vec<f32> {
         let n = self.a.len().min(self.b.len());
@@ -790,6 +802,22 @@ mod tests {
         assert_eq!(feed.push_tick(&[0.75], &[0.5]), vec![1.25]);
         assert_eq!(feed.clipped(), 2);
         assert_eq!(feed.written(), 3);
+    }
+
+    #[test]
+    fn what_the_second_stream_is_due_brings_it_level_with_the_first() {
+        let mut feed = MixFeed::new();
+        // The first is 6 ahead, and about to deliver 10 more.
+        feed.push_tick(&[0.0; 10], &[0.0; 4]);
+        assert_eq!(feed.due(10), Some(16));
+        assert_eq!(feed.push_tick(&[0.0; 10], &[0.0; 16]).len(), 16);
+        assert!(feed.flush().is_empty(), "level");
+        // Now the second is 6 ahead.
+        feed.push_tick(&[0.0; 4], &[0.0; 10]);
+        assert_eq!(feed.due(10), Some(4));
+        assert_eq!(feed.due(2), Some(0));
+        feed.push_tick(&[0.0; 10], &[]);
+        assert_eq!(feed.due(10), None, "push_tick places it");
     }
 
     #[test]

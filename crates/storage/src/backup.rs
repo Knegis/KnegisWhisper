@@ -13,6 +13,12 @@ use std::time::{Duration, SystemTime};
 /// How long a copy is kept after the upgrade it was made for.
 const KEEP: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
+/// How SQLite's check names a search index that does not match its rows. An
+/// index is made again from the rows, so it is no reason to keep somebody out
+/// of their notes. The bundled SQLite, 3.46.0, also says it of a sound index
+/// with schema 30, once a note was edited or a dictation deleted.
+const INDEX_MISMATCH: &str = "malformed inverted index for FTS5 table ";
+
 async fn applied(connection: &mut sqlx::SqliteConnection) -> Result<Vec<i64>, sqlx::Error> {
     let ledger: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='_sqlx_migrations')",
@@ -85,12 +91,16 @@ pub(super) async fn before_upgrade(path: &Path, pool: &SqlitePool) -> Result<boo
         .read_only(true)
         .connect()
         .await?;
-    let integrity: String = sqlx::query_scalar("PRAGMA quick_check")
-        .fetch_one(&mut check)
+    let found: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_all(&mut check)
         .await?;
     let copied = applied(&mut check).await?;
     check.close().await?;
-    if integrity != "ok" || copied != versions {
+    let sound = !found.is_empty()
+        && found
+            .iter()
+            .all(|row| row == "ok" || row.starts_with(INDEX_MISMATCH));
+    if !sound || copied != versions {
         return Err(io(std::io::Error::other(
             "pre-upgrade backup verification failed",
         )));
@@ -250,6 +260,43 @@ mod tests {
             .unwrap();
         before_upgrade(&path, db.pool()).await.unwrap();
         assert_eq!(backups(), 1);
+        db.close().await;
+    }
+
+    /// Only a search index may disagree with its rows. Here one does, and a row
+    /// lacks a value that its table requires.
+    #[tokio::test]
+    async fn a_copy_with_any_other_fault_stops_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        let db = Db::open(&path).await.unwrap();
+        let mut connection = db.pool().acquire().await.unwrap();
+        for change in [
+            "INSERT INTO transcriptions(text) VALUES ('hello')",
+            "DELETE FROM transcriptions_fts_data WHERE id > 10",
+            "CREATE TABLE fixture (value)",
+            "INSERT INTO fixture VALUES (NULL)",
+            "PRAGMA writable_schema = ON",
+            "UPDATE sqlite_schema SET sql = 'CREATE TABLE fixture (value NOT NULL)' WHERE name = 'fixture'",
+            "PRAGMA writable_schema = OFF",
+            // Every connection reads the tables' rules again.
+            "PRAGMA schema_version = 1000",
+            "DELETE FROM _sqlx_migrations WHERE version = 2",
+        ] {
+            sqlx::query(change).execute(&mut *connection).await.unwrap();
+        }
+        let found: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().any(|row| row.starts_with(INDEX_MISMATCH)));
+        drop(connection);
+        let refused = before_upgrade(&path, db.pool()).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("verification failed"),
+            "{refused}"
+        );
         db.close().await;
     }
 

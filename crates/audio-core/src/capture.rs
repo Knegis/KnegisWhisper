@@ -35,6 +35,12 @@ pub enum CaptureError {
     #[error("no input device is available. Check that a microphone is connected and that this application is allowed to use it.")]
     NoInputDevice,
 
+    #[error("no sound output that can be recorded is connected")]
+    NoOutputDevice,
+
+    #[error("the sound output didn't answer in time")]
+    NoAnswer,
+
     #[error("the input device reported no usable configuration: {0}")]
     NoConfig(String),
 

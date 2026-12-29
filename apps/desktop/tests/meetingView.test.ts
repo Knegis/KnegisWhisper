@@ -12,6 +12,7 @@ import {
   meetingLanguageMenu,
   meetingIntro,
   meetingMicrophone,
+  lostSourcesAdvice,
   lostSourcesLine,
   MICROPHONE_CHECK_LISTENING,
   microphoneCheckLine,
@@ -21,6 +22,7 @@ import {
   reviewIsFor,
   recentMeta,
   recordedSources,
+  recordingFileLine,
   recordingStartedAt,
   sameMeetingStart,
   summaryModelName,
@@ -485,6 +487,34 @@ test("a capture that stopped is named with what is no longer recorded (KNEG-708)
   assert.equal(lostSourcesLine({ microphone: null, systemAudio: null }), null);
   // Zero is a time: it stopped before anything was recorded.
   assert.match(lostSourcesLine({ microphone: 0, systemAudio: null }) ?? "", /microphone stopped.*What you say/);
-  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /System audio stopped.*other participants/);
-  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /Nothing is being recorded/);
+  // An earlier output can still be recorded, so nothing may say that system audio stopped (KNEG-733).
+  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /^The current sound output isn’t being recorded\..*other participants may be missing/);
+  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /^The microphone and the current sound output aren’t recorded\..*may be silent/);
+});
+
+test("only a lost microphone needs a new recording", () => {
+  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: null }), /start a new recording/);
+  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: 61 }), /start a new recording/);
+  const others = lostSourcesAdvice({ microphone: null, systemAudio: 61 });
+  assert.match(others, /keeps trying/);
+  assert.doesNotMatch(others, /new recording/);
+});
+
+test("a recording that can't be saved says why and what to do", () => {
+  const file = { failing: null, unwrittenSeconds: 0, minutesLeft: null };
+  assert.equal(recordingFileLine(undefined), null);
+  assert.equal(recordingFileLine(file), null);
+  assert.match(recordingFileLine({ ...file, failing: "disk-full" }) ?? "", /disk is full.*isn’t being saved.*Free some space/);
+  assert.match(recordingFileLine({ ...file, failing: "other" }) ?? "", /isn’t being saved.*keeps trying/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3.2 }) ?? "", /Saving again.*About 3 seconds of audio are missing/);
+  assert.doesNotMatch(recordingFileLine({ ...file, unwrittenSeconds: 3 }, true) ?? "", /Saving again/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 0.3 }) ?? "", /About 1 second of audio is missing/);
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 2400 }) ?? "", /About 40 minutes of audio are missing/);
+  assert.match(recordingFileLine({ ...file, minutesLeft: 12 }) ?? "", /about 12 more minutes\. Free some space/);
+  assert.match(recordingFileLine({ ...file, minutesLeft: 1 }) ?? "", /about 1 more minute\./);
+  assert.match(recordingFileLine({ ...file, minutesLeft: 0 }) ?? "", /less than a minute more/);
+  // Together they are shorter, or the meeting window cuts them off at its narrowest.
+  assert.equal(recordingFileLine({ ...file, unwrittenSeconds: 3, minutesLeft: 12 }),
+    "Saving again, without captions. About 3 seconds lost. The disk has room for about 12 minutes.");
+  assert.match(recordingFileLine({ ...file, unwrittenSeconds: 3, minutesLeft: 0 }) ?? "", /room for less than a minute\./);
 });

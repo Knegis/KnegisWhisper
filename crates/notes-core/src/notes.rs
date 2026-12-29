@@ -631,11 +631,19 @@ async fn apply(
 
 /// Delete a note. Its FTS row and speaker rows go with it.
 pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, StorageError> {
+    use kw_storage::erase::Indexes;
+    let mut tx = pool.begin().await?;
     let result = sqlx::query("DELETE FROM notes WHERE id = ?")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+    Indexes::Notes.erase(&mut tx).await?;
+    tx.commit().await?;
+    kw_storage::erase::finish(pool, Some(Indexes::Notes)).await;
+    Ok(true)
 }
 
 /// Escape a user's search text into an FTS5 query.

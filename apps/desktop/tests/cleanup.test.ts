@@ -69,9 +69,21 @@ test("drafts win over what is stored, field by field", () => {
   assert.deepEqual(sent, { enabled: true, provider: "bedrock", model: "gpt-4o", selfHostedUrl: null, enterprise: true });
 });
 
+test("a model the provider doesn't have gives way to its first, which is what the menu shows", () => {
+  // After a change of provider, and for a pair that an earlier version saved.
+  const old = { ...none, provider: "bedrock", model: "stored-for-bedrock" };
+  assert.equal(effectiveCleanup(old, providers, true, { provider: "openai" }).model, "gpt-4o-mini");
+  assert.equal(effectiveCleanup({ ...old, provider: "openai" }, providers, true).model, "gpt-4o-mini");
+});
+
 test("a draft model wins over the stored one", () => {
   const stored = { ...none, provider: "openai", model: "gpt-4o" };
   assert.equal(effectiveCleanup(stored, providers, true, { model: "gpt-4o-mini" }).model, "gpt-4o-mini");
+  // One typed for the person's own server goes with its address: the menu is
+  // back, and it can't show that name.
+  const typed = { url: "http://127.0.0.1:8080", model: "llama3.1" };
+  assert.equal(effectiveCleanup(stored, providers, true, typed).model, "llama3.1");
+  assert.equal(effectiveCleanup(stored, providers, true, { ...typed, url: "" }).model, stored.model);
 });
 
 test("nothing stored sends nothing but the switch", () => {
@@ -151,10 +163,14 @@ test("a caveat says what to do for its kind of route, with Rust's sentence under
     problem: true,
     more: noKey,
   });
-  assert.equal(
-    cleanupRouteLine(ready("local model", false, "no local model is running, so …")).detail,
-    "No local model is running. Start one under Local text models; until then dictations are typed as transcribed.",
-  );
+  // Several things can keep a model on this computer from running, so this may not say that it isn't installed.
+  const noModel = "Qwen3.5 9B is not installed. Install it under Local text models, or choose another.";
+  assert.deepEqual(cleanupRouteLine(ready("local model", false, noModel)), {
+    value: "This computer · m-1",
+    detail: "This model can't be used now. Install a model under Local text models, or choose one that is installed; until then dictations may be typed as transcribed.",
+    problem: true,
+    more: noModel,
+  });
   assert.equal(
     cleanupRouteLine(ready("bedrock", true, "bedrock has no configuration stored, so …")).detail,
     "AWS Bedrock isn't set up yet. Set it up under Company accounts below; until then dictations are typed as transcribed.",
@@ -191,9 +207,9 @@ test("why a provider can or cannot be used, with Rust's reason under Details", (
     text: "Set up under Company accounts below",
     more: "bedrock needs …",
   });
-  assert.deepEqual(reasoningDispatchLine({ state: "needs-sidecar", reason: "no local model is running." }), {
-    text: "Start a local model first",
-    more: "no local model is running.",
+  assert.deepEqual(reasoningDispatchLine({ state: "needs-sidecar", reason: "No text model can be used yet." }), {
+    text: "Install a local model first",
+    more: "No text model can be used yet.",
   });
   assert.deepEqual(reasoningDispatchLine({ state: "unresolvable", reason: "x" }), { text: "Can't be used", more: "x" });
 });

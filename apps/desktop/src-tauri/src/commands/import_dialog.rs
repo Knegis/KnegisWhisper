@@ -8,7 +8,8 @@ use super::*;
 const UNGRANTED_PATH: &str = "this file was not chosen through the import dialog, or is no \
                               longer where it was. Choose it again.";
 
-/// The paths a real OS file dialog has returned this session.
+/// The paths a real OS file dialog has returned, for as long as the screen can
+/// import them.
 ///
 /// **An import command reads a path only if this set holds it.** The renderer
 /// has no independent way to *obtain* a path — `capabilities/default.json`
@@ -25,17 +26,19 @@ const UNGRANTED_PATH: &str = "this file was not chosen through the import dialog
 /// [`media::media_import_audio`]: crate::media::media_import_audio
 /// [`media::media_import_video`]: crate::media::media_import_video
 ///
-/// **Session-lifetime, and bounded by count rather than by time.** A grant
-/// lasts until the application exits. Single-use would break
-/// retry-after-failure, which exists today — `NotesUpload.tsx`'s `catch`
-/// leaves the picked path in state, so the same file can be tried again after
-/// a failed conversion. A time bound would refuse a file the user really did
-/// pick if they left the review step open, and they realistically will: that
-/// screen can sit on a picked path across an ffmpeg install of tens of
-/// megabytes. This is the same argument `meeting::Watcher::offered` makes for
-/// keying on the provider rather than on a timestamp — read that field's doc
-/// comment; a time-tuned rule gets one of its two cases wrong whichever way it
-/// is set, and identity gets both right.
+/// **A grant lasts as long as the screen can use the pick.** It ends when the
+/// import has succeeded, when another file is picked in its place, or when the
+/// page or the window closes ([`release_import_files`]). It has to end, because
+/// it holds the file open: until then the drive cannot be ejected, and a
+/// deleted file keeps its space. Single-use would break retry-after-failure,
+/// which exists today — `NotesUpload.tsx`'s `catch` leaves the picked path in
+/// state, so the same file can be tried again after a failed conversion. A time
+/// bound would refuse a file the user really did pick if they left the review
+/// step open, and they realistically will: that screen can sit on a picked path
+/// across an ffmpeg install of tens of megabytes. This is the same argument
+/// `meeting::Watcher::offered` makes for keying on the provider rather than on
+/// a timestamp — read that field's doc comment; a time-tuned rule gets one of
+/// its two cases wrong whichever way it is set, and identity gets both right.
 ///
 /// **An exact picker string is checked before any filesystem access.** Each
 /// selection also holds its opened file. Only a known string may be
@@ -47,7 +50,7 @@ pub struct DialogGrants(std::sync::Mutex<VecDeque<DialogGrant>>);
 
 #[derive(Debug)]
 struct DialogGrant {
-    selected: String,
+    selection: ImportSelection,
     input: std::sync::Arc<crate::picked_input::PickedInput>,
 }
 
@@ -55,10 +58,14 @@ impl DialogGrants {
     /// Remember `path` as dialog-returned, and answer with its canonical form.
     #[cfg(test)]
     pub(crate) fn grant(&self, path: &Path) -> std::io::Result<PathBuf> {
-        self.grant_selection(path, false)
+        self.grant_selection(path, false).map(|(key, _)| key)
     }
 
-    pub(super) fn grant_selection(&self, path: &Path, database: bool) -> std::io::Result<PathBuf> {
+    pub(super) fn grant_selection(
+        &self,
+        path: &Path,
+        database: bool,
+    ) -> std::io::Result<(PathBuf, ImportSelection)> {
         let selected = path
             .to_str()
             .ok_or_else(|| {
@@ -70,25 +77,30 @@ impl DialogGrants {
             .to_owned();
         let input = std::sync::Arc::new(crate::picked_input::PickedInput::new(path, database)?);
         let key = input.path.clone();
+        let selection = ImportSelection {
+            id: uuid::Uuid::new_v4().to_string(),
+            path: selected,
+        };
 
         let mut held = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // Re-picking a path moves it to the newest end rather than leaving it
-        // where it was. The file just chosen is the one about to be imported,
-        // so it must not be the one the bound evicts.
-        held.retain(|existing| existing.selected != selected);
-        held.push_back(DialogGrant { selected, input });
-        while held.len() > MAX_DIALOG_GRANTS {
-            held.pop_front();
-        }
+        // The screen holds one recording and one database at a time, so a new
+        // pick ends the one before it. A path is found by its string, so the
+        // same string is never held twice either.
+        held.retain(|existing| existing.input.database != database);
+        held.retain(|existing| existing.selection.path != selection.path);
+        held.push_back(DialogGrant {
+            selection: selection.clone(),
+            input,
+        });
 
-        Ok(key)
+        Ok((key, selection))
     }
 
-    /// The canonical path to import, or a refusal.
+    /// The chosen file to import, or a refusal.
     ///
     /// Unknown strings are refused in memory, without filesystem resolution.
     /// A selected path that disappeared or now resolves elsewhere gets the same
@@ -98,6 +110,32 @@ impl DialogGrants {
         path: &str,
     ) -> CmdResult<std::sync::Arc<crate::picked_input::PickedInput>> {
         self.resolve_source(path, |input, path| input.matches(path))
+    }
+
+    /// Let go of a pick whose import has succeeded, and so of its file.
+    ///
+    /// By the pick itself and not by its path: the same file may have been
+    /// picked again while the import ran, and that one is still to come. A
+    /// `Weak`, so that waiting for the import does not hold the file open.
+    pub(crate) fn release(&self, picked: &std::sync::Weak<crate::picked_input::PickedInput>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|grant| !std::sync::Arc::downgrade(&grant.input).ptr_eq(picked));
+    }
+
+    /// Closing to the tray releases individual unused picks. A late close
+    /// must never end a new selection, even of the same path. A page teardown
+    /// releases all picks. An active import owns its input until it is copied.
+    fn release_selection(&self, id: Option<&str>) {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match id {
+            Some(id) => held.retain(|grant| grant.selection.id != id),
+            None => held.clear(),
+        }
     }
 
     #[cfg(test)]
@@ -127,7 +165,7 @@ impl DialogGrants {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .find(|grant| grant.selected == path)
+            .find(|grant| grant.selection.path == path)
             .map(|grant| std::sync::Arc::clone(&grant.input))
             .ok_or_else(|| UNGRANTED_PATH.to_owned())?;
         if verify(&expected, Path::new(path)) {
@@ -142,22 +180,32 @@ impl DialogGrants {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod dialog_grant_tests {
     use super::*;
+    use crate::picked_input::PickedInput;
+    use std::sync::{Arc, Weak};
+
+    /// Pick `path`. The answer tells whether anything still holds its file.
+    fn pick(grants: &DialogGrants, path: &Path, database: bool) -> Weak<PickedInput> {
+        std::fs::write(path, b"fixture").unwrap();
+        grants.grant_selection(path, database).unwrap();
+        Arc::downgrade(&grants.authorise(path.to_str().unwrap()).unwrap())
+    }
 
     #[test]
-    fn selected_paths_are_rechecked_and_keep_each_explicitly_picked_alias() {
+    fn selected_paths_are_rechecked_under_the_exact_name_that_was_picked() {
         let dir = tempfile::tempdir().unwrap();
         let selected = dir.path().join("picked.wav");
         std::fs::write(&selected, b"synthetic audio").unwrap();
         let alias = dir.path().join(".").join("picked.wav");
+        let canonical = selected.canonicalize().unwrap();
         let grants = DialogGrants::default();
-        let canonical = grants.grant(&selected).unwrap();
-        grants.grant(&alias).unwrap();
-        for path in [&selected, &alias] {
+        for path in [&alias, &selected] {
+            assert_eq!(grants.grant(path).unwrap(), canonical);
             assert_eq!(
                 grants.authorised_path(path.to_str().unwrap()).unwrap(),
                 canonical
             );
         }
+        assert!(grants.authorised_path(alias.to_str().unwrap()).is_err());
         let mut calls = 0;
         let changed = grants.authorise_with(selected.to_str().unwrap(), |_| {
             calls += 1;
@@ -175,24 +223,42 @@ mod dialog_grant_tests {
     }
 
     #[test]
-    fn repicking_refreshes_the_grant_without_consuming_it() {
+    fn a_new_pick_ends_the_one_before_it_in_the_same_form() {
         let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.wav");
         let grants = DialogGrants::default();
-        let first = dir.path().join("0");
-        for n in 0..MAX_DIALOG_GRANTS {
-            let path = dir.path().join(n.to_string());
-            std::fs::write(&path, b"fixture").unwrap();
-            grants.grant(&path).unwrap();
-        }
-        grants.grant(&first).unwrap();
-        let newest = dir.path().join("newest");
-        std::fs::write(&newest, b"fixture").unwrap();
-        grants.grant(&newest).unwrap();
-        assert!(grants.authorised_path(first.to_str().unwrap()).is_ok());
-        assert!(grants.authorised_path(first.to_str().unwrap()).is_ok());
-        assert!(grants
-            .authorised_path(dir.path().join("1").to_str().unwrap())
-            .is_err());
+        let database = pick(&grants, &dir.path().join("old.db"), true);
+        let replaced = pick(&grants, &first, false);
+        let chosen = pick(&grants, &dir.path().join("second.wav"), false);
+
+        assert!(replaced.upgrade().is_none(), "the first file is open");
+        assert!(grants.authorised_path(first.to_str().unwrap()).is_err());
+        assert!(chosen.upgrade().is_some());
+        assert!(database.upgrade().is_some());
+
+        // The page closes with both still chosen.
+        grants.release_selection(None);
+        assert!(chosen.upgrade().is_none());
+        assert!(database.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_finished_import_lets_go_of_its_own_pick_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picked.wav");
+        let grants = DialogGrants::default();
+        let imported = pick(&grants, &path, false);
+        // The same file, picked again while the first import of it still ran.
+        let next = pick(&grants, &path, false);
+        grants.release(&imported);
+        assert!(next.upgrade().is_some());
+
+        grants.release(&next);
+        assert!(next.upgrade().is_none(), "the file is still open");
+        assert_eq!(
+            grants.authorised_path(path.to_str().unwrap()).unwrap_err(),
+            UNGRANTED_PATH
+        );
     }
 
     #[cfg(unix)]
@@ -246,6 +312,7 @@ pub async fn import_openwhispr(
     request: ImportRequest,
 ) -> CmdResult<kw_storage::import::ImportReport> {
     let input = grants.authorise(&request.path)?;
+    let picked = std::sync::Arc::downgrade(&input);
     kw_storage::import::ensure_target_is_empty(state.db().pool())
         .await
         .map_err(|e| fail("import", e))?;
@@ -265,7 +332,15 @@ pub async fn import_openwhispr(
     .await
     .map_err(|e| fail("import", e))?;
     report.source = original;
+    grants.release(&picked);
     Ok(report)
+}
+
+/// Only the exact picker path authorises an import. The ID is for release only.
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct ImportSelection {
+    pub id: String,
+    pub path: String,
 }
 
 /// Which file `pick_import_file` is being asked to find.
@@ -337,17 +412,19 @@ pub(super) fn import_pick_dialog(
 /// person-facing flow; see `docs/BENCH_CHECK.md`'s Task 12 entry.
 #[tauri::command]
 pub async fn pick_import_file(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     grants: State<'_, DialogGrants>,
     kind: ImportPickKind,
-) -> CmdResult<Option<String>> {
+) -> CmdResult<Option<ImportSelection>> {
     use tauri_plugin_dialog::DialogExt as _;
 
     let (title, filter_name, extensions) = import_pick_dialog(kind);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
+    window
+        .dialog()
         .file()
+        .set_parent(&window)
         .set_title(title)
         .add_filter(filter_name, extensions)
         .pick_file(move |chosen| {
@@ -367,15 +444,33 @@ pub async fn pick_import_file(
         .into_path()
         .map_err(|e| fail("could not resolve the chosen path", e))?;
 
+    // On Linux the dialog doesn't keep its window from being closed. Nobody
+    // would see the choice then, and the file would stay open behind it.
+    if !window.is_visible().unwrap_or(true) {
+        return Ok(None);
+    }
+
     // Granted before the path is handed over, so the renderer never holds a
     // string no import command will accept.
-    grants
+    let (_, selection) = grants
         .grant_selection(&path, matches!(kind, ImportPickKind::OpenWhisprDatabase))
         .map_err(|e| fail("could not resolve the chosen path", e))?;
 
-    // The display string is recorded alongside its canonical target: the
+    // The display string is recorded alongside the resolved path: the
     // screen shows this path to the person who picked it and derives the note
     // title from its file name, and Windows' verbatim `\\?\C:\...` form is not
     // something to put in front of anyone. `grant` already refused lossy names.
-    Ok(Some(path.display().to_string()))
+    Ok(Some(selection))
+}
+
+/// Release one unused selection on window close, or all on page teardown.
+///
+/// Async, so that closing a file on a slow drive never holds up the window.
+#[tauri::command]
+pub async fn release_import_files(
+    grants: State<'_, DialogGrants>,
+    selection_id: Option<String>,
+) -> CmdResult<()> {
+    grants.release_selection(selection_id.as_deref());
+    Ok(())
 }

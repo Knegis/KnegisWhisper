@@ -179,7 +179,7 @@ export type Commands = {
   overlay_toggle: { args: {  }; result: void };
   people_list: { args: {  }; result: Array<Wire.Person> };
   people_page: { args: { limit: number; offset: number }; result: Array<Wire.Person> };
-  pick_import_file: { args: { kind: Wire.ImportPickKind }; result: string | null };
+  pick_import_file: { args: { kind: Wire.ImportPickKind }; result: Wire.ImportSelection | null };
   probe_providers: { args: {  }; result: Wire.ProbeReport };
   processing_set_local_only: { args: { localOnly: boolean }; result: void };
   processing_status: { args: {  }; result: Wire.ProcessingStatus };
@@ -188,6 +188,7 @@ export type Commands = {
   providers: { args: {  }; result: Array<Wire.ProviderSummary> };
   reasoning_set_cleanup: { args: { settings: Wire.CleanupSettings }; result: Wire.CleanupRoute };
   reasoning_status: { args: {  }; result: Wire.ReasoningStatus };
+  release_import_files: { args: { selectionId?: string | null }; result: void };
   semantic_install: { args: {  }; result: void };
   semantic_remove: { args: {  }; result: void };
   semantic_search: { args: { query: string; limit?: number | null }; result: Array<Wire.MeaningHit> };

@@ -28,24 +28,71 @@ matrix is pending ([KNEG-545](https://linear.app/axelalbertkarlsson/issue/KNEG-5
 before uninstalling. Published-installer verification remains pending under KNEG-534;
 fixture tests and a new installer build do not establish that result.
 
+Uninstalling v0.2.0 from Windows' list of installed apps removes the application,
+then stops with an error and leaves the entry and the shortcuts.
+[How to finish it](GETTING_STARTED.md#uninstall-on-windows).
+
 ## Audio and models
 
 - Parakeet gets a long recording five minutes at a time, because one run
   crashed at 15 minutes ([the measured findings](PARAKEET_BENCHMARK.md)). A cut
   falls in the quietest moment of the last half minute. If nobody pauses there,
   a word at the cut can be misheard.
-- A microphone or system audio that disappears while recording is reported, but
-  not opened again. Start a new recording to use it (KNEG-708).
+- OpenAI's GPT-4o Transcribe and GPT-4o Mini Transcribe get a long recording
+  about four minutes at a time, because one answer from them holds only about 8
+  to 10 minutes of speech. It is cut in the same way. People report that these
+  models can also stop at a pause, or invent words where nobody speaks. Nothing
+  in the answer shows that, so such a text is saved as complete. None of this
+  has been tried with a real key (KNEG-734).
+- A microphone that disappears while recording is reported, but not opened
+  again. Start a new recording to use it (KNEG-708). On macOS and Linux a
+  dictation may not notice it. A meeting does, once nothing has come from it for
+  about five seconds. On Windows, a default sound output that a meeting can't
+  record is reported too, and opened again as soon as that works. The note says
+  at about what times it was missing.
+- On Windows, a meeting records the sound output that is the default in Windows,
+  and goes on with the new one when the default changes (KNEG-733). About a
+  second of the others can be missing at the change, more if the new device is
+  slow to open. The earlier output goes on being recorded as well, until the
+  meeting ends. If it is reset or disconnected, it is opened again once it is
+  back. A call that plays on any other output isn't recorded: one chosen
+  in the call app, or the default communications device when that is another one,
+  as it can be after you connect a headset. You can tell by the level called
+  "others" on Meetings: it doesn't move while they talk. Make that output the
+  default in Windows, also during the meeting, and it is recorded from then on. A
+  meeting that starts without a sound output, or with one that doesn't answer
+  within about eight seconds, records only the microphone until it ends. On Linux,
+  neither a changed default nor an output that disappears is noticed. None of
+  this has been tried with real devices.
+- When the disk fills during a meeting, saving resumes once there is room. What
+  was said in between is lost, and the captions don't come back for that meeting
+  (KNEG-736).
 - A dictation that failed to transcribe is kept in memory for another try, so
   quitting loses it (KNEG-706).
+- While the clipboard holds a copied file, or a picture that can't be put back,
+  dictation on Windows types the text instead of pasting it. Text with line
+  breaks isn't typed, because that could send a message. Neither is text of more
+  than about 16,000 characters, or any text while Ctrl, Alt, Shift or the Windows
+  key is held down. It is kept for copying. Once you have copied it, dictation
+  pastes again. If the cursor isn't in a text field, the other program can take
+  typed letters as shortcuts.
+- GPT-OSS 20B and LFM2.5 8B MoE always reason before they answer, so cleanup and
+  summaries on this computer take longer with them. A dictation can wait a minute
+  or more for its text. Until then you can't cancel it or start another, and
+  quitting can lose it. If the reasoning runs too long, the dictation is inserted
+  as you said it, and a summary stops with a message. LFM2 2.6B sometimes reasons
+  first as well, according to its maker. A dictation is then inserted as you said
+  it (KNEG-735).
 - Replay seeks use available segment timings. Recordings without those timings
   can have only a whole-recording playback cue.
-- A meeting's note is saved once its whole recording is transcribed. If the application ends
-  before that, there is no note: the recording and typed notes stay in the `meetings` folder,
-  the window says so on its next launch, and Meetings offers **Recover**. Speaker labels are
-  added after the note is saved, so a failure there costs only the labels. Quit from the tray
-  asks before ending a meeting that is being recorded or saved. None of this has been tried by
-  ending the real application mid-meeting; see
+- A meeting's note is saved at Stop with what you typed and the captions from during the meeting,
+  and gets its final transcript once the whole recording is transcribed. A meeting with neither
+  gets its note only then. If the application ends before there is a note, the recording and any
+  typed notes stay in the `meetings` folder, the window says so on its next launch, and Meetings
+  offers **Recover**. If it ends later, before the final transcript, the note says that **Recover**
+  gives it that. Speaker labels are added last, so a failure there costs only the labels. Quit from
+  the tray asks before ending a meeting that is being recorded or saved. None of this has been tried
+  by ending the real application mid-meeting; see
   [interrupted meeting recovery](KNEG_316_MEETING_RECOVERY.md).
 - With system audio on, a meeting's recording counts a second in which the speakers delivered
   nothing as silence, and places sound that starts later where it started (KNEG-586). If
@@ -75,6 +122,15 @@ fixture tests and a new installer build do not establish that result.
   detection have different validation coverage. See [platform support](PLATFORM_SUPPORT.md)
   and [the engineering status reference](ENGINEERING_STATUS.md).
 - Local audio/video import is supported. URL import is disabled.
+- A model download that breaks off starts from the beginning the next time. That can also happen
+  when the computer goes to sleep, so keep it awake during a large download. A download that is
+  running can only be stopped by quitting. The next start then frees the disk space, except for
+  Parakeet, Nemotron, Pyannote Segmentation and tools such as ffmpeg, where installing the same
+  one again does.
+- Installing the speech engine again stops it until the new one has been downloaded. A dictation
+  with a Whisper model waits for that, at most five minutes, and is then kept for another try. A
+  meeting with such a model doesn't start meanwhile. A meeting that is being saved, **Recover** and
+  an import wait until it is there, however long that takes.
 
 ## Platforms and privacy
 
@@ -85,6 +141,18 @@ of the first downloadable release.
 Local transcription does not imply local cleanup or summaries: selecting a cloud
 provider for either sends the relevant text to that provider. Model downloads and
 opt-in integrations also use the network. See [network purposes](NETWORK_BOUNDARY.md).
+
+On Windows, an export can be opened only by your account, the system and this
+computer's administrators. If you save one on an external drive formatted as NTFS
+and connect it to another computer, it may open only for an administrator there. A
+drive formatted as FAT32 or exFAT, as most USB sticks are, and a network share get
+no such limit: the file has the access of the folder it is in. None of this has
+been tried with a real drive, or a share on another computer (KNEG-741).
+
+Deleting something for good removes its text from the database file, but SQLite can
+leave a copy of a deleted line in an unused part of it (KNEG-751). The drive itself
+isn't overwritten, so only disk encryption protects against somebody who reads the
+raw drive.
 
 Translation, standalone chat/voice agents and Apple Calendar are not available. Search by
 meaning is available, off by default, and needs a 635 MB model installed under Settings > Local

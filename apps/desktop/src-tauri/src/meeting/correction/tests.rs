@@ -37,6 +37,7 @@ async fn start(root: &std::path::Path) -> (kw_sidecar::Running, WhisperServer) {
         .expect("install the local Whisper runtime first")
         .to_path_buf();
     let model = kw_storage::paths::model_cache_dir()
+        .unwrap()
         .path
         .join("ggml-base.bin");
     assert!(model.is_file(), "install the multilingual Base model first");

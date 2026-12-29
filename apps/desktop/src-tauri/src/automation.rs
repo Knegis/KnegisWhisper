@@ -196,7 +196,14 @@ impl kw_local_api::runtime::Runtime for DesktopRuntime {
                     guard,
                 )
                 .await
-                .map_err(unavailable)?,
+                .map_err(|error| {
+                    // Not about a device, and nothing private in it.
+                    if error == crate::meeting::NO_ROOM {
+                        ApiError::new(ErrorCode::Unavailable, error)
+                    } else {
+                        unavailable(error)
+                    }
+                })?,
         )
     }
     async fn recording_stop(&self) -> Result<Value, ApiError> {

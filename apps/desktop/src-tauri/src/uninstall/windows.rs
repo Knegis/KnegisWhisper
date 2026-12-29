@@ -585,16 +585,42 @@ fn accept(pipe: &File, child: &Handle) -> Result<()> {
     }
     Ok(())
 }
-fn run_nsis(dir: &Path, quiet: bool) -> Result<bool> {
+/// A copy of the installed uninstaller, beside it in the folder that only administrators can
+/// change. An NSIS program keeps its own file open until it ends, so the installed file could
+/// not move away while it ran itself.
+struct UninstallerCopy(PathBuf);
+impl UninstallerCopy {
+    fn new(dir: &Path) -> Result<Self> {
+        let copy = Self(dir.join("uninstall-copy.exe"));
+        std::fs::copy(dir.join("uninstall.exe"), &copy.0)
+            .map_err(|e| format!("Could not copy uninstall.exe to {}: {e}", copy.0.display()))?;
+        Ok(copy)
+    }
+}
+impl Drop for UninstallerCopy {
+    fn drop(&mut self) {
+        // Windows can hold a program's file for a moment after the program has ended.
+        for _ in 0..20 {
+            match std::fs::remove_file(&self.0) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return,
+            }
+        }
+    }
+}
+fn run_nsis(dir: &Path, uninstaller: &UninstallerCopy, quiet: bool) -> Result<bool> {
     require_idle(dir)?;
+    // Checks the copy too: it is one of the programs in the folder.
     super::machine_path::verify(dir, false)?;
-    let image = open_pinned(&dir.join("uninstall.exe"), false)?;
-    let mut child = Command::new(dir.join("uninstall.exe"))
+    let image = open_pinned(&uninstaller.0, false)?;
+    let mut child = Command::new(&uninstaller.0)
         .current_dir(dir)
         .arg(if quiet { "/S" } else { "/P" })
         .raw_arg(format!("_?={}", dir.display()))
         .spawn()?;
-    drop(image); // The running NSIS uninstaller later renames itself for cleanup.
+    drop(image);
     let status = child.wait()?;
     if status.code() != Some(0) && status.code() != Some(3010) {
         return fail(format!("Application removal failed with {status}"));
@@ -637,6 +663,8 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
     }
     let result = (|| -> Result<bool> {
         retry(!quiet, || require_idle(&dir))?;
+        // Before "R": after it, the data the person chose is deleted.
+        let uninstaller = retry(!quiet, || UninstallerCopy::new(&dir))?;
         pipe.write_all(b"R")?;
         let mut choice = [0];
         pipe.read_exact(&mut choice)?;
@@ -645,7 +673,7 @@ fn broker(pipe_name: &str, parent: u32, quiet: bool) -> Result<()> {
             b'K' => {}
             _ => return fail("Canceled uninstall session"),
         }
-        run_nsis(&dir, quiet)
+        run_nsis(&dir, &uninstaller, quiet)
     })();
     match result {
         Ok(reboot) => {
@@ -916,6 +944,30 @@ mod tests {
         assert!(std::fs::rename(&path, temp.path().join("moved")).is_err());
         drop(pinned);
         std::fs::rename(&path, temp.path().join("moved")).unwrap();
+    }
+    #[test]
+    fn the_installed_uninstaller_can_move_while_its_copy_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let installed = temp.path().join("uninstall.exe");
+        std::fs::write(&installed, b"uninstaller").unwrap();
+        let copy = UninstallerCopy::new(temp.path()).unwrap();
+        assert_ne!(copy.0, installed);
+        assert_eq!(std::fs::read(&copy.0).unwrap(), b"uninstaller");
+        // An NSIS program reads itself through a handle like this one until it ends, and moves
+        // the installed file before that.
+        let own = open_pinned(&copy.0, false).unwrap();
+        std::fs::rename(&installed, temp.path().join("moved")).unwrap();
+        std::fs::remove_file(temp.path().join("moved")).unwrap();
+        drop(own);
+        drop(copy);
+        assert!(std::fs::read_dir(temp.path()).unwrap().next().is_none());
+    }
+    #[test]
+    fn an_uninstaller_that_cannot_be_copied_leaves_nothing_behind() {
+        let temp = tempfile::tempdir().unwrap();
+        let refused = UninstallerCopy::new(temp.path()).err().unwrap();
+        assert!(refused.to_string().contains("uninstall-copy.exe"));
+        assert!(std::fs::read_dir(temp.path()).unwrap().next().is_none());
     }
     #[test]
     fn pipe_client_fixture() {
