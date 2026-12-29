@@ -1099,6 +1099,7 @@ mod tests {
             ("gpt-4o-mini-transcribe", "null"),
             ("whisper-1", r#"{"type":"duration","seconds":819}"#),
             ("voxtral-mini-latest", r#"{"output_tokens":9000}"#),
+            ("acme-gpt-4o-replacement", r#"{"output_tokens":2500}"#),
         ] {
             let result = answer(model, usage);
             assert!(result.is_ok(), "{model}, {usage}: {result:?}");
@@ -1131,6 +1132,24 @@ mod tests {
         let heard = executor.transcribe(&route, silence(300)).await.unwrap();
         assert_eq!(heard.text, "all of it");
         let sizes = served.join().unwrap();
+        assert!(sizes[0] > 300 * 32_000, "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_gpt_4o_name_keeps_one_request_and_its_long_answer() {
+        let policy = NetworkPolicy::new().unwrap();
+        let creds = MemoryCredentialStore::new();
+        let (endpoint, served) = replying(vec![
+            r#"200 {"text":"all of it","usage":{"output_tokens":2500}}"#,
+        ]);
+        let route = running("acme-gpt-4o-replacement", endpoint);
+        let heard = Executor::new(&policy, &creds)
+            .transcribe(&route, silence(300))
+            .await
+            .unwrap();
+        assert_eq!(heard.text, "all of it");
+        let sizes = served.join().unwrap();
+        assert_eq!(sizes.len(), 1);
         assert!(sizes[0] > 300 * 32_000, "{sizes:?}");
     }
 

@@ -86,11 +86,20 @@ pub const MISTRAL_STT_LANGUAGES: [&str; 13] = [
 /// and <https://developers.openai.com/api/docs/models/gpt-4o-transcribe> on
 /// 2026-12-28. People report that the text then just ends, in an ordinary 200.
 ///
-/// Told by the model's name rather than the provider's, so that a dated
-/// version and the same model behind another address count too.
+/// Match these two IDs at any provider, optionally under the OpenAI namespace
+/// and with a YYYY-MM-DD snapshot suffix. A private alias can name any model.
 #[must_use]
 pub fn max_output_tokens(model: &str) -> Option<u64> {
-    model.contains("gpt-4o").then_some(2_000)
+    let id = model.strip_prefix("openai/").unwrap_or(model);
+    let suffix = id
+        .strip_prefix("gpt-4o-transcribe")
+        .or_else(|| id.strip_prefix("gpt-4o-mini-transcribe"))?;
+    let dated = suffix.len() == 11
+        && suffix.bytes().enumerate().all(|(i, byte)| match i {
+            0 | 5 | 8 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    (suffix.is_empty() || dated).then_some(2_000)
 }
 
 /// How a credential is presented.
@@ -1321,8 +1330,22 @@ mod tests {
         for same in [
             "gpt-4o-mini-transcribe-2025-12-15",
             "openai/gpt-4o-transcribe",
+            "openai/gpt-4o-mini-transcribe-2025-12-15",
+            "gpt-4o-transcribe-2025-03-20",
         ] {
             assert_eq!(max_output_tokens(same), Some(2_000), "{same}");
+        }
+        for other in [
+            "acme-gpt-4o-replacement",
+            "company-gpt-4o-transcribe",
+            "custom/gpt-4o-mini-transcribe",
+            "openai/gpt-4o",
+            "gpt-4o-transcribe-diarize",
+            "gpt-4o-mini-transcribe-2025-12-15-custom",
+            "gpt-4o-transcribe-2xxx-03-20",
+            "gpt-4o-transcribe-2025-3-2",
+        ] {
+            assert_eq!(max_output_tokens(other), None, "{other}");
         }
     }
 

@@ -96,9 +96,10 @@ maintained in place rather than appended to, because its purpose is to be curren
   - More parts also mean more places to go wrong. People report that these models stop at a pause or
     invent words where nobody speaks, and nothing in the answer shows it. A part without speech is
     still sent: a wrong guess about silence would lose four minutes of speech.
-  - The limit is written in `route.rs`, by the model's name. A field in the provider registry was
-    rejected: it would miss dated versions and the same model at another address. OpenAI's own
-    `chunking_strategy` was too, because its page doesn't say that the limit then counts per piece.
+  - `route.rs` recognises `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` at any address, including
+    the `openai/` namespace and `-YYYY-MM-DD` snapshots. Private deployment names have no inferred
+    limit (KNEG-784). A registry entry would miss snapshots and alternate addresses. OpenAI's own
+    `chunking_strategy` is unused because the documentation leaves the per-part limit unclear.
   - *Rests on* OpenAI's pages and other people's reports. *Not tried* with a key.
   - OpenAI shuts down both models and Whisper on 26 February 2027, according to its page of
     [deprecations](https://developers.openai.com/api/docs/deprecations). Nothing here replaces them
