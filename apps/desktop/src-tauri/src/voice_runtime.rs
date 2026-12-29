@@ -1,5 +1,7 @@
 //! Explicit Known voices installation; never replaces the sherpa CLI directory.
 use std::path::{Path, PathBuf};
+pub(super) const DOWNLOAD: &str = ".known-voices-download-";
+pub(super) const INSTALL: &str = ".known-voices-install-";
 const VERSION: &str = "known-voices-1.13.4";
 const PREFIX: &str = "sherpa-onnx-v1.13.4-win-x64-shared-MT-Release/lib";
 pub const FILES: [&str; 3] = [
@@ -18,7 +20,7 @@ pub fn ready() -> bool {
 pub fn lease() -> Result<std::fs::File, String> {
     lease_in(&kw_storage::paths::sidecar_dir().path)
 }
-fn lease_in(root: &Path) -> Result<std::fs::File, String> {
+pub(super) fn lease_in(root: &Path) -> Result<std::fs::File, String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -31,24 +33,11 @@ fn lease_in(root: &Path) -> Result<std::fs::File, String> {
         "Known voices is in use. Wait for extraction or repair to finish, then try again.".into()
     })
 }
-/// Folders an installation left in `root` because the process ended first.
-///
-/// None while the lease is held, in 0.2.0 too. An installation keeps it until it
-/// is done, and remembering or recognizing a voice takes it as well. Every
-/// installation makes folders of its own, so one found here is never used again.
-pub fn interrupted(root: &Path) -> Vec<PathBuf> {
-    let left = kw_security::private_directory::folders_named(root, ".known-voices-");
-    // Tried after the listing, so that an installation begun since is not in it.
-    if left.is_empty() || lease_in(root).is_err() {
-        return Vec::new();
-    }
-    left
-}
 fn publish(archive: &Path, asset: &kw_sidecar::Asset, root: &Path) -> Result<(), String> {
     kw_sidecar::integrity::verify(archive, asset.size_bytes, &asset.sha256)
         .map_err(|e| e.to_string())?;
     let stage = tempfile::Builder::new()
-        .prefix(".known-voices-install-")
+        .prefix(INSTALL)
         .tempdir_in(root)
         .map_err(|e| e.to_string())?;
     let fresh = stage.path().join("fresh");
@@ -95,7 +84,7 @@ pub async fn install(asr: &crate::local_asr::LocalAsr) -> Result<(), String> {
     let cache = root.join("known-voices-archive.tar.bz2");
     if kw_sidecar::integrity::verify(&cache, asset.size_bytes, &asset.sha256).is_err() {
         let stage = tempfile::Builder::new()
-            .prefix(".known-voices-download-")
+            .prefix(DOWNLOAD)
             .tempdir_in(&root)
             .map_err(|e| e.to_string())?;
         let download = stage.path().join("archive");
@@ -142,21 +131,6 @@ mod tests {
         assert!(super::lease_in(temp.path()).is_err());
         drop(first);
         assert!(super::lease_in(temp.path()).is_ok());
-    }
-
-    #[test]
-    fn what_an_interrupted_installation_left_is_found_only_while_none_is_running() {
-        let root = tempfile::tempdir().unwrap();
-        let left = root.path().join(".known-voices-download-a1B2c3");
-        std::fs::create_dir(&left).unwrap();
-        std::fs::create_dir(root.path().join(super::VERSION)).unwrap();
-        // Known voices is only installed on Windows, where the lease excludes others.
-        #[cfg(windows)]
-        {
-            let _running = super::lease_in(root.path()).unwrap();
-            assert!(super::interrupted(root.path()).is_empty());
-        }
-        assert_eq!(super::interrupted(root.path()), [left]);
     }
 }
 

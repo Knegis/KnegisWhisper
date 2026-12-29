@@ -315,8 +315,12 @@ maintained in place rather than appended to, because its purpose is to be curren
     `model-downloads.lock`, and nothing is removed there while one does. Another account that uses
     the folder may only read that file, which is enough for the lock. Going by age was rejected,
     because a download may now take hours.
-  - Files called `.partial`, which 0.2.0 wrote, go too, if they are in the folder where the models
-    are now. On Windows, the only system it was released for, one that a program has open stays. An
+  - Startup resolves a shared models folder once and skips links under it. It checks generated
+    names and contents for models and Known voices. Model staging folders also require a marker
+    written under the download lock. Unmarked development builds can still be using theirs.
+    Startup leaves those and downloads on drives without locking alone and removes
+    only individual files and empty folders (KNEG-778). For 0.2.0 it recognizes only the exact
+    partial filenames in the folders that release used. On Windows an open file stays. An
     account with å, ä or ö in its folder name had its files in the shared folder, where they stay,
     like its models. What an unfinished installation of Known voices left goes as well.
   - Parakeet, Nemotron and Pyannote Segmentation keep their unfinished folder until the same model

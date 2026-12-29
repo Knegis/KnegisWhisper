@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 /// What [`model_staging`] calls its folders, before some random characters.
 const MODEL_STAGING: &str = ".model-download-";
+/// Unreleased builds used the same six-character suffix without taking the
+/// shared lock. Neither those folders nor lookalikes are safe to reclaim.
+pub const MODEL_STAGING_MARKER: &str = ".knegiswhisper-download-v1";
 
 /// The folder one model is downloaded into and checked in. Dropping it removes
 /// the folder with everything in it.
@@ -81,12 +84,15 @@ pub fn model_staging(parent: &Path) -> std::io::Result<ModelStaging> {
     #[cfg(target_os = "macos")]
     verify_publication_parent(&std::path::absolute(parent)?).map_err(std::io::Error::other)?;
     let lock = DownloadsLock::open(parent)?;
-    // On a drive that knows no locks the model is installed all the same. Then
-    // `abandoned_model_staging` can't get the lock either, and finds nothing.
-    let _ = lock.0.lock_shared();
+    // A drive without locks can still install models. Leave such a stage
+    // unmarked so another process cannot claim it while it is active.
+    let locked = lock.0.lock_shared().is_ok();
     let directory = builder.tempdir_in(parent)?;
     #[cfg(target_os = "macos")]
     crate::macos_acl::private(&open_acl_directory(directory.path())?, true)?;
+    if locked {
+        std::fs::File::create_new(directory.path().join(MODEL_STAGING_MARKER))?;
+    }
     Ok(ModelStaging {
         directory,
         _lock: lock,
@@ -99,7 +105,10 @@ pub fn model_staging(parent: &Path) -> std::io::Result<ModelStaging> {
 /// application: two profiles can use the same models through a link.
 #[must_use]
 pub fn abandoned_model_staging(parent: &Path) -> Vec<PathBuf> {
-    let left = folders_named(parent, MODEL_STAGING);
+    let mut left = staging_folders(parent, MODEL_STAGING);
+    left.retain(|dir| {
+        plain_entry(&dir.join(MODEL_STAGING_MARKER)).is_some_and(|kind| kind.is_file())
+    });
     if left.is_empty() {
         return left;
     }
@@ -111,19 +120,95 @@ pub fn abandoned_model_staging(parent: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// The folders in `parent` whose name starts with `prefix`. A link to a folder
-/// is not one, so what it points to is left alone.
+/// Only the six random alphanumerics used by tempfile after the exact prefix.
+/// A prefix alone can also name a person's backup.
 #[must_use]
-pub fn folders_named(parent: &Path, prefix: &str) -> Vec<PathBuf> {
+pub fn staging_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|tail| tail.len() == 6 && tail.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Check the entry itself. Windows has reparse points other than symlinks.
+#[must_use]
+pub fn plain_entry(path: &Path) -> Option<std::fs::FileType> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return None;
+        }
+    }
+    (!meta.is_symlink()).then(|| meta.file_type())
+}
+
+/// Candidate staging directories. Callers must also check their contents.
+#[must_use]
+pub fn staging_folders(parent: &Path, prefix: &str) -> Vec<PathBuf> {
+    if !plain_entry(parent).is_some_and(|kind| kind.is_dir()) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Vec::new();
     };
     entries
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| staging_name(name, prefix))
+        })
         .map(|entry| entry.path())
+        .filter(|path| plain_entry(path).is_some_and(|kind| kind.is_dir()))
         .collect()
+}
+
+/// Delete a single file or empty folder. Discovery happened earlier: open
+/// every parent again without following links and hold it through removal.
+pub fn remove_download_entry(path: &Path, directory: bool) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing download directory"))?;
+    #[cfg(unix)]
+    {
+        use rustix::fs::{unlinkat, AtFlags};
+        let held = open_picker_at(parent)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("missing download name"))?;
+        let flags = if directory {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
+        unlinkat(&held, name, flags)?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        let _held = pin_path(parent, false)?;
+        let kind =
+            plain_entry(path).ok_or_else(|| std::io::Error::other("download entry changed"))?;
+        if directory && kind.is_dir() {
+            return std::fs::remove_dir(path);
+        }
+        if directory || !kind.is_file() {
+            return Err(std::io::Error::other("download entry changed"));
+        }
+        // 0.2.0, released only for Windows, uses no lock. Refuse an open file.
+        drop(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(path)?,
+        );
+        std::fs::remove_file(path)
+    }
 }
 
 /// What a private folder is for.
@@ -903,7 +988,9 @@ mod tests {
         permissions.set_readonly(true);
         std::fs::set_permissions(&file, permissions).unwrap();
 
-        std::fs::create_dir(parent.path().join(".model-download-left")).unwrap();
+        let abandoned = parent.path().join(".model-download-a1B2c3");
+        std::fs::create_dir(&abandoned).unwrap();
+        std::fs::write(abandoned.join(MODEL_STAGING_MARKER), b"").unwrap();
         let running = model_staging(parent.path()).unwrap();
         assert!(abandoned_model_staging(parent.path()).is_empty());
         drop(running);
@@ -917,8 +1004,8 @@ mod tests {
         let installed = parent.path().join("installed");
         std::fs::create_dir(&folder).unwrap();
         std::fs::create_dir(&installed).unwrap();
-        std::fs::write(parent.path().join(".staged-file"), b"keep").unwrap();
-        let link = parent.path().join(".staged-link");
+        std::fs::write(parent.path().join(".staged-f1B2c3"), b"keep").unwrap();
+        let link = parent.path().join(".staged-l1B2c3");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&installed, &link).unwrap();
         #[cfg(windows)]
@@ -930,8 +1017,8 @@ mod tests {
             .unwrap()
             .status
             .success());
-        assert_eq!(folders_named(parent.path(), ".staged-"), [folder]);
-        assert!(folders_named(&parent.path().join("none"), ".staged-").is_empty());
+        assert_eq!(staging_folders(parent.path(), ".staged-"), [folder]);
+        assert!(staging_folders(&parent.path().join("none"), ".staged-").is_empty());
         #[cfg(windows)]
         std::fs::remove_dir(&link).unwrap();
     }
