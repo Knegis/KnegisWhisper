@@ -464,11 +464,11 @@ mod tests {
         // What can't be held is kept in place by the folder inside it.
         let selected = SelectedDestination::capture(path)?;
         icacls(&closed.0, &["/reset"])?;
+        icacls(&inner.0, &["/reset"])?;
         let moved = dir.path().join("moved");
         assert!(std::fs::rename(&closed.0, &moved).is_err());
         drop(selected);
-        std::fs::rename(&closed.0, &moved)?;
-        std::fs::rename(&moved, &closed.0)
+        std::fs::rename(&closed.0, &moved)
     }
 
     #[cfg(windows)]
