@@ -137,7 +137,8 @@ impl Directory {
     }
 
     pub(super) fn verify_path(&self) -> Result<()> {
-        // The directory and what `pin_path` could open above it are held, so they stay in place.
+        // What is held stays in place. A folder that was left out may not, and nothing checks that
+        // here (see `hold_above_chosen`).
         Ok(())
     }
 

@@ -569,8 +569,8 @@ fn an_ungranted_credential_file_is_refused_rather_than_read() {
 
     // Traversal does not launder an ungranted path either. This one
     // canonicalises perfectly well -- `subdir` exists, so it resolves to
-    // the very `credentials` above -- and is refused on identity, because
-    // the set holds resolved paths and not prefixes.
+    // the very `credentials` above -- and is refused because the dialog
+    // never returned this string.
     std::fs::create_dir(dir.path().join("subdir")).unwrap();
     let traversal = dir.path().join("subdir").join("..").join("credentials");
     assert_eq!(

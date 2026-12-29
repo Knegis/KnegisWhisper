@@ -4991,12 +4991,12 @@ not evidence of a native dialog or playback check.
 > not *obtain* a path (`capabilities/default.json` is `["core:default"]` and nothing else) but
 > nothing *checked* that, so a compromised renderer could name any readable file and, with a cloud
 > transcription provider configured, watch it leave the machine. `commands::DialogGrants` now
-> records the canonical form of every dialog-returned path for as long as the screen can import it,
-> and those three commands — **the only three in the application that accept a path**, enumerated
-> rather than assumed — refuse anything else. A failed import keeps it because retry-after-failure
-> exists today, no time limit ends it for `meeting::Watcher::offered`'s reason, and it is keyed on
-> `canonicalize` because `display()` is lossy — the cost being that a path whose name does not
-> survive `display()` is refused outright. Tests assert the policy, and one of them calls all three
+> records the exact string of every dialog-returned path, and holds its file open, for as long as
+> the screen can import it. Those three commands — **the only three in the application that accept a
+> path**, enumerated rather than assumed — refuse any other string, and any other file. A failed
+> import keeps the grant because retry-after-failure exists today, and no time limit ends it for
+> `meeting::Watcher::offered`'s reason. A path whose name does not survive `display()` is refused
+> outright, because `display()` is lossy. Tests assert the policy, and one of them calls all three
 > commands through a mock window (KNEG-108). **The same call in the running application** is still
 > open as item 1 under `BENCH_CHECK.md`'s Task 12 heading. See "a path the renderer could invent"
 > below.
@@ -9766,7 +9766,9 @@ Three implementation choices, each of which had a plausible alternative that is 
 > application quit. It has since come to hold the chosen file open, which kept a USB stick from
 > being ejected. It now ends when the import has succeeded, when another file is chosen in its
 > place, or when the page or the window closes, and the bound of 32 is gone. The arguments against
-> single-use and against a time limit still hold. See the 2026-12-28 entry.
+> single-use and against a time limit still hold. The third point had ended before: since 2026-11-12
+> the exact string is recorded, and since 2026-11-26 the file it leads to is compared with the one
+> that is held open. See the 2026-12-28 entry.
 
 ### What the lossy path costs, stated rather than buried
 

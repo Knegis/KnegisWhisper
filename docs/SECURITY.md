@@ -377,8 +377,9 @@ account, the list can shut the person out, and the application can't tell before
 gets one, not even a share inside a company domain, which could keep it. The other protections are
 the same. The chosen folder is held open, so that it can't be replaced, and so are the folders above
 it. One of those that the person may not open is left out, unless it is seen to be a link, which is
-refused. Some Samba servers let another computer rename a folder that was left out, and an export
-can then go to the folder that takes its place. `notes export --output` follows the same rule.
+refused. An export can then still end up elsewhere in two cases. Some Samba servers let another
+computer rename a folder that was left out. And a link inside such a folder can't be seen, so
+whoever made it can point it elsewhere. `notes export --output` follows the same rule.
 
 After authorization, ffmpeg reads a private copy made from the retained handle. For a SQLite
 selection, a source read transaction holds the snapshot while the application copies the
