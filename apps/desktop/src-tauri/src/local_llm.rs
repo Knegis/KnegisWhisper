@@ -220,15 +220,6 @@ impl LocalLlm {
         }
     }
 
-    /// Whether a server is up, whatever its model.
-    async fn is_up(&self) -> bool {
-        let mut running = self.running.lock().await;
-        match running.as_mut() {
-            Some(child) => self.running_port().is_some() && child.is_running().await,
-            None => false,
-        }
-    }
-
     /// Clear bookkeeping left before startup. Only the launcher owns process lifetime.
     pub async fn reap_stale(&self) {
         kw_sidecar::reap::discard_stale_record(&self.pids, SIDECAR);
@@ -300,7 +291,7 @@ impl LocalLlm {
         let mut held = self.running.lock().await;
         let health = HttpHealth::new(self.policy.clone(), "/health").require_success();
         if let Some(cached) = self.endpoint.server() {
-            if health.is_ready_for(cached.port, &cached.peer).await {
+            if cached.model == model_id && health.is_ready_for(cached.port, &cached.peer).await {
                 return Ok(cached.port);
             }
             self.stop_running(&mut held).await;
@@ -575,8 +566,7 @@ pub(crate) async fn start_and_watch(
 /// `local_model::Revive` is for speech.
 #[async_trait::async_trait]
 pub trait StartText: Send + Sync + std::fmt::Debug {
-    /// Return once a server is up. One that is up already is left alone,
-    /// whatever its model.
+    /// The caller holds the request lease. Return when the requested model is up.
     async fn start(&self, model: &str) -> Result<(), String>;
 }
 
@@ -602,7 +592,7 @@ impl std::fmt::Debug for StartForCleanup {
 #[async_trait::async_trait]
 impl StartText for StartForCleanup {
     async fn start(&self, model: &str) -> Result<(), String> {
-        if self.llm.is_up().await {
+        if self.llm.model_running(model).await {
             return Ok(());
         }
         start_and_watch(&self.llm, self.app.clone(), model)
@@ -2037,7 +2027,10 @@ mod tests {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let llm = LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap();
-        llm.endpoint.set(Some(a_server(port)));
+        llm.endpoint.set(Some(LocalServer {
+            model: "fixture".to_owned(),
+            ..a_server(port)
+        }));
         let service = tokio::spawn(async move {
             let (mut connection, _) = listener.accept().await.unwrap();
             let mut request = [0; 512];
@@ -2052,6 +2045,30 @@ mod tests {
         service.await.unwrap();
         assert!(llm.start_model("fixture").await.is_err());
         assert_eq!(llm.running_port(), None);
+    }
+
+    #[tokio::test]
+    async fn a_healthy_cached_server_cannot_stand_in_for_another_model() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let llm = LocalLlm::new(NetworkPolicy::new().unwrap()).unwrap();
+        llm.endpoint.set(Some(a_server(port)));
+        let healthy = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        // There is no such model, even on a developer machine with assets.
+        let result = llm.start_model("missing-fixture").await;
+        healthy.abort();
+        assert!(result.is_err());
     }
 
     /// An endpoint with nothing running answers `None`, not a default port.
@@ -2118,6 +2135,10 @@ mod tests {
     #[async_trait::async_trait]
     impl StartText for FakeStart {
         async fn start(&self, model: &str) -> Result<(), String> {
+            assert!(
+                self.endpoint.free_lease().is_none() || self.port.is_none(),
+                "switching models requires the request lease"
+            );
             self.started.lock().unwrap().push(model.to_owned());
             if let Some(port) = self.port {
                 self.endpoint.set(Some(a_server(port)));
@@ -2161,6 +2182,78 @@ mod tests {
             *starter.started.lock().unwrap(),
             ["qwen2.5-1.5b-instruct-q5_k_m"]
         );
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_a_provider_change_only_sends_to_the_selected_model() {
+        use kw_app_core::dictation::Cleanup as _;
+        use kw_reasoning_core::ChatRoute;
+        let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        old.set_nonblocking(true).unwrap();
+        let endpoint = LocalEndpoint::default();
+        endpoint.set(Some(LocalServer {
+            model: "gpt-oss-20b-mxfp4".to_owned(),
+            ..a_server(old.local_addr().unwrap().port())
+        }));
+        let (port, request) = one_tidy_reply();
+        let starter = Arc::new(FakeStart {
+            endpoint: endpoint.clone(),
+            port: Some(port),
+            ..Default::default()
+        });
+        let config = Arc::new(RwLock::new(Some((
+            ChatRoute::SelfHosted {
+                base_url: "http://127.0.0.1:1/v1".to_owned(),
+                key_ref: None,
+            },
+            "other".to_owned(),
+        ))));
+        let cleanup = crate::dictation::ModelCleanup::new(
+            NetworkPolicy::new().unwrap(),
+            Arc::new(kw_security::MemoryCredentialStore::new()),
+            Arc::clone(&config),
+            endpoint.clone(),
+            starter.clone(),
+        );
+        let selected = "qwen2.5-1.5b-instruct-q5_k_m";
+        *config.write().unwrap() = Some((ChatRoute::Local, selected.to_owned()));
+        cleanup.prepare();
+        assert_eq!(cleanup.clean("um tidy this").await, "Tidied text.");
+        let seen = request.join().unwrap();
+        let (_, body) = seen.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["model"], selected);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(
+            old.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(starter
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|model| model == selected));
+    }
+
+    #[tokio::test]
+    async fn cleanup_rejects_a_stale_endpoint_even_if_the_starter_reports_success() {
+        use kw_app_core::dictation::Cleanup as _;
+        let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        old.set_nonblocking(true).unwrap();
+        let endpoint = LocalEndpoint::default();
+        endpoint.set(Some(LocalServer {
+            model: "gpt-oss-20b-mxfp4".to_owned(),
+            ..a_server(old.local_addr().unwrap().port())
+        }));
+        let cleanup = cleanup_with(&endpoint, Arc::new(FakeStart::default()));
+        let raw = "um tidy this";
+        let result = tokio::time::timeout(Duration::from_secs(2), cleanup.clean(raw)).await;
+        assert_eq!(
+            old.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(result.unwrap(), raw);
     }
 
     /// The other half of KNEG-724: a dictation waited for a summary without a

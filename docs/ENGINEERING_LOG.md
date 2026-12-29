@@ -115,8 +115,9 @@ maintained in place rather than appended to, because its purpose is to be curren
     the two models that can't stop, `enable_thinking: false` for all others, so Qwen gets exactly
     the request that was measured. The registry's `supportsThinking` isn't used: it misses nine of
     the 18. The two that can't stop also get 1,024 tokens more, which is a judgement. It goes by the
-    model the server has loaded, since cleanup uses a server that is already up. Of the local
-    models, the cleanup menu says only of those two that they reason before answering.
+    selected model. Cleanup switches to it while holding the request lease and checks the server's
+    model again before sending text (KNEG-780). If switching fails or exceeds the preparation
+    deadline the dictation keeps its original wording. The menu names the two reasoning models.
   - It is said in the request and not when the server starts. A later `llama-server` that doesn't
     know the option wouldn't start. The price is that a field a later one ignores fails silently.
     `thinking_budget_tokens` was rejected: it does nothing for GPT-OSS, and unfinished thoughts could
@@ -368,7 +369,7 @@ maintained in place rather than appended to, because its purpose is to be curren
   start of the application and each idle stop it said "needs setup", greyed out **This computer**
   and turned a fully local setup into "Unknown". It now asks what summaries ask: are the text
   engine and the chosen model installed? If another model happens to be running while the chosen
-  one is missing, it still says so, because that model stops after five idle minutes. The
+  one is missing, the running model cannot substitute for the one the person chose. The
   installed models come first in the list, since the first one is used until somebody chooses.
   *Not tried* in the window.
 - **The cleanup menu could show one model and save another**, the old provider's after a change. The

@@ -254,6 +254,14 @@ impl<'a> Chat<'a> {
                     provider: "local".to_owned(),
                     detail: "the local text-generation server is not running".to_owned(),
                 })?;
+                // Never send text to a stale endpoint, even if a starter
+                // reported success without publishing the requested model.
+                if server.model != model {
+                    return Err(ChatError::Transport {
+                        provider: "local".to_owned(),
+                        detail: "the selected local text model is not running".to_owned(),
+                    });
+                }
 
                 (
                     "local".to_owned(),
@@ -319,14 +327,10 @@ impl<'a> Chat<'a> {
             (_, _, None) => None,
         };
 
-        let body = match (route, &self.local) {
-            // By the model that is loaded, which need not be `model`: cleanup
-            // uses a server that is already up, whichever model its setting
-            // names.
-            (ChatRoute::Local, Some(server)) => {
-                build_local_body(&shape, &server.model, messages, options)
-            }
-            _ => build_body(&shape, model, messages, options),
+        let body = if matches!(route, ChatRoute::Local) {
+            build_local_body(&shape, model, messages, options)
+        } else {
+            build_body(&shape, model, messages, options)
         };
 
         if matches!(route, ChatRoute::SelfHosted { .. }) && credential.is_none() {
@@ -1390,17 +1394,16 @@ mod tests {
     }
 
     /// GPT-OSS and LFM2.5 8B can't be told to stop, so they get room for it.
-    /// What counts is the model that is loaded, not the one in the setting.
     #[tokio::test]
     async fn a_local_model_that_cannot_stop_reasoning_gets_room_for_it() {
         let policy = NetworkPolicy::new().unwrap();
         let creds = MemoryCredentialStore::new();
         let raw = "um so we ship it";
-        for (loaded, named, expected) in [
-            ("gpt-oss-20b-mxfp4", "qwen3.5-9b-q4_k_m", "a reply"),
-            ("lfm2.5-8b-a1b-q4_k_m", "qwen3.5-9b-q4_k_m", "a reply"),
+        for (loaded, expected) in [
+            ("gpt-oss-20b-mxfp4", "a reply"),
+            ("lfm2.5-8b-a1b-q4_k_m", "a reply"),
             // Any other model keeps the limit that stops a runaway reply.
-            ("qwen3.5-9b-q4_k_m", "gpt-oss-20b-mxfp4", raw),
+            ("qwen3.5-9b-q4_k_m", raw),
         ] {
             let (port, request) = answer_with("200 OK", takes_500_tokens);
             let server = LocalServer {
@@ -1409,10 +1412,10 @@ mod tests {
             };
             let cleaned = Chat::new(&policy, &creds)
                 .with_local_server(Some(server))
-                .cleanup(registry(), &ChatRoute::Local, named, raw)
+                .cleanup(registry(), &ChatRoute::Local, loaded, raw)
                 .await;
             request.join().unwrap();
-            assert_eq!(cleaned, expected, "{loaded} loaded, {named} set");
+            assert_eq!(cleaned, expected, "{loaded}");
         }
     }
 
