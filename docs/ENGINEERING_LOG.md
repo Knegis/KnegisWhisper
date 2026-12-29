@@ -61,7 +61,9 @@ maintained in place rather than appended to, because its purpose is to be curren
     seconds together, and the output at least one of them. Then it goes on, and the thread does the
     rest when the driver answers. Nothing is recorded from an output after Stop, open or not.
   - An output whose driver hasn't answered isn't asked again, so that threads don't pile up. Other
-    outputs are still opened: a first version waited for that one driver before it tried any other.
+    outputs can still open. On Windows the recorder registers the endpoint ID before reading its
+    friendly name and before looking up a known output again (KNEG-781). A test stalls the name
+    lookup while another output opens. A real driver hang has not been observed.
     Once it has opened it is recorded too, whichever output is the default by then. A second version
     forgot it when the default had moved on. One that was asked for at Start is let go instead: that
     meeting records only the microphone.

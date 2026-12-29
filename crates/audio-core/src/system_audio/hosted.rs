@@ -368,6 +368,37 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_name_lookup_blocks_only_its_own_output() {
+        for requested in [None, Some("speakers")] {
+            let mut opener = Opener::default();
+            let (entered, naming) = mpsc::channel();
+            let (answer, wait) = hangs();
+            let slow = move |shared: &Shared| {
+                let (stream, _, _) = super::super::select_output(
+                    requested,
+                    shared,
+                    || Some((Stream(Fake::default()), "speakers".to_owned())),
+                    |_| Some(Stream(Fake::default())),
+                    |_, _| {
+                        entered.send(()).unwrap();
+                        wait_for(&wait);
+                        "slow name".to_owned()
+                    },
+                )?;
+                Ok((stream, "speakers"))
+            };
+            assert!(unanswered(opener.open(Duration::ZERO, slow)));
+            naming.recv_timeout(LONG).unwrap();
+            let other = Fake::default();
+            assert!(unanswered(opener.open(LONG, other.open("speakers"))));
+            let (_hosted, name) = opener.open(LONG, other.open("headphones")).unwrap();
+            assert_eq!(name, "headphones");
+            drop(answer);
+            assert_eq!(all_late(&mut opener).len(), 1);
+        }
+    }
+
+    #[test]
     fn every_output_that_opens_late_is_handed_on() {
         let mut opener = Opener::default();
         let slow = ["speakers", "screen"].map(|name| {

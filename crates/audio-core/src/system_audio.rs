@@ -131,7 +131,8 @@ const MACOS_REASON: &str =
      Neither is something this build can arrange, so it says so rather than offering an option \
      that would record silence.";
 
-/// Find the device this platform would capture system audio from.
+/// Find the capture device and its identity. On Windows the friendly
+/// name is optional and can block, so read it separately after selection.
 ///
 /// Three functions rather than one with three `cfg` blocks inside it, so each
 /// body is ordinary code the compiler and the linter see whole. The single-body
@@ -145,8 +146,8 @@ const MACOS_REASON: &str =
 #[cfg(target_os = "windows")]
 fn find_device() -> Option<(cpal::Device, String)> {
     let device = cpal::default_host().default_output_device()?;
-    let name = device.name().unwrap_or_else(|_| "<unnamed>".to_owned());
-    Some((device, name))
+    let id = output_id(&device)?;
+    Some((device, id))
 }
 
 #[cfg(target_os = "linux")]
@@ -173,20 +174,27 @@ fn find_device() -> Option<(cpal::Device, String)> {
 
 /// Find the output with this [`output_id`] again, if it is connected.
 #[cfg(target_os = "windows")]
-fn find_again(id: &str) -> Option<(cpal::Device, String)> {
-    let device = cpal::default_host()
+fn find_again(id: &str) -> Option<cpal::Device> {
+    cpal::default_host()
         .devices()
         .ok()?
-        .find(|device| output_id(device).as_deref() == Some(id))?;
-    let name = device.name().unwrap_or_else(|_| "<unnamed>".to_owned());
-    Some((device, name))
+        .find(|device| output_id(device).as_deref() == Some(id))
 }
 
-/// There is one monitor source to find elsewhere, and [`find_device`] finds it
-/// again.
 #[cfg(not(target_os = "windows"))]
-fn find_again(_id: &str) -> Option<(cpal::Device, String)> {
+fn find_again(_id: &str) -> Option<cpal::Device> {
     None
+}
+
+#[cfg(target_os = "windows")]
+fn output_name(device: &cpal::Device, _id: &str) -> String {
+    device.name().unwrap_or_else(|_| "<unnamed>".to_owned())
+}
+
+// The monitor source name itself identifies the device on Linux.
+#[cfg(not(target_os = "windows"))]
+fn output_name(_device: &cpal::Device, id: &str) -> String {
+    id.to_owned()
 }
 
 /// What tells one output from another. On Windows the endpoint's ID, which it
@@ -196,11 +204,6 @@ fn find_again(_id: &str) -> Option<(cpal::Device, String)> {
 fn output_id(device: &cpal::Device) -> Option<String> {
     let cpal::platform::DeviceInner::Wasapi(device) = device.as_inner();
     device.id()
-}
-
-#[cfg(not(target_os = "windows"))]
-fn output_id(device: &cpal::Device) -> Option<String> {
-    device.name().ok()
 }
 
 /// Whether the computer plays on the output with this [`output_id`] now.
@@ -230,9 +233,9 @@ pub fn support() -> SystemAudioSupport {
     };
 
     match find_device() {
-        Some((_, device)) => SystemAudioSupport::Available {
+        Some((device, id)) => SystemAudioSupport::Available {
             mechanism,
-            device,
+            device: output_name(&device, &id),
             unverified,
         },
         None => SystemAudioSupport::NoDevice {
@@ -343,6 +346,33 @@ impl SystemOutputs {
     }
 }
 
+/// Once the ID is known, only that output should have to wait for the
+/// driver. On a reopen we know it even before device enumeration (KNEG-781).
+fn select_output<D>(
+    requested: Option<&str>,
+    shared: &Shared,
+    default: impl FnOnce() -> Option<(D, String)>,
+    again: impl FnOnce(&str) -> Option<D>,
+    name: impl FnOnce(&D, &str) -> String,
+) -> Result<(D, String, String), CaptureError> {
+    let (device, id) = match requested {
+        Some(id) => {
+            shared.ask_for(id)?;
+            (
+                again(id).ok_or(CaptureError::NoOutputDevice)?,
+                id.to_owned(),
+            )
+        }
+        None => {
+            let (device, id) = default().ok_or(CaptureError::NoOutputDevice)?;
+            shared.ask_for(&id)?;
+            (device, id)
+        }
+    };
+    let name = name(&device, &id);
+    Ok((device, id, name))
+}
+
 /// Open the output with this ID, or the default one, for a thread to keep.
 fn open_loopback(
     id: Option<&str>,
@@ -350,11 +380,7 @@ fn open_loopback(
     meter: LevelMeter,
     shared: &Shared,
 ) -> Result<(Loopback, Output), CaptureError> {
-    let (device, name) = id
-        .map_or_else(find_device, find_again)
-        .ok_or(CaptureError::NoOutputDevice)?;
-    let id = output_id(&device).ok_or(CaptureError::NoOutputDevice)?;
-    shared.ask_for(&id)?;
+    let (device, id, name) = select_output(id, shared, find_device, find_again, output_name)?;
     let config = default_config(&device)?;
     let output = Output {
         id: id.clone(),
