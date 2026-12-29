@@ -11,10 +11,11 @@ validation remains open.
 ### Sharing a folder
 
 Use a folder's **…** actions button or context menu and choose **Share folder…**.
-Select the notes and whether to include personal notes, summaries, transcripts and
-recordings. Everything starts checked. Save the `.knegis` file and send it through
-your usual file-transfer channel. This is a snapshot; later edits are not shared
-automatically. Packages have no password protection.
+**Summary only** is the default. Choose which notes to share and whether to include
+transcripts, personal notes or recordings. Recipients of a transcript can restore
+earlier speaker labels, including names. Save the `.knegis` file and send it through
+your usual file-transfer channel. Later edits stay local. Packages have no password
+protection.
 
 The recipient chooses **Import**, then **Shared folder…**, checks the preview and folder name,
 then imports a separate, editable local copy. Existing notes stay intact. A duplicate
