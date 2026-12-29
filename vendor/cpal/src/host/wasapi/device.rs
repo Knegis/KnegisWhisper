@@ -279,8 +279,12 @@ unsafe impl Sync for Device {}
 
 impl Device {
     /// The endpoint's ID, which outlives this object: it stays the same when the output is
-    /// disconnected and connected again. `None` only when Windows is out of memory.
+    /// disconnected and connected again. Returns `None` if the ID cannot be read or decoded.
     pub fn id(&self) -> Option<String> {
+        // SAFETY: Borrowing self keeps the IMMDevice alive. On success GetId gives us
+        // a NUL-terminated UTF-16 string allocated by COM. We copy it into an owned
+        // String while it is valid, then call CoTaskMemFree exactly once, including
+        // when decoding fails. No reference to the allocation escapes.
         unsafe {
             let id = self.device.GetId().ok()?;
             let text = id.to_string().ok();
