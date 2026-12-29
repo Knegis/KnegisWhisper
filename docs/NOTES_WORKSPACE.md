@@ -94,6 +94,14 @@ F2 alone still renames the speaker everywhere. When all the selected lines belon
 one speaker, choose **Every line** to merge that speaker with another. The selection
 stays in place and focus returns to a transcript line.
 
+For example, the fictional meeting below has three lines by Bodil under Jonas's name.
+Select those lines, type Bodil's name and choose **Move 3 lines**. The other lines
+stay with Jonas. Selecting a different line resets **Every line** to the new selection.
+
+| Before moving the lines | After moving the lines |
+| --- | --- |
+| [![Three lines selected under Jonas with the correction form open](assets/change-speaker-before.png)](assets/change-speaker-before.png) | [![The three selected lines now belong to Bodil Ek](assets/change-speaker-after.png)](assets/change-speaker-after.png) |
+
 **Use the detected speaker** restores the earlier attribution. If speaker analysis runs
 again, it keeps manual corrections and updates the detected speaker available to restore.
 Replacing the entire transcript through Re-transcribe discards the old line assignments
