@@ -810,7 +810,7 @@ labels have used since `d8dfe15`.
 ## Change speaker
 
 `change-speaker.mjs` measures the form that gives transcript lines to another speaker (KNEG-578),
-on fixture note 106. Seven checks, each from a fresh load:
+on fixture note 106. Each of the eight checks starts with a fresh load.
 
 1. Three of Jonas's lines, selected by pointer, go to a new person typed in the field. The rest of
    his stay his, the lines stay selected, the header says what moved, and focus is on a line.
@@ -824,6 +824,8 @@ on fixture note 106. Seven checks, each from a fresh load:
    still opens Rename.
 7. The button, the form and the line that says what moved, in light and dark at 1440x900 and at
    720x520: nothing outside the form, no sideways scroll, text at 4.5:1 or more.
+8. After choosing every line by Jonas, selecting a single line by Maja limits the move to
+   that line. Her other lines stay with her.
 
 What a move writes and when it is refused is pinned by `cargo test`
 (`crates/notes-core/src/speaker_moves_tests.rs`). The fixture copies only the outcome.

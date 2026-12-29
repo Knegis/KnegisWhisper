@@ -321,6 +321,31 @@ const CHECKS = [
       return { measured, matches: Object.values(measured).every(good) };
     },
   },
+  {
+    id: "8",
+    claim: "Changing the selection resets the choice to move every line.",
+    expectation: "After choosing every line by Jonas, selecting a single line by Maja limits the move to that line. Her other lines stay with her.",
+    async measure(cdp) {
+      await openNote(cdp);
+      await focusLine(cdp, 3);
+      await key(cdp, "F2", "F2", 113, SHIFT);
+      await formOpen(cdp);
+      await pressText(cdp, FORM + " button", "Speaker 3");
+      await pressText(cdp, FORM + " button", "Every line by Jonas");
+      const initial = await formState(cdp);
+      await pressLine(cdp, 6);
+      const next = await formState(cdp);
+      if (next?.scopePressed.join() !== "This line") return { measured: { initial, next }, matches: false };
+      await pressText(cdp, FORM + " button", "Move 1 line");
+      await formGone(cdp);
+      const after = await state(cdp);
+      const speakers = at(after.speakers, [2, 3, 6]);
+      return {
+        measured: { initial, next, speakers },
+        matches: initial.scopePressed.join() === "Every line by Jonas" && speakers.join() === "Maja,Jonas,Speaker 3",
+      };
+    },
+  },
 ];
 
 /** WCAG contrast of the button's and the status line's text over the stacked backgrounds behind them. */

@@ -24,7 +24,10 @@ export function ChangeSpeakerForm({ target, suggestions, onMove, onClose }: {
   const { lines, rows } = target;
   const speakers = useMemo(() => noteSpeakers(rows), [rows]);
   const whole = useMemo(() => wholeSpeaker(rows, lines), [rows, lines]);
-  const [everyLine, setEveryLine] = useState(false);
+  // The form stays open while a selection changes. Only the exact selection the
+  // reader expanded can authorize moving every line by that speaker.
+  const [expandedSelection, setExpandedSelection] = useState<readonly TranscriptRow[] | null>(null);
+  const everyLine = expandedSelection === lines;
   const [value, setValue] = useState("");
   // The speaker whose pill was pressed, until something is typed: two can share a name.
   const [picked, setPicked] = useState<string | null>(null);
@@ -79,10 +82,10 @@ export function ChangeSpeakerForm({ target, suggestions, onMove, onClose }: {
         aria-pressed={to?.kind === "new" && to.name.toLocaleLowerCase() === name.toLocaleLowerCase()} onClick={() => fill(name, null)}>{name}</button>)}
     </div> : null}
     {whole !== null ? <div className="transcript-rename-suggestions" role="group" aria-label="Lines to move">
-      <button type="button" className="language-pill" disabled={saving} aria-pressed={!everyLine} onClick={() => setEveryLine(false)}>
+      <button type="button" className="language-pill" disabled={saving} aria-pressed={!everyLine} onClick={() => setExpandedSelection(null)}>
         {lines.length === 1 ? "This line" : `These ${lines.length} lines`}
       </button>
-      <button type="button" className="language-pill" title={`Every line by ${whole.name}`} disabled={saving} aria-pressed={everyLine} onClick={() => setEveryLine(true)}>
+      <button type="button" className="language-pill" title={`Every line by ${whole.name}`} disabled={saving} aria-pressed={everyLine} onClick={() => setExpandedSelection(lines)}>
         Every line by {whole.name}
       </button>
     </div> : null}
