@@ -63,13 +63,15 @@ maintained in place rather than appended to, because its purpose is to be curren
   - An output whose driver hasn't answered isn't asked again, so that threads don't pile up. Other
     outputs are still opened: a first version waited for that one driver before it tried any other.
     Once it has opened it is recorded too, whichever output is the default by then. A second version
-    forgot it when the default had moved on.
+    forgot it when the default had moved on. One that was asked for at Start is let go instead: that
+    meeting records only the microphone.
   - Sound on a new output is placed where the microphone is (`MixFeed::due`). The mixer alone does
     that only after a whole silent second.
   - An output that can't be opened is tried again after each of the first three drains, then after
-    every fifth, and reported as lost from the third on. The screens say that the current output
-    isn't being recorded, not that system audio stopped, since an earlier one may still be. They
-    take it back when it works again, and the note keeps the times.
+    every fifth, and reported as lost from the third on. One that is opened counts as missing until
+    the drain after, because only then it shows whether it really started. The screens say that the
+    current output isn't being recorded, not that system audio stopped, since an earlier one may
+    still be. They take it back when it works again, and the note keeps the times.
   - An idle capture gets no signal, so it might never learn that its device has gone. The vendored
     cpal now asks once a second.
   - Rejected: Windows' own notifications about devices. They need new unsafe code, and the recorder

@@ -70,6 +70,13 @@ impl<S: Source> Outputs<S> {
         if !permit.accepting() {
             return;
         }
+        // Before anything is opened, because whether that has really started
+        // shows only at the next look.
+        self.missing = if self.captures_default() {
+            0
+        } else {
+            self.missing.saturating_add(1)
+        };
         self.add_late(devices);
         self.open_default(devices, permit);
         self.open_ended_again(devices, permit);
@@ -86,16 +93,12 @@ impl<S: Source> Outputs<S> {
     }
 
     fn open_default<D: Devices<System = S>>(&mut self, devices: &mut D, permit: &CapturePermit) {
-        if self.captures_default() {
-            self.missing = 0;
+        if self.captures_default() || !is_a_try(self.missing) {
             return;
         }
-        self.missing = self.missing.saturating_add(1);
-        if is_a_try(self.missing) {
-            let opened = devices.system(permit.clone(), self.meter.clone());
-            if let Err(error) = opened.and_then(|capture| self.add(capture)) {
-                tracing::warn!(%error, "could not capture the default output");
-            }
+        let opened = devices.system(permit.clone(), self.meter.clone());
+        if let Err(error) = opened.and_then(|capture| self.add(capture)) {
+            tracing::warn!(%error, "could not capture the default output");
         }
     }
 
@@ -140,7 +143,7 @@ impl<S: Source> Outputs<S> {
         Ok(())
     }
 
-    /// The default output is not captured now, for however short a time.
+    /// The last look found no capture of the default output.
     pub(super) fn missing(&self) -> bool {
         self.missing > 0
     }
@@ -384,14 +387,17 @@ mod tests {
 
         fn late(&mut self) -> Vec<Loopback> {
             let mut state = self.state();
-            let number = state.tries;
-            let late = state.late.take().map(|output| Loopback {
+            let Some(output) = state.late.take() else {
+                return Vec::new();
+            };
+            // Counted as a try of its own, so that no other has its number.
+            state.tries += 1;
+            vec![Loopback {
                 computer: self.clone(),
                 output,
-                number,
+                number: state.tries,
                 meter: LevelMeter::new(),
-            });
-            late.into_iter().collect()
+            }]
         }
     }
 
@@ -667,6 +673,31 @@ mod tests {
         meeting.drain(&[]);
         meeting.drain(&[("headset", 0.1, SECOND)]);
         assert_eq!(runs(&meeting.recording), [(0.0, 3 * SECOND), (0.1, SECOND)]);
+    }
+
+    /// Whether an output has really started shows only at the next look. One
+    /// that ends at once would otherwise never be said to be lost.
+    #[test]
+    fn an_output_that_opens_late_is_missing_until_the_next_look() {
+        let mut meeting = Meeting::on("speakers");
+        meeting.computer.state().default = "headset";
+        meeting.computer.state().away = "headset";
+        meeting.drain(&[]);
+        for drain in [2, 4, 6] {
+            meeting.computer.state().late = Some("headset");
+            meeting.drain(&[]);
+            assert_eq!(meeting.outputs.lost(), drain >= 3, "after drain {drain}");
+            let capture = meeting.computer.state().tries;
+            meeting.computer.state().gone.push(capture);
+            meeting.drain(&[]);
+            assert!(meeting.outputs.lost(), "after drain {}", drain + 1);
+        }
+
+        meeting.computer.state().late = Some("headset");
+        meeting.drain(&[]);
+        assert!(meeting.outputs.lost());
+        meeting.drain(&[]);
+        assert!(!meeting.outputs.missing());
     }
 
     #[test]
