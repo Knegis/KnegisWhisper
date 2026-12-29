@@ -16,15 +16,12 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 - **A download ended after five minutes in total.** The limit meant for ordinary requests also ran
   while a file was still arriving, so a 6.2 GB model needed 165 Mbit/s and every new try was cut off
-  after the same five minutes. A download now has a limit on silence instead: two minutes without a
-  byte, also before the answer has begun. reqwest can replace the total limit for one request but
-  not remove it, so a download asks for the longest there is. A second client with a read limit was
-  rejected, because it would repeat the rules for proxy, redirects and this computer's own address.
-  Two minutes rather than one, because nothing is resumed: a download that is given up starts over.
-  Sleep can still end one, and on macOS and Linux a lost connection ends it after about 60 and 30
-  seconds, because reqwest's keepalive settings apply there (*read* in its source). *Checked* with a
-  server on this computer that sends slowly and one that stops half way. *Not tried* with a real
-  model on a slow line.
+  after the same five minutes. Each download request now has two minutes to connect and receive
+  headers, including after a redirect, and two minutes for each further chunk. Separate clients
+  built with the same network rules avoid inheriting the ordinary ten-second connection timeout
+  (KNEG-788). Giving up costs the whole download because nothing resumes. Sleep or a closed
+  connection can still interrupt it. Local tests cover stalled TLS, steady transfers and mid-body
+  silence. No real model was downloaded on a slow line.
   - The old limit also ended the wait of a dictation while the speech engine is replaced, which
     takes as long as its download. That wait now has its own five minutes. The recording is then
     kept for another try.

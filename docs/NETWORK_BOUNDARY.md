@@ -276,11 +276,12 @@ for. A redirect to plaintext, to a blocked vendor host, to a private or link-loc
 either scheme, since the fix described under "Plaintext HTTP, and HTTPS to a private address"),
 or to a scheme the purpose does not allow is an error naming both ends.
 
-A download has no limit on its total time, because that depends on the connection. It ends when
-nothing has arrived for two minutes, also before the answer has begun. On macOS a lost connection
-ends it after about a minute and on Linux after half a minute, because reqwest's keepalive settings
-apply there. Other HTTP requests through the policy end after five minutes in total, unless the
-caller sets its own limit.
+Downloads have no total time limit. Each request, including each validated redirect, has two
+minutes to connect, complete TLS and receive the response headers. A two-minute gap between body
+chunks also ends the download. The operating system or peer can end the connection sooner.
+Ordinary HTTP requests keep a ten-second connection timeout and a five-minute total timeout unless
+the caller overrides the total. Both sets of clients share the same redirect and proxy rules and
+route loopback directly.
 
 ## What `user-triggered-model-download` covers
 
