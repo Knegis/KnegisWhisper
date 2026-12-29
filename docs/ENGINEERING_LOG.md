@@ -322,13 +322,14 @@ maintained in place rather than appended to, because its purpose is to be curren
     the folder may only read that file, which is enough for the lock. Going by age was rejected,
     because a download may now take hours.
   - Startup resolves a shared models folder once and skips links under it. It checks generated
-    names and contents for models and Known voices. Model staging folders also require a marker
-    written under the download lock. Unmarked development builds can still be using theirs.
-    Startup leaves those and downloads on drives without locking alone and removes
-    only individual files and empty folders (KNEG-778). For 0.2.0 it recognizes only the exact
-    partial filenames in the folders that release used. On Windows an open file stays. An
-    account with å, ä or ö in its folder name had its files in the shared folder, where they stay,
-    like its models. What an unfinished installation of Known voices left goes as well.
+    names and contents for models and Known voices. Both require a marker written in a new
+    folder under the download or installation lock. Unmarked folders stay, including older
+    Known voices stages, development downloads and downloads on drives without locking.
+    Startup removes only individual files and empty folders (KNEG-778).
+  - For 0.1.1 and 0.2.0 it recognizes only the exact partial filenames in the folders those
+    releases used. The Sherpa archives and Pyannote partial date from 0.1.1. On Windows an
+    open file stays. An account with å, ä or ö in its folder name had its files in the shared
+    folder, where they stay, like its models.
   - Parakeet, Nemotron and Pyannote Segmentation keep their unfinished folder until the same model
     is installed again, as before: its name is fixed, so a late removal could hit a new download.
     The same goes for tools such as ffmpeg.

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kw_security::private_directory::{
     abandoned_model_staging, plain_entry, remove_download_entry, staging_folders, staging_name,
-    MODEL_STAGING_MARKER,
+    DOWNLOAD_MARKER,
 };
 
 /// Find what is left and remove it. Startup calls this under the lock on the
@@ -60,8 +60,8 @@ fn voice_files(root: &Path) -> Vec<Leftover> {
     use crate::voice_runtime::{lease_in, DOWNLOAD, INSTALL};
     let downloads = staging_folders(root, DOWNLOAD);
     let installs = staging_folders(root, INSTALL);
-    // Known voices already used this lease in 0.2.0. List first so that
-    // another installation cannot contribute a new folder to the list.
+    // List first so that another installation cannot contribute a new folder
+    // to the list. Older, unmarked Known voices folders stay untouched.
     if downloads.is_empty() && installs.is_empty() {
         return Vec::new();
     }
@@ -98,6 +98,7 @@ fn contents(folder: &Path, payload: Payload) -> Option<Leftover> {
     if !plain_entry(folder)?.is_dir() {
         return None;
     }
+    let staging = !matches!(payload, Payload::Libraries);
     let mut left = Vec::new();
     for entry in std::fs::read_dir(folder).ok()? {
         let path = entry.ok()?.path();
@@ -110,7 +111,7 @@ fn contents(folder: &Path, payload: Payload) -> Option<Leftover> {
             left.push(contents(&path, Payload::Libraries)?);
             continue;
         }
-        if matches!(payload, Payload::Model) && name == MODEL_STAGING_MARKER && kind.is_file() {
+        if staging && name == DOWNLOAD_MARKER && kind.is_file() {
             continue;
         }
         let known = match payload {
@@ -129,15 +130,13 @@ fn contents(folder: &Path, payload: Payload) -> Option<Leftover> {
         }
         left.push(Leftover::File(path));
     }
-    if matches!(payload, Payload::Model) {
+    if staging {
         // Remove the marker last, so an interrupted cleanup is discoverable.
-        let marker = folder.join(MODEL_STAGING_MARKER);
+        let marker = folder.join(DOWNLOAD_MARKER);
         if !plain_entry(&marker)?.is_file() {
             return None;
         }
         left.push(Leftover::File(marker));
-    } else if left.is_empty() && !matches!(payload, Payload::Libraries) {
-        return None;
     }
     Some(Leftover::Directory(folder.to_owned(), left))
 }
@@ -163,7 +162,8 @@ fn remove(left: Vec<Leftover>) {
     }
 }
 
-// Frozen at the last release that wrote these names (v0.2.0). Adding a
+// Frozen at the names used through v0.2.0. The Sherpa archives and Pyannote
+// partial were last written by v0.1.1, before file manifests. Adding a
 // model to the registry must never make a new filename eligible for deletion.
 const LEGACY_MODELS: &[&str] = &[
     "LFM2-2.6B-Q4_K_M.partial",
@@ -250,7 +250,7 @@ mod tests {
             ".model-download-a1B2c3/.tmpd4E5f6",
             "sherpa/.model-download-a1B2c3/.tmpd4E5f6",
             "diarization/.model-download-a1B2c3/.tmpd4E5f6",
-            // What 0.2.0 downloaded into.
+            // What 0.1.1 and 0.2.0 downloaded into.
             "ggml-large-v3.partial",
             "Qwen3-8B-Q4_K_M.partial",
             "sherpa/parakeet-tdt-0.6b-v3.tar.bz2.partial",
@@ -280,17 +280,9 @@ mod tests {
             models.join("sherpa"),
             models.join("diarization"),
         ] {
-            write(
-                &folder
-                    .join(".model-download-a1B2c3")
-                    .join(MODEL_STAGING_MARKER),
-            );
+            write(&folder.join(".model-download-a1B2c3").join(DOWNLOAD_MARKER));
         }
-        write(
-            &models
-                .join(".model-download-a1B2c4")
-                .join(MODEL_STAGING_MARKER),
-        );
+        write(&models.join(".model-download-a1B2c4").join(DOWNLOAD_MARKER));
         let staging = models.join(".model-download-a1B2c3");
         remove(find(&models));
         assert!(left.iter().all(|file| !file.exists()));
@@ -332,7 +324,7 @@ mod tests {
         write(
             &elsewhere
                 .join(".model-download-a1B2c3")
-                .join(MODEL_STAGING_MARKER),
+                .join(DOWNLOAD_MARKER),
         );
         link(&shared, &models);
         link(&elsewhere, &shared.join("sherpa"));
@@ -355,11 +347,7 @@ mod tests {
         for folder in [&sherpa, &elsewhere] {
             write(&folder.join(partial));
             write(&folder.join(download));
-            write(
-                &folder
-                    .join(".model-download-a1B2c3")
-                    .join(MODEL_STAGING_MARKER),
-            );
+            write(&folder.join(".model-download-a1B2c3").join(DOWNLOAD_MARKER));
         }
         let left = find(&models);
         assert!(!left.is_empty());
@@ -378,7 +366,7 @@ mod tests {
         let elsewhere = root.path().join("elsewhere");
         write(&elsewhere.join("notes.txt"));
         write(&staging.join("model"));
-        write(&staging.join(MODEL_STAGING_MARKER));
+        write(&staging.join(DOWNLOAD_MARKER));
         link(&elsewhere, &staging.join("link"));
         remove(find(&models));
         assert!(elsewhere.join("notes.txt").exists());
@@ -397,21 +385,35 @@ mod tests {
     #[test]
     fn only_known_voice_payloads_are_removed() {
         let root = tempfile::tempdir().unwrap();
-        let archive = root.path().join(".known-voices-download-a1B2c3/archive");
-        let library = root
-            .path()
-            .join(".known-voices-install-a1B2c3/fresh/onnxruntime.dll");
+        use crate::voice_runtime::{staging, DOWNLOAD, INSTALL};
+        let (download, install) = {
+            let _lease = crate::voice_runtime::lease_in(root.path()).unwrap();
+            (
+                staging(root.path(), DOWNLOAD).unwrap().keep(),
+                staging(root.path(), INSTALL).unwrap().keep(),
+            )
+        };
+        let archive = download.join("archive");
+        let library = install.join("fresh/onnxruntime.dll");
         let other = root
             .path()
             .join(".known-voices-install-b1B2c3/previous/keep.txt");
+        write(
+            &root
+                .path()
+                .join(".known-voices-install-b1B2c3")
+                .join(DOWNLOAD_MARKER),
+        );
         for file in [&archive, &library, &other] {
             write(file);
         }
         let unrelated = [
             ".known-voices-backup/archive",
             ".known-voices-download-notes/archive",
-            ".known-voices-install-backup/archive",
-            ".known-voices-download-backup/fresh/onnxruntime.dll",
+            ".known-voices-download-backup/archive",
+            ".known-voices-install-backup/previous/onnxruntime.dll",
+            ".known-voices-install-wxyz12/archive",
+            ".known-voices-download-wxyz12/fresh/onnxruntime.dll",
         ]
         .map(|name| root.path().join(name));
         for file in &unrelated {
@@ -424,8 +426,8 @@ mod tests {
         }
         remove(voice_files(root.path()));
         assert!(unrelated.iter().all(|file| file.exists()));
-        assert!(!archive.exists());
-        assert!(!library.exists());
+        assert!(!download.exists());
+        assert!(!install.exists());
         assert!(other.exists());
     }
 
@@ -434,10 +436,10 @@ mod tests {
     fn a_busy_staging_file_is_retried_on_the_next_start() {
         let root = tempfile::tempdir().unwrap();
         let stage = root.path().join(".model-download-a1B2c3");
-        write(&stage.join(MODEL_STAGING_MARKER));
+        write(&stage.join(DOWNLOAD_MARKER));
         let busy = std::fs::File::create(stage.join("model")).unwrap();
         remove(find(root.path()));
-        assert!(stage.join(MODEL_STAGING_MARKER).exists());
+        assert!(stage.join(DOWNLOAD_MARKER).exists());
         drop(busy);
         remove(find(root.path()));
         assert!(!stage.exists());

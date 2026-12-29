@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 /// What [`model_staging`] calls its folders, before some random characters.
 const MODEL_STAGING: &str = ".model-download-";
-/// Unreleased builds used the same six-character suffix without taking the
-/// shared lock. Neither those folders nor lookalikes are safe to reclaim.
-pub const MODEL_STAGING_MARKER: &str = ".knegiswhisper-download-v1";
+/// Only mark a newly created stage while holding its download or installation
+/// lock. The name alone cannot distinguish older stages from unrelated folders.
+pub const DOWNLOAD_MARKER: &str = ".knegiswhisper-download-v1";
 
 /// The folder one model is downloaded into and checked in. Dropping it removes
 /// the folder with everything in it.
@@ -91,7 +91,7 @@ pub fn model_staging(parent: &Path) -> std::io::Result<ModelStaging> {
     #[cfg(target_os = "macos")]
     crate::macos_acl::private(&open_acl_directory(directory.path())?, true)?;
     if locked {
-        std::fs::File::create_new(directory.path().join(MODEL_STAGING_MARKER))?;
+        std::fs::File::create_new(directory.path().join(DOWNLOAD_MARKER))?;
     }
     Ok(ModelStaging {
         directory,
@@ -106,9 +106,7 @@ pub fn model_staging(parent: &Path) -> std::io::Result<ModelStaging> {
 #[must_use]
 pub fn abandoned_model_staging(parent: &Path) -> Vec<PathBuf> {
     let mut left = staging_folders(parent, MODEL_STAGING);
-    left.retain(|dir| {
-        plain_entry(&dir.join(MODEL_STAGING_MARKER)).is_some_and(|kind| kind.is_file())
-    });
+    left.retain(|dir| plain_entry(&dir.join(DOWNLOAD_MARKER)).is_some_and(|kind| kind.is_file()));
     if left.is_empty() {
         return left;
     }
@@ -990,7 +988,7 @@ mod tests {
 
         let abandoned = parent.path().join(".model-download-a1B2c3");
         std::fs::create_dir(&abandoned).unwrap();
-        std::fs::write(abandoned.join(MODEL_STAGING_MARKER), b"").unwrap();
+        std::fs::write(abandoned.join(DOWNLOAD_MARKER), b"").unwrap();
         let running = model_staging(parent.path()).unwrap();
         assert!(abandoned_model_staging(parent.path()).is_empty());
         drop(running);
