@@ -325,7 +325,9 @@ maintained in place rather than appended to, because its purpose is to be curren
     names and contents for models and Known voices. Both require a marker written in a new
     folder under the download or installation lock. Unmarked folders stay, including older
     Known voices stages, development downloads and downloads on drives without locking.
-    Startup removes only individual files and empty folders (KNEG-778).
+    The background job checks that the folder, marker and files are still the ones found at
+    startup before removing any payload. It checks each file again at removal and deletes
+    only individual files and empty folders (KNEG-778).
   - For 0.1.1 and 0.2.0 it recognizes only the exact partial filenames in the folders those
     releases used. The Sherpa archives and Pyannote partial date from 0.1.1. On Windows an
     open file stays. An account with å, ä or ö in its folder name had its files in the shared

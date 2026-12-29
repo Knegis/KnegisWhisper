@@ -5,10 +5,10 @@
 //! removes nothing, and one folder can hold 20 GB. No download is continued, so
 //! what is left is never used again (KNEG-743).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kw_security::private_directory::{
-    abandoned_model_staging, plain_entry, remove_download_entry, staging_folders, staging_name,
+    abandoned_model_staging, plain_entry, staging_folders, staging_name, DownloadEntry,
     DOWNLOAD_MARKER,
 };
 
@@ -49,7 +49,7 @@ fn find(models: &Path) -> Vec<Leftover> {
         for name in legacy {
             let path = folder.join(name);
             if plain_entry(&path).is_some_and(|kind| kind.is_file()) {
-                left.push(Leftover::File(path));
+                left.extend(DownloadEntry::capture(&path, false).map(Leftover::File));
             }
         }
     }
@@ -79,8 +79,8 @@ fn voice_files(root: &Path) -> Vec<Leftover> {
 }
 
 enum Leftover {
-    File(PathBuf),
-    Directory(PathBuf, Vec<Leftover>),
+    File(DownloadEntry),
+    Directory(DownloadEntry, Vec<Leftover>),
 }
 
 #[derive(Clone, Copy)]
@@ -95,9 +95,7 @@ enum Payload {
 /// Recognize only the layouts the downloaders write, including the temporary
 /// file used by network policy. Reject the entire stage on any unknown entry.
 fn contents(folder: &Path, payload: Payload) -> Option<Leftover> {
-    if !plain_entry(folder)?.is_dir() {
-        return None;
-    }
+    let directory = DownloadEntry::capture(folder, true).ok()?;
     let staging = !matches!(payload, Payload::Libraries);
     let mut left = Vec::new();
     for entry in std::fs::read_dir(folder).ok()? {
@@ -128,27 +126,36 @@ fn contents(folder: &Path, payload: Payload) -> Option<Leftover> {
         if !known || !kind.is_file() {
             return None;
         }
-        left.push(Leftover::File(path));
+        left.push(Leftover::File(DownloadEntry::capture(&path, false).ok()?));
     }
     if staging {
         // Remove the marker last, so an interrupted cleanup is discoverable.
         let marker = folder.join(DOWNLOAD_MARKER);
-        if !plain_entry(&marker)?.is_file() {
-            return None;
-        }
-        left.push(Leftover::File(marker));
+        left.push(Leftover::File(DownloadEntry::capture(&marker, false).ok()?));
     }
-    Some(Leftover::Directory(folder.to_owned(), left))
+    Some(Leftover::Directory(directory, left))
 }
 
 impl Leftover {
+    // Check the whole stage before touching its contents. In particular, a
+    // missing or replaced marker must stop cleanup before the first payload.
+    fn verify(&self) -> std::io::Result<()> {
+        match self {
+            Self::File(file) => file.verify(),
+            Self::Directory(folder, entries) => {
+                folder.verify()?;
+                entries.iter().try_for_each(Self::verify)
+            }
+        }
+    }
+
     fn remove(self) -> std::io::Result<()> {
         match self {
-            Self::File(path) => remove_download_entry(&path, false),
-            Self::Directory(path, entries) => {
+            Self::File(file) => file.remove(),
+            Self::Directory(folder, entries) => {
                 // On failure leave the marker in place for the next start.
                 entries.into_iter().try_for_each(Self::remove)?;
-                remove_download_entry(&path, true)
+                folder.remove()
             }
         }
     }
@@ -156,7 +163,7 @@ impl Leftover {
 
 fn remove(left: Vec<Leftover>) {
     for entry in left {
-        if let Err(error) = entry.remove() {
+        if let Err(error) = entry.verify().and_then(|()| entry.remove()) {
             tracing::warn!(%error, "could not remove what an interrupted download left");
         }
     }
@@ -356,6 +363,88 @@ mod tests {
         remove(left);
         assert!(elsewhere.join(partial).exists());
         assert!(elsewhere.join(download).exists());
+    }
+
+    #[test]
+    fn an_ordinary_replacement_directory_does_not_inherit_the_deletion() {
+        for marked in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let stage = root.path().join(".model-download-a1B2c3");
+            let payload = stage.join("model");
+            write(&stage.join(DOWNLOAD_MARKER));
+            write(&payload);
+            let left = find(root.path());
+            assert_eq!(left.len(), 1);
+            let moved = root.path().join("moved");
+            std::fs::rename(&stage, &moved).unwrap();
+            write(&payload);
+            if marked {
+                write(&stage.join(DOWNLOAD_MARKER));
+            }
+            remove(left);
+            assert!(payload.exists());
+            assert!(moved.join("model").exists());
+        }
+    }
+
+    #[test]
+    fn a_stage_that_loses_its_marker_keeps_its_payload() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join(".model-download-a1B2c3");
+        let marker = stage.join(DOWNLOAD_MARKER);
+        let payload = stage.join("model");
+        write(&marker);
+        write(&payload);
+        let left = find(root.path());
+        assert_eq!(left.len(), 1);
+        std::fs::remove_file(marker).unwrap();
+        remove(left);
+        assert!(payload.exists());
+    }
+
+    #[test]
+    fn a_replaced_payload_or_legacy_partial_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join(".model-download-a1B2c3");
+        let marker = stage.join(DOWNLOAD_MARKER);
+        let files = [stage.join("model"), root.path().join("ggml-base.partial")];
+        write(&marker);
+        for file in &files {
+            write(file);
+        }
+        let left = find(root.path());
+        assert_eq!(left.len(), 2);
+        for file in &files {
+            std::fs::rename(
+                file,
+                root.path()
+                    .join(file.file_name().unwrap())
+                    .with_extension("saved"),
+            )
+            .unwrap();
+            // Same content and length, different file.
+            write(file);
+        }
+        remove(left);
+        assert!(files.iter().all(|file| file.exists()));
+        assert!(marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_final_symlink_is_preserved_as_well_as_its_target() {
+        let root = tempfile::tempdir().unwrap();
+        let partial = root.path().join("ggml-base.partial");
+        let target = root.path().join("other");
+        write(&partial);
+        write(&target);
+        let left = find(root.path());
+        assert_eq!(left.len(), 1);
+        std::fs::remove_file(&partial).unwrap();
+        link(&target, &partial);
+        remove(left);
+        assert_eq!(std::fs::read_link(partial).unwrap(), target);
+        assert!(target.exists());
     }
 
     #[test]

@@ -163,51 +163,8 @@ pub fn staging_folders(parent: &Path, prefix: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Delete a single file or empty folder. Discovery happened earlier: open
-/// every parent again without following links and hold it through removal.
-pub fn remove_download_entry(path: &Path, directory: bool) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("missing download directory"))?;
-    #[cfg(unix)]
-    {
-        use rustix::fs::{unlinkat, AtFlags};
-        let held = open_picker_at(parent)?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| std::io::Error::other("missing download name"))?;
-        let flags = if directory {
-            AtFlags::REMOVEDIR
-        } else {
-            AtFlags::empty()
-        };
-        unlinkat(&held, name, flags)?;
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        let _held = pin_path(parent, false)?;
-        let kind =
-            plain_entry(path).ok_or_else(|| std::io::Error::other("download entry changed"))?;
-        if directory && kind.is_dir() {
-            return std::fs::remove_dir(path);
-        }
-        if directory || !kind.is_file() {
-            return Err(std::io::Error::other("download entry changed"));
-        }
-        // 0.2.0, released only for Windows, uses no lock. Refuse an open file.
-        drop(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .share_mode(0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(path)?,
-        );
-        std::fs::remove_file(path)
-    }
-}
+mod download_entry;
+pub use download_entry::DownloadEntry;
 
 /// What a private folder is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
