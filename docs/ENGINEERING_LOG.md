@@ -12,6 +12,22 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-29 — The Linux desktop shares one patched D-Bus client
+
+The weekly audit flagged both copies of `zbus` for [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+The desktop portals and Tauri's single-instance plugin now share `zbus` 5.19.2.
+
+Updating the portals alone left `zbus` 4 in the lockfile. The `crypto-rust` feature of
+`keyring` 3 also pulls in its unused async backend during dependency resolution. Dropping
+that feature would have disabled session encryption. The standalone Secret Service adapter
+keeps the same synchronous `dbus-secret-service` client and encryption. Specifying
+`target=default` preserves the identity of entries the app wrote with `keyring` 3.
+
+In a disposable GNOME Keyring, the old and new builds could read and delete each other's
+synthetic credentials, including split values. Updating a slot left a second entry with the
+same service and username under a different target untouched. The weekly audit passed
+locally with the existing exceptions unchanged.
+
 ## 2026-12-28 — The faults the full review ranked highest (KNEG-731 to KNEG-751)
 
 - **A download ended after five minutes in total.** The limit meant for ordinary requests also ran

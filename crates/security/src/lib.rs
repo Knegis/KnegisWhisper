@@ -30,6 +30,9 @@
 
 use std::fmt;
 
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+use keyring_core as keyring;
+
 pub mod corti_speech;
 pub mod endpoint_credential;
 pub mod file_acl;
@@ -199,7 +202,19 @@ struct KeyringEntries;
 
 impl KeyringEntries {
     fn entry(key: &KeyRef) -> Result<keyring::Entry, CredentialError> {
-        keyring::Entry::new(SERVICE, key.slot()).map_err(|e| match e {
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
+        let entry = keyring::Entry::new(SERVICE, key.slot());
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+        let entry = {
+            use keyring::api::CredentialStoreApi as _;
+
+            // Keyring 3 wrote target=default. Without the modifier the adapter
+            // also matches entries for the same slot under other targets.
+            let modifiers = std::collections::HashMap::from([("target", "default")]);
+            dbus_secret_service_keyring_store::Store::new()
+                .and_then(|store| store.build(SERVICE, key.slot(), Some(&modifiers)))
+        };
+        entry.map_err(|e| match e {
             keyring::Error::PlatformFailure(inner) => CredentialError::NoBackend {
                 detail: inner.to_string(),
             },
