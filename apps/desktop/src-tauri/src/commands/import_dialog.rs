@@ -89,7 +89,7 @@ impl DialogGrants {
         Ok(key)
     }
 
-    /// The canonical path to import, or a refusal.
+    /// The chosen file to import, or a refusal.
     ///
     /// Unknown strings are refused in memory, without filesystem resolution.
     /// A selected path that disappeared or now resolves elsewhere gets the same
@@ -433,7 +433,7 @@ pub async fn pick_import_file(
         .grant_selection(&path, matches!(kind, ImportPickKind::OpenWhisprDatabase))
         .map_err(|e| fail("could not resolve the chosen path", e))?;
 
-    // The display string is recorded alongside its canonical target: the
+    // The display string is recorded alongside the resolved path: the
     // screen shows this path to the person who picked it and derives the note
     // title from its file name, and Windows' verbatim `\\?\C:\...` form is not
     // something to put in front of anyone. `grant` already refused lossy names.

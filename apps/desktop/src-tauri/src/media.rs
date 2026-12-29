@@ -964,11 +964,11 @@ pub async fn media_import_install_sidecar<R: Runtime>(
 /// Import a local audio file.
 ///
 /// **`path` is refused unless a real OS dialog returned it.** The renderer
-/// supplies a plain string here, so the string alone proves nothing; the
-/// canonical form of it must be one [`crate::commands::pick_import_file`]
-/// recorded. Without that check a compromised renderer could name any local
-/// file and, with a cloud transcription provider configured, watch its
-/// contents leave the machine. See [`crate::commands::DialogGrants`] and
+/// supplies a plain string here, so the string alone proves nothing; it must be
+/// one [`crate::commands::pick_import_file`] recorded, and still lead to the
+/// file that was chosen. Without that check a compromised renderer could name
+/// any local file and, with a cloud transcription provider configured, watch
+/// its contents leave the machine. See [`crate::commands::DialogGrants`] and
 /// `docs/SECURITY.md`'s Webview section.
 #[tauri::command]
 pub async fn media_import_audio<R: Runtime>(

@@ -1166,13 +1166,13 @@ the renderer*, which passes it as a plain string to `media_import_audio`, `media
 called with — nothing confirmed it was the one the dialog returned.
 
 **Decided (KNEG-80), by capability rather than by fusing.** `commands::DialogGrants` records the
-canonical form of every path `pick_import_file` returns and those three commands authorise against
-it; a path no dialog produced is refused before anything opens the file. Fusing pick and import
-into one atomic command the way `note_export_to_file` fuses pick and write was the other direction
-and was not taken: it fights this screen's pick-then-review-then-confirm flow, which a single-click
-save does not need. The grant lasts as long as the screen can use the file, for the reasons in
-`docs/SECURITY.md`'s Webview section. This item is therefore no longer a decision to make; only the
-checks below remain.
+exact string `pick_import_file` returns and holds its file open, and those three commands authorise
+against both; a path no dialog produced is refused before anything opens the file. Fusing pick and
+import into one atomic command the way `note_export_to_file` fuses pick and write was the other
+direction and was not taken: it fights this screen's pick-then-review-then-confirm flow, which a
+single-click save does not need. The grant lasts as long as the screen can use the file, for the
+reasons in `docs/SECURITY.md`'s Webview section. This item is therefore no longer a decision to
+make; only the checks below remain.
 
 1. **Confirm the restriction with a real compromised-renderer simulation** — from the running
    application's devtools console, call the command directly (bypassing the picker) with a path

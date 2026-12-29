@@ -548,8 +548,9 @@ pub(crate) fn pin_path(path: &Path, chosen: bool) -> std::io::Result<Vec<std::fs
 /// them: many company shares only let people pass through it to their own.
 ///
 /// Windows doesn't rename such a folder while one in it is held, nor does Samba
-/// from 4.22 on. A link can be pointed elsewhere at any time, so a closed one is
-/// refused like any other, unless it lies in a closed folder and can't be seen.
+/// with `strict rename` on. A link can be pointed elsewhere at any time, so a
+/// closed one is refused like any other, unless it lies in a closed folder and
+/// can't be seen.
 #[cfg(windows)]
 fn hold_above_chosen(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     match pin_windows_directory(path, true) {

@@ -377,7 +377,8 @@ account, the list can shut the person out, and the application can't tell before
 gets one, not even a share inside a company domain, which could keep it. The other protections are
 the same. The chosen folder is held open, so that it can't be replaced, and so are the folders above
 it. One of those that the person may not open is left out, unless it is seen to be a link, which is
-refused. `notes export --output` follows the same rule.
+refused. Some Samba servers let another computer rename a folder that was left out, and an export
+can then go to the folder that takes its place. `notes export --output` follows the same rule.
 
 After authorization, ffmpeg reads a private copy made from the retained handle. For a SQLite
 selection, a source read transaction holds the snapshot while the application copies the
@@ -387,7 +388,7 @@ the profile lock holder removes private database snapshots left by an interrupte
 
 Four properties of that set, each a deliberate choice. Unknown strings are refused by exact
 in-memory lookup before any canonicalization or metadata access, including remote filesystem
-access. Known strings are resolved again and must still name the recorded canonical target.
+access. Known strings are opened again and must still lead to the file that was chosen.
 Non-UTF-8 picker names are refused before returning a lossy string. And a grant lasts as long as the
 screen can use the pick. It ends when the import has succeeded, when another file is chosen in its
 place, when the page closes, or when the window closes while nothing is being imported. It has to

@@ -271,6 +271,8 @@ maintained in place rather than appended to, because its purpose is to be curren
   - The same goes for a file chosen for import. Some shares also can't give its resolved path below
     such a folder, Windows Server 2016 and older according to Microsoft. The chosen path is used
     then.
+  - *Not changed:* on macOS and Linux such a folder still stops an import, and an export from the
+    dialog, because each folder above is opened for reading there (KNEG-771).
   - The application holds the folders above its own data as well, and that refused writing. While it
     ran, no program could rename a file directly in the home folder, and since `f34f231` an export
     there failed for the same reason. Those handles now allow writing. The folder for temporary
