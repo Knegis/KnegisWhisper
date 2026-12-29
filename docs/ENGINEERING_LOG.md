@@ -363,9 +363,10 @@ maintained in place rather than appended to, because its purpose is to be curren
   measure, so it answered no. The search ran off the end and fell back to the first match. A match on
   another page now goes by its row, and only lines on the drawn page are measured. Asking the matches
   one by one was rejected: it still finds nothing when the next one is on a later page. Not in v0.2.0,
-  which has no pages. *Not changed:* once Find has gone to a match, a new query starts from that
-  match, also after the reader has turned the page (KNEG-448). *Not covered:* a recording stored as
-  one long line, where Find has always started at the first match. *Not tried* in the window.
+  which has no pages. Turning a page by hand or clearing Find starts the next query from the
+  visible lines. Stepping through matches and refining the query keep the current match (KNEG-785).
+  The mounted panel test uses simulated pages. A recording stored as one long line still starts at
+  the first match within that line.
 - **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it
   only when something else was wrong too, such as captions that had stopped. Only the function that
   writes the sentence had a test. The page itself has one now.

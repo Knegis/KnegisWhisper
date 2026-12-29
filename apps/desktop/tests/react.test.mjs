@@ -3,15 +3,18 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 import { act, createElement as h, StrictMode } from "react";
-import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows, clearMocks } from "@tauri-apps/api/mocks";
 
-let vite, dom, root, host;
+let vite, dom, root, host, createRoot;
 before(async () => {
   dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
   for (const key of ["window", "document", "HTMLElement", "Node", "Event", "CustomEvent", "MutationObserver", "localStorage"]) {
     globalThis[key] = dom.window[key];
   }
+  globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  // React DOM detects native text input events at import time.
+  ({ createRoot } = await import("react-dom/client"));
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   host = document.querySelector("#root");
   vite = await createServer({
@@ -733,4 +736,54 @@ test("a new Find query goes to the next match from the page being read, and turn
     await act(async () => root.unmount());
     root = undefined;
   }
+});
+
+test("Find starts at the page the reader chose and keeps automatic jumps and refinements", async t => {
+  const { TranscriptPanel } = await vite.ssrLoadModule("/src/components/TranscriptPanel.tsx");
+  const { transcriptSections, NO_SELECTION } = await vite.ssrLoadModule("/src/lib/transcriptLayout.ts");
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const lines = { 3: "first middle", 10: "needle amber", 389: "middle", 529: "amber", 590: "needle amber" };
+  const rows = Array.from({ length: 600 }, (_, index) => ({
+    index, text: lines[index] ?? "other", startSeconds: index, endSeconds: index + 1,
+    speaker: null, speakerId: null, words: [],
+  }));
+  await mount(TranscriptPanel, {
+    rows, sections: transcriptSections(rows), recording: null, playing: false, visible: true,
+    follow: false, selection: NO_SELECTION, suggestions: [], currentIndex: null, onReleaseFollow: () => {},
+  });
+  const click = label => act(async () => host.querySelector(`button[aria-label="${label}"]`).click());
+  await click("Find in transcript");
+  const input = host.querySelector(".transcript-find-input");
+  const search = text => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const page = () => host.querySelector(".transcript-pages span").textContent;
+  const count = () => host.querySelector(".transcript-find-count")?.textContent;
+  await search("first");
+  assert.equal(count(), "1/1");
+  for (let turn = 0; turn < 4; turn++) await click("Next transcript page");
+  assert.equal(page(), "Lines 513–600 of 600");
+  await search("needle");
+  assert.equal(count(), "2/2");
+  assert.equal(page(), "Lines 513–600 of 600");
+  await click("Previous transcript page");
+  assert.equal(count(), "0/2");
+  await click("Next match");
+  assert.equal(page(), "Lines 513–600 of 600");
+  assert.equal(count(), "2/2");
+  await click("Next match");
+  assert.equal(page(), "Lines 1–128 of 600");
+  await click("Previous match");
+  assert.equal(page(), "Lines 513–600 of 600");
+  await search("needle a");
+  assert.equal(count(), "2/2");
+  await search("");
+  await search("amber");
+  assert.equal(count(), "2/3", "clearing starts at line 513 again");
+  await click("Previous transcript page");
+  await search("middle");
+  assert.equal(page(), "Lines 385–512 of 600");
+  assert.equal(host.querySelector(".transcript-match-current")?.textContent, "middle");
 });

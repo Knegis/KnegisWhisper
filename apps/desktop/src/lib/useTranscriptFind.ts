@@ -56,7 +56,10 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
   // query's matches, the first from it on (`matchFrom`), which the effect below then goes to --
   // worked out here, so the line it is in is drawn with it at once rather than first without it.
   // Until a query has gone to a match there is none.
-  const [position, setPosition] = useState<FindPosition | null>(null);
+  // A manual page turn releases the match without re-running the old search
+  // on the page the reader just chose. Automatic reveals never set this flag.
+  const [anchor, setAnchor] = useState<FindPosition | "page" | null>(null);
+  const position = anchor === "page" ? null : anchor;
   const was = position === null ? undefined : position.matches[position.ordinal];
   const current = position !== null && position.matches === matches ? position.ordinal
     : was !== undefined ? matchFrom(matches, order, was) : null;
@@ -73,7 +76,7 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
   const goToMatch = useCallback((list: readonly FindMatch[], ordinal: number, behavior?: ScrollBehavior) => {
     const match = list[ordinal];
     if (match === undefined) return;
-    setPosition({ matches: list, ordinal });
+    setAnchor({ matches: list, ordinal });
     const { playing: now, follow: following, onReleaseFollow: release } = latest.current;
     if (now && following) release();
     reveal(match.row, "center", undefined, behavior);
@@ -90,32 +93,37 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
   // being brought into view alone: a glide set off by script, outside any key, went on through a
   // typed key. What in the browser stops it is not traced. `useReveal` finishes a glide stopped
   // short, so a step's glide (Enter, Previous, Next) reaches its line all the same (KNEG-455 item 6).
+  const firstInView = useCallback(() => {
+    const aside = asideRef.current;
+    const band = aside === null ? null : visibleBand(aside);
+    // Only the drawn page has lines to measure: a match on another page goes by its row.
+    return matchFromPage(matches, page, (match) => {
+      // With nothing that scrolls, the whole page is in view.
+      if (band === null) return true;
+      const line = rowRefs.current.get(match.row);
+      const box = line === undefined ? null : line.getClientRects().length > 0 ? line : line.closest(".transcript-section");
+      return box !== null && box.getBoundingClientRect().bottom > band.top;
+    });
+  }, [asideRef, matches, page, rowRefs]);
   useLayoutEffect(() => {
-    if (matches.length === 0 || position?.matches === matches) return;
-    let start: number | null;
-    if (was !== undefined) {
-      start = current;
-    } else {
-      const aside = asideRef.current;
-      const band = aside === null ? null : visibleBand(aside);
-      // Only the drawn page has lines to measure: a match on another page goes by its row.
-      start = matchFromPage(matches, page, (match) => {
-        // With nothing that scrolls, the whole page is in view.
-        if (band === null) return true;
-        const line = rowRefs.current.get(match.row);
-        const box = line === undefined ? null : line.getClientRects().length > 0 ? line : line.closest(".transcript-section");
-        return box !== null && box.getBoundingClientRect().bottom > band.top;
-      });
-    }
+    // A clear or a replacement must not reveal stale deferred results.
+    if (query !== searched || anchor === "page" || matches.length === 0 || position?.matches === matches) return;
+    const start = was !== undefined ? current : firstInView();
     const next = start === null ? undefined : matches[start];
     if (start === null || next === undefined) return;
-    if (was !== undefined && next.row === was.row && next.start === was.start) setPosition({ matches, ordinal: start });
+    if (was !== undefined && next.row === was.row && next.start === was.start) setAnchor({ matches, ordinal: start });
     else goToMatch(matches, start, "instant");
-  }, [matches, page, goToMatch, position, was, current, asideRef, rowRefs]);
+  }, [query, searched, anchor, matches, position, was, current, firstInView, goToMatch]);
+
+  const changeQuery = (text: string) => {
+    if (anchor === "page" || normaliseQuery(text) === "") setAnchor(null);
+    setQuery(text);
+  };
 
   // Enter, Shift+Enter, Previous and Next: the next or the previous match, round from the last to the first.
   const step = (direction: 1 | -1) => {
-    const next = stepMatch(current, matches.length, direction);
+    const from = anchor === "page" ? firstInView() : current;
+    const next = anchor === "page" && direction === 1 ? from : stepMatch(from, matches.length, direction);
     if (next !== null) goToMatch(matches, next);
   };
   const open = () => setFinding(true);
@@ -123,7 +131,7 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
     refocusButton.current = true;
     setFinding(false);
     setQuery("");
-    setPosition(null);
+    setAnchor(null);
   };
   // The field takes focus as the bar opens; the Find button takes it back as the bar closes.
   useLayoutEffect(() => {
@@ -157,7 +165,8 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
   const status = normaliseQuery(searched) === "" ? null : findStatus(current, matches.length);
 
   return {
-    finding, open, close, step, query, setQuery, status,
+    finding, open, close, step, query, setQuery: changeQuery, status,
+    onPageTurn: () => { if (finding) setAnchor("page"); },
     canStep: matches.length > 0,
     /** The matches by row, for the lines to draw. */
     found,

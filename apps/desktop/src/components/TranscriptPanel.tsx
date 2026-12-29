@@ -273,6 +273,11 @@ export function TranscriptPanel({
   }, [sourceRequest, rows, visible, onSourceShown, reveal]);
 
   const find = useTranscriptFind({ rows, page, visible, playing, follow, onReleaseFollow, asideRef, rowRefs, reveal });
+  const turnPage = (index: number) => {
+    onReleaseFollow();
+    find.onPageTurn();
+    reveal(windows[index]!.first, "start");
+  };
   const findPlace = find.currentRow === null ? undefined : places.rowsAt.get(find.currentRow);
 
   useFollow({
@@ -334,10 +339,10 @@ export function TranscriptPanel({
       {page && windows.length > 1 && (
         <nav className="transcript-pages" aria-label="Transcript pages">
           <button type="button" aria-label="Previous transcript page" disabled={pageIndex === 0 || renaming !== null}
-            onClick={() => { onReleaseFollow(); reveal(windows[pageIndex - 1]!.first, "start"); }}>Previous</button>
+            onClick={() => turnPage(pageIndex - 1)}>Previous</button>
           <span>Lines {page.first + 1}–{page.last + 1} of {rows.length}</span>
           <button type="button" aria-label="Next transcript page" disabled={pageIndex + 1 === windows.length || renaming !== null}
-            onClick={() => { onReleaseFollow(); reveal(windows[pageIndex + 1]!.first, "start"); }}>Next</button>
+            onClick={() => turnPage(pageIndex + 1)}>Next</button>
         </nav>
       )}
       <TranscriptSections
