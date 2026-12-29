@@ -367,7 +367,9 @@ maintained in place rather than appended to, because its purpose is to be curren
   another page now goes by its row, and only lines on the drawn page are measured. Asking the matches
   one by one was rejected: it still finds nothing when the next one is on a later page. Not in v0.2.0,
   which has no pages. Turning a page by hand or clearing Find starts the next query from the
-  visible lines. Stepping through matches and refining the query keep the current match (KNEG-785).
+  visible lines. Stepping through matches and refining the query keep the current match.
+  While a new search is pending, Enter and the step buttons cannot jump to a match from the
+  previous search (KNEG-785).
   The mounted panel test uses simulated pages. A recording stored as one long line still starts at
   the first match within that line.
 - **Meetings didn't say that the microphone was lost.** The page built the sentence and showed it

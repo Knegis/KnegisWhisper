@@ -790,7 +790,7 @@ test("a new Find query goes to the next match from the page being read, and turn
   }
 });
 
-test("Find starts at the page the reader chose and keeps automatic jumps and refinements", async t => {
+async function openTranscriptFind(t) {
   const { TranscriptPanel } = await vite.ssrLoadModule("/src/components/TranscriptPanel.tsx");
   const { transcriptSections, NO_SELECTION } = await vite.ssrLoadModule("/src/lib/transcriptLayout.ts");
   globalThis.getComputedStyle = window.getComputedStyle.bind(window);
@@ -807,12 +807,44 @@ test("Find starts at the page the reader chose and keeps automatic jumps and ref
   const click = label => act(async () => host.querySelector(`button[aria-label="${label}"]`).click());
   await click("Find in transcript");
   const input = host.querySelector(".transcript-find-input");
-  const search = text => act(async () => {
+  const type = text => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  };
   const page = () => host.querySelector(".transcript-pages span").textContent;
   const count = () => host.querySelector(".transcript-find-count")?.textContent;
+  return { click, input, type, search: text => act(async () => type(text)), page, count };
+}
+
+test("Find ignores Enter and Shift+Enter while the new query is still deferred", async t => {
+  const { flushSync } = await import("react-dom");
+  const { click, input, type, search, page, count } = await openTranscriptFind(t);
+  const buttons = () => ["Previous match", "Next match"].map(label =>
+    host.querySelector(`button[aria-label="${label}"]`).disabled);
+  const replaceAndStep = async (text, shiftKey) => {
+    let disabled;
+    await act(async () => {
+      // Commit the typed value but leave React's deferred search pending.
+      flushSync(() => type(text));
+      assert.equal(input.value, text);
+      disabled = buttons();
+      input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true }));
+    });
+    assert.equal(count(), "2/2", "the old search must not take over the starting line");
+    assert.deepEqual(disabled, [true, true]);
+    assert.deepEqual(buttons(), [false, false]);
+  };
+  await search("first");
+  for (let turn = 0; turn < 4; turn++) await click("Next transcript page");
+  await replaceAndStep("needle", false);
+  assert.equal(page(), "Lines 513–600 of 600");
+  await click("Previous transcript page");
+  await replaceAndStep("middle", true);
+  assert.equal(page(), "Lines 385–512 of 600");
+});
+
+test("Find starts at the page the reader chose and keeps automatic jumps and refinements", async t => {
+  const { click, search, page, count } = await openTranscriptFind(t);
   await search("first");
   assert.equal(count(), "1/1");
   for (let turn = 0; turn < 4; turn++) await click("Next transcript page");

@@ -121,7 +121,11 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
   };
 
   // Enter, Shift+Enter, Previous and Next: the next or the previous match, round from the last to the first.
+  // The field can receive Enter before the deferred query catches up.
+  // Stepping through the previous list would restore the old page anchor.
+  const canStep = query === searched && matches.length > 0;
   const step = (direction: 1 | -1) => {
+    if (!canStep) return;
     const from = anchor === "page" ? firstInView() : current;
     const next = anchor === "page" && direction === 1 ? from : stepMatch(from, matches.length, direction);
     if (next !== null) goToMatch(matches, next);
@@ -167,7 +171,7 @@ export function useTranscriptFind({ rows, page, visible, playing, follow, onRele
   return {
     finding, open, close, step, query, setQuery: changeQuery, status,
     onPageTurn: () => { if (finding) setAnchor("page"); },
-    canStep: matches.length > 0,
+    canStep,
     /** The matches by row, for the lines to draw. */
     found,
     /** The current match's ordinal in this query's matches, and the row it is in. */
