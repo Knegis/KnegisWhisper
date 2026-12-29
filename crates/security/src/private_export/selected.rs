@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&mine)?.count(), 1);
 
         // What can't be held is kept in place by the folder inside it.
-        let selected = SelectedDestination::capture(path)?;
+        let selected = SelectedDestination::capture(mine.join("new.md"))?;
         icacls(&closed.0, &["/reset"])?;
         icacls(&inner.0, &["/reset"])?;
         let moved = dir.path().join("moved");
