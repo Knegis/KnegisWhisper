@@ -101,13 +101,16 @@ in the window. macOS and Linux refuse to start instead. This does not cover the 
 application is installed in, the webview's own folder, or an account that may change the folder
 *above*: that account can't read the data folder but can move it aside.
 
-**What is deleted.** Clearing dictation history, deleting one dictation, Delete forever and Forget
-voice remove the text from the database file and the search indexes, empty the write-ahead log, and
-remove the copies made before an upgrade (`crates/storage/src/erase.rs`, KNEG-710). Words that you
-only edit away can stay in a search index until the next such deletion. SQLite can also leave a copy
-of a deleted line in an unused part of the file (KNEG-751). A database from an earlier version is
-rewritten once, at its first start. Until then, text deleted earlier is still in it. The drive
-itself is not overwritten: only disk encryption protects against somebody reading the raw drive.
+**What is deleted.** Clearing dictation history, deleting one dictation and Delete forever remove
+the rows and their indexed words in the same transaction. If an affected index cannot be cleaned,
+the deletion fails and can be retried. Forget voice removes the profile and keeps the names already
+in notes. After commit these operations try to empty the write-ahead log, remove pre-upgrade copies
+and merge unrelated indexes (KNEG-710, KNEG-779). An open reader, an error or an exit can delay
+those steps. Words you edit away can stay in a search index until a later permanent deletion.
+SQLite can also leave a copy of a deleted line in an unused part of the file (KNEG-751). A database
+from an earlier version is rewritten once, at its first start. Until then, text deleted earlier is
+still in it. The drive itself is not overwritten. Disk encryption protects against somebody reading
+the raw drive.
 
 **Temporary audio.** Recordings prepared for a speech model are removed when the work ends. If the
 application crashed first, the next start removes them, in today's folder and in the `audio` folder

@@ -198,10 +198,12 @@ maintained in place rather than appended to, because its purpose is to be curren
   (KNEG-750). SQLite's check also calls a sound index damaged with this option. The copy made before
   an upgrade must pass that check, so one deleted dictation was enough for the next upgrade to
   refuse to open the database. Migration 0031 turns the option off and makes the indexes again. A
-  permanent deletion now merges the indexes, which drops what they had only marked, and an index no
-  longer stops an upgrade.
-  - *Measured* with generated meetings of 9,000 words and the bundled SQLite, schema 30 against 31,
-    in a library of 60 hours: naming a speaker 84 and 8 ms, saving a note 33 and 3 ms, 24 names at
+  permanent deletion now merges the affected indexes before the row deletion commits (KNEG-779).
+  If that fails the row remains, along with any recording, and the caller gets an error. Emptying
+  Trash does this per note. The checkpoint and removal of pre-upgrade copies still follow commit.
+  A damaged search index no longer stops an upgrade.
+  - *Measured* before the transaction change with generated meetings of 9,000 words, comparing
+    schemas 30 and 31 in a library of 60 hours, naming a speaker 84 and 8 ms, saving a note 33 and 3 ms, 24 names at
     once 3.1 and 0.2 s, Delete forever 66 and 78 ms. With 200 hours, Delete forever took 101 and
     192 ms.
   - *Checked* also with random edits and deletions, comparing each search with an index made anew.

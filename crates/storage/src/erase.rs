@@ -6,8 +6,7 @@
 //! make a deletion one:
 //!
 //! - every connection overwrites what it frees ([`connection`]);
-//! - [`finish`] merges the search indexes, or makes them again, so that nothing
-//!   they had marked stays;
+//! - the same transaction merges or rebuilds every affected index (KNEG-779);
 //! - it then empties the write-ahead log, which holds earlier versions of the
 //!   pages, and removes the copies made before an upgrade;
 //! - [`rewrite_once`] rewrites a file from before all this, one time.
@@ -24,7 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::SqlitePool;
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use crate::{backup, StorageError};
 
@@ -40,16 +39,38 @@ pub(crate) fn connection(options: SqliteConnectOptions) -> SqliteConnectOptions 
     options.pragma("secure_delete", "ON")
 }
 
-/// Finish a permanent deletion. Call it after the deletion is committed, with
-/// no transaction open.
-///
-/// The row is already gone, so a failure here is logged and not returned. The
-/// next deletion does all of it again, and the log is also emptied when the
-/// application closes.
-pub async fn finish(pool: &SqlitePool) {
-    if let Err(error) = merge_indexes(pool).await {
+/// Only indexes affected by this deletion belong in its transaction. A
+/// damaged notes index must not prevent a person from clearing dictations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indexes {
+    Dictations,
+    Notes,
+}
+
+impl Indexes {
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Dictations => &["transcriptions_fts"],
+            Self::Notes => &["notes_fts", "note_segments_fts"],
+        }
+    }
+
+    /// Run after DELETE but before removing any recording or committing.
+    /// Dropping the transaction on error leaves the original rows for retry.
+    pub async fn erase(self, tx: &mut Transaction<'_, Sqlite>) -> Result<(), sqlx::Error> {
+        for name in self.names() {
+            merge_index(tx, name).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Post-commit housekeeping. Also try to remove older edits from unrelated
+/// indexes. Forgetting a voice changes no indexed text, so passes None.
+pub async fn finish(pool: &SqlitePool, erased: Option<Indexes>) {
+    if let Err(error) = merge_other_indexes(pool, erased).await {
         tracing::warn!(error = %crate::database_diagnostic(&error),
-            "words of deleted text may stay in the search index until the next deletion");
+            "words from earlier edits may stay in an unrelated search index");
     }
     if let Err(error) = empty_log(pool).await {
         tracing::warn!(error = %crate::database_diagnostic(&error),
@@ -60,16 +81,18 @@ pub async fn finish(pool: &SqlitePool) {
     }
 }
 
-/// Merge every search index. One that fails keeps no words in the others.
-async fn merge_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let indexes: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE '%USING fts5%'",
-    )
-    .fetch_all(pool)
-    .await?;
+async fn merge_other_indexes(
+    pool: &SqlitePool,
+    erased: Option<Indexes>,
+) -> Result<(), sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let mut outcome = Ok(());
-    for index in indexes {
-        outcome = outcome.and(merge_index(pool, &index).await);
+    for group in [Indexes::Dictations, Indexes::Notes] {
+        if Some(group) != erased {
+            for name in group.names() {
+                outcome = outcome.and(merge_index(&mut connection, name).await);
+            }
+        }
     }
     outcome
 }
@@ -85,9 +108,9 @@ async fn merge_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 ///
 /// FTS5 can also remove words at every write (`secure-delete`). In the bundled
 /// SQLite, 3.46.0, that damages the index (migration 0031).
-async fn merge_index(pool: &SqlitePool, index: &str) -> Result<(), sqlx::Error> {
+async fn merge_index(connection: &mut SqliteConnection, index: &str) -> Result<(), sqlx::Error> {
     let merged = sqlx::query(&format!("INSERT INTO {index}({index}) VALUES ('optimize')"))
-        .execute(pool)
+        .execute(&mut *connection)
         .await;
     let again = match merged {
         // Record 10 lists the levels. An empty one is two zeros, and no other
@@ -96,7 +119,7 @@ async fn merge_index(pool: &SqlitePool, index: &str) -> Result<(), sqlx::Error> 
             sqlx::query_scalar(&format!(
                 "SELECT substr(block, -2) = x'0000' FROM {index}_data WHERE id = 10"
             ))
-            .fetch_one(pool)
+            .fetch_one(&mut *connection)
             .await?
         }
         Err(error) if is_damage(&error) => true,
@@ -104,7 +127,7 @@ async fn merge_index(pool: &SqlitePool, index: &str) -> Result<(), sqlx::Error> 
     };
     if again {
         sqlx::query(&format!("INSERT INTO {index}({index}) VALUES ('rebuild')"))
-            .execute(pool)
+            .execute(&mut *connection)
             .await?;
     }
     Ok(())
@@ -276,7 +299,7 @@ mod tests {
             .execute(db.pool())
             .await
             .unwrap();
-        finish(db.pool()).await;
+        finish(db.pool(), None).await;
 
         assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
         assert_eq!(holding(dir.path(), "quagmire"), Vec::<String>::new());
@@ -318,6 +341,100 @@ mod tests {
         .unwrap();
         assert_eq!(left.len(), 1);
         db.close().await;
+    }
+
+    /// Exit immediately after commit, before any checkpoint or pool shutdown.
+    #[tokio::test]
+    async fn index_cleanup_survives_exit_before_post_commit_housekeeping() {
+        const CHILD: &str = "KW_TEST_FTS_COMMIT_DIRECTORY";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let path = Path::new(&dir).join("synthetic.db");
+            assert!(!path.exists());
+            let db = Db::open(&path).await.unwrap();
+            dictate(&db, "zebrafish").await;
+            dictate(&db, "heron").await;
+            let mut tx = db.pool().begin().await.unwrap();
+            sqlx::query("DELETE FROM transcriptions WHERE id=1")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            Indexes::Dictations.erase(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+            std::process::exit(71);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "erase::tests::index_cleanup_survives_exit_before_post_commit_housekeeping",
+            ])
+            .env(CHILD, dir.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71));
+        let db = Db::open(&dir.path().join("synthetic.db")).await.unwrap();
+        let rows: Vec<String> = sqlx::query_scalar("SELECT text FROM transcriptions")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(rows, ["heron"]);
+        let remains: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM transcriptions_fts_data WHERE instr(block, CAST('zebrafish' AS BLOB)) > 0)")
+            .fetch_one(db.pool()).await.unwrap();
+        assert!(!remains);
+        assert!(holding(dir.path(), "zebrafish").is_empty());
+        db.close().await;
+    }
+
+    /// KNEG-779: FTS accepts the delete marker but cannot remove the
+    /// previous segments. Returning success here used to lose the only retry.
+    #[tokio::test]
+    async fn index_cleanup_failure_preserves_history_for_retry_after_restart() {
+        for clear in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("notes.db");
+            let db = Db::open(&path).await.unwrap();
+            dictate(&db, "zebrafish").await;
+            dictate(&db, "heron").await;
+            sqlx::query(
+                "CREATE TRIGGER reject_merge BEFORE DELETE ON transcriptions_fts_data
+                         WHEN old.id > 10 BEGIN SELECT RAISE(ABORT, 'merge failed'); END",
+            )
+            .execute(db.pool())
+            .await
+            .unwrap();
+            if clear {
+                assert!(transcriptions::clear(db.pool()).await.is_err());
+            } else {
+                assert!(transcriptions::delete(db.pool(), 1).await.is_err());
+            }
+            db.close().await;
+            let db = Db::open(&path).await.unwrap();
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM transcriptions")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+            assert_eq!(count, 2);
+            sqlx::query("DROP TRIGGER reject_merge")
+                .execute(db.pool())
+                .await
+                .unwrap();
+            if clear {
+                assert_eq!(transcriptions::clear(db.pool()).await.unwrap(), 2);
+            } else {
+                assert!(transcriptions::delete(db.pool(), 1).await.unwrap());
+            }
+            db.close().await;
+            let db = Db::open(&path).await.unwrap();
+            let remains: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM transcriptions_fts_data WHERE instr(block, CAST('zebrafish' AS BLOB)) > 0)")
+                .fetch_one(db.pool()).await.unwrap();
+            assert!(!remains);
+            assert!(holding(dir.path(), "zebrafish").is_empty());
+            assert_eq!(check(db.pool()).await, ["ok"]);
+            db.close().await;
+        }
     }
 
     /// A merge alone kept every word here. See [`merge_index`].
@@ -370,7 +487,7 @@ mod tests {
             sqlx::query(damage).execute(db.pool()).await.unwrap();
             assert_eq!(transcriptions::clear(db.pool()).await.unwrap(), 1);
             assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
-            assert_eq!(merge_indexes(db.pool()).await.is_ok(), repaired);
+            assert_eq!(merge_other_indexes(db.pool(), None).await.is_ok(), repaired);
             if repaired {
                 assert_eq!(check(db.pool()).await, ["ok"]);
             }
@@ -433,7 +550,7 @@ mod tests {
                 "{left:?}"
             );
         }
-        finish(db.pool()).await;
+        finish(db.pool(), None).await;
         assert_eq!(holding(dir.path(), "zebrafish"), Vec::<String>::new());
         assert_eq!(holding(dir.path(), "quagmire"), Vec::<String>::new());
         assert!(!holding(dir.path(), "keepsake").is_empty());
@@ -499,7 +616,7 @@ mod tests {
 
         let db = Db::open(&path).await.unwrap();
         assert_eq!(check(db.pool()).await, ["ok"]);
-        finish(db.pool()).await;
+        finish(db.pool(), None).await;
         assert_eq!(holding(dir.path(), "quagmire"), Vec::<String>::new());
         assert!(!holding(dir.path(), "keepsake").is_empty());
         db.close().await;
