@@ -301,8 +301,9 @@ maintained in place rather than appended to, because its purpose is to be curren
   - Nothing told Rust that the page had closed, so there is one new command, `release_import_files`.
     An import that is running has its own hold until it has made its private copy, so leaving the
     page doesn't disturb it.
-  - Closing the window only hides it, and its page goes on. So the page now forgets a file that was
-    chosen and not imported. While an import runs the file stays chosen, for another try. The dialog
+  - Closing the window only hides it. Each pick has a release ID so the page can let go of an
+    unused recording or database while keeping the one being imported available for retry. A late
+    release cannot close a new selection of the same file (KNEG-786). The dialog
     now belongs to the window, which on Windows can't be closed or used while a file is being chosen.
   - Remembering the file's identity and opening it again was rejected. An identity is only certain
     while the file is open, as the notes in the `same-file` crate say, so another file could pass as

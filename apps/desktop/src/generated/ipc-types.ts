@@ -1700,6 +1700,11 @@ ftsRows: number, };
  */
 export type ImportPickKind = "audio" | "video" | "open-whispr-database";
 
+/**
+ * Only the exact picker path authorises an import. The ID is for release only.
+ */
+export type ImportSelection = { id: string, path: string, };
+
 /* -------------------------------------------------------------- dictation */
 /**
  * What the session is doing. Drives the overlay.

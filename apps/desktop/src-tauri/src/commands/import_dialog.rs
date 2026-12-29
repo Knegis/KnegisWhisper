@@ -50,7 +50,7 @@ pub struct DialogGrants(std::sync::Mutex<VecDeque<DialogGrant>>);
 
 #[derive(Debug)]
 struct DialogGrant {
-    selected: String,
+    selection: ImportSelection,
     input: std::sync::Arc<crate::picked_input::PickedInput>,
 }
 
@@ -58,10 +58,14 @@ impl DialogGrants {
     /// Remember `path` as dialog-returned, and answer with its canonical form.
     #[cfg(test)]
     pub(crate) fn grant(&self, path: &Path) -> std::io::Result<PathBuf> {
-        self.grant_selection(path, false)
+        self.grant_selection(path, false).map(|(key, _)| key)
     }
 
-    pub(super) fn grant_selection(&self, path: &Path, database: bool) -> std::io::Result<PathBuf> {
+    pub(super) fn grant_selection(
+        &self,
+        path: &Path,
+        database: bool,
+    ) -> std::io::Result<(PathBuf, ImportSelection)> {
         let selected = path
             .to_str()
             .ok_or_else(|| {
@@ -73,6 +77,10 @@ impl DialogGrants {
             .to_owned();
         let input = std::sync::Arc::new(crate::picked_input::PickedInput::new(path, database)?);
         let key = input.path.clone();
+        let selection = ImportSelection {
+            id: uuid::Uuid::new_v4().to_string(),
+            path: selected,
+        };
 
         let mut held = self
             .0
@@ -83,10 +91,13 @@ impl DialogGrants {
         // pick ends the one before it. A path is found by its string, so the
         // same string is never held twice either.
         held.retain(|existing| existing.input.database != database);
-        held.retain(|existing| existing.selected != selected);
-        held.push_back(DialogGrant { selected, input });
+        held.retain(|existing| existing.selection.path != selection.path);
+        held.push_back(DialogGrant {
+            selection: selection.clone(),
+            input,
+        });
 
-        Ok(key)
+        Ok((key, selection))
     }
 
     /// The chosen file to import, or a refusal.
@@ -113,13 +124,18 @@ impl DialogGrants {
             .retain(|grant| !std::sync::Arc::downgrade(&grant.input).ptr_eq(picked));
     }
 
-    /// Let go of every pick. An import that is running has its own hold on the
-    /// file, until it has made its private copy.
-    fn release_all(&self) {
-        self.0
+    /// Closing to the tray releases individual unused picks. A late close
+    /// must never end a new selection, even of the same path. A page teardown
+    /// releases all picks. An active import owns its input until it is copied.
+    fn release_selection(&self, id: Option<&str>) {
+        let mut held = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match id {
+            Some(id) => held.retain(|grant| grant.selection.id != id),
+            None => held.clear(),
+        }
     }
 
     #[cfg(test)]
@@ -149,7 +165,7 @@ impl DialogGrants {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .find(|grant| grant.selected == path)
+            .find(|grant| grant.selection.path == path)
             .map(|grant| std::sync::Arc::clone(&grant.input))
             .ok_or_else(|| UNGRANTED_PATH.to_owned())?;
         if verify(&expected, Path::new(path)) {
@@ -221,7 +237,7 @@ mod dialog_grant_tests {
         assert!(database.upgrade().is_some());
 
         // The page closes with both still chosen.
-        grants.release_all();
+        grants.release_selection(None);
         assert!(chosen.upgrade().is_none());
         assert!(database.upgrade().is_none());
     }
@@ -320,6 +336,13 @@ pub async fn import_openwhispr(
     Ok(report)
 }
 
+/// Only the exact picker path authorises an import. The ID is for release only.
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct ImportSelection {
+    pub id: String,
+    pub path: String,
+}
+
 /// Which file `pick_import_file` is being asked to find.
 ///
 /// A closed enum rather than a filter typed by the frontend, the same
@@ -392,7 +415,7 @@ pub async fn pick_import_file(
     window: tauri::WebviewWindow,
     grants: State<'_, DialogGrants>,
     kind: ImportPickKind,
-) -> CmdResult<Option<String>> {
+) -> CmdResult<Option<ImportSelection>> {
     use tauri_plugin_dialog::DialogExt as _;
 
     let (title, filter_name, extensions) = import_pick_dialog(kind);
@@ -429,7 +452,7 @@ pub async fn pick_import_file(
 
     // Granted before the path is handed over, so the renderer never holds a
     // string no import command will accept.
-    grants
+    let (_, selection) = grants
         .grant_selection(&path, matches!(kind, ImportPickKind::OpenWhisprDatabase))
         .map_err(|e| fail("could not resolve the chosen path", e))?;
 
@@ -437,15 +460,17 @@ pub async fn pick_import_file(
     // screen shows this path to the person who picked it and derives the note
     // title from its file name, and Windows' verbatim `\\?\C:\...` form is not
     // something to put in front of anyone. `grant` already refused lossy names.
-    Ok(Some(path.display().to_string()))
+    Ok(Some(selection))
 }
 
-/// Let go of the files picked for import, because the page or the window that
-/// showed them has closed and nothing will import them.
+/// Release one unused selection on window close, or all on page teardown.
 ///
 /// Async, so that closing a file on a slow drive never holds up the window.
 #[tauri::command]
-pub async fn release_import_files(grants: State<'_, DialogGrants>) -> CmdResult<()> {
-    grants.release_all();
+pub async fn release_import_files(
+    grants: State<'_, DialogGrants>,
+    selection_id: Option<String>,
+) -> CmdResult<()> {
+    grants.release_selection(selection_id.as_deref());
     Ok(())
 }

@@ -114,6 +114,7 @@ import type {
   HotkeyMode,
   HotkeyReport,
   ImportPickKind,
+  ImportSelection,
   ImportReport,
   InputDevice,
   InstallProgress,
@@ -276,6 +277,7 @@ export type {
   HotkeyMode,
   HotkeyReport,
   ImportPickKind,
+  ImportSelection,
   ImportReport,
   InputDevice,
   InstallProgress,
@@ -1311,7 +1313,7 @@ export async function importOpenWhispr(path: string): Promise<ImportReport> {
 
 /**
  * Open a native "choose a file" dialog for one of the files `Notes > Upload`
- * needs, and return the path picked, or `null` if the user cancelled.
+ * needs, and return the path and its selection ID, or `null` if cancelled.
  *
  * The renderer has no independent way to obtain a path here -- there is no
  * filesystem or dialog capability, so the only path this screen can ever
@@ -1337,7 +1339,7 @@ export async function importOpenWhispr(path: string): Promise<ImportReport> {
  */
 export async function pickImportFile(
   kind: ImportPickKind,
-): Promise<string | null> {
+): Promise<ImportSelection | null> {
   return invoke("pick_import_file", { kind });
 }
 
@@ -1348,8 +1350,8 @@ export async function pickImportFile(
  * when the file has been imported or another is chosen in its place, but it can't see that the page
  * gave one up. A file left open keeps its drive from being ejected.
  */
-export async function releaseImportFiles(): Promise<void> {
-  return invoke("release_import_files");
+export async function releaseImportFiles(selectionId?: string): Promise<void> {
+  return invoke("release_import_files", { selectionId: selectionId ?? null });
 }
 
 /* ---------------------------------------------------------------- dictation */

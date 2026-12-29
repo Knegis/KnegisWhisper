@@ -636,7 +636,7 @@ test("a file chosen after the import page has closed is let go at once", async t
   await act(async () => root.unmount());
   root = undefined;
   calls.length = 0;
-  await act(async () => { chosen.resolve("C:\\fixture.mp4"); });
+  await act(async () => { chosen.resolve({ id: "late", path: "C:\\fixture.mp4" }); });
   assert.deepEqual(calls, ["release_import_files"]);
 });
 
@@ -683,6 +683,58 @@ test("closing the window forgets a chosen file, but not one that is being import
   assert.equal(button("Import and transcribe").disabled, false, "the same file can be tried again");
 });
 
+for (const active of ["media", "database"]) {
+  test(`closing during a ${active} import releases only the other selection`, async t => {
+    const { emit } = await import("@tauri-apps/api/event");
+    const { bridge, button } = await mountImport(t);
+    const answer = bridge.invoke;
+    const running = Promise.withResolvers();
+    const media = active === "media";
+    const released = [];
+    bridge.invoke = (command, args, ...rest) => {
+      if (command === "pick_import_file") return Promise.resolve(args.kind === "open-whispr-database"
+        ? { id: "db", path: "C:\\fixture\\second.db" } : { id: "audio", path: "C:\\fixture\\interview.m4a" });
+      if (command === (media ? "media_import_audio" : "import_openwhispr")) return running.promise;
+      if (command === "release_import_files") released.push(args?.selectionId);
+      return answer(command, args, ...rest);
+    };
+    const run = () => media ? button("Import and transcribe")
+      : [...host.querySelectorAll("button")].find(b => b.textContent.trim() === "Import");
+    await act(async () => button("Choose an audio file").click());
+    await act(async () => button("Choose transcriptions.db").click());
+    await act(async () => run().click());
+    await act(async () => { await emit("tauri://close-requested"); });
+    assert.doesNotMatch(host.textContent, media ? /second\.db/ : /interview\.m4a/);
+    assert.deepEqual(released, [media ? "db" : "audio"]);
+    await act(async () => { running.reject("try again"); });
+    assert.match(host.textContent, media ? /interview\.m4a/ : /second\.db/);
+    assert.equal(run().disabled, false);
+  });
+}
+
+test("closing the window releases a late pick without dropping an active retry", async t => {
+  const { emit } = await import("@tauri-apps/api/event");
+  const { bridge, button } = await mountImport(t);
+  const answer = bridge.invoke;
+  const [chosen, running] = [Promise.withResolvers(), Promise.withResolvers()];
+  const released = [];
+  bridge.invoke = (command, args, ...rest) => {
+    if (command === "pick_import_file" && args.kind === "open-whispr-database") return chosen.promise;
+    if (command === "media_import_audio") return running.promise;
+    if (command === "release_import_files") released.push(args?.selectionId);
+    return answer(command, args, ...rest);
+  };
+  await act(async () => button("Choose an audio file").click());
+  await act(async () => button("Import and transcribe").click());
+  await act(async () => button("Choose transcriptions.db").click());
+  await act(async () => { await emit("tauri://close-requested"); });
+  await act(async () => { chosen.resolve({ id: "late", path: "C:\\fixture\\late.db" }); });
+  assert.deepEqual(released, ["late"]);
+  assert.doesNotMatch(host.textContent, /late\.db/);
+  await act(async () => { running.reject("try again"); });
+  assert.equal(button("Import and transcribe").disabled, false);
+});
+
 test("a file chosen while another is imported is still chosen when that one is done", async t => {
   const { bridge, button } = await mountImport(t);
   const answer = bridge.invoke;
@@ -693,7 +745,7 @@ test("a file chosen while another is imported is still chosen when that one is d
   // The dialog is open when the import of the first file starts.
   await act(async () => button("Choose a video file").click());
   await act(async () => button("Import and transcribe").click());
-  await act(async () => { chosen.resolve("C:\\fixture\\second.mp4"); });
+  await act(async () => { chosen.resolve({ id: "second", path: "C:\\fixture\\second.mp4" }); });
   await act(async () => { running.resolve({ noteId: 1 }); });
   assert.match(host.textContent, /second\.mp4/);
   assert.equal(button("Import and transcribe").disabled, false);

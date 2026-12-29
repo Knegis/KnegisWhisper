@@ -3232,7 +3232,10 @@ A fixture summary of "${note.title}", written without a model.
   media_import_status: () => SIDECARS,
   media_import_snapshot: () => latestImportSnapshot,
   media_import_install_sidecar: () => null,
-  pick_import_file: () => "C:\\Users\\dev\\Music\\interview.m4a",
+  pick_import_file: ({ kind }) => ({
+    id: crypto.randomUUID(),
+    path: kind === "open-whispr-database" ? "C:\\Users\\dev\\transcriptions.db" : "C:\\Users\\dev\\Music\\interview.m4a",
+  }),
   release_import_files: () => null,
   media_import_audio: () =>
     fixtureImport({
