@@ -232,6 +232,42 @@ async fn status_counts_loss_and_checks_space_through_repeated_write_failures() {
     within(h.runtime.stop()).await.unwrap();
 }
 
+/// A device can stop supplying audio before it signals a loss. Until we have
+/// samples to write again, an empty drain cannot establish that the disk works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_drains_do_not_announce_recovery_after_a_failed_write() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(1).await;
+    h.rig.edit(|s| s.write_error = Some(ErrorKind::StorageFull));
+    h.drain(1).await;
+    let failed = h.runtime.status().await.recording_file;
+    assert_eq!(failed.failing, Some(WriteFailure::DiskFull));
+    assert!((failed.unwritten_seconds - 1.0).abs() < 1e-9);
+
+    h.rig.edit(|s| {
+        s.mic_per_drain = 0;
+        s.system_per_drain = 0;
+    });
+    h.drain(2).await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.lost_sources.microphone, None);
+    assert_eq!(status.recording_file, failed);
+
+    // Freeing space cannot be confirmed until a nonempty write succeeds.
+    h.rig.edit(|s| s.write_error = None);
+    h.drain(2).await;
+    let status = h.runtime.status().await;
+    assert_eq!(status.lost_sources.microphone, None);
+    assert_eq!(status.recording_file, failed);
+    h.rig.edit(|s| s.mic_per_drain = SECOND);
+    h.drain(1).await;
+    let recovered = h.runtime.status().await.recording_file;
+    assert_eq!(recovered.failing, None);
+    assert!((recovered.unwritten_seconds - 1.0).abs() < 1e-9);
+    within(h.runtime.stop()).await.unwrap();
+}
+
 /// Nothing is lost while nothing is recorded, and then the screens have to say
 /// that the microphone is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

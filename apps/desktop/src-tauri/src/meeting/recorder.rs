@@ -902,7 +902,13 @@ fn record<D: Devices>(
             changed
         });
         let before = *file.borrow();
-        let failing = written.as_ref().err().map(WriteFailure::from);
+        let failing = match &written {
+            Err(error) => Some(WriteFailure::from(error)),
+            // An empty mix never touches the file. Keep the last failure
+            // until a write succeeds or confirmed input loss takes priority.
+            Ok(()) if mixed.is_empty() && now.microphone.is_none() => before.failing,
+            Ok(()) => None,
+        };
         let minutes_left = if look_in == 0 || before.failing != failing {
             look_in = LOOK_EVERY;
             devices

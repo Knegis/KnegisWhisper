@@ -141,7 +141,9 @@ maintained in place rather than appended to, because its purpose is to be curren
     next space typed there could hide the window again.
   - A meeting doesn't start with room for less than five minutes. During a write failure all three
     views show the reason, the loss and any space estimate under an hour. The API counts every failed
-    write. The windows refresh the loss about every five seconds, with the changing figures outside
+    write. A gap without samples keeps the warning until a real write succeeds or the recorder
+    confirms that the microphone is missing. The latter gets its own warning.
+    The windows refresh the loss about every five seconds, with the changing figures outside
     the panel's live announcement. When saving works, the small window warns only under ten minutes
     so the warning leaves room for the capture and caption status (KNEG-783).
   - A start that fails after Record was pressed on a meeting offer now leaves the offer on screen,

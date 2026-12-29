@@ -526,7 +526,7 @@ export function recordingFileLine(file: import("../generated/ipc-types.js").Reco
       : "The audio isn’t being saved because writing to the disk failed. The app keeps trying.";
     return [reason, recordingFileLoss(file)].filter(Boolean).join(" ");
   }
-  // An empty drain clears the write error without proving that saving resumed.
+  // Confirmed input loss can replace the disk warning before the next write.
   const resumed = sourceLost ? "Captions stopped." : "Saving again, without captions.";
   const { seconds, amount } = lossAmount(file.unwrittenSeconds);
   const missing = file.unwrittenSeconds > 0
