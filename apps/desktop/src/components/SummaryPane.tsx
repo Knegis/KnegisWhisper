@@ -27,11 +27,12 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
   onSetup: (target: SummarySetupTarget) => Promise<void>;
   onSource: (row: number) => void;
   onSaveStatus?: (status: AutosaveStatus) => void;
+  onEdit: () => void;
   readOnly?: boolean;
   source: object;
   onState: (summary: SummaryState | null) => void;
 }>(function SummaryPane({
-  noteId, visible, hasTranscript, focusOnReady, onSetup, onSource, onSaveStatus, readOnly = false, source, onState,
+  noteId, visible, hasTranscript, focusOnReady, onSetup, onSource, onSaveStatus, onEdit, readOnly = false, source, onState,
 }, ref) {
   const actionRef = useRef<HTMLButtonElement>(null);
   const focusedReturn = useRef(false);
@@ -255,6 +256,7 @@ export const SummaryPane = forwardRef<SummaryPaneHandle, {
     {state?.content != null && <NoteEditor readOnly={readOnly} key={editorKey} noteId={noteId} summary initialContent={state.content} onReady={text => saver.ready(text)} onChange={content => {
       // Every change, an undo included, is the latest value. One that storage already holds,
       // with no write in flight and the last outcome known, cancels what is queued (X-5).
+      onEdit();
       summaryDraft.current = content; editVersion.current += 1;
       if (!autosave.isSaving() && saver.settles(content)) { autosave.markSaved(); dirty.current = false; saveFailure.current = null; return; }
       dirty.current = true; autosave.schedule({ content });

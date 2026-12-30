@@ -559,8 +559,13 @@ saved, and `notes_update` writes only if the note still holds them
 (`notes::update_if_unchanged`). If the note doesn't, nothing is written and the note
 says it was changed outside this window. It offers two choices:
 
-* **Reload note** reads the stored version again and drops what was typed.
+* **Reload note** saves any separate summary draft, reads the stored version again
+  and drops the conflicted title and body.
 * **Keep my version** saves what was typed over the other change.
+
+Typing in the title, body or summary while reloading or switching notes cancels
+the switch. The draft stays open, including any failed save, until the writer
+tries again. A failed summary save also leaves the editor open.
 
 A title save is checked against the title only, so an API edit to the text doesn't
 hold up a rename.
