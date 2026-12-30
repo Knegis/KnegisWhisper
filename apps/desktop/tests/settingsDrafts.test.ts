@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SettingsDraftRegistry, answerQuit, type QuitAnswer } from "../src/lib/settingsDrafts.js";
+import { SettingsDraftRegistry, answerQuit, waitForQuitWrite, type QuitAnswer } from "../src/lib/settingsDrafts.js";
 
 // KNEG-597: Quit from the tray exited without asking the main window, so a
 // note edit whose save had failed was lost.
@@ -11,12 +11,12 @@ test("Quit saves an edit still waiting to save, and asks about one whose save fa
     return done.then(() => ({ replies, asked }));
   };
 
-  // Nothing unsaved, or an edit that saves when settled: quit at once.
+  // Even a clean form can have a write in flight. Acknowledge without showing the window.
   const clean = new SettingsDraftRegistry();
-  assert.deepEqual((await answers(clean, true)).replies, ["quit"]);
+  assert.deepEqual((await answers(clean, true)).replies, ["saving", "quit"]);
   const waiting = new SettingsDraftRegistry(); let pending = true;
   waiting.register("note", { label: "Note “Fixture”", dirty: () => pending, settle: async () => { pending = false; }, save: async () => {}, discard: () => { pending = false; } });
-  assert.deepEqual((await answers(waiting, true)).replies, ["quit"]);
+  assert.deepEqual((await answers(waiting, true)).replies, ["saving", "quit"]);
 
   // A failed save stays dirty after settling: say so first, then answer as the person did.
   const failed = () => {
@@ -24,8 +24,108 @@ test("Quit saves an edit still waiting to save, and asks about one whose save fa
     registry.register("note", { label: "Note “Fixture”", dirty: () => true, settle: async () => {}, save: async () => { throw new Error("note write failed"); }, discard: () => {} });
     return registry;
   };
-  assert.deepEqual(await answers(failed(), true), { replies: ["asking", "quit"], asked: 1 });
-  assert.deepEqual(await answers(failed(), false), { replies: ["asking", "stay"], asked: 1 });
+  assert.deepEqual(await answers(failed(), true), { replies: ["saving", "asking", "quit"], asked: 1 });
+  assert.deepEqual(await answers(failed(), false), { replies: ["saving", "asking", "stay"], asked: 1 });
+});
+
+test("Quit acknowledges before waiting for a blocked write, then checks for newer edits", async () => {
+  const registry = new SettingsDraftRegistry();
+  const replies: QuitAnswer[] = [];
+  let release!: () => void, edited = false;
+  const write = new Promise<void>(resolve => { release = resolve; });
+  registry.register("note", {
+    label: "Note", dirty: () => edited,
+    settle: () => { assert.deepEqual(replies, ["saving"]); return write; },
+    save: async () => {}, discard: () => {},
+  });
+  const done = answerQuit(registry, async () => false, async reply => { replies.push(reply); });
+  await Promise.resolve();
+  assert.deepEqual(replies, ["saving"]);
+  edited = true;
+  release();
+  await done;
+  assert.deepEqual(replies, ["saving", "asking", "stay"]);
+});
+
+test("Quit also waits for a clean form that starts writing while another form settles", async () => {
+  const registry = new SettingsDraftRegistry();
+  const replies: QuitAnswer[] = [];
+  let releaseFirst!: () => void, releaseSecond!: () => void;
+  const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const clean = { label: "Device", dirty: () => false, save: async () => {}, discard: () => {} };
+  registry.register("device", { ...clean, settle: async () => {} });
+  registry.register("preferences", { ...clean, label: "Preferences", settle: () => first });
+  const done = answerQuit(registry, async () => true, async reply => { replies.push(reply); });
+  await Promise.resolve();
+  registry.trackWrite(second);
+  releaseFirst();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(replies, ["saving"]);
+  releaseSecond();
+  await done;
+  assert.deepEqual(replies, ["saving", "quit"]);
+});
+
+test("a stalled or rejected write reports a stall and a late result cannot ask or exit", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const reject of [false, true]) {
+    const registry = new SettingsDraftRegistry();
+    const replies: QuitAnswer[] = [];
+    let release!: () => void;
+    const write = new Promise<void>(resolve => { release = resolve; });
+    registry.register("form", {
+      label: "Form", dirty: () => true,
+      settle: () => reject ? Promise.reject(new Error("busy")) : write,
+      save: async () => {}, discard: () => {},
+    });
+    let prompts = 0;
+    const done = answerQuit(registry, async () => { prompts++; return true; }, async reply => { replies.push(reply); });
+    await Promise.resolve();
+    if (!reject) t.mock.timers.tick(15_000);
+    await done;
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(prompts, 0);
+    assert.deepEqual(replies, ["saving", "stalled"]);
+  }
+});
+
+test("a stalled decision cannot exit late, discard a new draft or submit another form", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const save of [true, false]) {
+    const registry = new SettingsDraftRegistry();
+    let release!: () => void, attempts = 0, deciding = false;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const replies: QuitAnswer[] = [];
+    for (const label of ["first", "second"]) registry.register(label, {
+      label, dirty: () => true,
+      settle: async () => { if (!save && deciding) await blocked; },
+      save: async () => { attempts++; await blocked; }, discard: () => { attempts++; },
+    });
+    const done = answerQuit(registry, async () => {
+      deciding = true;
+      await waitForQuitWrite(signal => save ? registry.save(signal) : registry.discard(signal));
+      return true;
+    }, async reply => { replies.push(reply); });
+    for (let step = 0; step < 3; step++) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(1);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(replies, ["saving", "asking"]);
+    assert.equal(attempts, save ? 1 : 0);
+    t.mock.timers.tick(15_000);
+    await done;
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, save ? 1 : 0);
+    assert.deepEqual(replies, ["saving", "asking", "stalled"]);
+  }
 });
 
 test("navigation waits for an automatic write and observes its acknowledgment", async () => {

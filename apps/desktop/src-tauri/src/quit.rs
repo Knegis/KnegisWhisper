@@ -39,6 +39,8 @@ const KEEP_RECORDING: &str = "Keep recording";
 const WHEN_SAVED: &str = "Quit when saved";
 const QUIT_NOW: &str = "Quit now";
 const CANCEL: &str = "Cancel";
+const RETRY_QUIT: &str = "Try again";
+const QUIT_UNSAVED: &str = "Quit without saving";
 
 /// How often a Quit that is waiting for a meeting looks again.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
@@ -53,9 +55,11 @@ const NOTES_FLUSHED: &str = "meeting-notes-flushed";
 /// second (KNEG-597).
 const UNSAVED_WORK: &str = "unsaved-work-quit";
 const UNSAVED_ANSWER: &str = "unsaved-work-quit-answer";
-/// How long the main window has to answer at all. Once it says it is asking,
-/// Quit waits for the person.
+/// A window that has never answered may be unavailable.
 const UNSAVED_WITHIN: Duration = Duration::from_secs(5);
+/// Backstop if the renderer disappears after acknowledging. The window
+/// normally reports the stall after waiting 15 seconds for writes.
+const SAVE_WITHIN: Duration = Duration::from_secs(30);
 
 /// How many meetings have been stopped without becoming a note.
 ///
@@ -142,6 +146,7 @@ enum Phase {
 struct Requests {
     phase: Phase,
     waits: u64,
+    unconfirmed: bool,
 }
 
 impl Requests {
@@ -149,6 +154,7 @@ impl Requests {
         Self {
             phase: Phase::Idle,
             waits: 0,
+            unconfirmed: false,
         }
     }
 
@@ -191,6 +197,18 @@ impl Requests {
 
     fn leave(&mut self) {
         self.phase = Phase::Leaving;
+    }
+
+    /// A retry uses a fresh message ID. Silence on that new channel cannot
+    /// override an earlier acknowledgment of unconfirmed work.
+    fn resolve_drafts(&mut self, response: Option<DraftDecision>) -> DraftDecision {
+        let decision = response.unwrap_or(if self.unconfirmed {
+            DraftDecision::Stalled
+        } else {
+            DraftDecision::Quit
+        });
+        self.unconfirmed = decision != DraftDecision::Quit;
+        decision
     }
 }
 
@@ -285,6 +303,10 @@ pub async fn flush_typed_notes(app: &AppHandle, within: Duration) -> Result<(), 
 /// What the main window says about its unsaved work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unsaved {
+    /// The window is responsive and is checking pending writes.
+    Saving,
+    /// The window could not confirm the save.
+    Stalled,
     /// Nothing is left unsaved, or the person chose Save or Discard.
     Quit,
     /// The person chose Stay, or a question was already open there.
@@ -301,6 +323,8 @@ fn unsaved_reply(payload: &str, id: &str) -> Option<Unsaved> {
         return None;
     }
     match reply.get("answer")?.as_str()? {
+        "saving" => Some(Unsaved::Saving),
+        "stalled" => Some(Unsaved::Stalled),
         "quit" => Some(Unsaved::Quit),
         "stay" => Some(Unsaved::Stay),
         "asking" => Some(Unsaved::Asking),
@@ -308,40 +332,55 @@ fn unsaved_reply(payload: &str, id: &str) -> Option<Unsaved> {
     }
 }
 
-/// Whether Quit goes on, from the main window's answers. `show` brings the
-/// window forward when it asks the person, who is then waited for without a
-/// deadline, as the meeting questions wait. No answer within `within` goes
-/// on: a window that cannot answer cannot save either, and a Quit that never
-/// quits is the worse fault.
+#[derive(Debug, PartialEq, Eq)]
+enum DraftDecision {
+    Quit,
+    Stay,
+    Stalled,
+}
+
+/// None means no acknowledgment for this request. Once a save is pending
+/// we need explicit permission. A person answering has no deadline.
 async fn decide(
     answers: &mut tokio::sync::mpsc::UnboundedReceiver<Unsaved>,
     show: impl FnOnce(),
     within: Duration,
-) -> bool {
-    match tokio::time::timeout(within, answers.recv()).await {
-        Ok(Some(Unsaved::Quit)) => true,
-        Ok(Some(Unsaved::Stay)) => false,
-        Ok(Some(Unsaved::Asking)) => {
+    save_within: Duration,
+) -> Option<DraftDecision> {
+    let Ok(Some(first)) = tokio::time::timeout(within, answers.recv()).await else {
+        tracing::warn!("the main window didn't answer about unsaved work");
+        return None;
+    };
+    let answer = if first == Unsaved::Saving {
+        tokio::time::timeout(save_within, answers.recv())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(Unsaved::Stalled)
+    } else {
+        first
+    };
+    Some(match answer {
+        Unsaved::Quit => DraftDecision::Quit,
+        Unsaved::Stay => DraftDecision::Stay,
+        Unsaved::Stalled | Unsaved::Saving => DraftDecision::Stalled,
+        Unsaved::Asking => {
             show();
             loop {
                 match answers.recv().await {
-                    Some(Unsaved::Quit) | None => return true,
-                    Some(Unsaved::Stay) => return false,
-                    Some(Unsaved::Asking) => {}
+                    Some(Unsaved::Quit) => break DraftDecision::Quit,
+                    Some(Unsaved::Stay) => break DraftDecision::Stay,
+                    Some(Unsaved::Stalled) | None => break DraftDecision::Stalled,
+                    Some(Unsaved::Asking | Unsaved::Saving) => {}
                 }
             }
         }
-        Ok(None) | Err(_) => {
-            tracing::warn!("the main window didn't answer about unsaved work; quitting");
-            true
-        }
-    }
+    })
 }
 
 /// Ask the main window to save what is unsaved in it, as a page switch does,
-/// and to ask the person about an edit whose save failed (KNEG-597). `true`
-/// when Quit may go on.
-async fn settle_unsaved_work(app: &AppHandle) -> bool {
+/// and to ask the person about an edit whose save failed (KNEG-597).
+async fn settle_unsaved_work(app: &AppHandle) -> Option<DraftDecision> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = format!("quit-unsaved-{}", NEXT.fetch_add(1, Ordering::Relaxed));
 
@@ -355,13 +394,14 @@ async fn settle_unsaved_work(app: &AppHandle) -> bool {
     let go_on = match app.emit_to("main", UNSAVED_WORK, serde_json::json!({ "requestId": id })) {
         Err(error) => {
             tracing::warn!(%error, "the main window could not be asked about unsaved work");
-            true
+            None
         }
         Ok(()) => {
             decide(
                 &mut answers,
                 || crate::tray::show_dashboard(app),
                 UNSAVED_WITHIN,
+                SAVE_WITHIN,
             )
             .await
         }
@@ -370,16 +410,77 @@ async fn settle_unsaved_work(app: &AppHandle) -> bool {
     go_on
 }
 
-/// Exit once the main window has saved or settled its unsaved work; stay
-/// open, and say so in the tray, when the person chose Stay there.
-async fn exit_when_settled(app: &AppHandle) {
-    requests().leave();
-    if settle_unsaved_work(app).await {
+/// A meeting can start while we wait for a draft. Only an explicit Quit
+/// now allows leaving while a meeting is being saved.
+async fn exit_after_drafts(app: &AppHandle, quit_during_save: bool) {
+    let meetings = app.state::<Arc<MeetingRuntime>>().inner().clone();
+    let current = step(meetings.state().await);
+    if current == Step::Exit || (quit_during_save && current == Step::AskSaving) {
         exit(app);
     } else {
-        tracing::info!("quit was given up for unsaved work");
-        requests().stay();
-        crate::tray::quit_waiting(app, false);
+        stay_open(
+            app,
+            "A meeting is now active. KnegisWhisper stayed open to protect it.",
+        );
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StalledChoice {
+    Retry,
+    Discard,
+    Stay,
+}
+
+fn stalled_choice(pressed: &MessageDialogResult) -> StalledChoice {
+    match pressed {
+        MessageDialogResult::Custom(label) if label == RETRY_QUIT => StalledChoice::Retry,
+        MessageDialogResult::Custom(label) if label == QUIT_UNSAVED => StalledChoice::Discard,
+        _ => StalledChoice::Stay,
+    }
+}
+
+/// Keep the tray locked to this decision until the question is answered.
+async fn exit_when_settled(app: &AppHandle, quit_during_save: bool) {
+    requests().leave();
+    let response = settle_unsaved_work(app).await;
+    let decision = requests().resolve_drafts(response);
+    match decision {
+        DraftDecision::Quit => exit_after_drafts(app, quit_during_save).await,
+        DraftDecision::Stay => {
+            requests().stay();
+            crate::tray::quit_waiting(app, false);
+        }
+        DraftDecision::Stalled => {
+            crate::tray::quit_waiting(app, false);
+            crate::tray::show_dashboard(app);
+            let handle = app.clone();
+            app.dialog()
+                .message(
+                    "KnegisWhisper couldn't confirm that your changes were saved. A save may \
+                    still finish. Choose Stay to review or copy your draft. Quitting without \
+                    saving can lose your changes.",
+                )
+                .title("Save not confirmed")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::YesNoCancelCustom(
+                    RETRY_QUIT.into(),
+                    QUIT_UNSAVED.into(),
+                    "Stay".into(),
+                ))
+                .show_with_result(move |pressed| match stalled_choice(&pressed) {
+                    StalledChoice::Stay => requests().stay(),
+                    StalledChoice::Retry => {
+                        requests().stay();
+                        request(&handle);
+                    }
+                    StalledChoice::Discard => {
+                        tauri::async_runtime::spawn(async move {
+                            exit_after_drafts(&handle, quit_during_save).await;
+                        });
+                    }
+                });
+        }
     }
 }
 
@@ -396,7 +497,7 @@ pub fn request(app: &AppHandle) {
         // while it is open is not missed.
         let before = ended_without_note();
         match step(meetings.state().await) {
-            Step::Exit => exit_when_settled(&app).await,
+            Step::Exit => exit_when_settled(&app, false).await,
             Step::AskRecording => ask(
                 &app,
                 before,
@@ -444,7 +545,7 @@ fn act(app: &AppHandle, answer: Answer, before: u64) {
         }
         Answer::Now => {
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { exit_when_settled(&app).await });
+            tauri::async_runtime::spawn(async move { exit_when_settled(&app, true).await });
         }
         Answer::StopAndSave | Answer::WhenSaved => {
             let wait = requests().wait();
@@ -480,7 +581,7 @@ fn act(app: &AppHandle, answer: Answer, before: u64) {
                     return;
                 }
                 if requests().claim(wait) {
-                    exit_when_settled(&app).await;
+                    exit_when_settled(&app, false).await;
                 }
             });
         }
@@ -534,6 +635,28 @@ mod tests {
         assert_eq!(step(MeetingState::Stalled), Step::AskRecording);
         // The defect: this exited, and the meeting had no note.
         assert_eq!(step(MeetingState::Finishing), Step::AskSaving);
+    }
+
+    #[test]
+    fn a_stalled_save_needs_an_explicit_discard_to_exit() {
+        use MessageDialogResult::{Cancel, Custom, No, Yes};
+        for pressed in [
+            Cancel,
+            Yes,
+            No,
+            Custom("Stay".into()),
+            Custom(QUIT_NOW.into()),
+        ] {
+            assert_eq!(stalled_choice(&pressed), StalledChoice::Stay);
+        }
+        assert_eq!(
+            stalled_choice(&Custom(RETRY_QUIT.into())),
+            StalledChoice::Retry
+        );
+        assert_eq!(
+            stalled_choice(&Custom(QUIT_UNSAVED.into())),
+            StalledChoice::Discard
+        );
     }
 
     #[test]
@@ -675,6 +798,14 @@ mod tests {
         let reply =
             |answer: &str| format!(r#"{{"requestId":"quit-unsaved-2","answer":"{answer}"}}"#);
         assert_eq!(
+            unsaved_reply(&reply("saving"), "quit-unsaved-2"),
+            Some(Unsaved::Saving)
+        );
+        assert_eq!(
+            unsaved_reply(&reply("stalled"), "quit-unsaved-2"),
+            Some(Unsaved::Stalled)
+        );
+        assert_eq!(
             unsaved_reply(&reply("quit"), "quit-unsaved-2"),
             Some(Unsaved::Quit)
         );
@@ -710,29 +841,100 @@ mod tests {
 
         // Nothing unsaved: it says so at once, and the window stays hidden.
         let (_sender, mut answers) = answered(&[Unsaved::Quit]);
-        assert!(decide(&mut answers, show, within).await);
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Quit)
+        );
         assert_eq!(shown.load(Ordering::SeqCst), 0);
 
         // A failed save: the window is shown for the question, and Quit
         // waits for the person, however long they take.
-        let (_sender, mut answers) = answered(&[Unsaved::Asking, Unsaved::Stay]);
-        assert!(!decide(&mut answers, show, within).await);
+        let (_sender, mut answers) = answered(&[Unsaved::Saving, Unsaved::Asking, Unsaved::Stay]);
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Stay)
+        );
         assert_eq!(shown.load(Ordering::SeqCst), 1);
         let (sender, mut answers) = answered(&[Unsaved::Asking]);
         let later = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(60)).await;
             sender.send(Unsaved::Quit).unwrap();
         });
-        assert!(decide(&mut answers, show, within).await);
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Quit)
+        );
         later.await.unwrap();
 
         // Stay without being asked: a question was already open there.
         let (_sender, mut answers) = answered(&[Unsaved::Stay]);
-        assert!(!decide(&mut answers, show, within).await);
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Stay)
+        );
 
-        // A window that can't answer can't save either: Quit goes on.
+        // A window that has never responded gets the silent-window fallback.
         let (_sender, mut answers) = answered(&[]);
-        assert!(decide(&mut answers, show, within).await);
+        let silence = decide(&mut answers, show, within, within).await;
+        assert_eq!(silence, None);
+        assert_eq!(Requests::new().resolve_drafts(silence), DraftDecision::Quit);
+    }
+
+    #[test]
+    fn retry_after_stall_cannot_mistake_a_missing_window_for_permission() {
+        let mut requests = Requests::new();
+        requests.leave();
+        assert_eq!(
+            requests.resolve_drafts(Some(DraftDecision::Stalled)),
+            DraftDecision::Stalled
+        );
+        requests.stay();
+        assert!(requests.begin());
+        requests.leave();
+        assert_eq!(requests.resolve_drafts(None), DraftDecision::Stalled);
+        assert_eq!(
+            requests.resolve_drafts(Some(DraftDecision::Quit)),
+            DraftDecision::Quit
+        );
+    }
+
+    #[tokio::test]
+    async fn acknowledged_saves_cannot_time_out_into_an_exit() {
+        let within = Duration::from_millis(10);
+        let (sender, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        sender.send(Unsaved::Saving).unwrap();
+        let shown = AtomicUsize::new(0);
+        let show = || {
+            shown.fetch_add(1, Ordering::SeqCst);
+        };
+        // A slow success should take longer than the original deadline and stay hidden.
+        let decision = decide(&mut answers, show, within, Duration::from_secs(2));
+        tokio::pin!(decision);
+        assert!(tokio::time::timeout(within * 2, &mut decision)
+            .await
+            .is_err());
+        sender.send(Unsaved::Quit).unwrap();
+        assert_eq!(decision.await, Some(DraftDecision::Quit));
+        assert_eq!(shown.load(Ordering::SeqCst), 0);
+
+        let (sender, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        sender.send(Unsaved::Saving).unwrap();
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Stalled)
+        );
+        sender.send(Unsaved::Saving).unwrap();
+        sender.send(Unsaved::Stalled).unwrap();
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Stalled)
+        );
+        sender.send(Unsaved::Saving).unwrap();
+        drop(sender);
+        assert_eq!(
+            decide(&mut answers, show, within, within).await,
+            Some(DraftDecision::Stalled)
+        );
     }
 
     #[tokio::test]
