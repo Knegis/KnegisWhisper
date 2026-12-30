@@ -43,10 +43,14 @@ pub struct Transcript {
     ///
     /// Empty for every provider that answers with prose and for a local engine
     /// that was not asked for timings, which is all of them but media import.
-    /// An empty list means *no timings were reported* -- never "the recording
+    /// An empty list means no reliable timings are available, never "the recording
     /// was one utterance", which is the claim a single synthesised segment
     /// spanning the whole file would make.
     pub segments: Vec<crate::local::TimedSegment>,
+    /// Keep a timing disagreement distinct from an ordinary untimed reply
+    /// until import saves the note. This is internal to the local pipeline.
+    #[serde(skip)]
+    pub timing_mismatch: bool,
 }
 
 /// Why a transcription failed.
@@ -236,6 +240,7 @@ impl<'a> Executor<'a> {
             model: None,
             // Any timings would be from a part's start, not the recording's.
             segments: Vec::new(),
+            timing_mismatch: false,
         };
         let mut waiting = std::collections::VecDeque::from(parts);
         while let Some(part) = waiting.pop_front() {
@@ -358,23 +363,21 @@ impl<'a> Executor<'a> {
 
         // No size check: there is no upload. The recording length cap belongs to
         // capture, where it can stop the recording rather than discard it.
+        let local_transcript = |text, segments, timing_mismatch| Transcript {
+            text,
+            provider: "local".to_owned(),
+            model: local.model_name(),
+            segments,
+            timing_mismatch,
+        };
         match local
             .transcribe_languages(wav, languages, self.local_prompt)
             .await
             .map_err(|detail| TranscriptionError::LocalFailed { detail })?
         {
-            Inference::Text(text) => Ok(Transcript {
-                text,
-                provider: "local".to_owned(),
-                model: local.model_name(),
-                segments: Vec::new(),
-            }),
-            Inference::Timed { text, segments } => Ok(Transcript {
-                text,
-                provider: "local".to_owned(),
-                model: local.model_name(),
-                segments,
-            }),
+            Inference::Text(text) => Ok(local_transcript(text, Vec::new(), false)),
+            Inference::TimingMismatch(text) => Ok(local_transcript(text, Vec::new(), true)),
+            Inference::Timed { text, segments } => Ok(local_transcript(text, segments, false)),
             Inference::Empty => Err(TranscriptionError::LocalEmpty),
             Inference::Rejected { status, body } => Err(TranscriptionError::LocalFailed {
                 detail: format!("HTTP {status}: {body}"),
@@ -687,6 +690,7 @@ pub fn interpret_response(
         // provider that reports segments would be a reason to read them here,
         // not a reason to invent one.
         segments: Vec::new(),
+        timing_mismatch: false,
         text: text.trim().to_owned(),
         provider: provider.to_owned(),
         // Prefer what the provider says it used over what we asked for.

@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A language interval can have complete text but conflicting timings.
+/// Only intervals that actually used the live captions affect provenance.
+pub(super) struct IntervalTranscript {
+    pub(super) segments: Vec<kw_notes_core::Segment>,
+    pub(super) partial_note: Option<String>,
+    pub(super) notice: Option<notes::PassNotice>,
+}
+
 impl MeetingRuntime {
     /// Save the streaming transcript or recover from the recording, then write the note.
     ///
@@ -73,7 +81,7 @@ impl MeetingRuntime {
                         .whole_pass_model
                         .as_deref()
                         .ok_or("The live speech model is unavailable.")?;
-                    let (rows, warning) = self
+                    let intervals = self
                         .transcribe_changes(
                             &finished.path,
                             model,
@@ -81,8 +89,8 @@ impl MeetingRuntime {
                             notes::running_segments(&transcript),
                         )
                         .await?;
-                    partial_note = warning;
-                    return Ok((rows, None));
+                    partial_note = intervals.partial_note;
+                    return Ok((intervals.segments, intervals.notice));
                 }
                 match self
                     .transcribe_whole(
@@ -215,25 +223,27 @@ impl MeetingRuntime {
         }
     }
 
-    /// Transcribe the finished recording in one request, on `chosen_model` when
-    /// one was chosen for this meeting.
+    /// Preserve the source and timing notices of a pass across language changes.
     pub(super) async fn transcribe_changes(
         &self,
         path: &std::path::Path,
         model: &str,
         changes: &[kw_meeting_core::language::Change],
         live: Vec<kw_notes_core::Segment>,
-    ) -> Result<(Vec<kw_notes_core::Segment>, Option<String>), String> {
+    ) -> Result<IntervalTranscript, String> {
         self.progress_stage(FinalisationStage::TranscribingRecording)
             .await;
         if let Some(seam) = &self.seams.whole_pass {
-            return Ok((
-                seam.transcribe(path, Some(model), changes)
-                    .await?
-                    .map(|pass| unlabelled(&pass, false).0)
-                    .unwrap_or_default(),
-                None,
-            ));
+            let (segments, notice) = seam
+                .transcribe(path, Some(model), changes)
+                .await?
+                .map(|pass| unlabelled(&pass, false))
+                .unwrap_or_default();
+            return Ok(IntervalTranscript {
+                segments,
+                notice,
+                partial_note: None,
+            });
         }
         let _usage = self.meeting_server.begin_on(model).await?;
         let port = self
@@ -255,7 +265,13 @@ impl MeetingRuntime {
             correction::audio::open(path).map_err(|_| "Could not open the saved recording.")?;
         correction::audio::recognize_plan(file, &engine, changes, live)
             .await
-            .map(|result| (result.segments, result.incomplete))
+            .map(|result| IntervalTranscript {
+                segments: result.segments,
+                partial_note: result.incomplete,
+                notice: result
+                    .timing_mismatch
+                    .then_some(notes::PassNotice::TimingMismatch),
+            })
             .map_err(|err| format!("Could not verify every language interval ({err:?})."))
     }
 
@@ -270,7 +286,6 @@ impl MeetingRuntime {
         if let Some(seam) = &self.seams.whole_pass {
             return seam.transcribe(path, chosen_model, changes).await;
         }
-        use kw_transcription_core::local::Inference;
 
         // This pass's use of the whisper server, held until its one request is
         // answered, so a model change can't stop the server under it
@@ -349,30 +364,6 @@ impl MeetingRuntime {
             .first()
             .map(|change| change.language.as_str())
             .filter(|code| !code.is_empty());
-        match engine.transcribe(wav, language, None).await? {
-            // Timings are kept when the engine produced them and the note is
-            // no worse without them. Until 2026-09-01 both arms collapsed to
-            // one string, with a comment saying this pass "is not asked for
-            // timings" -- true then, and the reason speaker labels had nothing
-            // to attach to. Until 2026-09-26 it was still not asked for them
-            // on whisper: the server was built bare, so the request said
-            // `json` and `Text` came back every time (KNEG-326; see
-            // `whisper_for_note`). `Text` remains a possible answer from an
-            // engine that reports no timings, so an empty `timings` stays an
-            // ordinary state rather than a fault, and `labelled` says so on
-            // the note.
-            Inference::Timed { text, segments } if !text.trim().is_empty() => Ok(Some(WholePass {
-                text,
-                timings: segments,
-            })),
-            Inference::Text(text) if !text.trim().is_empty() => Ok(Some(WholePass {
-                text,
-                timings: Vec::new(),
-            })),
-            Inference::Text(_) | Inference::Timed { .. } | Inference::Empty => Ok(None),
-            Inference::Rejected { status, body } => {
-                Err(format!("the local server answered {status}: {body}"))
-            }
-        }
+        WholePass::from_inference(engine.transcribe(wav, language, None).await?)
     }
 }

@@ -1508,6 +1508,7 @@ impl TranscribeWhole for FakeWholePass {
             Whole::Text(text) => Ok(Some(WholePass {
                 text: text.to_owned(),
                 timings: Vec::new(),
+                timing_mismatch: false,
             })),
             Whole::Fails(reason) => Err(reason.to_owned()),
         };

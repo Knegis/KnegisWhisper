@@ -3,6 +3,7 @@ fn transcript(timed: bool) -> kw_transcription_core::Transcript {
     kw_transcription_core::Transcript {
         text: "hello".to_owned(),
         provider: "fixture".to_owned(),
+        timing_mismatch: false,
         model: None,
         segments: if timed {
             vec![kw_transcription_core::local::TimedSegment {
@@ -190,6 +191,45 @@ async fn native_audio_video_import_pipeline() {
     let outcome = tokio::spawn(result).await;
     server.stop(&pids).await.unwrap();
     outcome.unwrap();
+}
+
+#[tokio::test]
+async fn missing_timed_text_cannot_replace_the_import_or_its_recording() {
+    for already_checked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let original = fixture(dir.path());
+        let db = Db::open_in_memory().await.unwrap();
+        let mut reply = transcript(!already_checked);
+        reply.text = "hello. Do not send.".to_owned();
+        reply.timing_mismatch = already_checked;
+        let result = save_import(
+            &db,
+            reply,
+            MediaImportSource::Audio,
+            &original,
+            &original,
+            &dir.path().join("recordings"),
+        )
+        .await
+        .unwrap();
+        let note = kw_notes_core::notes::get(db.pool(), result.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let rows = kw_notes_core::transcript::parse_stored(note.transcript.as_deref()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.first().unwrap().text, result.text);
+        assert!(result.text.contains("Do not send."));
+        assert!(result.segments.is_empty());
+        assert_eq!(
+            note.recording_details.as_deref(),
+            Some(crate::transcript_words::TIMING_MISMATCH)
+        );
+        assert!(kw_notes_core::recordings::get(db.pool(), result.note_id)
+            .await
+            .unwrap()
+            .is_some());
+    }
 }
 
 #[tokio::test]

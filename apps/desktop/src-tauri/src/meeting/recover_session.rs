@@ -125,7 +125,7 @@ impl MeetingRuntime {
             language_notice=Some("The saved language changes were unreadable. Recovery used automatic language detection. Check the transcript.".into());
         }
         let mut partial_note = None;
-        let (segments, speaker_note, transcription_error) =
+        let (segments, pass_notice, transcription_error) =
             if let Some(plan) = saved.filter(|_| timeline.len() > 1) {
                 let captions = provisional_captions(&self.db, provisional_note_id).await?;
                 let _loan = self
@@ -137,17 +137,17 @@ impl MeetingRuntime {
                     .transcribe_changes(&path, &plan.model, timeline, captions)
                     .await
                 {
-                    Ok((segments, notice)) => {
-                        partial_note = notice;
-                        (segments, None, None)
+                    Ok(intervals) => {
+                        partial_note = intervals.partial_note;
+                        (intervals.segments, intervals.notice, None)
                     }
                     Err(message) => (Vec::new(), None, Some(message)),
                 }
             } else {
                 match self.transcribe_whole(&path, None, timeline).await {
                     Ok(Some(pass)) => {
-                        let (segments, speaker_note) = unlabelled(&pass, speakers_wanted);
-                        (segments, speaker_note, None)
+                        let (segments, notice) = unlabelled(&pass, speakers_wanted);
+                        (segments, notice, None)
                     }
                     Ok(None) => (Vec::new(), None, None),
                     Err(error) => (Vec::new(), None, Some(error)),
@@ -161,7 +161,9 @@ impl MeetingRuntime {
         )?;
         let recovery = if partial_note.is_some() || loaded.is_err() || language_notice.is_some() {
             RecoveredAudio::Incomplete
-        } else if speakers_wanted && speaker_note.is_none() && !segments.is_empty() {
+        } else if matches!(pass_notice, Some(notes::PassNotice::TimingMismatch)) {
+            RecoveredAudio::TimingMismatch
+        } else if speakers_wanted && pass_notice.is_none() && !segments.is_empty() {
             RecoveredAudio::LabelSpeakers
         } else {
             RecoveredAudio::Complete
@@ -201,8 +203,8 @@ impl MeetingRuntime {
         } else if segments.is_empty() {
             details.push_str(" Nothing was transcribed; this note contains the typed notes.");
         }
-        if let Some(speaker_note) = speaker_note {
-            details.push_str(&format!(" {speaker_note}"));
+        if let Some(notice) = pass_notice {
+            details.push_str(&format!(" {}", notice.message()));
         }
         self.progress_stage(FinalisationStage::SavingNote).await;
         drop(lease);

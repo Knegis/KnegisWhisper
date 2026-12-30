@@ -122,23 +122,11 @@ fn peak(samples: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-fn timed(result: Inference, start: f64, duration: f64) -> Result<Vec<Segment>, Failure> {
-    let pass = match result {
-        Inference::Timed { text, segments } => WholePass {
-            text,
-            timings: segments,
-        },
-        Inference::Text(text) => WholePass {
-            text,
-            timings: Vec::new(),
-        },
-        Inference::Rejected { .. } => return Err(Failure::Processing),
-        Inference::Empty => return Ok(Vec::new()),
+fn timed(result: Inference, start: f64, duration: f64) -> Result<(Vec<Segment>, bool), Failure> {
+    let Some(pass) = WholePass::from_inference(result).map_err(|_| Failure::Processing)? else {
+        return Ok((Vec::new(), false));
     };
-    if pass.text.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let (mut rows, _) = unlabelled(&pass, false);
+    let (mut rows, notice) = unlabelled(&pass, false);
     rows.retain(|row| !row.text.trim().is_empty());
     if rows.is_empty() {
         return Err(Failure::Invalid);
@@ -170,7 +158,7 @@ fn timed(result: Inference, start: f64, duration: f64) -> Result<Vec<Segment>, F
             word.end = start + word.end.min(duration);
         }
     }
-    Ok(rows)
+    Ok((rows, notice.is_some()))
 }
 
 pub(super) async fn recognize(
@@ -183,6 +171,10 @@ pub(super) async fn recognize(
         language: language.to_owned(),
     };
     let candidate = recognize_plan(file, engine, &[change], Vec::new()).await?;
+    // A replacement must not overwrite an existing note with doubtful cues.
+    if candidate.timing_mismatch {
+        return Err(Failure::Invalid);
+    }
     Ok((candidate.segments, candidate.digest))
 }
 
@@ -192,6 +184,7 @@ pub(in crate::meeting) struct Recognition {
     pub(in crate::meeting) segments: Vec<Segment>,
     digest: String,
     pub(in crate::meeting) incomplete: Option<String>,
+    pub(in crate::meeting) timing_mismatch: bool,
 }
 
 #[derive(Default)]
@@ -263,6 +256,7 @@ pub(in crate::meeting) async fn recognize_plan(
     });
     let mut remaining = captions.as_slice();
     let mut missing = Missing::default();
+    let mut timing_mismatch = false;
     let mut rows = Vec::new();
     let mut bytes = 0_usize;
     while audio.position < audio.reader.duration() {
@@ -298,7 +292,10 @@ pub(in crate::meeting) async fn recognize_plan(
         remaining = rest;
         let next = match result {
             Err(error) if changes.len() == 1 => return Err(error),
-            Ok(rows) if !rows.is_empty() || earlier.is_empty() => rows,
+            Ok((rows, mismatch)) if !rows.is_empty() || earlier.is_empty() => {
+                timing_mismatch |= mismatch;
+                rows
+            }
             _ => {
                 missing.record(piece.start);
                 earlier.to_vec()
@@ -321,6 +318,7 @@ pub(in crate::meeting) async fn recognize_plan(
         segments: rows,
         digest: hash,
         incomplete: missing.notice(),
+        timing_mismatch,
     })
 }
 
@@ -349,9 +347,33 @@ mod tests {
             Ok(match language {
                 None => Inference::Empty,
                 Some("de") => return Err("failed".into()),
+                Some("fr") => Inference::TimingMismatch("ne pas envoyer".into()),
                 Some(code) => Inference::Text(code.into()),
             })
         }
+    }
+
+    #[tokio::test]
+    async fn a_doubtful_interval_keeps_its_text_but_cannot_replace_a_prior_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.wav");
+        std::fs::write(&path, wav::encode_wav(&[0.1; 32_000], 16_000)).unwrap();
+        let changes = [(0, "sv"), (16_000, "fr")].map(|(sample, code)| Change {
+            sample,
+            language: code.to_owned(),
+        });
+        let engine = Capture::default();
+        let saved = recognize_plan(open(&path).unwrap(), &engine, &changes, Vec::new())
+            .await
+            .unwrap();
+        assert!(saved.timing_mismatch);
+        assert!(saved.incomplete.is_none());
+        assert_eq!(saved.segments.last().unwrap().text, "ne pas envoyer");
+        assert_eq!(saved.segments.last().unwrap().timestamp, Some(1.0));
+        assert!(matches!(
+            recognize(open(&path).unwrap(), &engine, "fr").await,
+            Err(Failure::Invalid)
+        ));
     }
 
     #[tokio::test]

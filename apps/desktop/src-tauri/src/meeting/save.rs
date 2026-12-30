@@ -135,7 +135,7 @@ pub(super) fn compose_provisional(
 ) -> Option<kw_notes_core::notes::NewNote> {
     let saved = SavedTranscript {
         segments: notes::running_segments(transcript),
-        speaker_note: None,
+        notice: None,
         partial_note: None,
         from_partials: true,
         used_streaming: false,
@@ -313,12 +313,8 @@ pub(super) fn compose_stopped(
             "\n\n(The live transcription stopped early: {reason} {recovery})"
         ));
     }
-    if let Some(note) = &saved.speaker_note {
-        // Only ever says something went differently from what the setting
-        // asked for. A run that produced labels adds nothing here -- the
-        // labels are visible in the note itself, and a sentence announcing
-        // that a feature worked is noise.
-        recording_details.push_str(&format!("\n\n({note})"));
+    if let Some(notice) = &saved.notice {
+        recording_details.push_str(&format!("\n\n({})", notice.message()));
     }
     if gaps > 0 && from_partials {
         recording_details.push_str(&format!(
@@ -345,7 +341,9 @@ pub(super) fn compose_stopped(
     let removal = removal::recording_removal(
         save.plan.delete_recording,
         !segments.is_empty(),
-        from_partials || save.language_notice.is_some(),
+        from_partials
+            || save.language_notice.is_some()
+            || matches!(saved.notice, Some(notes::PassNotice::TimingMismatch)),
     );
 
     let note = compose_note(
@@ -557,6 +555,8 @@ pub(super) enum RecoveredAudio {
     Complete,
     LabelSpeakers,
     Incomplete,
+    /// Keep the audio, but the transcript is the full recording pass.
+    TimingMismatch,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -583,7 +583,11 @@ pub(super) async fn save_recovered_labelling(
     // Recovery's transcript is always the whole-recording pass, over all the
     // audio there is: never the running one.
     let partial = matches!(audio, RecoveredAudio::Incomplete);
-    let removal = removal::recording_removal(plan.delete_recording, !segments.is_empty(), partial);
+    let removal = removal::recording_removal(
+        plan.delete_recording,
+        !segments.is_empty(),
+        partial || matches!(audio, RecoveredAudio::TimingMismatch),
+    );
     let details = details.to_owned();
     // That pass is this computer's.
     let note = compose_note(
