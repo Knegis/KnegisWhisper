@@ -293,8 +293,19 @@ pub struct HistoryEntry {
     pub duration_ms: Option<i64>,
     pub error: Option<String>,
     pub failed: bool,
-    /// Set when the recording was cut short: the minutes that were kept.
+    /// Why capture stopped early, independently of whether paste succeeded.
     pub cut_short: Option<CutShort>,
+}
+
+impl HistoryEntry {
+    /// Keep the capture warning visible even when delivery has its own diagnostic.
+    #[must_use]
+    pub fn with_capture_notice(&self, detail: &str) -> String {
+        match self.cut_short {
+            Some(why) => format!("{} {detail}", why.note()),
+            None => detail.to_owned(),
+        }
+    }
 }
 
 /// Reports state changes so the overlay can follow them.
@@ -323,7 +334,7 @@ struct RecordingState {
     started_route: Option<Transport>,
     // Kept only until acknowledged or process exit. Never include these in events,
     // diagnostics or settings, and never replace an earlier failure with a later one.
-    pending: std::collections::VecDeque<(u64, String)>,
+    pending: std::collections::VecDeque<(u64, String, Option<String>)>,
     kept: std::collections::VecDeque<KeptRecording>,
 }
 
@@ -395,14 +406,15 @@ impl Dictation {
     }
 
     /// Only the main window can retrieve the oldest undelivered dictation.
+    /// The id, copyable text and any warning travel together across window reloads.
     /// An acknowledgement from a stale window cannot clear the next item.
     #[must_use]
-    pub fn pending_paste(&self, dismiss: Option<u64>) -> Option<(u64, String)> {
+    pub fn pending_paste(&self, dismiss: Option<u64>) -> Option<(u64, String, Option<String>)> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state
             .pending
             .front()
-            .is_some_and(|(id, _)| Some(*id) == dismiss)
+            .is_some_and(|(id, ..)| Some(*id) == dismiss)
         {
             state.pending.pop_front();
         }
@@ -500,7 +512,9 @@ impl Dictation {
 
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.kept.retain(|other| other.id != kept.id);
-        state.pending.push_back((kept.id, text));
+        state
+            .pending
+            .push_back((kept.id, text, kept.capture.cut_short().map(CutShort::note)));
         Ok(Retried::Transcribed)
     }
 
@@ -788,7 +802,7 @@ impl Dictation {
 
     async fn fail(
         &self,
-        message: String,
+        mut message: String,
         duration_ms: Option<i64>,
         recovered: Option<(HistoryEntry, bool, Option<i64>)>,
     ) -> Outcome {
@@ -797,7 +811,7 @@ impl Dictation {
                 let text = entry.text.clone();
                 entry.failed = true;
                 entry.error = Some(message.clone());
-                entry.cut_short = None;
+                message = entry.with_capture_notice(&message);
                 (Some(text), self.delivered(entry, enabled, staged).await)
             }
             None => (
@@ -820,7 +834,7 @@ impl Dictation {
             (Some(text), None) => {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let id = state.generation;
-                state.pending.push_back((id, text));
+                state.pending.push_back((id, text, Some(message.clone())));
                 format!("Couldn’t paste. {message} Open KnegisWhisper to copy your unsaved transcript before quitting.")
             }
             (Some(_), Some(_)) => {
@@ -1014,6 +1028,7 @@ mod tests {
     #[derive(Default)]
     struct FakeInserter {
         inserted: Mutex<Vec<String>>,
+        attempts: AtomicUsize,
         restored: bool,
         fails: bool,
     }
@@ -1021,6 +1036,7 @@ mod tests {
     #[async_trait::async_trait]
     impl Inserter for FakeInserter {
         async fn insert(&self, text: &str) -> Result<InsertionResult, DictationError> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
             if self.fails {
                 return Err(DictationError::Insertion(InsertionFailure::Destination));
             }
@@ -1222,7 +1238,7 @@ mod tests {
         assert_eq!(h.dictation.kept_recording(None), None, "used up");
         assert_eq!(
             h.dictation.pending_paste(None),
-            Some((id, "WHAT WAS SAID".to_owned())),
+            Some((id, "WHAT WAS SAID".to_owned(), None)),
             "cleaned up, and offered for copying"
         );
         assert!(
@@ -1727,11 +1743,135 @@ mod tests {
                 matches!(&outcome, Outcome::Failed {message, ..} if message.contains("partial insertion") && !message.contains("history"))
             );
             assert!(h.history.rows.lock().unwrap().is_empty());
-            let (id, text) = h.dictation.pending_paste(None).unwrap();
+            let (id, text, warning) = h.dictation.pending_paste(None).unwrap();
             assert_eq!(text, "PRIVATE SENTENCE");
-            assert_eq!(h.dictation.pending_paste(Some(id + 1)), Some((id, text)));
+            assert!(warning.as_deref().unwrap().contains("partial insertion"));
+            assert_eq!(
+                h.dictation.pending_paste(Some(id + 1)),
+                Some((id, text, warning))
+            );
             assert!(h.dictation.pending_paste(Some(id)).is_none());
             assert!(h.dictation.pending_paste(None).is_none());
+        }
+    }
+
+    fn interrupted_recorder(why: CutShort) -> FakeRecorder {
+        let recorder = FakeRecorder::with(speech());
+        {
+            let mut held = recorder.capture.lock().unwrap();
+            let capture = held.as_mut().unwrap();
+            match why {
+                CutShort::MicrophoneLost => capture.microphone_lost = true,
+                CutShort::Limit { minutes } => {
+                    capture.truncated = true;
+                    capture.duration_ms = u64::from(minutes) * 60_000;
+                }
+            }
+        }
+        recorder
+    }
+
+    #[tokio::test]
+    async fn retrying_an_interrupted_recording_preserves_the_warning_without_pasting() {
+        for why in [CutShort::MicrophoneLost, CutShort::Limit { minutes: 30 }] {
+            let h = harness(
+                interrupted_recorder(why),
+                FakeTranscriber::failing(),
+                FakeInserter::default(),
+                FakeHistory::enabled(),
+                FakeCleanup::default(),
+                false,
+            );
+            h.dictation.start().await.unwrap();
+            assert!(matches!(
+                h.dictation.finish(&route()).await,
+                Outcome::Failed { .. }
+            ));
+            let (id, _) = h.dictation.kept_recording(None).unwrap();
+            h.transcriber.recovers_saying("private words");
+            assert_eq!(
+                h.dictation.retry(id, &route()).await.unwrap(),
+                Retried::Transcribed
+            );
+            assert_eq!(
+                h.dictation.pending_paste(None),
+                Some((id, "private words".to_owned(), Some(why.note())))
+            );
+            assert_eq!(h.inserter.attempts.load(Ordering::SeqCst), 0);
+            let rows = h.history.rows.lock().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(!rows[0].failed);
+            assert_eq!(rows[0].cut_short, Some(why));
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_capture_survives_paste_and_history_outcomes() {
+        for why in [CutShort::MicrophoneLost, CutShort::Limit { minutes: 30 }] {
+            for fails in [false, true] {
+                for (history, saved) in [
+                    (FakeHistory::enabled(), true),
+                    (FakeHistory::default(), false),
+                    (
+                        FakeHistory {
+                            fail_write: true,
+                            ..FakeHistory::enabled()
+                        },
+                        false,
+                    ),
+                ] {
+                    let h = harness(
+                        interrupted_recorder(why),
+                        FakeTranscriber::saying("private words"),
+                        FakeInserter {
+                            fails,
+                            ..Default::default()
+                        },
+                        history,
+                        FakeCleanup::default(),
+                        false,
+                    );
+                    h.dictation.start().await.unwrap();
+                    let result = h.dictation.finish(&route()).await;
+                    match result {
+                        Outcome::Failed {
+                            message,
+                            history_id,
+                            ..
+                        } if fails => {
+                            assert_eq!(history_id.is_some(), saved);
+                            assert!(message.contains(&why.note()));
+                            assert!(message.contains("partial insertion"));
+                            assert!(!message.contains("private words"));
+                        }
+                        Outcome::Inserted {
+                            cut_short,
+                            history_id,
+                            ..
+                        } if !fails => {
+                            assert_eq!(cut_short, Some(why));
+                            assert_eq!(history_id.is_some(), saved);
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                    assert_eq!(h.inserter.attempts.load(Ordering::SeqCst), 1);
+                    let pending = h.dictation.pending_paste(None);
+                    assert_eq!(pending.is_some(), fails && !saved);
+                    if let Some((_, text, warning)) = pending {
+                        assert_eq!(text, "private words");
+                        let warning = warning.unwrap();
+                        assert!(warning.contains(&why.note()));
+                        assert!(warning.contains("partial insertion"));
+                    }
+                    let rows = h.history.rows.lock().unwrap();
+                    assert_eq!(rows.len(), usize::from(saved));
+                    if let Some(row) = rows.first() {
+                        assert_eq!(row.text, "private words");
+                        assert_eq!(row.cut_short, Some(why));
+                        assert_eq!(row.failed, fails);
+                    }
+                }
+            }
         }
     }
 

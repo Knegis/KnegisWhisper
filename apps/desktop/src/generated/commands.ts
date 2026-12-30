@@ -28,7 +28,7 @@ export type Commands = {
   dictation_device: { args: {  }; result: string | null };
   dictation_kept_recording: { args: { discard?: number | null }; result: [number, number] | null };
   dictation_local_language: { args: {  }; result: Array<string> };
-  dictation_pending_paste: { args: { dismiss?: number | null }; result: [number, string] | null };
+  dictation_pending_paste: { args: { dismiss?: number | null }; result: [number, string, string | null] | null };
   dictation_retry: { args: { id: number }; result: boolean };
   dictation_route: { args: {  }; result: Wire.RouteReport };
   dictation_set_cloud_provider: { args: { provider: string; model: string }; result: void };

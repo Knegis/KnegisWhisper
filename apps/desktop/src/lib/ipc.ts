@@ -1361,7 +1361,7 @@ export async function releaseImportFiles(selectionId?: string): Promise<void> {
 
 /* ---------------------------------------------------------------- dictation */
 
-export function pendingPaste(dismiss: number | null = null): Promise<[number, string] | null> {
+export function pendingPaste(dismiss: number | null = null): Promise<[number, string, string | null] | null> {
   return invoke("dictation_pending_paste", { dismiss });
 }
 

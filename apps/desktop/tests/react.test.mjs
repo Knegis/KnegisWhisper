@@ -556,6 +556,39 @@ test("updating the floating meeting session cannot leave a previous calendar lin
   assert.equal(host.querySelectorAll(".live-language").length, 1);
 });
 
+test("paste recovery keeps both warnings with the right transcript and copies only speech", async t => {
+  mockWindows("main");
+  const queue = [
+    [1, "first", "The microphone stopped before this dictation was finished. Check for a partial insertion before copying."],
+    [2, "second", "Only the first 30 minutes were kept. The clipboard was busy."],
+  ];
+  mockIPC((cmd, args) => {
+    if (cmd !== "dictation_pending_paste") return null;
+    if (args.dismiss === queue[0]?.[0]) queue.shift();
+    return queue[0] ?? null;
+  }, { shouldMockEvents: true });
+  const copied = [];
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    writeText: async text => { copied.push(text); },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else delete navigator.clipboard;
+  });
+  const { PendingPaste } = await vite.ssrLoadModule("/src/components/PendingPaste.tsx");
+  await mount(PendingPaste);
+  const click = name => act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === name).click());
+  assert.match(host.textContent, /microphone stopped.*partial insertion/);
+  await click("Copy transcript");
+  await click("Dismiss");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  assert.doesNotMatch(host.textContent, /microphone stopped/);
+  assert.match(host.textContent, /first 30 minutes.*clipboard was busy/);
+  await click("Copy transcript");
+  assert.deepEqual(copied, ["first", "second"]);
+});
+
 test("a recording that could not be transcribed can be tried again until its text is there", async () => {
   mockWindows("main");
   let kept = [4, 125_000], text = null, answer = () => { throw "The speech service could not transcribe this."; };
@@ -581,10 +614,11 @@ test("a recording that could not be transcribed can be tried again until its tex
   assert.match(host.querySelector('[role="alert"]').textContent, /No words were heard/);
   assert.ok(button("Discard recording"), "nothing heard keeps the recording");
 
-  answer = () => { kept = null; text = [4, "what was said"]; return true; };
+  answer = () => { kept = null; text = [4, "what was said", "The microphone stopped before this dictation was finished."]; return true; };
   await act(async () => button("Try again").click());
   assert.doesNotMatch(host.textContent, /Couldn't transcribe/);
   assert.match(host.textContent, /what was said/);
+  assert.match(host.querySelector('[role="alert"]').textContent, /microphone stopped/);
   assert.ok(button("Copy transcript"));
 });
 

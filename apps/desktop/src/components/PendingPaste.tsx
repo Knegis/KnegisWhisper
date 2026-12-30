@@ -3,9 +3,11 @@ import { onDictationOutcome, pendingPaste, keptRecording, retryRecording, onMeet
 import { recordingLength } from "../lib/trash";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
+type PendingItem = Awaited<ReturnType<typeof pendingPaste>>;
+
 /** Recovery belongs to the window, including hotkey finishes on other pages. */
 export function PendingPaste() {
-  const [item, setItem] = useState<[number, string] | null>(null);
+  const [item, setItem] = useState<PendingItem>(null);
   const [failed, setFailed] = useState(false);
   const [copy, setCopy] = useState<{ id: number; ok: boolean } | null>(null);
   const request = useRef(0);
@@ -35,7 +37,7 @@ export function PendingPaste() {
 }
 
 function DictationRecovery({ item, failed, copy, setCopy, refresh }: {
-  item: [number, string] | null;
+  item: PendingItem;
   failed: boolean;
   copy: { id: number; ok: boolean } | null;
   setCopy: (value: { id: number; ok: boolean }) => void;
@@ -45,6 +47,7 @@ function DictationRecovery({ item, failed, copy, setCopy, refresh }: {
     <aside className="interrupted-notice paste-recovery" aria-label="Dictation recovery">
       {item && <>
         <strong role="status">Your dictation wasn't pasted</strong>
+        {item[2] && <p role="alert">{item[2]}</p>}
         <p>Kept in memory until you dismiss it or quit. Copy replaces your clipboard.</p>
         <details><summary>Show transcript</summary><p>{item[1]}</p></details>
         <div className="interrupted-notice-actions">
