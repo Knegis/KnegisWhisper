@@ -332,6 +332,101 @@ async fn the_index_keeps_no_copy_of_the_words() {
 }
 
 #[tokio::test]
+async fn limited_search_bounds_vector_pages_and_parses_only_competitive_notes() {
+    let db = db().await;
+    let p = db.pool();
+    let page = usize::try_from(VECTOR_PAGE).unwrap();
+    let rows = vec!["release"; page + 3];
+    let mut ids = Vec::new();
+    for _ in 0..8 {
+        ids.push(note(p, "Meeting", &rows).await);
+    }
+    index_all(p).await;
+
+    for (word, limit, expected, parsed) in [
+        ("release", 5, 5, 3),
+        ("coffee", 5, 0, 0),
+        ("release", 0, 0, 0),
+    ] {
+        let query = embed(word);
+        let bytes = std::mem::size_of_val(query.as_slice());
+        SEARCH_WORK.with(|v| v.set(SearchWork::default()));
+        PARSED_TRANSCRIPTS.with(|v| v.set(0));
+        let started = std::time::Instant::now();
+        let hits = search(p, MODEL, &query, limit, 0.42).await.unwrap();
+        let elapsed = started.elapsed();
+        let work = SEARCH_WORK.with(std::cell::Cell::get);
+        let opened = PARSED_TRANSCRIPTS.with(std::cell::Cell::get);
+        eprintln!(
+            "hits={} parsed={opened} {work:?} elapsed={elapsed:?}",
+            hits.len()
+        );
+        assert_eq!(hits.len(), expected);
+        assert_eq!(opened, parsed);
+        assert_eq!(work.notes_read, parsed);
+        let vectors = if limit == 0 {
+            0
+        } else {
+            ids.len() * rows.len()
+        };
+        assert_eq!(work.vector_bytes, vectors * bytes);
+        assert_eq!(work.largest_page_bytes, page.min(vectors) * bytes);
+        if !hits.is_empty() {
+            assert_eq!(
+                hits.iter()
+                    .map(|h| (h.note_id, h.row_index))
+                    .collect::<Vec<_>>(),
+                [
+                    (ids[0], 0),
+                    (ids[0], 1),
+                    (ids[1], 0),
+                    (ids[1], 1),
+                    (ids[2], 0)
+                ]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn search_fills_the_limit_after_a_whole_page_of_stale_leaders() {
+    let db = db().await;
+    let p = db.pool();
+    let stale = usize::try_from(VECTOR_PAGE).unwrap() + 1;
+    let mut rows = vec!["release"; stale];
+    rows.extend(["release budget", "release Thursday", "release approved"]);
+    let long = note(p, "Long", &rows).await;
+    let tied = note(p, "Tied", &["release coffee"]).await;
+    let first = note(p, "Best", &["release"]).await;
+    let last = note(p, "Last", &["release installer"]).await;
+    note(p, "Not needed", &["release approved"]).await;
+    index_all(p).await;
+    sqlx::query(
+        "UPDATE note_row_vectors SET text_hash = 'old' WHERE note_id = ? AND row_index < ?",
+    )
+    .bind(long)
+    .bind(i64::try_from(stale).unwrap())
+    .execute(p)
+    .await
+    .unwrap();
+    PARSED_TRANSCRIPTS.with(|v| v.set(0));
+    let hits = search(p, MODEL, &embed("release"), 5, 0.42).await.unwrap();
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.note_id, h.row_index))
+            .collect::<Vec<_>>(),
+        [
+            (first, 0),
+            (long, stale),
+            (long, stale + 1),
+            (tied, 0),
+            (last, 0)
+        ]
+    );
+    assert_eq!(PARSED_TRANSCRIPTS.with(std::cell::Cell::get), 4);
+}
+
+#[tokio::test]
 async fn search_ranks_by_meaning_skips_trash_and_stale_rows_and_caps_one_note() {
     let db = db().await;
     let p = db.pool();

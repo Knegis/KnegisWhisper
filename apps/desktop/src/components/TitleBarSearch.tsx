@@ -74,6 +74,7 @@ export function TitleBarSearch({ onOpenNote, onOpenMeaningSettings }: { onOpenNo
     if (!open || !query.trim()) { setLoading(false); setMeaningLoading(false); return; }
     setLoading(true);
     setMeaningLoading(query.trim().length >= 3);
+    const meaningRequest = new AbortController();
     const timer = window.setTimeout(() => {
       void searchNotes(query.trim(), 8).then(value => { if (!cancelled) setHits(value); })
         .catch(e => { if (!cancelled) setError(String(e)); })
@@ -81,12 +82,12 @@ export function TitleBarSearch({ onOpenNote, onOpenMeaningSettings }: { onOpenNo
       // Its failure is not the words' failure: the words' results stay, and the popup says the
       // meaning half didn't run (KNEG-633). Off or not installed is an empty answer, not a failure.
       if (query.trim().length >= 3) {
-        void searchByMeaning(query.trim(), 5).then(value => { if (!cancelled) setMeaning(value); })
+        void searchByMeaning(query.trim(), 5, meaningRequest.signal).then(value => { if (!cancelled) setMeaning(value); })
           .catch((cause: unknown) => { if (!cancelled) { setMeaning([]); setMeaningFailed(cause instanceof Error ? cause.message : String(cause)); } })
           .finally(() => { if (!cancelled) setMeaningLoading(false); });
       }
     }, 180);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    return () => { cancelled = true; window.clearTimeout(timer); meaningRequest.abort(); };
   }, [query, open]);
   // Lines found by meaning that the words already found are not listed twice.
   const extra = meaningOptions(hits, meaning);

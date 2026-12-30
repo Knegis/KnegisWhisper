@@ -556,6 +556,80 @@ test("updating the floating meeting session cannot leave a previous calendar lin
   assert.equal(host.querySelectorAll(".live-language").length, 1);
 });
 
+test("an abandoned meaning search cannot reserve its turn after the next search", async () => {
+  mockWindows("main");
+  let turn = 0, release, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const requests = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "semantic_search_reset") {
+      if (release) return ++turn;
+      return new Promise(resolve => { release = () => resolve(++turn); started(); });
+    }
+    if (cmd === "semantic_search") requests.push([args.query, args.requestId]);
+    return [];
+  });
+  const { searchByMeaning } = await vite.ssrLoadModule("/src/lib/ipc.ts");
+  const first = new AbortController();
+  const old = searchByMeaning("old", 5, first.signal);
+  await waiting;
+  first.abort();
+  const fresh = searchByMeaning("fresh");
+  await Promise.resolve();
+  release();
+  await Promise.all([old, fresh]);
+  assert.deepEqual(requests, [["fresh", turn]]);
+});
+
+test("the title bar cancels superseded meaning searches and keeps word results", async t => {
+  mockWindows("main");
+  let turn = 0, fire;
+  const cancelled = [], searches = [];
+  const later = window.setTimeout.bind(window);
+  t.mock.method(window, "setTimeout", (fn, delay, ...args) => {
+    if (delay !== 180) return later(fn, delay, ...args);
+    fire = fn;
+    return -1;
+  });
+  mockIPC((cmd, args) => {
+    if (cmd === "settings_get") return true;
+    if (cmd === "notes_search") return [{ id: 1, title: "Word result", snippet: args.query, transcriptRow: null }];
+    if (cmd === "semantic_search_reset") {
+      if (args.previous !== null) cancelled.push(args.previous);
+      return ++turn;
+    }
+    if (cmd === "semantic_search") return new Promise(resolve => searches.push({ ...args, resolve }));
+    return null;
+  }, { shouldMockEvents: true });
+  const { TitleBarSearch } = await vite.ssrLoadModule("/src/components/TitleBarSearch.tsx");
+  await mount(TitleBarSearch, { onOpenNote() {}, onOpenMeaningSettings() {} });
+  const input = host.querySelector("input");
+  const type = text => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("first");
+  await act(async () => fire());
+  assert.equal(searches[0].query, "first");
+  await type("second");
+  assert.deepEqual(cancelled, [searches[0].requestId]);
+  await act(async () => fire());
+  assert.equal(searches[1].query, "second");
+  assert.notEqual(searches[0].requestId, searches[1].requestId);
+  const hit = title => [{ title, noteId: 2, rowIndex: 0, text: "A match", startSeconds: null, score: 1 }];
+  await act(async () => searches[1].resolve(hit("Current meeting")));
+  await act(async () => searches[0].resolve(hit("Old meeting")));
+  assert.match(host.textContent, /Word result/);
+  assert.match(host.textContent, /Current meeting/);
+  assert.doesNotMatch(host.textContent, /Old meeting/);
+  await type("third");
+  await act(async () => fire());
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.deepEqual(cancelled, [searches[0].requestId, searches[2].requestId]);
+  await act(async () => searches[2].resolve([]));
+  assert.equal(input.getAttribute("aria-expanded"), "false");
+});
+
 test("paste recovery keeps both warnings with the right transcript and copies only speech", async t => {
   mockWindows("main");
   const queue = [

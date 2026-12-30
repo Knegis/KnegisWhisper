@@ -192,7 +192,8 @@ export type Commands = {
   release_import_files: { args: { selectionId?: string | null }; result: void };
   semantic_install: { args: {  }; result: void };
   semantic_remove: { args: {  }; result: void };
-  semantic_search: { args: { query: string; limit?: number | null }; result: Array<Wire.MeaningHit> };
+  semantic_search: { args: { query: string; limit?: number | null; requestId: number }; result: Array<Wire.MeaningHit> };
+  semantic_search_reset: { args: { previous?: number | null }; result: number };
   semantic_set_enabled: { args: { enabled: boolean }; result: void };
   semantic_status: { args: {  }; result: Wire.SemanticStatus };
   settings_get: { args: { key: string }; result: unknown | null };

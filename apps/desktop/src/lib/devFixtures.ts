@@ -3142,6 +3142,7 @@ const HANDLERS: FixtureHandlers = {
   semantic_set_enabled: (a) => { semantic.enabled = a.enabled ?? false; return null; },
   semantic_install: () => { semantic.installed = true; return null; },
   semantic_remove: () => { semantic.installed = false; semantic.enabled = false; return null; },
+  semantic_search_reset: () => 1,
   semantic_search: (a) => {
     if (!semantic.installed || !semantic.enabled) return [];
     const words = new Set((a.query ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
