@@ -13,7 +13,7 @@
 
 #[cfg(test)]
 use kw_audio_core::wav;
-use kw_meeting_core::{AudioSource, Client, MeetingTranscript};
+use kw_meeting_core::{AudioSource, Client, MeetingTranscript, TranscriptEvent};
 use kw_network_policy::NetworkPolicy;
 use kw_transcription_core::local::WhisperServer;
 
@@ -87,6 +87,20 @@ pub(super) fn live_is_whole(
         && (has_finals || !has_audio)
 }
 
+/// A provider numbers speakers independently on each socket. Scope its raw
+/// label once, while we still know this is a live event. Stored segments
+/// (including manual corrections) and whole-recording labels never pass here.
+fn live_segment(event: &TranscriptEvent) -> kw_notes_core::transcript::Segment {
+    let mut saved = segment(&event.text, event.timestamp, Some(event.source));
+    if let (Some(source), Some(speaker)) = (
+        saved.source.as_deref(),
+        event.speaker.as_deref().filter(|id| !id.trim().is_empty()),
+    ) {
+        saved.speaker = Some(format!("{source}:{speaker}"));
+    }
+    saved
+}
+
 /// The running text kept at Stop, or when the whole-recording pass fails.
 pub(super) fn running_segments(
     transcript: &MeetingTranscript,
@@ -95,11 +109,7 @@ pub(super) fn running_segments(
         .events
         .iter()
         .filter(|event| !event.text.trim().is_empty())
-        .map(|event| {
-            let mut saved = segment(&event.text, event.timestamp, Some(event.source));
-            saved.speaker = event.speaker.clone();
-            saved
-        })
+        .map(live_segment)
         .collect()
 }
 
@@ -120,17 +130,7 @@ pub(super) async fn select_transcript(
             .events
             .iter()
             .filter(|event| event.is_final && !event.text.trim().is_empty());
-        let mut segments: Vec<_> = finals
-            .map(|event| {
-                let mut saved = segment(&event.text, event.timestamp, Some(event.source));
-                // Speaker IDs are local to each socket, so mic speaker 0 and
-                // system speaker 0 must not become the same person.
-                saved.speaker = event.speaker.as_ref().map(|speaker| {
-                    format!("{}:{speaker}", saved.source.as_deref().unwrap_or_default())
-                });
-                saved
-            })
-            .collect();
+        let mut segments: Vec<_> = finals.map(live_segment).collect();
         segments.sort_by(|a, b| {
             a.timestamp
                 .unwrap_or_default()
@@ -549,7 +549,7 @@ mod tests {
                 rows,
                 vec![
                     ("Hello there.", Some(1.0), Some("mic"), None),
-                    ("Good morning.", Some(2.0), Some("system"), Some("A")),
+                    ("Good morning.", Some(2.0), Some("system"), Some("system:A")),
                     ("and then", Some(9.0), Some("mic"), None),
                 ],
                 "{provider}"

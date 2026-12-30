@@ -841,6 +841,69 @@ async fn provisional_fixture(
 }
 
 #[tokio::test]
+async fn live_speaker_names_stay_on_their_own_source_from_stop_through_fallback() {
+    use kw_notes_core::speakers;
+    use kw_notes_core::transcript::{self, Format, NoteMeta, SpeakerLabels};
+
+    let db = Db::open_in_memory().await.unwrap();
+    for (provider, id) in [("deepgram-realtime", "0"), ("assemblyai-realtime", "A")] {
+        let mut live = running_transcript();
+        live.events[0].is_final = true;
+        live.events[0].text = "remote words".into();
+        live.events[1].text = "local words".into();
+        for event in &mut live.events {
+            event.speaker = Some(id.into());
+        }
+        let note = compose_provisional(&save_as(false, ""), &finished(), &live, provider).unwrap();
+        let initial = transcript::parse_stored(note.transcript.as_deref()).unwrap();
+        let mic = format!("mic:{id}");
+        let system = format!("system:{id}");
+        assert_eq!(initial[0].addressable_speaker(), Some(system.as_str()));
+        assert_eq!(initial[1].addressable_speaker(), Some(mic.as_str()));
+
+        let note_id = kw_notes_core::notes::create(db.pool(), &note)
+            .await
+            .unwrap();
+        // A legacy mapping with no source cannot safely name either stream.
+        assert!(speakers::rename(db.pool(), note_id, id, "Ambiguous")
+            .await
+            .unwrap());
+        assert!(speakers::rename(db.pool(), note_id, &mic, "Alice")
+            .await
+            .unwrap());
+        let names = speakers::mappings(db.pool(), note_id).await.unwrap();
+        let meta = NoteMeta::default();
+        let labels = SpeakerLabels::default();
+        for pass in [Ok((Vec::new(), None)), Err("unavailable".to_owned())] {
+            let saved =
+                select_transcript(provider, &live, None, true, std::future::ready(pass)).await;
+            assert!(saved.from_partials);
+            assert_eq!(saved.segments, initial);
+            let rows = transcript::rows(&saved.segments, &meta, &names, &labels);
+            assert_eq!(rows[0].speaker.as_deref(), Some(system.as_str()));
+            assert_eq!(rows[1].speaker.as_deref(), Some("Alice"));
+            assert_eq!(transcript::merge(&saved.segments).len(), 2);
+            let export = transcript::export(Format::Txt, &meta, &saved.segments, &names, &labels);
+            assert!(export.contains(&format!("{system}:\nremote words")));
+            assert!(export.contains("Alice:\nlocal words"));
+            assert!(!export.contains("Ambiguous"));
+        }
+
+        let mut whole = notes::segment("whole recording", 3.0, None);
+        whole.speaker = Some("speaker_1".into());
+        whole.detected = Some(transcript::Attribution {
+            speaker: Some("speaker_0".into()),
+            ..Default::default()
+        });
+        let saved = select_transcript(provider, &live, None, true, async {
+            Ok((vec![whole.clone()], None))
+        })
+        .await;
+        assert_eq!(saved.segments, [whole]);
+    }
+}
+
+#[tokio::test]
 async fn a_provisional_note_keeps_typed_notes_and_the_live_providers_text_before_the_whole_pass() {
     let db = Db::open_in_memory().await.unwrap();
     summaries_on(&db).await;
@@ -860,7 +923,7 @@ async fn a_provisional_note_keeps_typed_notes_and_the_live_providers_text_before
     assert_eq!(segments[0].text, "live words");
     assert_eq!(segments[0].timestamp, Some(3.0));
     assert_eq!(segments[0].source.as_deref(), Some("system"));
-    assert_eq!(segments[0].speaker.as_deref(), Some("speaker-1"));
+    assert_eq!(segments[0].speaker.as_deref(), Some("system:speaker-1"));
     let made_by: kw_notes_core::TranscribedBy =
         serde_json::from_str(note.transcribed_by.as_deref().unwrap()).unwrap();
     assert_eq!(made_by.provider, "deepgram-realtime");
