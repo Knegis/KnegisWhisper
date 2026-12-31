@@ -53,7 +53,7 @@ use std::sync::{Arc, RwLock};
 
 use kw_network_policy::NetworkPolicy;
 use kw_provider_registry::SherpaModel;
-use kw_transcription_core::sherpa::SherpaOffline;
+use kw_transcription_core::sherpa::{ready::KeepReady, SherpaOffline};
 use kw_transcription_core::sherpa_models;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter as _, State};
@@ -159,8 +159,7 @@ pub struct SherpaStatus {
 
 /// The selected model, shared with whatever builds a transcriber.
 ///
-/// A model id rather than a built [`SherpaOffline`]: the CLI is a one-shot
-/// process, so there is nothing running to hold, and resolving late means a
+/// A model id rather than a built [`SherpaOffline`]: resolving late means a
 /// model deleted from disk between selection and use is reported honestly
 /// instead of transcribing from a stale path.
 pub type Selection = Arc<RwLock<Option<String>>>;
@@ -176,6 +175,7 @@ pub struct LocalAsr {
     pub(crate) policy: NetworkPolicy,
     pub(crate) catalog: kw_sidecar::catalog::Catalog,
     selected: Selection,
+    ready: KeepReady,
 }
 
 impl LocalAsr {
@@ -187,6 +187,7 @@ impl LocalAsr {
             policy,
             catalog: kw_sidecar::Catalog::shipped()?,
             selected: Arc::new(RwLock::new(None)),
+            ready: KeepReady::new(std::time::Duration::from_secs(5 * 60)),
         })
     }
 
@@ -195,11 +196,14 @@ impl LocalAsr {
         Arc::clone(&self.selected)
     }
 
+    pub fn ready(&self) -> KeepReady {
+        self.ready.clone()
+    }
+
     /// Remember a selection made on a previous run.
     ///
-    /// Called at startup. Unlike `whisper-server` there is no process to
-    /// resume — the selection *is* the whole state — so this cannot fail in a
-    /// way worth reporting: a model whose files have since gone is caught by
+    /// Called at startup. The waiting process starts when recording begins.
+    /// A model whose files have since gone is caught by
     /// [`resolve`] at the moment it is needed, with a message naming the model.
     pub async fn restore(&self, db: &kw_storage::Db) {
         let stored = kw_storage::settings::get_or(db.pool(), SHERPA_MODEL_KEY, String::new())
@@ -478,6 +482,7 @@ pub async fn sherpa_install_model(
             .map_err(|err| err.to_string())?;
         }
 
+        asr.ready.release();
         sherpa_models::install(&asr.policy, &model, &root, &mut |p| {
             emit(match p {
                 sherpa_models::Progress::Downloading { written, total } => InstallProgress::Model {
@@ -517,6 +522,7 @@ pub async fn sherpa_use_model(
     kw_storage::settings::set(state.db().pool(), SHERPA_MODEL_KEY, &model_id)
         .await
         .map_err(|err| err.to_string())?;
+    asr.ready.release();
     *asr.selected
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(model_id);

@@ -47,6 +47,8 @@ features = [
     "Win32_Security",
     # CreateJobObjectW, SetInformationJobObject, AssignProcessToJobObject
     "Win32_System_JobObjects",
+    # GetNamedPipeClientProcessId
+    "Win32_System_Pipes",
 ]
 
 [dev-dependencies]

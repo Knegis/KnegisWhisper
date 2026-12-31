@@ -138,6 +138,7 @@ pub struct LocalTargets {
     /// Which sherpa model is selected, if any. Outranks the whisper server --
     /// see `local_asr`'s module doc on why there is only ever one local engine.
     pub transcription_sherpa: crate::local_asr::Selection,
+    pub transcription_ready: kw_transcription_core::sherpa::ready::KeepReady,
     /// How to start the whisper server again if it has gone. See
     /// `local_model::Revive`.
     pub transcription_revive: Arc<dyn crate::local_model::Revive>,
@@ -255,6 +256,7 @@ impl DictationRuntime {
             transcription_port: local_port,
             transcription_model: local_model,
             transcription_sherpa: local_sherpa,
+            transcription_ready: local_ready,
             transcription_revive: local_revive,
             transcription_switching: switching,
             transcription_users: local_users,
@@ -288,7 +290,8 @@ impl DictationRuntime {
                 local_revive,
                 local_users,
             )
-            .with_db(db.clone()),
+            .with_db(db.clone())
+            .with_ready(local_ready),
         );
         let incidents = crate::diagnostics::Incidents::for_app(&app);
         let session = kw_app_core::dictation::Dictation::new(

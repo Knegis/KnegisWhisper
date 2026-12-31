@@ -259,10 +259,9 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
     // runtime and the database, and neither path holds the other.
     let revive = local_model::revive_handle(&local, &db);
 
-    // The other local engine. No process and no port -- a selection and
-    // a one-shot CLI -- so there is nothing to reap and nothing to
-    // start, only a remembered choice to read back. See `local_asr`'s
-    // module doc on why only one of the two is ever selected.
+    // The other local engine remembers its selection here. Dictation can
+    // load a one-shot CLI when recording begins; no port needs restoring.
+    // See `local_asr` on why only one of the two engines is ever selected.
     let asr = std::sync::Arc::new(
         local_asr::LocalAsr::new(policy.clone())
             .context("could not load config/sidecars.json for local ASR")?,
@@ -335,6 +334,7 @@ fn setup(app: &mut tauri::App, launch: Launch) -> Result<(), Box<dyn std::error:
             transcription_port: shared.port,
             transcription_model: shared.model,
             transcription_sherpa: sherpa_selection,
+            transcription_ready: asr.ready(),
             transcription_revive: revive,
             transcription_switching: shared.switching,
             transcription_users: shared.users,

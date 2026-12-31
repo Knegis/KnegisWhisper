@@ -195,6 +195,10 @@ impl CutShort {
 /// Turns audio into text.
 #[async_trait::async_trait]
 pub trait Transcriber: Send + Sync {
+    /// A recording has started that will go to `route`. For what takes longer
+    /// than anybody wants to wait afterwards. Must not block.
+    fn prepare(&self, _route: &Transport) {}
+
     async fn transcribe(
         &self,
         transport: &Transport,
@@ -566,11 +570,14 @@ impl Dictation {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.phase = SessionState::Recording;
             state.generation = state.generation.wrapping_add(1);
-            state.started_route = route;
+            state.started_route = route.clone();
             state.generation
         };
         self.sink.state_changed(SessionState::Recording);
         self.cleanup.prepare();
+        if let Some(route) = &route {
+            self.transcriber.prepare(route);
+        }
         Ok(generation)
     }
 
@@ -953,6 +960,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeTranscriber {
+        prepared: Mutex<Vec<Transport>>,
         routes: Mutex<Vec<Transport>>,
         calls: AtomicUsize,
         text: Mutex<String>,
@@ -983,6 +991,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Transcriber for FakeTranscriber {
+        fn prepare(&self, route: &Transport) {
+            self.prepared.lock().unwrap().push(route.clone());
+        }
+
         async fn transcribe(
             &self,
             transport: &Transport,
@@ -1192,8 +1204,19 @@ mod tests {
                 },
                 false,
             );
-            assert_eq!(h.dictation.start().await.is_err(), start_fails);
+            assert_eq!(
+                h.dictation.start_recording_on(route()).await.is_err(),
+                start_fails
+            );
             assert_eq!(prepared.load(Ordering::SeqCst), expected);
+            let routes = h.transcriber.prepared.lock().unwrap().clone();
+            assert_eq!(routes, if start_fails { vec![] } else { vec![route()] });
+            if !start_fails {
+                assert!(h.dictation.start_recording_on(route()).await.is_err());
+                h.dictation.cancel().await;
+                assert_eq!(*h.transcriber.prepared.lock().unwrap(), vec![route()]);
+                assert_eq!(prepared.load(Ordering::SeqCst), expected);
+            }
         }
     }
 

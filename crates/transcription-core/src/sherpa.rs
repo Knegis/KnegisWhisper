@@ -8,8 +8,8 @@
 //! The shape here is deliberately not a copy of `WhisperServer`'s: sherpa-onnx
 //! ships `sherpa-onnx-offline` as a one-shot CLI that reads one WAV file and
 //! prints one transcript, not an HTTP server on a port. So there is no
-//! `ServerOptions`, no port, and no persistent process -- [`SherpaOffline`]
-//! spawns a fresh child for every [`LocalTranscriber::transcribe`] call.
+//! `ServerOptions` or port. Each child handles one recording; dictation can
+//! keep one loaded ahead of time through [`ready::KeepReady`].
 //!
 //! ## What is measured here, not guessed
 //!
@@ -52,6 +52,8 @@ use serde::Deserialize;
 use crate::local::{Inference, LocalTranscriber, TimedSegment};
 use crate::scratch::{unique_wav_path, ScratchWav, SHERPA};
 use crate::speech::{stitch, Pcm, Span};
+
+pub mod ready;
 
 /// The four files sherpa-onnx-offline's transducer model type needs, resolved
 /// to real paths inside one extracted model directory.
@@ -147,10 +149,8 @@ fn find_one(
 
 /// The command-line arguments for one transcription request.
 ///
-/// Built fresh per request rather than once at start-up: sherpa-onnx-offline
-/// is a one-shot CLI, so there is no persistent process to hold options for
-/// the way `local::build_args` holds them for a `whisper-server` that starts
-/// once and serves many requests. Measured against the real `--help` text and
+/// Each child handles one recording, including a child prepared ahead of time.
+/// Measured against the real `--help` text and
 /// two real model directories -- see the module comment.
 #[must_use]
 pub fn build_args(
@@ -428,9 +428,8 @@ fn truncate(s: &str) -> String {
 /// A Parakeet transducer model driven through `sherpa-onnx-offline`.
 ///
 /// Unlike [`crate::local::WhisperServer`], there is no running server to hold
-/// a port for: each [`LocalTranscriber::transcribe`] call writes the audio to
-/// a temporary file, spawns the CLI against it, and reads back one line of
-/// JSON.
+/// a port for. Each child reads one WAV and returns one line of JSON; an
+/// optional [`ready::KeepReady`] lets dictation load it before audio is ready.
 #[derive(Debug, Clone)]
 pub struct SherpaOffline {
     executable: PathBuf,
@@ -444,6 +443,7 @@ pub struct SherpaOffline {
     /// `kw_storage::paths::audio_temp_dir`).
     temp_dir: PathBuf,
     num_threads: Option<u32>,
+    ready: Option<ready::KeepReady>,
 }
 
 impl SherpaOffline {
@@ -461,6 +461,16 @@ impl SherpaOffline {
             model_name,
             temp_dir,
             num_threads,
+            ready: None,
+        }
+    }
+
+    /// Use a waiting program when available and leave another for the next recording.
+    #[must_use]
+    pub fn keep_ready(self, ready: ready::KeepReady) -> Self {
+        Self {
+            ready: Some(ready),
+            ..self
         }
     }
 }
@@ -487,12 +497,16 @@ fn pieces(wav: &[u8]) -> Option<(Pcm<'_>, Vec<Span>)> {
 
 impl SherpaOffline {
     /// One run of the program over `wav`.
-    async fn run(&self, wav: &[u8]) -> Result<Inference, String> {
+    async fn run(&self, wav: &[u8], waiting: Option<ready::Waiting>) -> Result<Inference, String> {
+        if let Some(waiting) = waiting {
+            if let Some(answer) = waiting.run(wav).await? {
+                return Ok(answer);
+            }
+        }
         tokio::fs::create_dir_all(&self.temp_dir)
             .await
             .map_err(|err| err.to_string())?;
-        // `sherpa-onnx-offline` takes a file path, not stdin. Removed when
-        // this returns or is cancelled; a failure to is not the caller's.
+        // Fresh runs use a scratch file. Removed on return or cancellation.
         let wav_path = unique_wav_path(&self.temp_dir, SHERPA);
         let _scratch = ScratchWav::write(wav_path.clone(), wav).await?;
 
@@ -507,9 +521,17 @@ impl SherpaOffline {
 /// Run `command` without a window, for at most `limit`, and never past the end
 /// of this application. Dropping the future ends the program too.
 async fn run_to_end(
-    mut command: tokio::process::Command,
+    command: tokio::process::Command,
     limit: Duration,
 ) -> Result<std::process::Output, String> {
+    let child = start(command)?;
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(output) => output.map_err(|err| err.to_string()),
+        Err(_) => Err(run_timeout(limit)),
+    }
+}
+
+fn start(mut command: tokio::process::Command) -> Result<tokio::process::Child, String> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -522,13 +544,14 @@ async fn run_to_end(
     if let Err(error) = kw_sidecar::job::assign(&child) {
         tracing::warn!(%error, "the speech program may outlive the application");
     }
-    match tokio::time::timeout(limit, child.wait_with_output()).await {
-        Ok(output) => output.map_err(|err| err.to_string()),
-        Err(_) => Err(format!(
-            "the speech program did not finish in {} minutes and was stopped",
-            limit.as_secs().div_ceil(60)
-        )),
-    }
+    Ok(child)
+}
+
+fn run_timeout(limit: Duration) -> String {
+    format!(
+        "the speech program did not finish in {} minutes and was stopped",
+        limit.as_secs().div_ceil(60)
+    )
 }
 
 #[async_trait::async_trait]
@@ -545,8 +568,35 @@ impl LocalTranscriber for SherpaOffline {
         _language: Option<&str>,
         _prompt: Option<&str>,
     ) -> Result<Inference, String> {
-        let Some((pcm, pieces)) = pieces(&wav) else {
-            return self.run(&wav).await;
+        let (waiting, generation) = self
+            .ready
+            .as_ref()
+            .map_or((None, 0), |ready| ready.take(self));
+        let answer = self.transcribe_pieces(&wav, waiting).await;
+        if matches!(
+            &answer,
+            Ok(Inference::Text(_) | Inference::Timed { .. } | Inference::Empty)
+        ) {
+            if let Some(ready) = &self.ready {
+                ready.replenish(self.clone(), generation);
+            }
+        }
+        answer
+    }
+
+    fn model_name(&self) -> Option<String> {
+        self.model_name.clone()
+    }
+}
+
+impl SherpaOffline {
+    async fn transcribe_pieces(
+        &self,
+        wav: &[u8],
+        mut waiting: Option<ready::Waiting>,
+    ) -> Result<Inference, String> {
+        let Some((pcm, pieces)) = pieces(wav) else {
+            return self.run(wav, waiting).await;
         };
         tracing::info!(
             pieces = pieces.len(),
@@ -554,7 +604,7 @@ impl LocalTranscriber for SherpaOffline {
         );
         let mut heard = Vec::with_capacity(pieces.len());
         for piece in pieces {
-            let answer = self.run(&pcm.slice(piece)).await?;
+            let answer = self.run(&pcm.slice(piece), waiting.take()).await?;
             // The rest can't make up for a piece that is missing.
             if matches!(answer, Inference::Rejected { .. }) {
                 return Ok(answer);
@@ -562,10 +612,6 @@ impl LocalTranscriber for SherpaOffline {
             heard.push((piece, answer));
         }
         Ok(stitch(heard))
-    }
-
-    fn model_name(&self) -> Option<String> {
-        self.model_name.clone()
     }
 }
 

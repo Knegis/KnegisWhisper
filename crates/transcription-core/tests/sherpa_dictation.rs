@@ -32,7 +32,7 @@
 use kw_network_policy::NetworkPolicy;
 use kw_sidecar::Catalog;
 use kw_transcription_core::local::{Inference, LocalTranscriber};
-use kw_transcription_core::sherpa::SherpaOffline;
+use kw_transcription_core::sherpa::{ready::KeepReady, SherpaOffline};
 use kw_transcription_core::sherpa_models;
 
 const SPEECH: &[u8] = include_bytes!("fixtures/speech-16k-mono.wav");
@@ -123,6 +123,20 @@ async fn speech_goes_in_and_the_right_words_come_out() {
         }
         other => panic!("expected a transcript, got {other:?}"),
     }
+
+    let ready = KeepReady::new(std::time::Duration::from_secs(5 * 60));
+    ready.prepare(&transcriber);
+    let prepared = transcriber
+        .clone()
+        .keep_ready(ready.clone())
+        .transcribe(SPEECH.to_vec(), None, None)
+        .await
+        .expect("the prepared transcription should run");
+    match (&result, &prepared) {
+        (Inference::Text(expected), Inference::Text(actual)) => assert_eq!(actual, expected),
+        other => panic!("expected matching transcripts, got {other:?}"),
+    }
+    ready.release();
 
     assert_eq!(
         transcriber.model_name(),

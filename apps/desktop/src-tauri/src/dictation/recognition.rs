@@ -22,6 +22,7 @@ pub struct RouteTranscriber {
     local_port: LocalPort,
     local_model: Arc<RwLock<Option<String>>>,
     local_sherpa: crate::local_asr::Selection,
+    ready: Option<kw_transcription_core::sherpa::ready::KeepReady>,
     /// How to start the whisper server again when the recorded one has gone.
     ///
     /// Not `Option`: a build that forgets to supply it is a build where a lost
@@ -60,6 +61,7 @@ impl RouteTranscriber {
             revive,
             users,
             db: None,
+            ready: None,
         }
     }
 
@@ -68,9 +70,13 @@ impl RouteTranscriber {
         self
     }
 
+    pub fn with_ready(mut self, ready: kw_transcription_core::sherpa::ready::KeepReady) -> Self {
+        self.ready = Some(ready);
+        self
+    }
+
     /// Cheap readiness check for global shortcuts as well as button presses.
-    /// Startup still verifies integrity before loading a model. Never hash
-    /// gigabytes or start a new server on the hotkey path.
+    /// Never hash gigabytes or start a new server on the hotkey path.
     pub(super) async fn check_local_choice(&self, db: &Db) -> Result<(), String> {
         if let Some(selected) = crate::local_asr::resolve(&self.local_sherpa) {
             if kw_storage::paths::model_cache_dir().is_err() {
@@ -145,6 +151,21 @@ pub(crate) fn local_engine(
 
 #[async_trait::async_trait]
 impl Transcriber for RouteTranscriber {
+    fn prepare(&self, route: &Transport) {
+        if !matches!(route, Transport::Local { .. }) {
+            return;
+        }
+        let Some(ready) = self.ready.clone() else {
+            return;
+        };
+        let selected = Arc::clone(&self.local_sherpa);
+        tokio::task::spawn_blocking(move || {
+            if let Some(Ok(engine)) = crate::local_asr::resolve(&selected) {
+                ready.prepare(&engine);
+            }
+        });
+    }
+
     async fn transcribe(
         &self,
         transport: &Transport,
@@ -170,20 +191,25 @@ impl Transcriber for RouteTranscriber {
         // a model change could stop the server under it (KNEG-414).
         let (local, _using) = match transport {
             Transport::Local { .. } => {
-                let (whisper, using) = if crate::local_asr::resolve(&self.local_sherpa).is_some() {
-                    (None, None)
+                // Only dictation borrows a waiting CLI. Meetings use `local_engine`.
+                let local = if let Some(engine) = crate::local_asr::resolve(&self.local_sherpa) {
+                    let engine = engine.map_err(DictationError::Transcription)?;
+                    let engine = match &self.ready {
+                        Some(ready) => engine.keep_ready(ready.clone()),
+                        None => engine,
+                    };
+                    (Some(Box::new(engine) as Box<dyn LocalTranscriber>), None)
                 } else {
                     let (server, using) = self
                         .whisper_server()
                         .await
                         .map_err(DictationError::Transcription)?;
-                    (Some(server), Some(using))
+                    (
+                        Some(Box::new(server) as Box<dyn LocalTranscriber>),
+                        Some(using),
+                    )
                 };
-                (
-                    local_engine(&self.local_sherpa, whisper)
-                        .map_err(DictationError::Transcription)?,
-                    using,
-                )
+                local
             }
             _ => (None, None),
         };
