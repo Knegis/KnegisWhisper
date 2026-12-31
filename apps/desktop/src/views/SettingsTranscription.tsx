@@ -685,15 +685,19 @@ export function SettingsTranscription({
             onClick={() => {
               void guard(async () => {
                 // The stop first: it is refused while something is
-                // using the server (KNEG-414), and a refusal must mean
-                // nothing changed. In the other order the route had
-                // already moved to a provider beside a "Not now".
+                // using the server (KNEG-414), and then nothing has
+                // changed. In the other order the route had already
+                // moved to a provider beside a "Not now". If the second
+                // is refused, for instance because no service is chosen,
+                // dictation starts the model again when it needs it.
                 await stopLocalServer();
-                await setLocalModelEnabled(false);
+                if (engine === "whisper") await setLocalModelEnabled(false);
               });
             }}
           >
-            Stop and use a provider instead
+            {/* It can run while dictation uses Parakeet or goes elsewhere: a
+                meeting can have started it. Then it is only stopped. */}
+            {engine === "whisper" ? "Stop and use a provider instead" : "Stop the Whisper engine"}
           </button>
         ) : null}
       </section>

@@ -418,10 +418,46 @@ async fn history_is_on_unless_switched_off() {
     assert!(!history.enabled().await);
 }
 
+#[test]
+fn leaving_the_local_model_needs_a_service_to_go_to() {
+    let local = kw_transcription_core::RouteSettings {
+        use_local_whisper: true,
+        transcription_mode: Some("local".to_owned()),
+        ..Default::default()
+    };
+    // The same words for both, so they can't say where dictation goes now.
+    for stored in [
+        local.clone(),
+        kw_transcription_core::RouteSettings::default(),
+    ] {
+        let Err(crate::commands::ActionError::Busy(refusal)) =
+            routing::local_or_provider(stored, false)
+        else {
+            panic!("refused");
+        };
+        assert!(!refusal.contains("this computer"), "{refusal}");
+    }
+    let chosen = kw_transcription_core::RouteSettings {
+        cloud_transcription_provider: Some("groq".to_owned()),
+        ..local
+    };
+    let left = routing::local_or_provider(chosen, false).unwrap();
+    assert_eq!(left.transcription_mode.as_deref(), Some("providers"));
+    assert!(!left.use_local_whisper);
+    // To the local model there is always a way.
+    let back =
+        routing::local_or_provider(kw_transcription_core::RouteSettings::default(), true).unwrap();
+    assert_eq!(back.transcription_mode.as_deref(), Some("local"));
+}
+
 #[tokio::test]
 async fn saved_route_preserves_local_choice_and_stops_on_read_failure() {
     let db = Db::open_in_memory().await.unwrap();
-    assert!(resolve_saved_route(&db).await.is_ok());
+    // A new profile has chosen nothing, so there is nowhere to send speech.
+    assert_eq!(
+        resolve_saved_route(&db).await,
+        Err(kw_transcription_core::RouteError::NothingChosen.to_string())
+    );
     kw_storage::settings::set(
         db.pool(),
         ROUTE_SETTINGS_KEY,

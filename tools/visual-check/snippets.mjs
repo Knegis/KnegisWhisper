@@ -511,7 +511,9 @@ export function installInvokeStub() {
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
       stub.log.push({ cmd, args: args ?? null });
       if (stub.delay[cmd]) await new Promise((resolve) => setTimeout(resolve, stub.delay[cmd]));
-      if (stub.reject[cmd]) throw new Error(stub.reject[cmd]);
+      // An object is thrown as it is, as Tauri rejects with Rust's error.
+      const failure = stub.reject[cmd];
+      if (failure) throw typeof failure === "string" ? new Error(failure) : failure;
       const result = await original(cmd, args, options);
       if (stub.append[cmd]) return [...result, ...stub.append[cmd]];
       return stub.merge[cmd] ? { ...result, ...stub.merge[cmd] } : result;
@@ -522,7 +524,8 @@ export function installInvokeStub() {
 
 /**
  * Sets what the stub does per command: `delay` (ms before the call), `reject`
- * (an error message instead of the call), `merge` (fields laid over an
+ * (an error message, or an object such as an ActionError, instead of the
+ * call), `merge` (fields laid over an
  * object the fixture returns) and `append` (rows added to the end of a list
  * the fixture returns). `null` for a command clears it.
  */

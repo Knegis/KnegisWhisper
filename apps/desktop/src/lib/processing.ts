@@ -1,7 +1,7 @@
 import type { CleanupRoute, MeetingProviderSummary, ProcessingStatus, ProcessingStep } from "../generated/ipc-types.js";
 import { destinationName } from "./controlBar.js";
 
-export type ProcessingMode = "Fully local" | "Hybrid" | "Cloud" | "Unknown" | "Blocked";
+export type ProcessingMode = "Fully local" | "Hybrid" | "Cloud" | "Unknown" | "Not set up" | "Blocked";
 export type Workflow = "dictation" | "meeting" | "summary" | "import";
 export type Disclosure = { mode: ProcessingMode; lines: readonly string[] };
 type Stage = "Audio" | "Cleanup" | "Summary";
@@ -9,6 +9,7 @@ const unknown: ProcessingStep = { state: "unknown" };
 
 export function processingMode(steps: readonly ProcessingStep[]): ProcessingMode {
   if (steps.some(step => step.state === "blocked")) return "Blocked";
+  if (steps.some(step => step.state === "not-chosen")) return "Not set up";
   if (steps.some(step => step.state === "unknown")) return "Unknown";
   const active = steps.filter(step => step.state === "configured");
   if (active.length === 0) return "Unknown";
@@ -20,6 +21,7 @@ export function processingMode(steps: readonly ProcessingStep[]): ProcessingMode
 function describe(stage: Stage, step: ProcessingStep): string {
   switch (step.state) {
     case "unknown": return stage + " destination unknown";
+    case "not-chosen": return `${stage} goes nowhere until you choose a service`;
     case "off": return stage + " is off";
     case "blocked": return stage + " blocked by Local only";
     case "configured": {

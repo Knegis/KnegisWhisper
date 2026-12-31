@@ -6,8 +6,11 @@
 //! elsewhere. The new default is captured as well as the earlier ones, not
 //! instead of them: most apps follow the default, but a call can stay on an
 //! output that was chosen in the call app.
+//!
+//! Windows can have another default output for calls, and many call apps play
+//! there. It is captured in the same way (KNEG-752).
 
-use kw_audio_core::{wav, CapturePermit, LevelMeter};
+use kw_audio_core::{wav, CapturePermit, LevelMeter, OutputRole};
 
 use super::recorder::{Devices, Source};
 
@@ -35,6 +38,9 @@ pub(super) struct Outputs<S> {
     changed: bool,
     /// Drains in a row without a capture of the default output.
     missing: u32,
+    /// The same for the default output for calls. Never reported as lost: the
+    /// call can be on the ordinary one, and be recorded.
+    missing_for_calls: u32,
 }
 
 #[derive(Debug)]
@@ -56,11 +62,12 @@ impl<S: Source> Outputs<S> {
             meter,
             changed: false,
             missing: 0,
+            missing_for_calls: 0,
         }
     }
 
-    /// Capture the default output as well, unless one of these is it, and open
-    /// again what has ended. Asked after every drain, which is cheap.
+    /// Capture the default outputs as well, unless these are among them, and
+    /// open again what has ended. Asked after every drain, which is cheap.
     pub(super) fn follow<D: Devices<System = S>>(
         &mut self,
         devices: &mut D,
@@ -72,14 +79,21 @@ impl<S: Source> Outputs<S> {
         }
         // Before anything is opened, because whether that has really started
         // shows only at the next look.
-        self.missing = if self.captures_default() {
+        self.missing = self.without(OutputRole::Ordinary, self.missing);
+        self.missing_for_calls = self.without(OutputRole::Calls, self.missing_for_calls);
+        self.add_late(devices);
+        self.open_default(devices, permit, OutputRole::Ordinary, self.missing);
+        self.open_default(devices, permit, OutputRole::Calls, self.missing_for_calls);
+        self.open_ended_again(devices, permit);
+    }
+
+    /// How many drains it has been without a capture of this default output.
+    fn without(&self, role: OutputRole, before: u32) -> u32 {
+        if self.captures_default(role) {
             0
         } else {
-            self.missing.saturating_add(1)
-        };
-        self.add_late(devices);
-        self.open_default(devices, permit);
-        self.open_ended_again(devices, permit);
+            before.saturating_add(1)
+        }
     }
 
     /// Record an output whose driver was slow, now that it has opened. Even if
@@ -92,13 +106,20 @@ impl<S: Source> Outputs<S> {
         }
     }
 
-    fn open_default<D: Devices<System = S>>(&mut self, devices: &mut D, permit: &CapturePermit) {
-        if self.captures_default() || !is_a_try(self.missing) {
+    fn open_default<D: Devices<System = S>>(
+        &mut self,
+        devices: &mut D,
+        permit: &CapturePermit,
+        role: OutputRole,
+        missing: u32,
+    ) {
+        // Stop can have come while another output was opened.
+        if self.captures_default(role) || !is_a_try(missing) || !permit.accepting() {
             return;
         }
-        let opened = devices.system(permit.clone(), self.meter.clone());
+        let opened = devices.system(role, permit.clone(), self.meter.clone());
         if let Err(error) = opened.and_then(|capture| self.add(capture)) {
-            tracing::warn!(%error, "could not capture the default output");
+            tracing::warn!(%error, ?role, "could not capture a default output");
         }
     }
 
@@ -116,7 +137,9 @@ impl<S: Source> Outputs<S> {
         self.open = open;
         for mut output in ended {
             output.ended = output.ended.saturating_add(1);
-            let settled = output.capture.on_default_output() || self.captures(&output.capture);
+            let settled = output.capture.on_default_output(OutputRole::Ordinary)
+                || output.capture.on_default_output(OutputRole::Calls)
+                || self.captures(&output.capture);
             // Stop can have come while another output was opened.
             if !settled && permit.accepting() && is_a_try(output.ended) {
                 let opened =
@@ -197,10 +220,10 @@ impl<S: Source> Outputs<S> {
         block
     }
 
-    fn captures_default(&self) -> bool {
+    fn captures_default(&self, role: OutputRole) -> bool {
         self.open
             .iter()
-            .any(|output| !output.capture.lost() && output.capture.on_default_output())
+            .any(|output| !output.capture.lost() && output.capture.on_default_output(role))
     }
 
     fn captures(&self, wanted: &S) -> bool {
@@ -273,6 +296,8 @@ mod tests {
     #[derive(Default)]
     struct State {
         default: &'static str,
+        /// The default for calls, when that is another one.
+        for_calls: Option<&'static str>,
         /// What was played since the last drain: where, how loud, how long.
         played: Vec<(&'static str, f32, usize)>,
         /// No output can be opened.
@@ -291,6 +316,14 @@ mod tests {
     impl Computer {
         fn state(&self) -> MutexGuard<'_, State> {
             self.0.lock().unwrap()
+        }
+
+        fn default_for(&self, role: OutputRole) -> &'static str {
+            let state = self.state();
+            match role {
+                OutputRole::Ordinary => state.default,
+                OutputRole::Calls => state.for_calls.unwrap_or(state.default),
+            }
         }
 
         fn open(&self, output: &'static str, meter: LevelMeter) -> Result<Loopback, String> {
@@ -346,8 +379,8 @@ mod tests {
             None
         }
 
-        fn on_default_output(&self) -> bool {
-            self.computer.state().default == self.output
+        fn on_default_output(&self, role: OutputRole) -> bool {
+            self.computer.default_for(role) == self.output
         }
 
         fn same_output(&self, other: &Self) -> bool {
@@ -369,11 +402,11 @@ mod tests {
 
         fn system(
             &mut self,
+            role: OutputRole,
             _permit: CapturePermit,
             meter: LevelMeter,
         ) -> Result<Loopback, String> {
-            let output = self.state().default;
-            self.open(output, meter)
+            self.open(self.default_for(role), meter)
         }
 
         fn system_again(
@@ -421,7 +454,9 @@ mod tests {
             let permit = CapturePermit::default();
             assert!(permit.grant(Duration::from_secs(600)));
             let meter = LevelMeter::new();
-            let capture = computer.system(permit.clone(), meter.clone()).unwrap();
+            let capture = computer
+                .system(OutputRole::Ordinary, permit.clone(), meter.clone())
+                .unwrap();
             Self {
                 computer,
                 outputs: Outputs::new(capture, meter),
@@ -506,6 +541,67 @@ mod tests {
         meeting.computer.state().played.clear();
         let last = meeting.outputs.drain(Some(50), true);
         assert_eq!(runs(&last), [(0.1 + 0.2, 100), (0.2, 100)]);
+    }
+
+    /// KNEG-752: the call plays on the headset, because Windows gives calls to
+    /// it, while everything else plays on the speakers.
+    #[test]
+    fn a_call_on_the_output_for_calls_is_recorded() {
+        let mut meeting = Meeting::on("speakers");
+        meeting.computer.state().for_calls = Some("headset");
+        meeting.drain(&[]);
+        meeting.drain(&[("headset", 0.2, SECOND)]);
+        meeting.drain(&[("speakers", 0.1, SECOND)]);
+        assert_eq!(
+            runs(&meeting.recording),
+            [(0.0, SECOND), (0.2, SECOND), (0.1, SECOND)]
+        );
+        // Another headset takes over, and one output gets both.
+        meeting.computer.state().for_calls = Some("earbuds");
+        meeting.drain(&[]);
+        meeting.drain(&[("earbuds", 0.3, SECOND)]);
+        meeting.computer.state().for_calls = None;
+        meeting.drain(&[]);
+        assert_eq!(runs(&meeting.recording)[4], (0.3, SECOND));
+        assert_eq!(meeting.computer.state().tries, 3, "each output once");
+    }
+
+    /// The call can be on the speakers, and then nothing is missing.
+    #[test]
+    fn an_output_for_calls_that_cannot_be_opened_is_tried_again_and_no_loss() {
+        let mut meeting = Meeting::on("speakers");
+        meeting.computer.state().for_calls = Some("headset");
+        meeting.computer.state().away = "headset";
+        let mut tried = Vec::new();
+        for drain in 1..=12 {
+            let before = meeting.computer.state().tries;
+            meeting.drain(&[]);
+            if meeting.computer.state().tries > before {
+                tried.push(drain);
+            }
+            assert!(!meeting.outputs.missing(), "after drain {drain}");
+        }
+        assert_eq!(tried, [1, 2, 3, 5, 10]);
+        meeting.computer.state().away = "";
+        for _ in 0..3 {
+            meeting.drain(&[]);
+        }
+        meeting.recording.clear();
+        meeting.drain(&[("headset", 0.2, SECOND)]);
+        assert_eq!(runs(&meeting.recording), [(0.2, SECOND)]);
+    }
+
+    #[test]
+    fn an_output_for_calls_whose_capture_ended_is_opened_again() {
+        let mut meeting = Meeting::on("speakers");
+        meeting.computer.state().for_calls = Some("headset");
+        meeting.drain(&[]);
+        meeting.computer.state().gone.push(2);
+        meeting.drain(&[]);
+        meeting.drain(&[("headset", 0.2, SECOND)]);
+        assert_eq!(runs(&meeting.recording), [(0.0, 2 * SECOND), (0.2, SECOND)]);
+        assert_eq!(meeting.computer.state().tries, 3);
+        assert_eq!(meeting.outputs.open.len(), 2);
     }
 
     /// Silence would be sent to a transcriber that is paid by the second.
@@ -716,6 +812,7 @@ mod tests {
         meeting.computer.state().gone.push(1);
         meeting.computer.state().default = "screen";
         meeting.computer.state().stop = Some(meeting.permit.clone());
+        meeting.computer.state().for_calls = Some("earbuds");
         meeting.drain(&[]);
         assert_eq!(meeting.computer.state().tries, 2, "the screen alone");
     }

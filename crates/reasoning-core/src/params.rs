@@ -40,6 +40,8 @@ pub struct ModelShape {
     pub token_param: String,
     pub supports_temperature: bool,
     pub supports_thinking: bool,
+    /// Reasons whatever it is told. It takes `reasoning_effort`, but no `none`.
+    pub only_less: bool,
 }
 
 impl Default for ModelShape {
@@ -53,6 +55,7 @@ impl Default for ModelShape {
             token_param: "max_tokens".to_owned(),
             supports_temperature: true,
             supports_thinking: false,
+            only_less: false,
         }
     }
 }
@@ -63,7 +66,13 @@ pub fn shape_for(registry: &Registry, provider: &str, model: &str) -> ModelShape
     let provider_key = provider.to_lowercase();
 
     if LEGACY_SHAPE_PROVIDERS.contains(&provider_key.as_str()) {
-        return ModelShape::default();
+        // Groq writes the maker before the name: `openai/gpt-oss-20b`. The local
+        // server is asked in another way, see `build_local_body`.
+        let name = model.rsplit('/').next().unwrap_or(model);
+        return ModelShape {
+            only_less: provider_key == "groq" && always_reasons(name),
+            ..ModelShape::default()
+        };
     }
 
     // The registry knows, where it has an entry.
@@ -73,6 +82,7 @@ pub fn shape_for(registry: &Registry, provider: &str, model: &str) -> ModelShape
                 token_param: found.token_param.clone(),
                 supports_temperature: found.supports_temperature,
                 supports_thinking: found.supports_thinking,
+                only_less: false,
             };
         }
     }
@@ -139,7 +149,12 @@ pub fn build_body(
 
     // Whichever name this endpoint uses -- never both, since sending an unknown
     // parameter is a 400 on strict endpoints.
-    body.insert(shape.token_param.clone(), json!(options.max_tokens));
+    let less = shape.only_less && options.disable_thinking;
+    let room = if less { REASONING_ROOM } else { 0 };
+    body.insert(
+        shape.token_param.clone(),
+        json!(options.max_tokens.saturating_add(room)),
+    );
 
     if shape.supports_temperature {
         let temperature = options
@@ -150,19 +165,21 @@ pub fn build_body(
 
     // Only meaningful where the model can think. Sending it elsewhere is either
     // ignored or rejected, and neither is worth risking.
-    if shape.supports_thinking && options.disable_thinking {
+    if less {
+        body.insert("reasoning_effort".to_owned(), json!("low"));
+    } else if shape.supports_thinking && options.disable_thinking {
         body.insert("reasoning_effort".to_owned(), json!("none"));
     }
 
     Value::Object(body)
 }
 
-/// Local models that reason whatever they are told, by how their ids begin.
+/// Models that reason whatever they are told, by how their names begin.
 /// GPT-OSS can only reason less, and Liquid documents no switch for LFM2.5 8B.
 /// The registry's `supports_thinking` doesn't say which models can stop.
 const ALWAYS_REASON: [&str; 2] = ["gpt-oss-", "lfm2.5-8b-"];
 
-/// Whether a local model reasons before it answers although it is told not to.
+/// Whether a model reasons before it answers although it is told not to.
 #[must_use]
 pub fn always_reasons(model: &str) -> bool {
     ALWAYS_REASON.iter().any(|&start| model.starts_with(start))
@@ -308,6 +325,7 @@ mod tests {
             token_param: "max_completion_tokens".to_owned(),
             supports_temperature: false,
             supports_thinking: true,
+            only_less: false,
         };
         let body = build_body(&shape, "o-series", message(), &RequestOptions::default());
         assert!(body.get("temperature").is_none(), "{body}");
@@ -428,6 +446,34 @@ mod tests {
             assert!(body.get("max_completion_tokens").is_some(), "{model}");
             assert!(body.get("max_tokens").is_none(), "{model}");
             assert!(body.get("temperature").is_none(), "{model}");
+        }
+    }
+
+    #[test]
+    fn groqs_models_are_asked_to_reason_less_and_get_room_for_it() {
+        // They can't stop. Groq's documentation lists `low`, `medium` and `high`
+        // for them, `medium` when nothing is said, and refuses `none`.
+        let quiet = RequestOptions {
+            max_tokens: 300,
+            disable_thinking: true,
+            ..Default::default()
+        };
+        let groq = registry().reasoning_provider("groq").unwrap();
+        assert!(!groq.models.is_empty());
+        for model in &groq.models {
+            let shape = shape_for(registry(), "groq", &model.id);
+            let body = build_body(&shape, &model.id, message(), &quiet);
+            assert_eq!(body["reasoning_effort"], json!("low"), "{}", model.id);
+            assert_eq!(body["max_tokens"], json!(1_324), "{}", model.id);
+
+            // Nothing of that when the caller lets it reason.
+            let free = RequestOptions {
+                disable_thinking: false,
+                ..quiet.clone()
+            };
+            let body = build_body(&shape, &model.id, message(), &free);
+            assert!(body.get("reasoning_effort").is_none(), "{}", model.id);
+            assert_eq!(body["max_tokens"], json!(300), "{}", model.id);
         }
     }
 

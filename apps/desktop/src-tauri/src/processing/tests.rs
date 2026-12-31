@@ -113,6 +113,9 @@ async fn local_only_restores_on_restart_and_never_implicitly_reactivates_cloud()
 async fn unknown_routes_never_read_as_local_and_a_failed_switch_preserves_all_routes() {
     let state = AppState::in_memory().await.unwrap();
     let pool = state.db().pool();
+    // Nothing chosen isn't unknown: nothing is sent.
+    let new = report::report(&state).await.unwrap();
+    assert_eq!(new.speech, ProcessingStep::NotChosen);
     settings::set(pool, ROUTE_SETTINGS_KEY, &"broken")
         .await
         .unwrap();

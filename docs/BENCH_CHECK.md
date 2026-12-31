@@ -1023,6 +1023,15 @@ says "seen to match". Everything else about chunk E is green tests.
     how much is missing, and after Stop the note must name it. Then press Record on a meeting offer
     with room for less than five minutes: the offer must stay and say why. Tested with made-up write
     errors only.
+17. **A call on the output for calls (KNEG-752).** Connect a headset. In Windows' Sound control panel,
+    make the speakers the default device and the headset the default communication device. Start a
+    meeting with system audio on and join a call that plays on the headset, while a video plays on
+    the speakers for part of it. Both must be in the recording, each once. Also listen to the headset
+    before and after Start: recording it must not change how it sounds, which is not known for a
+    Bluetooth headset. Then choose a third output by name in the call app and let nothing else play.
+    After about two minutes, Meetings and the meeting window must say that there is no sound from the
+    others. Make that output the default: both must take it back once somebody talks. Tested with
+    simulated devices only.
 
 ### Still unchecked, and needs a person at the machine
 

@@ -121,9 +121,9 @@ export function dictationReadiness(i: {
     };
   }
 
-  // A service with no key (KNEG-329). The route resolves without one -- a new
-  // profile's default is OpenAI, and the resolver has no case for a missing
-  // key -- so the page read "ready" and named the service, and the first
+  // A service with no key (KNEG-329). The route resolves without one, because
+  // the resolver has no case for a missing key -- a key can be removed after
+  // the choice -- so the page read "ready" and named the service, and the first
   // dictation failed at Stop with "no credential is stored". Nothing was sent
   // meanwhile; it only looked as if it would work.
   const service = i.route.isLocal ? undefined : i.providers?.find((p) => p.id === i.route.destination);

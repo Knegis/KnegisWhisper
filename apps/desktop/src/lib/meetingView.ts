@@ -140,12 +140,16 @@ export function liveElapsed(startedAt: Date, now: Date, stalledAt: Date | null):
  * Which captures a running meeting actually opened, as the live view's
  * sub-line says it. From `Sources`, which `meeting_start` reports, so a
  * meeting recording one source is never described as recording two. The
- * reason the second did not open is kept: it may be a failure. `null` while
- * the sources are not known yet.
+ * reason the second did not open is kept: it may be a failure. Nor is one that
+ * hears nobody described as recording them. `null` while the sources are not
+ * known yet.
  */
-export function recordedSources(sources: Sources | null): string | null {
+export function recordedSources(sources: Sources | null, lost?: import("../generated/ipc-types.js").LostSources): string | null {
   if (sources === null) return null;
-  if (sources.microphone && sources.systemAudio) return "Your microphone and the other participants";
+  if (sources.microphone && sources.systemAudio) {
+    const unheard = unheardOthers(lost);
+    return unheard ? `Your microphone, but ${unheard}` : "Your microphone and the other participants";
+  }
   if (sources.microphone) {
     return sources.systemAudioReason ? `Your microphone only — ${sources.systemAudioReason}` : "Your microphone only";
   }
@@ -204,15 +208,15 @@ export function speakerLabelsNote(status: Pick<DiarizationStatus, "ready" | "ena
  */
 export function summaryPrivacyLine(settings: SummarySettings | null): string | null {
   if (settings === null || !settings.enabled) return null;
-  // `SummarySettings::validate` refuses these before anything is sent.
+  // `SummarySettings::validate` refuses this before anything is sent.
   if (settings.model.trim() === "") return null;
-  if (settings.provider.trim() === "" && settings.selfHostedUrl === null) return null;
-  // `resolve_chat`: a typed URL wins over everything, a blank provider is
-  // OpenAI, and `local` and `lan` are the llama.cpp server on this computer.
+  // `resolve_chat`: a typed URL wins over everything, a blank provider goes
+  // nowhere, and `local` and `lan` are the llama.cpp server on this computer.
   if ((settings.selfHostedUrl ?? "").trim() !== "") {
     return "The transcript is sent to your self-hosted server for a summary";
   }
-  const provider = settings.provider.trim() || "openai";
+  const provider = settings.provider.trim();
+  if (provider === "") return null;
   if (!settings.enterprise && (provider === "local" || provider === "lan")) return null;
   return `The transcript is sent to ${destinationName(provider)} for a summary`;
 }
@@ -497,6 +501,26 @@ export function lostSourcesAdvice(lost: import("../generated/ipc-types.js").Lost
     return "The device may have been disconnected. Stop to keep what was recorded, then start a new recording once it is back.";
   }
   return "The output may have been disconnected, or another program may be using it alone. The app keeps trying.";
+}
+
+/**
+ * That nothing has been heard from the others for a while, or null. No fault by itself: they may
+ * just be listening. But a call on an output that isn't recorded looks the same (KNEG-752). With
+ * an output known to be lost, `lostSourcesLine` says more.
+ */
+export function unheardOthers(lost: import("../generated/ipc-types.js").LostSources | null | undefined): string | null {
+  const since = lost?.othersUnheard ?? null;
+  if (since === null || (lost?.systemAudio ?? null) !== null) return null;
+  return since === 0 ? "no sound from the others yet" : `no sound from the others since ${elapsedLabel(since)}`;
+}
+
+/** What to do if they are in fact talking. Only on Windows does a recording follow the default
+ * output. `platform` is `navigator.platform`. */
+export function unheardAdvice(platform: string): string {
+  const cause = "If you are in a call and they are talking, the call plays on a sound output that isn’t recorded.";
+  return platform.startsWith("Win")
+    ? `${cause} Choose the default output in the call app, or make the call’s output the default on this computer. It is recorded from then on.`
+    : `${cause} This recording can’t change output. Try another output in the call app, and watch whether the level called “others” moves.`;
 }
 
 function lossAmount(lost: number) {

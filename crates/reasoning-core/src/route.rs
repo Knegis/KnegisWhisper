@@ -89,6 +89,12 @@ impl ChatRoute {
 /// Why a route could not be resolved.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChatRouteError {
+    #[error(
+        "No text service has been chosen yet. Choose one under Settings > Cleanup & summaries. \
+         Nothing was sent."
+    )]
+    NothingChosen,
+
     /// The fix for the misclassification described in the module documentation.
     #[error(
         "{id:?} is not a reasoning provider this application knows. Nothing was sent. \
@@ -168,7 +174,7 @@ pub fn resolve_chat(
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .unwrap_or("openai");
+        .ok_or(ChatRouteError::NothingChosen)?;
 
     if settings.enterprise {
         // Validated against the registry rather than trusted: an enterprise flag
@@ -417,10 +423,13 @@ mod tests {
     }
 
     #[test]
-    fn no_configuration_defaults_to_openai() {
-        match resolve_chat(registry(), &ChatSettings::default()).unwrap() {
-            ChatRoute::Provider { id, .. } => assert_eq!(id, "openai"),
-            other => panic!("{other:?}"),
+    fn with_nothing_chosen_there_is_nowhere_to_send_text() {
+        for settings in [ChatSettings::default(), with_provider("  ")] {
+            assert_eq!(
+                resolve_chat(registry(), &settings),
+                Err(ChatRouteError::NothingChosen),
+                "{settings:?}"
+            );
         }
     }
 

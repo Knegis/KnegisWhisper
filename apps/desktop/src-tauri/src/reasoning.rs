@@ -984,6 +984,32 @@ mod tests {
         assert!(matches!(moved.resolve(reg()), Ok(Some((_, model))) if model == "gpt-6.1-terra"));
     }
 
+    /// Every pair in the registry moves, whichever provider it belongs to, and
+    /// the moved setting still resolves.
+    #[test]
+    fn every_shut_down_model_moves_to_one_that_resolves() {
+        use serde_json::json;
+        let mut moved = 0;
+        for provider in &reg().reasoning {
+            for retired in &provider.retired_models {
+                let mut saved =
+                    json!({"enabled": true, "provider": provider.id, "model": retired.id});
+                assert_eq!(
+                    retire_model(reg(), &mut saved),
+                    Some((retired.id.clone(), retired.replacement.clone()))
+                );
+                let settings: CleanupSettings = serde_json::from_value(saved).unwrap();
+                assert!(
+                    matches!(settings.resolve(reg()), Ok(Some((_, model))) if model == retired.replacement),
+                    "{}",
+                    retired.id
+                );
+                moved += 1;
+            }
+        }
+        assert_eq!(moved, 9);
+    }
+
     /// Only a cloud provider's own shut-down model moves. The user's server
     /// and a company account name their own models, and a model still offered
     /// stays where it is.

@@ -35,7 +35,7 @@ You can also [run from source](docs/DEVELOPMENT.md#development).
 
 For your first dictation, follow the three steps **Dictation** shows the first time it opens:
 
-1. Choose where speech becomes text: install a model that runs on this computer, or add a key for a cloud service.
+1. Choose where speech becomes text: install a model that runs on this computer, or add a key for a cloud service and choose it for dictation.
 2. Test your microphone.
 3. Focus another app, press the shortcut and speak.
 

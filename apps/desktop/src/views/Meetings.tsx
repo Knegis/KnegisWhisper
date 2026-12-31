@@ -45,6 +45,8 @@ import {
   speakerLabelsNote,
   lostSourcesAdvice,
   lostSourcesLine,
+  unheardOthers,
+  unheardAdvice,
   recordingFileLine,
 } from "../lib/meetingView";
 import { earlierRecordingsNotice, interruptedNotice } from "../lib/interruptedNotice";
@@ -280,6 +282,7 @@ export function Meetings({
   };
 
   const lost = recording && !stalled ? lostSourcesLine(status.lostSources) : null;
+  const unheard = recording && !stalled && unheardOthers(status.lostSources) !== null;
   const disk = recording && !stalled ? recordingFileLine(status.recordingFile, lost !== null) : null;
   const unsaved = recording && !stalled && status.recordingFile.failing !== null;
   // Audio that isn't saved goes before a lost device. Room that is running out goes after it.
@@ -318,6 +321,7 @@ export function Meetings({
           {lostSourcesAdvice(status.lostSources)}
         </p>
       ) : null}
+      {unheard ? <p className="caveat">{unheardAdvice(navigator.platform)}</p> : null}
       {unsaved ? null : fileCaveat}
       {transcriptEnded ? (
         /*
@@ -496,7 +500,7 @@ export function Meetings({
     </div></div>;
   }
   if (recording || current === "finishing" || savedOutcome !== null) {
-    const notices = error || pollError || stalled || disk || lost || transcriptEnded || notesFlushFailed ||
+    const notices = error || pollError || stalled || disk || lost || unheard || transcriptEnded || notesFlushFailed ||
       recovery.recoveringKey || recovery.recoveryOutcome || recovery.recoveryError ? (
         <div className="live-caveats">
           {error && !notesFlushFailed ? <p className="error">{error}</p> : null}

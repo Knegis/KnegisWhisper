@@ -7,7 +7,7 @@ use super::{
 };
 use kw_reasoning_core::ChatRoute;
 use kw_storage::settings;
-use kw_transcription_core::Transport;
+use kw_transcription_core::{RouteError, Transport};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -20,8 +20,13 @@ use ts_rs::TS;
 pub enum ProcessingStep {
     Off,
     Unknown,
+    /// No service is chosen, so nothing is sent.
+    NotChosen,
     Blocked,
-    Configured { provider: String, on_device: bool },
+    Configured {
+        provider: String,
+        on_device: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -92,18 +97,18 @@ pub(super) async fn report(state: &AppState) -> Result<ProcessingStatus, String>
         .map_err(|_| "Could not read processing settings.")?;
     let speech = settings::get_strict_on::<RouteSettings, _>(&mut *snapshot, ROUTE_SETTINGS_KEY)
         .await
-        .ok()
-        .and_then(|value| {
-            kw_transcription_core::route::resolve(
+        .map_or(
+            ProcessingStep::Unknown,
+            |value| match kw_transcription_core::route::resolve(
                 registry,
                 &value.unwrap_or_default(),
                 &Default::default(),
-            )
-            .ok()
-        })
-        .map_or(ProcessingStep::Unknown, |route| {
-            speech_step(local_only, &route)
-        });
+            ) {
+                Ok(route) => speech_step(local_only, &route),
+                Err(RouteError::NothingChosen) => ProcessingStep::NotChosen,
+                Err(_) => ProcessingStep::Unknown,
+            },
+        );
     let cleanup =
         match settings::get_strict_on::<CleanupSettings, _>(&mut *snapshot, CLEANUP_SETTINGS_KEY)
             .await

@@ -67,7 +67,8 @@ export function commands(registry, files) {
         fields.push(camel + (ty.startsWith("Option<") ? "?" : "") + ": " + wireType(ty));
       }
       const response = wireType(result ?? "");
-      declarations.set(name, { fields, response });
+      const structured = /\bActionError\s*,?\s*>\s*$/.test(result ?? "");
+      declarations.set(name, { fields, response, ...(structured && { structured }) });
     }
   }
   return names.sort().map(name => {
@@ -77,14 +78,33 @@ export function commands(registry, files) {
   });
 }
 
+// What follows the call that starts at `from`.
+function afterCall(source, from) {
+  let depth = 0;
+  for (let i = source.indexOf("(", from); i < source.length; i++) {
+    if (source[i] === "(") depth++;
+    if (source[i] === ")" && !--depth) return source.slice(i + 1);
+  }
+  throw Error("Unbalanced call in the IPC wrappers");
+}
+
 // The wrapper module has one typed invoke helper. Only count direct calls
 // with literal command names. Comments and strings cannot stand in for code.
+//
+// Tauri rejects with the error as Rust serialised it. An ActionError is an
+// object, and a page that prints one shows "[object Object]", so its wrapper
+// has to end in actionFailure. No type says so: a rejection has none.
 export function checkWrappers(specs, source) {
+  const structured = new Set(specs.filter(spec => spec.structured).map(spec => spec.name));
   const calls = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|(?<![\w$.])invoke\s*\(\s*(?:(["'])(\w+)\1\s*(?=[,)])|())/g;
   const used = new Set();
-  for (const [, , name, dynamic] of source.matchAll(calls)) {
+  for (const match of source.matchAll(calls)) {
+    const [, , name, dynamic] = match;
     if (dynamic !== undefined) throw Error("IPC wrappers must invoke a literal command");
     if (name) used.add(name);
+    if (structured.has(name) && !/^\s*\.catch\(actionFailure\)/.test(afterCall(source, match.index))) {
+      throw Error("The wrapper for " + name + " must end in .catch(actionFailure), because it can fail with an ActionError");
+    }
   }
   for (const { name } of specs) {
     if (!used.delete(name)) throw Error("No renderer wrapper for registered command " + name);

@@ -12,6 +12,107 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-31 — A meeting records the output for calls too (KNEG-752)
+
+Windows has a default output for everything, and can have another one for calls. A meeting recorded
+only the first. A call app that follows the second left the others out of the recording, and nothing
+on screen said so.
+
+`Outputs` already holds several captures, so it now follows both defaults in the same way. The
+vendored cpal asks for `eCommunications` as well, which upstream has no call for.
+
+- *It is opened after the first drain, not at Start.* Start already waits for one driver, and a
+  second slow one would hold up the microphone too. The price is about a second.
+- *If it can't be opened, the log says so and the screen doesn't.* The call is often on the ordinary
+  output, which is recorded, and then the warning would be false for the whole meeting.
+- *Not every output that plays something.* Programs such as SteelSeries Sonar play into virtual
+  outputs and from there to a real one. Recording them all would give each voice twice, a little
+  apart. Following both defaults has the same fault in one case: the ordinary default is virtual, and
+  it plays on into the default for calls. Before this change, that recording was good. It was judged
+  rarer, and less bad, than a call with nobody in it.
+
+**A call on an output chosen by name** still isn't recorded. The recorder now notes when it last heard
+a sound from the outputs. After two minutes without one, the screens stop claiming to record the
+other participants and say what to check. It isn't put as a fault, because people who listen look the
+same. The two minutes start over while the default output can't be recorded, because its silence says
+nothing about them then. Meetings has the advice, and it promises that a recording follows the default
+output only on Windows, where that is true. Asking the call detection first was rejected: it doesn't
+run during a meeting, and doesn't know calls in a browser.
+
+- *Tested* with simulated outputs, and by opening this computer's real outputs without starting them.
+  Here the two defaults are different outputs, a laptop's speakers and a monitor, and both opened.
+- *Measured* on the same computer: recording the output for calls doesn't make Windows turn other sound
+  down, as it does by default when a call starts. A test program listened for Windows' own notice of it.
+  A silent stream played on that output gave the notice each time, and a loopback recording of it never
+  did, two rounds of each. It opened the outputs as the application does, but was not the application.
+- *Not tried* with a call on two real outputs.
+- *Not known.* Whether opening a Bluetooth headset's output for calls makes Windows switch the headset
+  to its call mode, with poorer sound. An idle output delivers nothing (KNEG-38), which suggests that
+  recording doesn't start the device. That is an inference. `BENCH_CHECK.md`, item 17, has the check.
+
+## 2026-12-31 — Speech has no default destination
+
+The review of 2026-12-31 found that the speech router read "nothing chosen" as OpenAI, as upstream
+does. A key saved for summaries was then enough to send dictations and imports there, while Settings
+said that saving a key sends nothing, and `NETWORK_BOUNDARY.md` that nothing is sent unless the user
+configured it or asked for it (KNEG-798). Both routers now refuse with `NothingChosen`. The text router
+had the same default, but no screen could reach it: cleanup never saves a blank provider without a URL,
+and summaries refuse one.
+
+**The upgrade.** Refusing alone would have stopped dictation for everyone who relied on the default.
+Migration 0032 therefore stores OpenAI as the choice for a profile whose setting names no service, if
+its history holds text from OpenAI or a file was imported through it. Two other ways were rejected:
+- *Going by the saved key.* That is the fault itself: the key can be there for summaries.
+- *Doing it in the application at each start.* A history imported later would then count as a choice.
+
+Only dictations made here are proof. They have the `route_kind` `dictation`, which OpenWhispr never
+writes, and the importer copies the column as it is. OpenWhispr also names OpenAI for uploads that went
+to other services. The first version of 0032 counted those rows, and a review of the branch found it.
+
+What it can't see: with history off, or cleared, and no import, there is no proof, and the person has
+to choose once.
+Dictation says so before the microphone opens. Privacy and the other places that name the destination
+say that audio goes nowhere until a service is chosen, not that the destination is unknown.
+
+"Stop and use a provider instead" could end in the same state, for anyone who had never chosen a cloud
+service. The second half is now refused. The engine has stopped by then, and dictation starts it again
+when it needs it. The button also showed when the Whisper engine ran and dictation used Parakeet or
+went elsewhere, for instance after a meeting. Pressing it then moved dictation too. Now it only stops
+the engine there, and says so.
+
+**A failure nobody could read.** For that refusal, `dictation_use_local` got a structured error, and
+its wrapper in `ipc.ts` didn't unpack it, so every other failure of it would have read "[object
+Object]". No type shows this, because a rejected promise has none. `tools/command-audit/generate.mjs`
+now fails when a command that returns `ActionError` has a wrapper without `actionFailure`. It was the
+only one of eight.
+
+Tested on databases made with the migrations before 0032. Not tried in the application itself.
+
+## 2026-12-31 — Six more models leave the registry
+
+Six more rows in `RETIRED_REASONING_MODELS`, from the pages of OpenAI, Anthropic and Groq read the
+same day (KNEG-797). The table is in `INTEGRATION_PARITY.md`. Sonnet 4.5 and both Compound models were
+already shut down and still offered.
+
+**Two choices differ from the provider's advice, or have none to follow.** Anthropic names Sonnet 5.6
+and Opus 5.6. The application reaches Claude through the OpenAI-compatible endpoint, where Claude 5
+and later always think and `reasoning_effort` is ignored. Thinking counts against `max_tokens`, which
+cleanup sizes for the text alone. So the replacements are Sonnet 4.6 and Opus 4.8. Groq names nothing
+for Compound, so GPT-OSS takes its place.
+
+**GPT-OSS on Groq can't stop reasoning either.** Groq's documentation lists `low`, `medium` and `high`
+for it, uses `medium` when nothing is said, and refuses `none`. The application said nothing. Cleanup
+now asks for `low` and allows 1,024 tokens more, as it already does for GPT-OSS on this computer. Not
+tried with a real key. This is Groq's part of KNEG-748. Gemini 3, servers people run and Berget remain.
+Berget's only text model is the same GPT-OSS 120B, and whether it takes `reasoning_effort` isn't known.
+
+- *Documented, not tried.* No request was sent to any of the replacements.
+- *Believed, not fixed.* `claude-fable-5`, `claude-sonnet-5` and `claude-opus-5` are offered already,
+  and by the same reasoning cleanup with them can spend its whole limit on thinking and type the raw
+  text. It needs one try with a real key.
+- *Next.* Sonnet 4.6 is promised only until 2027-02-17. `whisper-1`, `gpt-4o-transcribe` and
+  `gpt-4o-mini-transcribe` shut down on 2027-02-26 (KNEG-749).
+
 ## 2026-12-29 - Correcting the speaker on selected lines (KNEG-578)
 
 A speaker rename affects every line with the label. When two people share one label,
@@ -1573,7 +1674,7 @@ was checked here.
 - *Not reached by this.* A copy already installed keeps its own registry. After Friday, cleanup
   there types every dictation as transcribed until its user picks another model.
 - *Next.* OpenAI shuts down `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14 and names `gpt-6-luna` for
-  both. They are still offered and need two more rows in the same table before then.
+  both. Done on 2026-12-31.
 
 Gates, run on the branch:
 - the contract audits: parity, settings (and its 26 self-tests), binaries, commands, domains,
