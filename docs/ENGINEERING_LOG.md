@@ -34,12 +34,17 @@ vendored cpal asks for `eCommunications` as well, which upstream has no call for
 **A call on an output chosen by name** still isn't recorded. The recorder now notes when it last heard
 a sound from the outputs. After two minutes without one, the screens stop claiming to record the
 other participants and say what to check. It isn't put as a fault, because people who listen look the
-same. Meetings has the advice, and it promises that a recording follows the default output only on
-Windows, where that is true. Asking the call detection first was rejected: it doesn't run during a meeting, and doesn't know
-calls in a browser.
+same. The two minutes start over while the default output can't be recorded, because its silence says
+nothing about them then. Meetings has the advice, and it promises that a recording follows the default
+output only on Windows, where that is true. Asking the call detection first was rejected: it doesn't
+run during a meeting, and doesn't know calls in a browser.
 
 - *Tested* with simulated outputs, and by opening this computer's real outputs without starting them.
   Here the two defaults are different outputs, a laptop's speakers and a monitor, and both opened.
+- *Measured* on the same computer: recording the output for calls doesn't make Windows turn other sound
+  down, as it does by default when a call starts. A test program listened for Windows' own notice of it.
+  A silent stream played on that output gave the notice each time, and a loopback recording of it never
+  did, two rounds of each. It opened the outputs as the application does, but was not the application.
 - *Not tried* with a call on two real outputs.
 - *Not known.* Whether opening a Bluetooth headset's output for calls makes Windows switch the headset
   to its call mode, with poorer sound. An idle output delivers nothing (KNEG-38), which suggests that
@@ -49,9 +54,10 @@ calls in a browser.
 
 The review of 2026-12-31 found that the speech router read "nothing chosen" as OpenAI, as upstream
 does. A key saved for summaries was then enough to send dictations and imports there, while Settings
-and `NETWORK_BOUNDARY.md` said that a saved key sends nothing by itself. Both routers now refuse with
-`NothingChosen`. The text router had the same default, but no screen could reach it: cleanup never
-saves a blank provider without a URL, and summaries refuse one.
+said that saving a key sends nothing, and `NETWORK_BOUNDARY.md` that nothing is sent unless the user
+configured it or asked for it (KNEG-798). Both routers now refuse with `NothingChosen`. The text router
+had the same default, but no screen could reach it: cleanup never saves a blank provider without a URL,
+and summaries refuse one.
 
 **The upgrade.** Refusing alone would have stopped dictation for everyone who relied on the default.
 Migration 0032 therefore stores OpenAI as the choice for a profile whose setting names no service, if
@@ -59,22 +65,34 @@ its history holds text from OpenAI or a file was imported through it. Two other 
 - *Going by the saved key.* That is the fault itself: the key can be there for summaries.
 - *Doing it in the application at each start.* A history imported later would then count as a choice.
 
-What it can't see: history imported from OpenWhispr before the upgrade carries no mark, so there a
-dictation through OpenAI in the old application counts too. For that profile nothing changes. With
-history off, or cleared, and no such import, there is no proof, and the person has to choose once.
+Only dictations made here are proof. They have the `route_kind` `dictation`, which OpenWhispr never
+writes, and the importer copies the column as it is. OpenWhispr also names OpenAI for uploads that went
+to other services. The first version of 0032 counted those rows, and a review of the branch found it.
+
+What it can't see: with history off, or cleared, and no import, there is no proof, and the person has
+to choose once.
 Dictation says so before the microphone opens. Privacy and the other places that name the destination
 say that audio goes nowhere until a service is chosen, not that the destination is unknown.
 
 "Stop and use a provider instead" could end in the same state, for anyone who had never chosen a cloud
-service. It is now refused, and dictation stays with the model on this computer.
+service. The second half is now refused. The engine has stopped by then, and dictation starts it again
+when it needs it. The button also showed when the Whisper engine ran and dictation used Parakeet or
+went elsewhere, for instance after a meeting. Pressing it then moved dictation too. Now it only stops
+the engine there, and says so.
+
+**A failure nobody could read.** For that refusal, `dictation_use_local` got a structured error, and
+its wrapper in `ipc.ts` didn't unpack it, so every other failure of it would have read "[object
+Object]". No type shows this, because a rejected promise has none. `tools/command-audit/generate.mjs`
+now fails when a command that returns `ActionError` has a wrapper without `actionFailure`. It was the
+only one of eight.
 
 Tested on databases made with the migrations before 0032. Not tried in the application itself.
 
 ## 2026-12-31 — Six more models leave the registry
 
 Six more rows in `RETIRED_REASONING_MODELS`, from the pages of OpenAI, Anthropic and Groq read the
-same day. The table is in `INTEGRATION_PARITY.md`. Sonnet 4.5 and both Compound models were already
-shut down and still offered.
+same day (KNEG-797). The table is in `INTEGRATION_PARITY.md`. Sonnet 4.5 and both Compound models were
+already shut down and still offered.
 
 **Two choices differ from the provider's advice, or have none to follow.** Anthropic names Sonnet 5.6
 and Opus 5.6. The application reaches Claude through the OpenAI-compatible endpoint, where Claude 5
@@ -85,7 +103,8 @@ for Compound, so GPT-OSS takes its place.
 **GPT-OSS on Groq can't stop reasoning either.** Groq's documentation lists `low`, `medium` and `high`
 for it, uses `medium` when nothing is said, and refuses `none`. The application said nothing. Cleanup
 now asks for `low` and allows 1,024 tokens more, as it already does for GPT-OSS on this computer. Not
-tried with a real key. This is Groq's part of KNEG-748; Gemini 3 and servers people run remain.
+tried with a real key. This is Groq's part of KNEG-748. Gemini 3, servers people run and Berget remain.
+Berget's only text model is the same GPT-OSS 120B, and whether it takes `reasoning_effort` isn't known.
 
 - *Documented, not tried.* No request was sent to any of the replacements.
 - *Believed, not fixed.* `claude-fable-5`, `claude-sonnet-5` and `claude-opus-5` are offered already,

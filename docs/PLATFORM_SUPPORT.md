@@ -181,7 +181,8 @@ twice; with headphones there is nothing to cancel.
 ## System audio
 
 What the speakers are playing, for meeting transcription. Reported by enumerating real devices, so
-the answer names the device that would be captured rather than describing the platform.
+the answer names the device that would be captured rather than describing the platform. If the output
+for calls is another device, the answer says that it is captured too, without its name.
 
 | Platform | Mechanism | State |
 | --- | --- | --- |

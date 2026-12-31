@@ -130,7 +130,8 @@ pub async fn dictation_use_local(
 
 /// The route settings for the local model, or for the cloud service that was
 /// chosen before it. Refused when none was, because that would leave dictation
-/// with nowhere to go. The local model starts again at the next dictation.
+/// with nowhere to go. The refusal doesn't say where it goes now: a meeting can
+/// have started the local model while dictation goes elsewhere, or nowhere.
 pub(super) fn local_or_provider(
     mut settings: kw_transcription_core::RouteSettings,
     use_local: bool,
@@ -141,8 +142,8 @@ pub(super) fn local_or_provider(
     match kw_transcription_core::route::resolve(registry, &settings, &Default::default()) {
         Err(kw_transcription_core::RouteError::NothingChosen) => {
             Err(crate::commands::ActionError::Busy(
-                "No cloud service is chosen for dictation yet, so it still uses the model on this \
-                 computer. Choose a service under cloud providers first."
+                "Where dictation goes wasn't changed, because no cloud service is chosen for it \
+                 yet. Choose one under cloud providers first."
                     .to_owned(),
             ))
         }

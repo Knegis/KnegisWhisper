@@ -79,9 +79,11 @@ start with Whisper rather than Parakeet.
 Add a key where you choose the service: under **Add a cloud service** in
 **Settings > Transcription**, beside the provider in **Settings > Meetings** and
 **Settings > Cleanup & summaries**, or in the first-run setup. Every key is also
-listed in **Settings > Providers**, which is where a saved key can be tested. A saved key alone sends
-nothing: choose the service for dictation too. Requests go directly to the selected provider and
-provider charges may apply. No KnegisWhisper account is required.
+listed in **Settings > Providers**, which is where a saved key can be tested. In v0.2.0, a saved
+OpenAI key alone is enough for dictations and imported files to go to OpenAI until you choose
+something else, whatever you saved the key for. Later builds send nothing until you choose a service,
+except that OpenAI stays chosen if you have already used it that way. Requests go directly to the
+selected provider and provider charges may apply. No KnegisWhisper account is required.
 
 Optional cleanup and summaries have independent model choices in
 **Settings > Cleanup & summaries**. A local transcription route combined with cloud

@@ -92,8 +92,9 @@ answered its next statement with "no such table" in 48 of 500 tries.
 ## A speech service stored by 0032
 
 Speech no longer goes to OpenAI when no service is chosen. Migration 0032 stores
-OpenAI as the choice for a profile that has dictated through it and whose
-setting names no service. `crates/storage/tests/speech_choice_upgrade.rs`
+OpenAI as the choice for a profile that has dictated or imported a file through
+it and whose setting names no service. History that came from OpenWhispr doesn't
+count. `crates/storage/tests/speech_choice_upgrade.rs`
 covers which profiles that is.
 
 ## Interruption and recovery

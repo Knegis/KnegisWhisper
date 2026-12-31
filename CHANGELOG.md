@@ -165,8 +165,9 @@ No installer release is claimed by this entry. See
   OpenAI key was saved, also when you had saved that key for summaries only. If your history shows
   that you dictate through OpenAI, or you have imported a file through it, it stays chosen. If not,
   for instance because history is off, choose a service under Settings > Transcription. **Stop and
-  use a provider instead** no longer leaves dictation without a service when none was chosen. The
-  database moves to version 32, which older builds cannot open.
+  use a provider instead** no longer leaves dictation without a service when none was chosen. History
+  imported from OpenWhispr doesn't count as a choice. The database moves to version 32, which older
+  builds cannot open.
 - A meeting recording that lost audio because a write to disk failed, a full disk for instance,
   says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
   it was saved as though whole (KNEG-603).

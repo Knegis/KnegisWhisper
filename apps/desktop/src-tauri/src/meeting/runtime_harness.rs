@@ -541,6 +541,35 @@ async fn others_who_are_not_heard_for_two_minutes_are_named_until_they_are() {
     within(h.runtime.stop()).await.unwrap();
 }
 
+/// While the default output isn't recorded, its silence says nothing about the
+/// others. The two minutes start when it is recorded again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_that_was_lost_is_not_called_silent_when_it_comes_back() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.system_per_drain = 0;
+        script.output = "headphones";
+        script.system_error = Some("in use by another program");
+    });
+    h.drain(125).await;
+    let lost = h.runtime.status().await.lost_sources;
+    assert_eq!(lost.system_audio, Some(2.0));
+    assert_eq!(lost.others_unheard, None, "the loss is what is said");
+
+    h.rig.edit(|script| script.system_error = None);
+    h.drain(10).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    h.drain(120).await;
+    let lost = h.runtime.status().await.lost_sources;
+    assert_eq!(lost.others_unheard, Some(2.0), "still quiet two minutes on");
+    within(h.runtime.stop()).await.unwrap();
+}
+
 /// Nobody was to be recorded but the microphone's own user.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nobody_is_unheard_in_a_meeting_without_system_audio() {

@@ -425,10 +425,18 @@ fn leaving_the_local_model_needs_a_service_to_go_to() {
         transcription_mode: Some("local".to_owned()),
         ..Default::default()
     };
-    assert!(matches!(
-        routing::local_or_provider(local.clone(), false),
-        Err(crate::commands::ActionError::Busy(_))
-    ));
+    // The same words for both, so they can't say where dictation goes now.
+    for stored in [
+        local.clone(),
+        kw_transcription_core::RouteSettings::default(),
+    ] {
+        let Err(crate::commands::ActionError::Busy(refusal)) =
+            routing::local_or_provider(stored, false)
+        else {
+            panic!("refused");
+        };
+        assert!(!refusal.contains("this computer"), "{refusal}");
+    }
     let chosen = kw_transcription_core::RouteSettings {
         cloud_transcription_provider: Some("groq".to_owned()),
         ..local

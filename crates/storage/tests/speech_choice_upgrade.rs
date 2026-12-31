@@ -10,13 +10,15 @@ const ROUTE: &str = "transcription.route";
 /// What a profile from before 0032 has stored for the route after an upgrade.
 /// `dictated` is the service and the text of its one dictation.
 async fn upgraded(route: Option<&str>, dictated: Option<(&str, &str)>) -> Option<String> {
-    upgraded_with(route, dictated, None).await
+    let row = dictated.map(|(provider, text)| (provider, text, Some("dictation")));
+    upgraded_with(route, row, None).await
 }
 
-/// The same with one import: its service and how it ended.
+/// The same with the kind of the history row, and with one file import: its
+/// service and how it ended.
 async fn upgraded_with(
     route: Option<&str>,
-    dictated: Option<(&str, &str)>,
+    history: Option<(&str, &str, Option<&str>)>,
     imported: Option<(&str, &str)>,
 ) -> Option<String> {
     let dir = tempfile::tempdir().unwrap();
@@ -44,10 +46,11 @@ async fn upgraded_with(
             .await
             .unwrap();
     }
-    if let Some((provider, text)) = dictated {
-        sqlx::query("INSERT INTO transcriptions (provider, text) VALUES (?, ?)")
+    if let Some((provider, text, kind)) = history {
+        sqlx::query("INSERT INTO transcriptions (provider, text, route_kind) VALUES (?, ?, ?)")
             .bind(provider)
             .bind(text)
+            .bind(kind)
             .execute(&pool)
             .await
             .unwrap();
@@ -133,6 +136,22 @@ async fn a_profile_without_a_dictation_through_openai_is_left_to_choose() {
             upgraded(Some(route), dictated).await.as_deref(),
             Some(route),
             "{dictated:?}"
+        );
+    }
+}
+
+/// OpenWhispr writes no kind for a dictation, and names OpenAI for services
+/// that aren't. What was imported from it says nothing about a choice here.
+#[tokio::test]
+async fn history_imported_from_openwhispr_is_no_choice() {
+    for kind in [None, Some("translation")] {
+        let imported = Some(("openai", "hej", kind));
+        assert_eq!(upgraded_with(None, imported, None).await, None, "{kind:?}");
+        let route = r#"{"localLanguages":["sv"]}"#;
+        assert_eq!(
+            upgraded_with(Some(route), imported, None).await.as_deref(),
+            Some(route),
+            "{kind:?}"
         );
     }
 }

@@ -67,6 +67,15 @@ const CAVEAT = "This engine can't be updated from here yet. To reinstall it, clo
 const LOADED_BUT = "Loaded, but dictation goes to Parakeet Unified EN 0.6B";
 const ROUTE_CALLS = ["sherpa_use_model", "sherpa_use_stream_model", "dictation_use_local", "local_server_start"];
 const INSTALL_CALLS = ["local_model_install", "sherpa_install_model"];
+const REASON = "The setting could not be read.";
+/** The button that stops whisper.cpp's server, scrolled into view: its text and centre, or null. */
+const STOP_BUTTON = `(() => {
+  const button = [...document.querySelectorAll('.view button')].find((b) => b.textContent.trim().startsWith('Stop '));
+  if (!button) return null;
+  button.scrollIntoView({ block: 'center' });
+  const box = button.getBoundingClientRect();
+  return { text: button.textContent.trim(), x: box.x + box.width / 2, y: box.y + box.height / 2 };
+})()`;
 
 const SECTION_READY = `Boolean(document.querySelector('[data-surface="settings.transcription.local"] ul.model-list > li.model-row'))`;
 
@@ -449,6 +458,54 @@ export async function runLocalModels(options) {
         measured: { closed, opened, open },
         matches: fits(closed) && opened > 0 && fits(open),
         screenshots: [shot, openShot],
+      };
+    });
+
+    await check({
+      id: "9",
+      claim: "Stopping the engine moves dictation to a provider only when dictation uses the engine, and a refusal of that can be read.",
+      expectation: [
+        "the fixtures start with the server running and dictation on OpenAI: the button reads 'Stop the Whisper engine' and calls local_server_stop alone, and the same with Parakeet Unified chosen for dictation;",
+        "with Whisper Small chosen for dictation it reads 'Stop and use a provider instead' and calls local_server_stop, then dictation_use_local false;",
+        "with that call failing as Rust fails it, with an object, its message is on the page and '[object Object]' is not",
+      ].join(" "),
+    }, async () => {
+      const wanted = ["local_server_stop", "dictation_use_local"];
+      const stop = async () => {
+        const button = await cdp.evaluate(STOP_BUTTON);
+        if (button === null) throw new Error("There is no button to stop the engine");
+        await cdp.evaluate(snippets.clearStubCalls());
+        await press(cdp, button);
+        await delay(300);
+        return {
+          text: button.text,
+          calls: await cdp.evaluate(snippets.stubSequence(wanted)),
+          sent: await cdp.evaluate(snippets.stubCalls("dictation_use_local")),
+        };
+      };
+      const dictateWith = async (name) => {
+        await fresh(cdp);
+        await pressRow(cdp, name, "Use for dictation");
+        await waitForButton(cdp, name, "In use for dictation", 12_000);
+      };
+      await fresh(cdp);
+      const elsewhere = await stop();
+      await dictateWith("Parakeet Unified EN 0.6B");
+      const parakeet = await stop();
+      await dictateWith("Whisper Small (Q5)");
+      const local = await stop();
+      await dictateWith("Whisper Small (Q5)");
+      await cdp.evaluate(snippets.stubInvoke({ reject: { dictation_use_local: { code: "failed", message: REASON } } }));
+      const refused = await stop();
+      const page = await cdp.evaluate("document.querySelector('.view').textContent");
+      const shown = { reason: page.includes(REASON), object: page.includes("[object Object]") };
+      return {
+        measured: { elsewhere, parakeet, local, refused, shown },
+        matches: [elsewhere, parakeet].every((run) => run.text === "Stop the Whisper engine"
+            && JSON.stringify(run.calls) === JSON.stringify(["local_server_stop"]))
+          && [local, refused].every((run) => run.text === "Stop and use a provider instead"
+            && JSON.stringify(run.calls) === JSON.stringify(wanted) && run.sent[0]?.useLocal === false)
+          && shown.reason && !shown.object,
       };
     });
 

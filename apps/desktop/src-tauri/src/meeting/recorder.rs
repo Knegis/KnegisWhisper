@@ -206,13 +206,17 @@ struct Hearing {
 }
 
 impl Hearing {
-    /// After a drain, when the file held `recorded` seconds.
-    fn drained(&mut self, block: &[f32], recorded: f64) -> Option<f64> {
+    /// After a drain, when the file held `recorded` seconds. While the default
+    /// output is `missing`, silence says nothing about the others, so the time
+    /// starts when it is recorded again.
+    fn drained(&mut self, block: &[f32], recorded: f64, missing: bool) -> Option<f64> {
         if Delivered::Nothing.plus(block) == Delivered::Audio {
             *self = Self {
                 heard: recorded,
                 quiet: 0,
             };
+        } else if missing {
+            self.quiet = 0;
         } else {
             self.quiet = self.quiet.saturating_add(1);
         }
@@ -921,7 +925,8 @@ fn record<D: Devices>(
         // in the next. It had changed since the look before.
         let [changed_at, last_end] = ends;
         ends = [last_end, end];
-        let others_unheard = hearing.drained(&system_mono, end);
+        let missing = outputs.as_ref().is_some_and(Outputs::missing);
+        let others_unheard = hearing.drained(&system_mono, end, missing);
         let now = LostSources {
             microphone: mic_presence.drained(&mic_mono, mic.lost(), end, Some(MICROPHONE_PATIENCE)),
             others_unheard: others_unheard.filter(|_| outputs.is_some()),
@@ -1284,12 +1289,13 @@ mod tests {
     #[test]
     fn digital_silence_is_not_hearing_anybody() {
         let mut hearing = Hearing::default();
-        assert_eq!(hearing.drained(&[0.0, 0.1], 1.0), None);
+        assert_eq!(hearing.drained(&[0.0, 0.1], 1.0, false), None);
         for drain in 1..QUIET_FOR {
-            assert_eq!(hearing.drained(&[0.0; 4], 1.0 + f64::from(drain)), None);
+            let heard = hearing.drained(&[0.0; 4], 1.0 + f64::from(drain), false);
+            assert_eq!(heard, None);
         }
-        assert_eq!(hearing.drained(&[], 200.0), Some(1.0));
-        assert_eq!(hearing.drained(&[0.1], 201.0), None);
+        assert_eq!(hearing.drained(&[], 200.0, false), Some(1.0));
+        assert_eq!(hearing.drained(&[0.1], 201.0, false), None);
     }
 
     /// Silence then sound is `Audio`; the fold only ever moves one way.

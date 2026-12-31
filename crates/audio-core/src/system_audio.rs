@@ -110,7 +110,12 @@ impl SystemAudioSupport {
 const fn mechanism() -> Option<(&'static str, bool)> {
     #[cfg(target_os = "windows")]
     {
-        Some(("WASAPI loopback on the default output device", false))
+        // Only the first is looked up for the report. Asking the second for its
+        // name can take time, and must not make the first look missing.
+        Some((
+            "WASAPI loopback on the default output device (and on the one for calls, if that is another)",
+            false,
+        ))
     }
     #[cfg(target_os = "linux")]
     {
