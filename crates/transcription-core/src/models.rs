@@ -35,6 +35,9 @@
 //! The size-only path is kept anyway; see [`Integrity::Size`].
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
 
 use kw_network_policy::{NetworkPolicy, RequestPurpose};
 use kw_provider_registry::WhisperModel;
@@ -179,25 +182,139 @@ pub fn model_path(dir: &Path, model: &WhisperModel) -> PathBuf {
     dir.join(&model.file_name)
 }
 
-/// Whether a model is already installed and passes its check.
+/// Whether a model is installed and unchanged since a successful digest check.
 ///
-/// Used before offering to download: a partially written file from an
-/// interrupted download exists but must not count as installed.
+/// Pinned models reuse a record of the digest, length and modification time.
+/// This catches truncation, corruption by an ordinary write, and replacement,
+/// but not different bytes of the same length with the old timestamp restored.
+/// Only hashing proves the bytes; explicit Install uses [`verify_installed`].
+/// Missing or unreadable records cause a full check, then a best-effort write.
 pub fn is_installed(dir: &Path, model: &WhisperModel) -> bool {
+    installed(dir, model, false)
+}
+
+/// Check the file fully, ignoring any record, as required by explicit Install.
+///
+/// A successful digest check refreshes the record; failure removes a stale one.
+/// Size-only and unknown models keep their checks and never get a record.
+pub fn verify_installed(dir: &Path, model: &WhisperModel) -> bool {
+    installed(dir, model, true)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Mtime {
+    seconds: i64,
+    nanos: u32,
+}
+
+impl Mtime {
+    fn of(time: SystemTime) -> Option<Self> {
+        let (seconds, nanos) = match time.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => (i64::try_from(after.as_secs()).ok()?, after.subsec_nanos()),
+            Err(before) => {
+                let before = before.duration();
+                let whole = i64::try_from(before.as_secs()).ok()?;
+                match before.subsec_nanos() {
+                    0 => (whole.checked_neg()?, 0),
+                    sub => (whole.checked_neg()?.checked_sub(1)?, 1_000_000_000 - sub),
+                }
+            }
+        };
+        Some(Self { seconds, nanos })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckRecord {
+    schema: u32,
+    sha256: String,
+    bytes: u64,
+    mtime: Mtime,
+}
+
+impl CheckRecord {
+    fn observed(metadata: &std::fs::Metadata, digest: &Sha256Digest) -> Option<Self> {
+        Some(Self {
+            schema: 1,
+            sha256: digest.as_str().to_owned(),
+            bytes: metadata.len(),
+            mtime: Mtime::of(metadata.modified().ok()?)?,
+        })
+    }
+}
+
+fn record_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".checked.json");
+    PathBuf::from(name)
+}
+
+fn read_record(path: &Path) -> Option<CheckRecord> {
+    let record = std::fs::read(record_path(path))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<CheckRecord>(&bytes).ok())
+        .filter(|record| record.schema == 1 && record.mtime.nanos < 1_000_000_000);
+    if record.is_none() {
+        tracing::debug!("Whisper check record unavailable or unsupported");
+    }
+    record
+}
+
+fn write_record(path: &Path, record: &CheckRecord) {
+    let result = serde_json::to_vec(record)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(record_path(path), bytes));
+    if result.is_err() {
+        tracing::debug!("Could not write Whisper check record");
+    }
+}
+
+fn installed(dir: &Path, model: &WhisperModel, force: bool) -> bool {
     let path = model_path(dir, model);
-    let Ok(metadata) = std::fs::metadata(&path) else {
-        return false;
-    };
-    check(
-        &path,
-        metadata.len(),
-        &integrity_for(model),
-        &model.file_name,
-    )
-    .is_ok()
+    let integrity = integrity_for(model);
+    let passed = (|| {
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            return false;
+        };
+        // Observe before hashing so a concurrent write invalidates the record.
+        let record = if let Integrity::Pinned { digest, size_bytes } = &integrity {
+            if !metadata.is_file() || metadata.len() != *size_bytes {
+                return false;
+            }
+            CheckRecord::observed(&metadata, digest)
+        } else {
+            None
+        };
+        if !force {
+            if let Some(record) = &record {
+                if read_record(&path).as_ref() == Some(record) {
+                    return true;
+                }
+            }
+        }
+        if check(&path, metadata.len(), &integrity, &model.file_name).is_err() {
+            return false;
+        }
+        if let Some(record) = record {
+            write_record(&path, &record);
+        }
+        true
+    })();
+    if force && !passed && matches!(integrity, Integrity::Pinned { .. }) {
+        if let Err(error) = std::fs::remove_file(record_path(&path)) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::debug!("Could not remove Whisper check record");
+            }
+        }
+    }
+    passed
 }
 
 /// Download a model into `dir` and verify it.
+///
+/// A digest match records the final file's metadata after the rename, without
+/// hashing it again. Record writes are best effort, as for [`is_installed`].
 ///
 /// The download is bounded where the model carries a **measured** length, and
 /// unbounded where it does not. All shipped models carry one; the original six were pinned as of
@@ -284,6 +401,17 @@ pub async fn install(
         path: final_path.clone(),
         source,
     })?;
+
+    if verification == Verification::DigestMatched {
+        if let Integrity::Pinned { digest, .. } = &integrity {
+            if let Some(record) = std::fs::metadata(&final_path)
+                .ok()
+                .and_then(|metadata| CheckRecord::observed(&metadata, digest))
+            {
+                write_record(&final_path, &record);
+            }
+        }
+    }
 
     Ok(InstalledModel {
         id: model.id.clone(),
@@ -377,6 +505,100 @@ mod tests {
             expected_size_bytes,
             recommended: false,
         }
+    }
+
+    fn synthetic_model() -> WhisperModel {
+        let mut model = model("tiny").clone();
+        model.file_name = "synthetic.bin".into();
+        // SHA-256 of the three bytes `abc`.
+        model.sha256 =
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
+        model.expected_size_bytes = Some(3);
+        model
+    }
+
+    #[test]
+    fn unchanged_metadata_reuses_the_record_but_explicit_verification_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = synthetic_model();
+        let path = model_path(dir.path(), &model);
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(is_installed(dir.path(), &model));
+        assert!(record_path(&path).is_file());
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"bad").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert!(is_installed(dir.path(), &model), "status must skip hashing");
+        assert!(!verify_installed(dir.path(), &model));
+        assert!(!record_path(&path).exists());
+        assert!(!is_installed(dir.path(), &model));
+    }
+
+    #[test]
+    fn changed_metadata_or_pin_requires_a_new_digest_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = synthetic_model();
+        let path = model_path(dir.path(), &model);
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(is_installed(dir.path(), &model));
+        let old_record = read_record(&path).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(10);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        std::fs::write(&path, b"bad").unwrap();
+        file.set_modified(mtime).unwrap();
+        assert!(!is_installed(dir.path(), &model));
+        assert_eq!(
+            read_record(&path).unwrap(),
+            old_record,
+            "failure writes nothing"
+        );
+        std::fs::write(&path, b"abc").unwrap();
+        file.set_modified(mtime).unwrap();
+        assert!(is_installed(dir.path(), &model));
+        let refreshed = read_record(&path).unwrap();
+        assert_ne!(refreshed.mtime, old_record.mtime);
+        assert_eq!(refreshed.mtime, Mtime::of(mtime).unwrap());
+        model.sha256 = Some("ab".repeat(32));
+        assert!(
+            !is_installed(dir.path(), &model),
+            "a changed pin is not trusted"
+        );
+    }
+
+    #[test]
+    fn unusable_records_are_absent_and_wrong_length_never_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = synthetic_model();
+        let path = model_path(dir.path(), &model);
+        std::fs::write(&path, b"abc").unwrap();
+        for invalid in ["{", "not json", r#"{"schema":99}"#] {
+            std::fs::write(record_path(&path), invalid).unwrap();
+            assert!(is_installed(dir.path(), &model));
+            assert_eq!(read_record(&path).unwrap().schema, 1);
+        }
+        let mut record = read_record(&path).unwrap();
+        record.schema = 99;
+        write_record(&path, &record);
+        assert!(read_record(&path).is_none());
+        assert!(is_installed(dir.path(), &model));
+        std::fs::write(&path, b"a").unwrap();
+        // Even a record matching the observed length cannot override the pin.
+        let Integrity::Pinned { digest, .. } = integrity_for(&model) else {
+            panic!("synthetic model is pinned");
+        };
+        let record = CheckRecord::observed(&std::fs::metadata(&path).unwrap(), &digest).unwrap();
+        write_record(&path, &record);
+        assert!(!is_installed(dir.path(), &model));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_installed(dir.path(), &model));
+        std::fs::create_dir(&path).unwrap();
+        assert!(!is_installed(dir.path(), &model));
     }
 
     #[test]

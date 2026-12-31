@@ -1146,7 +1146,7 @@ pub async fn local_model_install(
         let cached = if approved_bytes.is_some() {
             let root = models_dir.path.clone();
             let entry = model.clone();
-            tokio::task::spawn_blocking(move || models::is_installed(&root, &entry))
+            tokio::task::spawn_blocking(move || models::verify_installed(&root, &entry))
                 .await
                 .map_err(|e| e.to_string())?
         } else {
@@ -1548,13 +1548,17 @@ impl Revive for ReviveForMeeting {
             .flatten();
         let models_dir = paths::model_cache_dir().map_err(|err| err.to_string())?;
         let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
-        let installed: Vec<String> = registry
-            .local_asr
-            .whisper
-            .iter()
-            .filter(|model| models::is_installed(&models_dir.path, model))
-            .map(|model| model.id.clone())
-            .collect();
+        let installed: Vec<String> = tokio::task::spawn_blocking(move || {
+            registry
+                .local_asr
+                .whisper
+                .iter()
+                .filter(|model| models::is_installed(&models_dir.path, model))
+                .map(|model| model.id.clone())
+                .collect()
+        })
+        .await
+        .map_err(|_| "Model verification interrupted.")?;
         match meeting_model(remembered.as_deref(), &installed) {
             Some(model_id) => self.local.revive_model(&model_id).await,
             None => Err(
@@ -2118,10 +2122,10 @@ mod tests {
         }
         let new = start.elapsed();
         eprintln!("3 polls, one pinned 16 MiB model, server stopped. With integrity pass {old:?}, runtime only {new:?}");
-        // The uncached verification used by the full inventory must still
-        // reject a replacement of exactly the same length.
+        // Explicit Install must reject a replacement of exactly the same
+        // length even when a status record exists.
         std::fs::write(root.path().join(&model.file_name), vec![38_u8; bytes.len()]).unwrap();
-        assert!(!models::is_installed(root.path(), &model));
+        assert!(!models::verify_installed(root.path(), &model));
     }
 
     /* ------------------------------- the server's state, as data (KNEG-357) */
