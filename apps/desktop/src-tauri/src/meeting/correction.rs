@@ -105,7 +105,11 @@ pub async fn meeting_recognition_start(
     if runtime.state().await != MeetingState::Idle {
         return Err("Finish the current meeting before starting another transcription.".into());
     }
-    check_model(&model, &language)?;
+    let check_model_id = model.clone();
+    let check_language = language.clone();
+    tokio::task::spawn_blocking(move || check_model(&check_model_id, &check_language))
+        .await
+        .map_err(|_| "Could not check the installed speech models.")??;
     let recording = recording(&runtime, note_id).await?;
     let operation = jobs::begin(
         runtime.db.pool(),

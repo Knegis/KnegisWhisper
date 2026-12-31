@@ -7,13 +7,12 @@
 //! file: a GGUF corrupted, truncated or replaced months after a successful
 //! install read exactly the same as one that had just been checked. KNEG-107.
 //!
-//! # Why the whisper approach was not copied
+//! # How this relates to Whisper
 //!
-//! The whisper path re-hashes on every status call — `models::is_installed`
-//! goes through `kw_sidecar::integrity::verify` — and gets away with it because
-//! its largest model is 3.1 GB. The GGUFs reach 19.8 GB. Reading that back every
-//! time a settings screen opens would stall the screen for about a minute per
-//! visit, so that trade is refused here.
+//! Whisper also records the pinned digest, length and mtime beside the model,
+//! and hashes when that record does not match. Explicit Install always hashes.
+//! Its private core record supports a boolean installed check; GGUF needs the
+//! richer states below and keeps its own record.
 //!
 //! # What is done instead
 //!
