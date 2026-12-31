@@ -12,6 +12,39 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-31 — Parakeet is loaded before the recording ends, and Whisper files are hashed once (KNEG-791, KNEG-767)
+
+**Parakeet.** Each dictation started `sherpa-onnx-offline`, which spent about 2 of its 3 seconds
+loading the model. The obvious cures were a server or the C library. The websocket server in the
+archive is believed to listen on every network interface, as the streaming one did in KNEG-484, and
+the C library is not in an installed engine's folder, so either would have cost a new exposure or a
+new download. The program has a property that makes both unnecessary: it loads the model before it
+opens the audio path. On Windows that path can be a named pipe, so the application starts the
+program when recording begins and hands over the audio when it ends.
+
+The program opens the path twice, once to ask whether it exists. The first attempt answered one
+opening and hung, which is why the feed has several pipe instances. The pipe's name is random, and
+the caller's process id is checked before anything is written, because a pipe's default permissions
+let other accounts open it for reading. In a check with the real model, another process opened the
+pipe first and read 0 bytes. Every failure ends in a fresh run, except the time limit, which would
+only be waited out twice.
+
+The plan said standard input would do the same on Linux and macOS, from reading `wave-reader.cc`.
+Running the Linux program showed otherwise: `FileExists` in another file accepts only a regular
+file. Those systems keep today's behaviour.
+
+The cost is about 720 MB for five minutes after a dictation, and a model load right after each
+answer, which took 3.2 s of processor time. Nobody has measured what that does to a local cleanup
+model running at the same moment.
+
+**Whisper.** `is_installed` hashed every installed model on each status read, at the start of a
+meeting and before a re-transcription. It now trusts a record of digest, size and modification time
+beside the model, written only after a full pass. Install still hashes. As with the GGUF record,
+this finds damage and not a deliberate swap that keeps size and date. The folder belongs to the
+user's own account, and whoever can write there can already replace more than a model.
+
+**Not checked:** either change by hand in the built application.
+
 ## 2026-12-29 - Correcting the speaker on selected lines (KNEG-578)
 
 A speaker rename affects every line with the label. When two people share one label,

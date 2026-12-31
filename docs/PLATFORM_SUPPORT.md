@@ -698,9 +698,22 @@ worse than silence) and `durations` and `words` come back empty.
 
 There is **no persistent server for the offline CLI**: `sherpa-onnx-offline`
 reads one WAV path and exits, unlike `whisper-server`'s HTTP endpoint on a
-port. `SherpaOffline::transcribe` writes the audio to a temp file and spawns
-a fresh child per request rather than holding a `port` the way `WhisperServer`
-does.
+port. For imports and meetings, `SherpaOffline::transcribe` writes the audio to
+a temp file and starts a program for each run.
+
+**Dictation on Windows starts the program early** (KNEG-791). It is started when
+recording begins, and again after each answer, with a named pipe as its WAV
+path. It loads the model before it opens the path, then waits, so the audio goes
+to a program that is ready. `sherpa::ready::KeepReady` owns it, stops it after
+five idle minutes, and falls back to a fresh run if it fails. Measured on
+2026-12-31 with Parakeet TDT v3 and 6.3 seconds of speech (Ryzen AI 7 PRO 350,
+eight threads): 2.9 to 3.7 s for a fresh run, 0.4 s for a waiting one, the same
+words. A waiting program holds about 720 MB.
+
+**Linux and macOS start a program for every recording.** The CLI's `FileExists`
+accepts only a regular file there. The Linux v1.13.4 build was run with
+`/dev/stdin` on 2026-12-31 and answered that it does not exist. The macOS build
+was not run; it compiles the same check.
 
 ### The streaming server, and a protocol that had to be measured
 
@@ -1076,16 +1089,13 @@ that is a by-hand item in [BENCH_CHECK.md](BENCH_CHECK.md) and KNEG-105.
 
 ## GPU acceleration
 
-| Backend | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| CUDA (NVIDIA) | downloadable pack | not applicable | downloadable pack |
-| Vulkan (AMD / Intel / NVIDIA) | downloadable pack | not applicable | downloadable pack |
-| Metal | not applicable | native | not applicable |
-| CPU fallback | always | always | always |
+The application installs no GPU build. Every Windows and Linux engine pinned in
+`config/sidecars.json` is a CPU build, and nothing chooses between two builds or falls back from
+one to the other. `kw_transcription_core::local` can pass a device number to `whisper-server`,
+and nothing sets it. Whether the pinned macOS builds use Metal has not been checked.
 
-GPU packs are downloaded separately with a verified digest. First Vulkan start needs a long
-timeout — shader compilation can take well over a minute. On failure the app falls back to CPU
-and records why.
+What a GPU build would gain, and what is missing for one, is in KNEG-792. The first Vulkan start
+took 13 s on the one computer it was tried on (2026-12-31), later ones about 0.4 s.
 
 ## Updates
 

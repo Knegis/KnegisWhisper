@@ -8,6 +8,13 @@ version, supported platforms, installation requirements and known limitations.
 No installer release is claimed by this entry. See
 [Releases](https://github.com/Knegis/KnegisWhisper/releases) for published builds.
 
+- On Windows, dictation with a Parakeet model answers sooner. The model loads
+  while you speak and stays loaded for five minutes after the last dictation,
+  which takes about 720 MB of memory. With six seconds of speech, the wait went
+  from about 3 seconds to 0.4 on the computer it was measured on (KNEG-791).
+- Opening the model list or starting a meeting no longer reads every installed
+  Whisper model from start to end. A model is checked again when its size or
+  date has changed, and always when you press Install (KNEG-767).
 - On Windows, dictation can paste text while preserving supported screenshot
   formats. If insertion fails, copy the transcript even when history is off.
   Temporary copies last until dismissal or app exit.

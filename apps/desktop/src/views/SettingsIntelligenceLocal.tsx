@@ -444,12 +444,8 @@ export function SettingsIntelligenceLocal() {
                 ) : null}
               </p>
               <p>
-                These are the builds that run on the processor. A build for a
-                graphics card (CUDA, Vulkan or ROCm) is fifteen to twenty-five
-                times the download, needs a matching driver, and fails at launch
-                in a way that reads as a broken install rather than a missing
-                runtime, so choosing one is left to whoever has the hardware to
-                test it.
+                These builds run on the processor. The app can't install a build
+                for a graphics card.
               </p>
             </LearnMore>
 

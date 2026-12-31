@@ -7,12 +7,15 @@
 //! file: a GGUF corrupted, truncated or replaced months after a successful
 //! install read exactly the same as one that had just been checked. KNEG-107.
 //!
-//! # How this relates to Whisper
+//! # Why the file is not hashed on every status read
 //!
-//! Whisper also records the pinned digest, length and mtime beside the model,
-//! and hashes when that record does not match. Explicit Install always hashes.
-//! Its private core record supports a boolean installed check; GGUF needs the
-//! richer states below and keeps its own record.
+//! The GGUFs reach 19.8 GB. Reading that back every time a settings screen opens
+//! would stall the screen for about a minute per visit.
+//!
+//! Whisper models have a record like the one below, in `models.rs`. It answers
+//! only whether a model is installed, and a file that does not match its record
+//! is hashed there and then. A GGUF is too large for that, so it has the states
+//! below and a record of its own.
 //!
 //! # What is done instead
 //!
