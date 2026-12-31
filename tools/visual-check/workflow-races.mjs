@@ -18,6 +18,9 @@ const wait = expression => waitFor(c, expression);
 const click = selector => c.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 const count = name => c.evaluate(`window.trace.filter(command => command === ${JSON.stringify(name)}).length`);
 const delayNext = name => c.evaluate(`window.waitForReply = ${JSON.stringify(name)}`);
+// The development build mounts a note twice, so it asks for the rows twice. Holding only the first
+// request lets the second one end the loading state before it can be looked at.
+const delayEvery = name => c.evaluate(`window.holdEvery = ${JSON.stringify(name)}`);
 const release = async () => {
   await c.evaluate("window.releaseReply(); window.releaseReply = null");
   await delay(120);
@@ -31,12 +34,15 @@ try {
     window.trace = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       trace.push(command);
-      const held = command === window.waitForReply;
-      if (held) window.waitForReply = null;
+      const held = command === window.waitForReply || command === window.holdEvery;
+      if (command === window.waitForReply) window.waitForReply = null;
       if (command === window.refuse) throw Error("Synthetic refusal");
       if (command === "note_transcript_rows" && window.emptyRows) return { rows: [], speakers: [], continuation: null };
       const response = await invoke(command, args);
-      if (held) await new Promise(resolve => { window.releaseReply = resolve; });
+      if (held) await new Promise(resolve => {
+        const earlier = window.releaseReply;
+        window.releaseReply = () => { window.holdEvery = null; earlier?.(); resolve(); };
+      });
       return response;
     };
     kw.interrupted("20260901-101500-3f2a9c1e.wav", true, "Carry over");
@@ -92,7 +98,7 @@ try {
     await c.evaluate(`[...document.querySelectorAll(".notes-entry")].find(entry => !entry.textContent.includes("Roadmap review")).click()`);
     await wait('!document.querySelector(".note-title")?.value.includes("Roadmap review")');
   }
-  await delayNext("note_transcript_rows");
+  await delayEvery("note_transcript_rows");
   await c.evaluate(openNotesEntry(target));
   await wait('Boolean(window.releaseReply && document.body.textContent.includes("Loading transcript and recording"))');
   await c.evaluate('window.refuse = "note_transcript_rows"');
