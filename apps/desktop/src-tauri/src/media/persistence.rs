@@ -16,7 +16,7 @@ pub(super) async fn save_import(
 
 pub(super) async fn save_import_job(
     db: &Db,
-    transcript: kw_transcription_core::Transcript,
+    mut transcript: kw_transcription_core::Transcript,
     source: MediaImportSource,
     original: &Path,
     converted: &Path,
@@ -38,6 +38,13 @@ pub(super) async fn save_import_job(
         .to_string_lossy()
         .into_owned();
     let duration_ms = (pending.duration * 1000.0).round() as u64;
+    // Both the returned cues and the stored rows must describe the full text.
+    // Other transcribers can also supply a Transcript directly.
+    let mismatch = transcript.timing_mismatch
+        || kw_transcription_core::local::timings_disagree(&transcript.text, &transcript.segments);
+    if mismatch {
+        transcript.segments.clear();
+    }
     let segments: Vec<ImportedSegment> = transcript.segments.iter().map(Into::into).collect();
     let saved_segments: Vec<StoredImportSegment> = if transcript.segments.is_empty() {
         vec![StoredImportSegment {
@@ -53,6 +60,7 @@ pub(super) async fn save_import_job(
         title,
         content: String::new(),
         note_type: Some("import".to_owned()),
+        recording_details: mismatch.then(|| crate::transcript_words::TIMING_MISMATCH.to_owned()),
         transcript: Some(serde_json::to_string(&saved_segments).map_err(|e| {
             MediaImportError::Persistence {
                 detail: e.to_string(),

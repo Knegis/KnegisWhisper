@@ -559,8 +559,13 @@ saved, and `notes_update` writes only if the note still holds them
 (`notes::update_if_unchanged`). If the note doesn't, nothing is written and the note
 says it was changed outside this window. It offers two choices:
 
-* **Reload note** reads the stored version again and drops what was typed.
+* **Reload note** saves any separate summary draft, reads the stored version again
+  and drops the conflicted title and body.
 * **Keep my version** saves what was typed over the other change.
+
+Typing in the title, body or summary while reloading or switching notes cancels
+the switch. The draft stays open, including any failed save, until the writer
+tries again. A failed summary save also leaves the editor open.
 
 A title save is checked against the title only, so an API edit to the text doesn't
 hold up a rename.
@@ -625,11 +630,18 @@ between pages. That path is the Meetings page's own.
 
 Quit from the tray asks the same way (KNEG-597). Until 2026-12-09, with no
 meeting running it exited at once, and an edit whose save had failed was lost.
-Now it first asks the main window, hidden or not: an edit still waiting on
-autosave is saved and Quit goes on. A failed one brings the window forward with
-**Unsaved changes**: **Save changes** and **Discard changes** quit, **Stay**
-keeps the application open. A main window that doesn't answer within five
-seconds can't save either, and Quit goes on. Each way out of Quit's meeting
-questions asks the same, **Quit now** too. Checked by unit tests of the
-window's answer and of how Quit reads it; not yet by pressing Quit in the
-application.
+The main window acknowledges Quit before waiting for pending saves, even when
+hidden. A successful save allows Quit. A failed save brings the window forward
+with **Unsaved changes**. **Save changes** and **Discard changes** quit,
+while **Stay** keeps the application open. The question has no deadline.
+
+Only a window that never acknowledges the request uses the five-second exit
+fallback. Once acknowledged, a stalled save pauses Quit after 15 seconds
+and lets the write continue. This also covers a stalled write after choosing
+**Save changes** or **Discard changes**. If contact with the window is lost during the initial
+wait, the native side stays open after 30 seconds. In either case **Save not
+confirmed** offers **Stay** to review or copy the draft, **Try again**
+to start a new Quit request, or **Quit without saving** to accept losing
+unconfirmed edits. A retry that gets no answer returns to the same question.
+Each way out of Quit's meeting questions
+checks for drafts, including **Quit now**.

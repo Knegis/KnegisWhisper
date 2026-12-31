@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { answerQuitAboutUnsavedWork, onQuitAsksAboutUnsavedWork } from "../lib/ipc";
-import { SettingsDraftRegistry, answerQuit, type SettingsDraft } from "../lib/settingsDrafts";
+import { SettingsDraftRegistry, answerQuit, QuitWriteStalled, waitForQuitWrite, type SettingsDraft } from "../lib/settingsDrafts";
 import { listenUntilDisposed } from "../lib/tauriEvents";
 import type { AutosaveStatus } from "../lib/useAutosave";
 
@@ -14,20 +14,28 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
   const [registry] = useState(() => new SettingsDraftRegistry());
   const [, refreshDrafts] = useState(0);
   useEffect(() => registry.subscribe(() => refreshDrafts(value => value + 1)), [registry]);
-  const [pending, setPending] = useState<{ action: () => void; resolve: (ok: boolean) => void; origin: HTMLElement | null } | null>(null);
+  const [pending, setPending] = useState<{
+    action: () => void;
+    resolve: (ok: boolean) => void;
+    stalled?: (error: QuitWriteStalled) => void;
+    origin: HTMLElement | null;
+  } | null>(null);
   const held = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
-  const request = useCallback(async (action: () => void) => {
+  const request = useCallback(async (action: () => void, quitting = false) => {
     if (held.current) return false;
     held.current = true;
     const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    await registry.settle();
+    // answerQuit has already settled the drafts under its save deadline.
+    if (!quitting) await registry.settle();
     if (!registry.dirty().length) { held.current = false; action(); return true; }
     setError(null);
-    return new Promise<boolean>(resolve => setPending({ action, resolve, origin }));
+    return new Promise<boolean>((resolve, reject) => setPending({
+      action, resolve, origin, ...(quitting ? { stalled: reject } : {}),
+    }));
   }, [registry]);
   // Quit from the tray asks here before it exits: the same question a page switch gets (KNEG-597).
   useEffect(() => {
@@ -35,7 +43,7 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
     // Not the hook: only inside Tauri. The cleanup also stops a quit request
     // that arrives after it but before the subscription has resolved (KNEG-608).
     return listenUntilDisposed(onQuitAsksAboutUnsavedWork, requestId => {
-      void answerQuit(registry, () => request(() => undefined), answer => answerQuitAboutUnsavedWork(requestId, answer))
+      void answerQuit(registry, () => request(() => undefined, true), answer => answerQuitAboutUnsavedWork(requestId, answer))
         .catch(() => undefined);
     });
   }, [registry, request]);
@@ -46,18 +54,26 @@ export function SettingsDraftsProvider({ children }: { children: ReactNode }) {
       stay.current?.focus();
     }
   }, [pending]);
-  const finish = (leave: boolean) => {
+  const finish = (leave: boolean, stalled?: QuitWriteStalled) => {
     const current = pending;
     dialog.current?.close(); setPending(null); held.current = false;
     if (!current) return;
     if (leave) current.action();
     else if (current.origin?.isConnected) current.origin.focus({ preventScroll: true });
-    current.resolve(leave);
+    if (stalled && current.stalled) current.stalled(stalled);
+    else current.resolve(leave);
   };
   const decide = async (save: boolean) => {
     setBusy(true); setError(null);
-    try { if (save) await registry.save(); else await registry.discard(); finish(true); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    const work = (signal?: AbortSignal) => save ? registry.save(signal) : registry.discard(signal);
+    try {
+      if (pending?.stalled) await waitForQuitWrite(work);
+      else await work();
+      finish(true);
+    } catch (cause) {
+      if (cause instanceof QuitWriteStalled) finish(false, cause);
+      else setError(cause instanceof Error ? cause.message : String(cause));
+    }
     finally { setBusy(false); }
   };
   return <Context.Provider value={{ registry, request }}>{children}
@@ -92,6 +108,7 @@ export function useUnsavedWork(entry: SettingsDraft, saveStatus: AutosaveStatus,
 export function useSettingsDraft({ label, order = 0, dirty, save, discard }: { label: string; order?: number; dirty: boolean; save: () => Promise<void>; discard: () => void }) {
   const context = useContext(Context);
   const id = useId();
+  const registry = context?.registry;
   const [state, setState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [error, setError] = useState<string | null>(null);
   const latest = useRef({ label, order, dirty, save, discard }); latest.current = { label, order, dirty, save, discard };
@@ -107,6 +124,7 @@ export function useSettingsDraft({ label, order = 0, dirty, save, discard }: { l
     setState("saving"); setError(null);
     const write = writes.current.then(work);
     writes.current = write.then(() => undefined, () => undefined);
+    registry?.trackWrite(writes.current);
     return write.then(() => {
       if (alive.current && revision === sequence.current) {
         const failed = failedWrites.current.values().next().value;
@@ -118,7 +136,7 @@ export function useSettingsDraft({ label, order = 0, dirty, save, discard }: { l
       if (alive.current && revision === sequence.current) { setState("failed"); setError(detail); }
       throw cause;
     });
-  }, []);
+  }, [registry]);
   useLayoutEffect(() => {
     alive.current = true;
     const unregister = context?.registry.register(id, {

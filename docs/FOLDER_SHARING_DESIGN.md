@@ -160,6 +160,16 @@ participants, audio_duration_seconds, created_at, updated_at, speakers, summary 
 recording. Summary preserves committed provenance, references and edited/outdated
 state when transcripts are included. Without transcripts, summary source links are
 removed and metadata/source snapshots are excluded. No generation jobs are copied.
+
+For version 1, check outdated status against the original note before removing
+participant addresses. A current summary carries a `source_hash` for the shared
+transcript and display names. An already outdated summary carries the reserved
+value `outdated`, which also compares unequal in earlier readers. It stays
+outdated until regenerated. A missing hash keeps its legacy meaning. Import
+uses the restored speaker names for future comparisons, including when there
+were no names at import. Older packages retain their original hash comparison
+since their sender did not record whether private fields changed the hash.
+
 Recording entries retain the original audio bytes, duration and a basename only for
 the original filename. Account settings, credentials, machine paths, calendar
 connections and voice profiles are excluded. Where a note was transcribed

@@ -117,11 +117,18 @@ pub(crate) async fn read_history_enabled(db: &Db) -> Result<bool, String> {
         .map_err(|error| format!("Could not read the dictation history setting: {error}"))
 }
 
+/// One description for both direct writes and confirmation of a staged row.
+fn history_notice(entry: &HistoryEntry) -> (Option<String>, Option<&'static str>) {
+    let message = match &entry.error {
+        Some(error) => Some(entry.with_capture_notice(error)),
+        None => entry.cut_short.map(CutShort::note),
+    };
+    (message, entry.cut_short.map(|_| transcriptions::CUT_SHORT))
+}
+
 /// A finished dictation as its history row.
 fn history_row(entry: HistoryEntry) -> transcriptions::NewTranscription {
-    // A dictation cut short says so on its row (KNEG-602). Only on a
-    // completed one: a failed row's message is why it failed.
-    let cut_short = entry.cut_short.filter(|_| !entry.failed);
+    let (error_message, code) = history_notice(&entry);
     transcriptions::NewTranscription {
         text: entry.text,
         raw_text: entry.raw_text,
@@ -129,8 +136,8 @@ fn history_row(entry: HistoryEntry) -> transcriptions::NewTranscription {
         audio_duration_ms: entry.duration_ms,
         provider: entry.provider,
         model: entry.model,
-        error_message: entry.error.or_else(|| cut_short.map(CutShort::note)),
-        error_code: cut_short.map(|_| transcriptions::CUT_SHORT.to_owned()),
+        error_message,
+        error_code: code.map(str::to_owned),
         route_kind: Some("dictation".to_owned()),
     }
 }
@@ -159,10 +166,9 @@ impl History for DbHistory {
             audio_duration_ms: entry.duration_ms,
             provider: entry.provider.clone(),
             model: entry.model.clone(),
-            error_message: Some(
-                "Paste was not confirmed. Check the destination before copying this transcript."
-                    .into(),
-            ),
+            error_message: Some(entry.with_capture_notice(
+                "Paste was not confirmed. Check the destination before copying this transcript.",
+            )),
             error_code: Some(transcriptions::DELIVERY_UNCONFIRMED.to_owned()),
             route_kind: Some("dictation".into()),
             ..Default::default()
@@ -180,14 +186,11 @@ impl History for DbHistory {
     }
 
     async fn finish_delivery(&self, id: i64, entry: HistoryEntry) -> Option<i64> {
-        let (status, message, code) = if entry.failed {
-            (transcriptions::Status::Failed, entry.error, None)
+        let (message, code) = history_notice(&entry);
+        let status = if entry.failed {
+            transcriptions::Status::Failed
         } else {
-            (
-                transcriptions::Status::Completed,
-                entry.cut_short.map(CutShort::note),
-                entry.cut_short.map(|_| transcriptions::CUT_SHORT),
-            )
+            transcriptions::Status::Completed
         };
         // Idempotent compare-and-set. Never recreate a row after the user
         // clears history, and never retry the external paste.

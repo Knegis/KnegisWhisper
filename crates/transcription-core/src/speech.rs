@@ -247,12 +247,17 @@ pub fn stitch(parts: Vec<(Span, Inference)>) -> Inference {
     let mut texts = Vec::with_capacity(parts.len());
     let mut segments = Vec::new();
     let mut untimed = false;
+    let mut mismatch = false;
     for (chunk, inference) in parts {
         match inference {
             Inference::Rejected { .. } => return inference,
             Inference::Empty => {}
             Inference::Text(text) => {
                 untimed = true;
+                texts.push(text);
+            }
+            Inference::TimingMismatch(text) => {
+                mismatch = true;
                 texts.push(text);
             }
             Inference::Timed {
@@ -294,7 +299,9 @@ pub fn stitch(parts: Vec<(Span, Inference)>) -> Inference {
         return Inference::Empty;
     }
     let text = texts.join(" ");
-    if untimed || segments.is_empty() {
+    if mismatch {
+        Inference::TimingMismatch(text)
+    } else if untimed || segments.is_empty() {
         Inference::Text(text)
     } else {
         Inference::Timed { text, segments }

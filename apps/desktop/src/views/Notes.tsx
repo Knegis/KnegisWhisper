@@ -60,7 +60,7 @@ import {
   type DragEvent as ReactDragEvent,
 } from "react";
 
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
 import { askConfirm } from "../components/ConfirmDialog";
 import { Icon } from "../components/Icon";
@@ -385,33 +385,52 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   // note opens it would read as that note's file. Layout timing, so it is gone before the new
   // note's first paint rather than one frame after.
   useLayoutEffect(() => { setExportedTo(null); }, [openNoteId]);
+  // The selection token orders reads, while the draft revision also catches
+  // typing in the same workspace during either the save or the read.
+  const readWorkspace = useCallback(async (id: number, mode: "switch" | "reload", replace: (note: WorkspaceNote) => void) => {
+    const token = ++selectionGeneration.current;
+    const workspace = workspaceRef.current;
+    const edit = workspace?.revision() ?? 0;
+    // Reload discards the conflicted title and body only. The independently
+    // edited summary must be saved before its editor can be unmounted.
+    if (mode === "reload") await workspace?.flushSummary();
+    else await workspace?.flush();
+    if (!alive.current || token !== selectionGeneration.current) return;
+    const note = await getNote(id);
+    // Let NoteEditor publish any transaction queued in the same input turn.
+    await Promise.resolve();
+    if (!alive.current || token !== selectionGeneration.current) return;
+    // A previous editor disappearing supersedes its request. When a first
+    // editor mounts during library loading, only actual input blocks the swap.
+    const current = workspaceRef.current;
+    if (workspace && current !== workspace) return;
+    if (!note) throw new Error("This note is no longer available.");
+    // A hit in the current live note reveals a row without replacing its editors.
+    const remount = mode === "reload" || id !== selectedNote.current || note.trashedAt !== null;
+    if (remount && edit !== (current?.revision() ?? 0)) {
+      throw new Error("Your draft is still open because you made more edits.");
+    }
+    // Commit the swap in this turn, before another input can be accepted.
+    flushSync(() => { clearError(); replace(note); });
+  }, [clearError, selectedNote]);
   useEffect(() => {
     if (!openRequest) return;
     let cancelled = false;
-    const token = ++selectionGeneration.current;
-    void (async () => {
-      await workspaceRef.current?.flush();
-      const note = await getNote(openRequest.id);
-      if (cancelled || token !== selectionGeneration.current) return;
-      if (!note) throw new Error("This note is no longer available.");
+    void readWorkspace(openRequest.id, "switch", note => {
+      if (cancelled) return;
       // A note in Trash -- Back to it -- shows read-only; a live one leaves Trash for the library.
       if (note.trashedAt === null) setTrashOpen(false);
       setRequestedNote(note); reveal(note.folderId); setQuery(""); setHits(null); setOpenNoteId(note.id);
-    })().catch(e => { if (!cancelled) fail(e); });
+    }).catch(e => { if (!cancelled) fail(e); });
     return () => { cancelled = true; };
-  }, [openRequest, fail, reveal]);
+  }, [openRequest, fail, reveal, readWorkspace]);
 
-  const selectNote = async (id: number, transcriptRow?: number) => {
-    const token = ++selectionGeneration.current;
-    await workspaceRef.current?.flush();
-    const note = await getNote(id);
-    if (!alive.current || token !== selectionGeneration.current) return;
-    if (!note) throw new Error("This note is no longer available.");
+  const selectNote = (id: number, transcriptRow?: number) => readWorkspace(id, "switch", note => {
     if (note.trashedAt === null) setTrashOpen(false);
     setRequestedNote(note);
     setOpenNoteId(id);
     onOpenNote?.(id, transcriptRow);
-  };
+  });
   useEffect(() => {
     const selected = selectedNote.current;
     if (selected === null) return;
@@ -420,6 +439,9 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     const update = beginUpdate();
     let cancelled = false;
     void getNote(selected).then(note => {
+      // Refreshing the list after Move to Trash must not replace a retained
+      // draft with the read-only Trash view. The editor offers recovery.
+      if (note?.trashedAt !== null && workspaceRef.current?.unsaved()) return;
       if (!cancelled && alive.current && token === selectionGeneration.current && isCurrent(update)) setRequestedNote(note);
     }).catch(fail);
     return () => { cancelled = true; };
@@ -462,7 +484,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   // page shows, and otherwise the newest note, as on a first visit. Returns the note opened.
   const openNewest = async (stayInTrash: boolean): Promise<number | null> => {
     const [newest] = stayInTrash ? [] : await getNoteSummaries({ limit: 1 });
-    if (newest) { await selectNote(newest.id); return newest.id; }
+    if (newest) { await selectNote(newest.id); return selectedNote.current; }
+    if (workspaceRef.current?.unsaved()) return selectedNote.current;
     setOpenNoteId(null);
     return null;
   };
@@ -491,7 +514,12 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
       const wasOpen = note.id === openNoteId;
       if (wasOpen) await workspaceRef.current?.flush();
       if (!(await trashNote(note.id))) return false;
-      const shownWith = wasOpen ? await openNewest(false) : openNoteId;
+      // Moving succeeded even if fresh input or a failed read prevented the
+      // next selection. Keep the library and Undo in sync with that write.
+      const shownWith = wasOpen ? await openNewest(false).catch(cause => {
+        fail(cause);
+        return selectedNote.current;
+      }) : openNoteId;
       setMoved({ id: note.id, title: note.title, reopen: wasOpen, shownWith });
       return true;
     }).then(done => { if (done && interactionAtStart === interaction.current) focusLater("undo", from); });
@@ -502,7 +530,12 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
     const interactionAtStart = interaction.current;
     const { id, reopen } = moved;
     setMoved(null);
-    void finished(async () => { if ((await restoreNote(id)) && reopen) await selectNote(id); return true; })
+    void finished(async () => {
+      // If late edits kept this note open, the same editor must recover its
+      // draft after the restore. A new selection would flush it as trashed.
+      if ((await restoreNote(id)) && reopen && id !== selectedNote.current) await selectNote(id).catch(fail);
+      return true;
+    })
       .then(done => { if (done && interactionAtStart === interaction.current) focusLater("title", from); });
   };
   // Restore, from a note in Trash: it comes back to the library, open, in its folder -- or in none,
@@ -564,7 +597,8 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
   const newNote = () => guard(async () => {
     await workspaceRef.current?.flush();
     const id = await createNote({ title: "Untitled note", content: "" });
-    await selectNote(id);
+    // Let guard refresh the library even if opening the new note failed.
+    await selectNote(id).catch(cause => fail(new Error(`Created “Untitled note”. ${cause instanceof Error ? cause.message : String(cause)}`)));
   });
   // The one Export…, for the right-click menu and the open note's actions alike. Flushed first
   // when it is the open note, as selecting, moving and deleting are: the Export button sits
@@ -948,18 +982,11 @@ export function Notes({ initialNoteId = null, openRequest = null, onOpenNote, on
             note={openNote}
             revealRow={revealRow?.noteId === openNote.id ? revealRow : null}
             reload={reload}
-            reopen={drop => guard(async () => {
-              // KNEG-598: the stored version, read again, and a fresh workspace started from it. The
-              // draft is dropped only once that version is in hand, and only if this note is still
-              // the one open; guard reloads the library after.
-              const token = selectionGeneration.current;
-              const fresh = await getNote(openNote.id);
-              if (!alive.current || token !== selectionGeneration.current) return;
-              if (!fresh) throw new Error("This note is no longer available.");
+            reopen={drop => guard(() => readWorkspace(openNote.id, "reload", fresh => {
               drop();
               setRequestedNote(fresh);
               setReopened(value => value + 1);
-            })}
+            }))}
             onSaved={savedNote}
             onExport={() => exportNote(openNote.id)}
             onMore={anchor => toggleMoreMenu(openNote, anchor)}

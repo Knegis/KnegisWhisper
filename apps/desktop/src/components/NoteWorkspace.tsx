@@ -33,7 +33,12 @@ import { useNoteTranscript } from "./note/useNoteTranscript";
 import { NoteTabs } from "./note/NoteTabs";
 import { RecordingDisposition } from "./note/RecordingDisposition";
 
-export type NoteWorkspaceHandle = { flush: () => Promise<void> };
+export type NoteWorkspaceHandle = {
+  flush: () => Promise<void>;
+  flushSummary: () => Promise<void>;
+  revision: () => number;
+  unsaved: () => boolean;
+};
 /**
  * One open note: its title and meta row, and the Notes /
  * Transcript / Replay tabs.
@@ -123,7 +128,17 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     draftNotice, copyDraft, restore, retain, discard, error, setError, autosave, flush, normalizeTitle,
     changedElsewhere, setChangedElsewhere, reloading, setReloading, overwrite, summaryRef, summarySave, setSummarySave } =
     useNoteDraft(note, onSaved);
-  useImperativeHandle(ref, () => ({ flush }), [flush]);
+  // Count input, including an undo or an edit that has already autosaved. An
+  // earlier decision to drop the draft cannot cover any of those changes.
+  const revision = useRef(0);
+  const edited = () => { revision.current += 1; };
+  const { hasPending } = autosave;
+  useImperativeHandle(ref, () => ({
+    flush,
+    flushSummary: async () => { await summaryRef.current?.flush(); },
+    revision: () => revision.current,
+    unsaved: () => hasPending() || summaryRef.current?.unsaved() === true,
+  }), [flush, summaryRef, hasPending]);
   const { tab, setTab, articleRef, bodyRef, wide, windowWide, hasTranscript, columnHidden,
     columnMove, endColumnMove, toggleColumn, renderedWide, playerSlot, playerHost, holdPlayer, holdObservedPlayer, shown } =
     useNoteLayout(note);
@@ -232,6 +247,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
     if (!ready || draft.current.content.trim() || !transcript?.rows.length) return;
     const content = transcriptToMarkdown(transcript.rows);
     if (!content.trim()) return;
+    edited();
     draft.current.content = content; setEmpty(false); setReady(false);
     setSeed(previous => ({ content, generation: previous.generation + 1 }));
     autosave.schedule({ content });
@@ -303,6 +319,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
             <textarea className="note-title" rows={1} aria-label="Title" value={title} disabled={!ready || blocked !== null}
               onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
               onChange={event => {
+                edited();
                 const value = event.target.value.replace(/\r?\n/g, " "); draft.current.title = value; setTitle(value);
                 autosave.schedule({ title: value.trim() || "Untitled note", content: draft.current.content });
               }} onBlur={normalizeTitle} />
@@ -355,10 +372,10 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, {
                 // Only the first editor's body is the stored text as it opened: Start from transcript
                 // builds a new editor around a body that is an edit, and must be saved.
                 onReady={(content, strippedTitle) => { draft.current.content = content; saver.ready(content, strippedTitle); setEmpty(!content.trim()); setReady(true); }}
-                onChange={content => { draft.current.content = content; setEmpty(!content.trim()); autosave.schedule({ content }); }} />
+                onChange={content => { edited(); draft.current.content = content; setEmpty(!content.trim()); autosave.schedule({ content }); }} />
             </div>
             <h2 className="note-section-heading note-summary-heading">ai summary</h2>
-            <SummaryPane readOnly={blocked !== null} ref={summaryRef} noteId={note.id} visible={tab === "notes"}
+            <SummaryPane readOnly={blocked !== null} ref={summaryRef} noteId={note.id} visible={tab === "notes"} onEdit={edited}
               source={summarySource} onState={setSummary}
               hasTranscript={transcript === null ? null : transcript.rows.some(row => row.text.trim())}
               focusOnReady={focusSummary}

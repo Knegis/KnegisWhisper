@@ -13,7 +13,7 @@
 
 #[cfg(test)]
 use kw_audio_core::wav;
-use kw_meeting_core::{AudioSource, Client, MeetingTranscript};
+use kw_meeting_core::{AudioSource, Client, MeetingTranscript, TranscriptEvent};
 use kw_network_policy::NetworkPolicy;
 use kw_transcription_core::local::WhisperServer;
 
@@ -44,9 +44,24 @@ pub(super) fn segment(
 }
 
 #[derive(Debug)]
+pub(super) enum PassNotice {
+    Speakers(String),
+    TimingMismatch,
+}
+
+impl PassNotice {
+    pub(super) fn message(&self) -> &str {
+        match self {
+            Self::Speakers(message) => message,
+            Self::TimingMismatch => crate::transcript_words::TIMING_MISMATCH,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct SavedTranscript {
     pub(super) segments: Vec<kw_notes_core::transcript::Segment>,
-    pub(super) speaker_note: Option<String>,
+    pub(super) notice: Option<PassNotice>,
     pub(super) from_partials: bool,
     pub(super) partial_note: Option<String>,
     pub(super) used_streaming: bool,
@@ -87,6 +102,20 @@ pub(super) fn live_is_whole(
         && (has_finals || !has_audio)
 }
 
+/// A provider numbers speakers independently on each socket. Scope its raw
+/// label once, while we still know this is a live event. Stored segments
+/// (including manual corrections) and whole-recording labels never pass here.
+fn live_segment(event: &TranscriptEvent) -> kw_notes_core::transcript::Segment {
+    let mut saved = segment(&event.text, event.timestamp, Some(event.source));
+    if let (Some(source), Some(speaker)) = (
+        saved.source.as_deref(),
+        event.speaker.as_deref().filter(|id| !id.trim().is_empty()),
+    ) {
+        saved.speaker = Some(format!("{source}:{speaker}"));
+    }
+    saved
+}
+
 /// The running text kept at Stop, or when the whole-recording pass fails.
 pub(super) fn running_segments(
     transcript: &MeetingTranscript,
@@ -95,11 +124,7 @@ pub(super) fn running_segments(
         .events
         .iter()
         .filter(|event| !event.text.trim().is_empty())
-        .map(|event| {
-            let mut saved = segment(&event.text, event.timestamp, Some(event.source));
-            saved.speaker = event.speaker.clone();
-            saved
-        })
+        .map(live_segment)
         .collect()
 }
 
@@ -112,7 +137,7 @@ pub(super) async fn select_transcript(
     live_failure: Option<&str>,
     has_audio: bool,
     offline: impl std::future::Future<
-        Output = Result<(Vec<kw_notes_core::transcript::Segment>, Option<String>), String>,
+        Output = Result<(Vec<kw_notes_core::transcript::Segment>, Option<PassNotice>), String>,
     >,
 ) -> SavedTranscript {
     if live_is_whole(provider_id, transcript, live_failure, has_audio) {
@@ -120,17 +145,7 @@ pub(super) async fn select_transcript(
             .events
             .iter()
             .filter(|event| event.is_final && !event.text.trim().is_empty());
-        let mut segments: Vec<_> = finals
-            .map(|event| {
-                let mut saved = segment(&event.text, event.timestamp, Some(event.source));
-                // Speaker IDs are local to each socket, so mic speaker 0 and
-                // system speaker 0 must not become the same person.
-                saved.speaker = event.speaker.as_ref().map(|speaker| {
-                    format!("{}:{speaker}", saved.source.as_deref().unwrap_or_default())
-                });
-                saved
-            })
-            .collect();
+        let mut segments: Vec<_> = finals.map(live_segment).collect();
         segments.sort_by(|a, b| {
             a.timestamp
                 .unwrap_or_default()
@@ -138,7 +153,7 @@ pub(super) async fn select_transcript(
         });
         return SavedTranscript {
             segments,
-            speaker_note: None,
+            notice: None,
             from_partials: false,
             partial_note: None,
             used_streaming: true,
@@ -146,21 +161,21 @@ pub(super) async fn select_transcript(
     }
 
     match offline.await {
-        Ok((mut segments, speaker_note)) => {
+        Ok((mut segments, notice)) => {
             segments.retain(|segment| !segment.text.trim().is_empty());
             if segments.is_empty() {
                 let live = running_segments(transcript);
                 return SavedTranscript {
                     from_partials: !live.is_empty(),
                     segments: live,
-                    speaker_note: None,
+                    notice: None,
                     partial_note: None,
                     used_streaming: false,
                 };
             }
             SavedTranscript {
                 segments,
-                speaker_note,
+                notice,
                 from_partials: false,
                 partial_note: None,
                 used_streaming: false,
@@ -170,7 +185,7 @@ pub(super) async fn select_transcript(
             tracing::warn!(%error, "the whole-recording pass failed; keeping the live transcript");
             SavedTranscript {
                 segments: running_segments(transcript),
-                speaker_note: None,
+                notice: None,
                 from_partials: true,
                 partial_note: None,
                 used_streaming: false,
@@ -218,6 +233,29 @@ pub(super) fn transcribed_by(
 pub(super) struct WholePass {
     pub(super) text: String,
     pub(super) timings: Vec<kw_transcription_core::local::TimedSegment>,
+    pub(super) timing_mismatch: bool,
+}
+
+impl WholePass {
+    pub(super) fn from_inference(
+        result: kw_transcription_core::local::Inference,
+    ) -> Result<Option<Self>, String> {
+        use kw_transcription_core::local::Inference;
+        let (text, timings, timing_mismatch) = match result {
+            Inference::Timed { text, segments } => (text, segments, false),
+            Inference::Text(text) => (text, Vec::new(), false),
+            Inference::TimingMismatch(text) => (text, Vec::new(), true),
+            Inference::Empty => return Ok(None),
+            Inference::Rejected { status, body } => {
+                return Err(format!("the local server answered {status}: {body}"));
+            }
+        };
+        Ok((!text.trim().is_empty()).then_some(Self {
+            text,
+            timings,
+            timing_mismatch,
+        }))
+    }
 }
 
 /// The whisper server the whole-recording pass talks to, when whisper is the
@@ -330,14 +368,23 @@ pub(super) fn labelled(
 }
 
 /// The whole-recording pass as the note saves it: without speakers, which
-/// are added once the note exists (`crate::speaker_labels`). The sentence is
-/// present only when they were asked for and this pass has no timings to
-/// attach them to, so there is nothing to add later either.
+/// are added once the note exists (`crate::speaker_labels`). Ordinary prose
+/// needs a notice only if speakers were requested. A disagreement always
+/// needs one, and must also prevent automatic recording removal.
 pub(super) fn unlabelled(
     pass: &WholePass,
     speakers_wanted: bool,
-) -> (Vec<kw_notes_core::transcript::Segment>, Option<String>) {
-    labelled(pass, None, speakers_wanted && pass.timings.is_empty())
+) -> (Vec<kw_notes_core::transcript::Segment>, Option<PassNotice>) {
+    if pass.timing_mismatch
+        || kw_transcription_core::local::timings_disagree(&pass.text, &pass.timings)
+    {
+        return (
+            vec![segment(&pass.text, 0.0, None)],
+            Some(PassNotice::TimingMismatch),
+        );
+    }
+    let (rows, notice) = labelled(pass, None, speakers_wanted && pass.timings.is_empty());
+    (rows, notice.map(PassNotice::Speakers))
 }
 
 /// Whether speaker labels can be added to `saved` after its note is saved:
@@ -346,7 +393,7 @@ pub(super) fn unlabelled(
 /// overlapping windows, which never were labelled.
 pub(super) fn can_label(saved: &SavedTranscript) -> bool {
     !saved.from_partials
-        && saved.speaker_note.is_none()
+        && saved.notice.is_none()
         && !saved.segments.is_empty()
         && saved
             .segments
@@ -549,7 +596,7 @@ mod tests {
                 rows,
                 vec![
                     ("Hello there.", Some(1.0), Some("mic"), None),
-                    ("Good morning.", Some(2.0), Some("system"), Some("A")),
+                    ("Good morning.", Some(2.0), Some("system"), Some("system:A")),
                     ("and then", Some(9.0), Some("mic"), None),
                 ],
                 "{provider}"
@@ -747,6 +794,7 @@ mod tests {
     fn two_utterances() -> WholePass {
         WholePass {
             text: "Morning all. Right, shall we start?".to_owned(),
+            timing_mismatch: false,
             timings: vec![
                 timed("Morning all.", 0.0, 2.0),
                 timed("Right, shall we start?", 2.5, 5.0),
@@ -792,6 +840,7 @@ mod tests {
         // becoming an error.
         let pass = WholePass {
             text: "  the whole thing  ".to_owned(),
+            timing_mismatch: false,
             timings: Vec::new(),
         };
         let (segments, note) = labelled(&pass, None, false);
@@ -809,6 +858,7 @@ mod tests {
         let pass = WholePass {
             text: "the whole thing".to_owned(),
             timings: Vec::new(),
+            timing_mismatch: false,
         };
         let (_, note) = labelled(&pass, None, true);
         let note = note.expect("a note is written when the request could not be honoured");
@@ -897,6 +947,7 @@ mod tests {
             two_utterances(),
             WholePass {
                 text: "x".to_owned(),
+                timing_mismatch: false,
                 timings: Vec::new(),
             },
         ] {

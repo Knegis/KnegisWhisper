@@ -476,7 +476,9 @@ impl LocalWindowProvider {
         let words = match inference {
             // Timings are not asked for here, and the words are the same
             // words either way.
-            Inference::Text(text) | Inference::Timed { text, .. } => stitch::words(&text),
+            Inference::Text(text)
+            | Inference::TimingMismatch(text)
+            | Inference::Timed { text, .. } => stitch::words(&text),
             // A window of silence between sentences, which is most windows in a
             // meeting. Not an event, and not an error.
             Inference::Empty => Vec::new(),

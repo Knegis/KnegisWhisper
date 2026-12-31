@@ -126,6 +126,32 @@ pub struct PortableSummary {
     pub prompt_version: Option<i64>,
     pub generated_at: Option<String>,
 }
+
+#[derive(FromRow)]
+struct StoredSummary {
+    #[sqlx(flatten)]
+    summary: PortableSummary,
+    names_changed: bool,
+}
+
+impl StoredSummary {
+    fn portable(mut self, note: &crate::Note, participants: Option<&str>) -> PortableSummary {
+        if let Some(hash) = &mut self.summary.source_hash {
+            // Version 1 compares this field with a hex digest. A reserved non-hex
+            // value keeps an existing warning even in old readers, without
+            // exporting a hash of private email addresses or historical names.
+            if crate::summary::source_changed(hash, note, self.names_changed) {
+                *hash = "outdated".into();
+            } else if participants != note.participants.as_deref() {
+                *hash = crate::summary::source_hash(
+                    note.transcript.as_deref().unwrap_or_default(),
+                    participants,
+                );
+            }
+        }
+        self.summary
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortableRecording {
     pub entry: String,
@@ -310,6 +336,13 @@ pub async fn capture(
         "SELECT {} FROM notes WHERE id=? AND folder_id=? AND trashed_at IS NULL",
         crate::notes::COLUMNS
     );
+    let select_summary = format!(
+        "SELECT revision,edited,source_hash,source_transcript,references_json,provider,model,
+                language,prompt_version,generated_at,
+                source_speakers IS NOT NULL AND source_speakers <> {} AS names_changed
+         FROM note_summary_meta AS m WHERE m.note_id=?",
+        crate::summary::speakers_sql("m.note_id")
+    );
     for id in ids {
         let note: crate::Note = sqlx::query_as(&select_note)
             .bind(id)
@@ -332,9 +365,14 @@ pub async fn capture(
         } else {
             BTreeMap::new()
         };
+        let participants = portable_participants(note.participants.as_deref());
         let summary = if options.summaries && options.transcripts && note.enhanced_content.is_some()
         {
-            sqlx::query_as("SELECT revision,edited,source_hash,source_transcript,references_json,provider,model,language,prompt_version,generated_at FROM note_summary_meta WHERE note_id=?").bind(id).fetch_optional(&mut *tx).await.map_err(err)?
+            sqlx::query_as::<_, StoredSummary>(&select_summary)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|stored| stored.portable(&note, participants.as_deref()))
         } else {
             None
         };
@@ -384,7 +422,7 @@ pub async fn capture(
             } else {
                 None
             },
-            participants: portable_participants(note.participants.as_deref()),
+            participants,
             audio_duration_seconds: note.audio_duration_seconds,
             created_at: note.created_at,
             updated_at: note.updated_at,
@@ -1012,6 +1050,15 @@ pub async fn restore(
         .fetch_one(&mut *tx)
         .await
         .map_err(err)?;
+    // Baseline the mappings that survived validation, including an empty set.
+    // Use the same JSON ordering and escaping as the summary reader.
+    let insert_summary = format!(
+        "INSERT INTO note_summary_meta(
+            note_id,revision,edited,source_hash,source_transcript,references_json,
+            provider,model,language,prompt_version,generated_at,source_speakers
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,{})",
+        crate::summary::speakers_sql("?")
+    );
     for (i, note) in folder.notes.into_iter().enumerate() {
         let note_id:i64=sqlx::query_scalar("INSERT INTO notes(title,content,note_type,enhanced_content,folder_id,transcript,participants,audio_duration_seconds,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id")
             .bind(note.title).bind(note.content).bind(note.note_type).bind(note.enhanced_content).bind(folder_id).bind(note.transcript).bind(note.participants).bind(note.audio_duration_seconds).bind(note.created_at).bind(note.updated_at).fetch_one(&mut *tx).await.map_err(err)?;
@@ -1025,8 +1072,21 @@ pub async fn restore(
             insert.build().execute(&mut *tx).await.map_err(err)?;
         }
         if let Some(s) = note.summary {
-            sqlx::query("INSERT INTO note_summary_meta(note_id,revision,edited,source_hash,source_transcript,references_json,provider,model,language,prompt_version,generated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-                .bind(note_id).bind(s.revision).bind(s.edited).bind(s.source_hash).bind(s.source_transcript).bind(s.references_json).bind(s.provider).bind(s.model).bind(s.language).bind(s.prompt_version).bind(s.generated_at).execute(&mut *tx).await.map_err(err)?;
+            sqlx::query(&insert_summary)
+                .bind(note_id)
+                .bind(s.revision)
+                .bind(s.edited)
+                .bind(s.source_hash)
+                .bind(s.source_transcript)
+                .bind(s.references_json)
+                .bind(s.provider)
+                .bind(s.model)
+                .bind(s.language)
+                .bind(s.prompt_version)
+                .bind(s.generated_at)
+                .bind(note_id)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(audio) = note.recording {
             sqlx::query("INSERT INTO note_recordings(note_id,storage_key,duration_seconds,original_filename) VALUES (?,?,?,?)").bind(note_id).bind(format!("shared-{id}-{i}.wav")).bind(audio.duration_seconds).bind(audio.original_filename).execute(&mut *tx).await.map_err(err)?;
@@ -1463,6 +1523,153 @@ mod tests {
         cleanup(db.pool(), &root, &id).await.unwrap();
         assert!(!directory.exists());
         assert!(root.join("original.wav").is_file());
+    }
+
+    #[tokio::test]
+    async fn sharing_preserves_summary_warnings_without_exporting_private_inputs() {
+        use crate::people::{self, Participant};
+        use crate::summary::{self, SummarySettings};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let db = kw_storage::Db::open_in_memory().await.unwrap();
+        let pool = db.pool();
+        let folder = notes::create_folder(pool, "Meetings").await.unwrap();
+        let settings = SummarySettings {
+            enabled: true,
+            provider: "local".into(),
+            model: "fixture".into(),
+            ..Default::default()
+        };
+        kw_storage::settings::set(pool, summary::SETTINGS_KEY, &settings)
+            .await
+            .unwrap();
+        for (email, renamed) in [(false, false), (true, false), (true, true)] {
+            let id = notes::create(
+                pool,
+                &crate::NewNote {
+                    title: "Budget".into(),
+                    note_type: Some("meeting".into()),
+                    folder_id: Some(folder),
+                    transcript: Some(
+                        r#"[{"timestamp":0,"speaker":"speaker_0","text":"I agree."}]"#.into(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let person = Participant {
+                display_name: Some("Alice".into()),
+                email: email.then(|| "alice@example.test".into()),
+            };
+            people::set_participants(pool, id, &[person]).await.unwrap();
+            if renamed {
+                speakers::rename(pool, id, "speaker_0", "Previous name")
+                    .await
+                    .unwrap();
+            }
+            let job = summary::claim(pool).await.unwrap().unwrap();
+            assert_eq!(job.note_id, id);
+            summary::finish(pool, &job, "Approved.", &[], &[], "en")
+                .await
+                .unwrap();
+            if renamed {
+                speakers::rename(pool, id, "speaker_0", "Bea")
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(summary::state(pool, id).await.unwrap().outdated, renamed);
+            let options = ShareOptions {
+                transcripts: true,
+                ..ShareOptions::default()
+            };
+            let package = root.join(format!("case-{id}.knegis"));
+            export(&db, root, folder, id, options, &package).await;
+            let (operation, staged) = stage(&db, root, &package).await;
+            let portable = &staged.notes[0];
+            let json = serde_json::to_string(portable).unwrap();
+            assert!(!json.contains("example.test"));
+            assert!(!json.contains("Previous name"));
+            assert!(!json.contains("source_speakers"));
+            if email {
+                let raw_hash = summary::source_hash(
+                    &job.source_transcript,
+                    job.source_participants.as_deref(),
+                );
+                assert!(!json.contains(&raw_hash));
+            }
+            let imported = restore(
+                pool,
+                root,
+                &operation,
+                staged,
+                "Copy",
+                &AtomicBool::new(false),
+            )
+            .await
+            .unwrap();
+            let copy = notes::list(pool, None, Some(imported), 1)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            let received = summary::state(pool, copy.id).await.unwrap();
+            assert!(!received.legacy);
+            assert_eq!(received.outdated, renamed);
+            speakers::rename(pool, copy.id, "speaker_0", "New name")
+                .await
+                .unwrap();
+            assert!(summary::state(pool, copy.id).await.unwrap().outdated);
+            speakers::rename(pool, copy.id, "speaker_0", if renamed { "Bea" } else { "" })
+                .await
+                .unwrap();
+            assert_eq!(
+                summary::state(pool, copy.id).await.unwrap().outdated,
+                renamed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn older_shared_summaries_keep_their_hash_or_legacy_status() {
+        use crate::summary;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (db, folder, id) = fixture(root).await;
+        let options = ShareOptions {
+            transcripts: true,
+            ..ShareOptions::default()
+        };
+        for old_hash in [None, Some("older-source")] {
+            // Version 1 archives from before portable hashes may carry a hash
+            // of inputs the recipient cannot reconstruct. Preserve its meaning.
+            let mut snapshot = capture(db.pool(), root, folder, &[id], options)
+                .await
+                .unwrap();
+            snapshot.notes[0].note.summary.as_mut().unwrap().source_hash =
+                old_hash.map(String::from);
+            let path = root.join("old.knegis");
+            write_package(
+                &mut File::create(&path).unwrap(),
+                snapshot,
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap();
+            let (op, staged) = stage(&db, root, &path).await;
+            let imported = restore(db.pool(), root, &op, staged, "Old", &AtomicBool::new(false))
+                .await
+                .unwrap();
+            let copy = notes::list(db.pool(), None, Some(imported), 1)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            let state = summary::state(db.pool(), copy.id).await.unwrap();
+            assert_eq!(state.legacy, old_hash.is_none());
+            assert_eq!(state.outdated, old_hash.is_some());
+        }
     }
 
     #[tokio::test]

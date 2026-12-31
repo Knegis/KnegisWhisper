@@ -797,6 +797,7 @@ fn desktop(
             semantic::semantic_set_enabled,
             semantic::semantic_install,
             semantic::semantic_remove,
+            semantic::semantic_search_reset,
             semantic::semantic_search,
             local_llm::local_llm_install,
             local_llm::local_llm_start,

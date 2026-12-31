@@ -532,7 +532,7 @@ async fn toggle_and_report(
 pub fn dictation_pending_paste(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
     dismiss: Option<u64>,
-) -> Option<(u64, String)> {
+) -> Option<(u64, String, Option<String>)> {
     runtime.session.pending_paste(dismiss)
 }
 

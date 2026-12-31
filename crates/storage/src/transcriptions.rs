@@ -34,9 +34,8 @@ use crate::StorageError;
 /// in memory to serialise it.
 pub const MAX_LIMIT: i64 = 500;
 
-/// The `error_code` of a completed dictation whose recording reached the most a
-/// dictation keeps: the text is of the part that was kept, and `error_message`
-/// says how much (KNEG-602).
+/// Capture stopped early. The status still records whether paste succeeded,
+/// and `error_message` includes the capture warning and any paste failure.
 pub const CUT_SHORT: &str = "truncated";
 
 /// How a dictation ended.

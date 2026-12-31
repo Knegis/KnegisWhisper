@@ -122,7 +122,7 @@ pub struct Job {
 /// transcript and people: kept with a job and a finished summary, and
 /// compared like them. `note` is the SQL for the note's id. Fixed fragments
 /// only; nothing a caller sends reaches the SQL text.
-fn speakers_sql(note: &str) -> String {
+pub(crate) fn speakers_sql(note: &str) -> String {
     format!(
         "(SELECT json_group_object(speaker_id,display_name ORDER BY speaker_id) FROM speaker_mappings WHERE note_id={note})"
     )
@@ -146,6 +146,17 @@ pub fn source_hash(transcript: &str, participants: Option<&str>) -> String {
     digest.update([0]);
     digest.update(participants.unwrap_or_default().as_bytes());
     format!("{:x}", digest.finalize())
+}
+
+/// Compare the original note before removing private fields for sharing.
+/// A pre-KNEG-605 summary has no speaker snapshot to compare.
+pub(crate) fn source_changed(hash: &str, note: &crate::Note, names_changed: bool) -> bool {
+    names_changed
+        || hash
+            != source_hash(
+                note.transcript.as_deref().unwrap_or_default(),
+                note.participants.as_deref(),
+            )
 }
 
 /// Called only by native note creation, not the foreign database importer,
@@ -240,10 +251,11 @@ pub async fn state_in(
     // made before they were kept is judged by what it was made from, and
     // not by names it says nothing about (KNEG-605).
     let outdated = hash.is_some_and(|h| {
-        h != source_hash(
-            note.transcript.as_deref().unwrap_or_default(),
-            note.participants.as_deref(),
-        ) || speakers.is_some_and(|made_with| made_with != current_speakers)
+        source_changed(
+            &h,
+            &note,
+            speakers.is_some_and(|made_with| made_with != current_speakers),
+        )
     });
     Ok(SummaryState {
         note_id: id,

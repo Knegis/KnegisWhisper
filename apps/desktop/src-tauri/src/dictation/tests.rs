@@ -317,7 +317,7 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
         model: None,
         error: None,
         failed: false,
-        cut_short: None,
+        cut_short: Some(CutShort::MicrophoneLost),
     };
     let id = history.stage_delivery(&entry).await.unwrap();
     sqlx::query(
@@ -329,6 +329,7 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
     .unwrap();
     assert_eq!(history.finish_delivery(id, entry.clone()).await, None);
     entry.failed = true;
+    entry.error = Some("Paste failed.".to_owned());
     assert_eq!(history.finish_delivery(id, entry).await, Some(id));
     let rows = transcriptions::recent(db.pool(), 10, None).await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -336,6 +337,9 @@ async fn a_rejected_delivery_confirmation_never_claims_an_unconfirmed_success() 
         rows.first().unwrap().error_code.as_deref(),
         Some(transcriptions::DELIVERY_UNCONFIRMED)
     );
+    let message = rows.first().unwrap().error_message.as_deref().unwrap();
+    assert!(message.contains(&CutShort::MicrophoneLost.note()));
+    assert!(message.contains("Paste was not confirmed"));
     assert_eq!(rows.first().unwrap().text, "Fiktiv text åäö");
 }
 
@@ -553,7 +557,7 @@ async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason
         duration_ms: Some(30 * 60 * 1000),
         error: failed.then(|| "provider returned 413".to_owned()),
         failed,
-        cut_short: Some(CutShort::Limit { minutes: 30 }),
+        cut_short: (!failed).then_some(CutShort::Limit { minutes: 30 }),
     };
 
     let id = history.record(entry(false)).await.unwrap();
@@ -570,6 +574,43 @@ async fn a_dictation_cut_short_says_so_on_its_row_and_a_failure_keeps_its_reason
     assert_eq!(row.status, "failed");
     assert_eq!(row.error_code, None);
     assert_eq!(row.error_message.as_deref(), Some("provider returned 413"));
+}
+
+#[tokio::test]
+async fn capture_and_delivery_warnings_survive_both_history_write_paths() {
+    let db = Db::open_in_memory().await.unwrap();
+    let history = DbHistory::new(db.clone());
+    for why in [CutShort::MicrophoneLost, CutShort::Limit { minutes: 30 }] {
+        for failed in [false, true] {
+            let mut entry = HistoryEntry {
+                text: "what was said".to_owned(),
+                raw_text: None,
+                provider: None,
+                model: None,
+                duration_ms: None,
+                error: None,
+                failed: false,
+                cut_short: Some(why),
+            };
+            let staged = history.stage_delivery(&entry).await.unwrap();
+            entry.failed = failed;
+            entry.error = failed.then(|| "Check for a partial insertion.".to_owned());
+            assert_eq!(
+                history.finish_delivery(staged, entry.clone()).await,
+                Some(staged)
+            );
+            let direct = history.record(entry).await.unwrap();
+            for id in [staged, direct] {
+                let row = transcriptions::get(db.pool(), id).await.unwrap().unwrap();
+                assert_eq!(row.status, if failed { "failed" } else { "completed" });
+                assert_eq!(row.text, "what was said");
+                assert_eq!(row.error_code.as_deref(), Some(transcriptions::CUT_SHORT));
+                let message = row.error_message.unwrap();
+                assert_eq!(message.matches(&why.note()).count(), 1);
+                assert_eq!(message.contains("partial insertion"), failed);
+            }
+        }
+    }
 }
 
 #[test]

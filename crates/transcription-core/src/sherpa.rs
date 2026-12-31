@@ -278,14 +278,7 @@ pub fn interpret(exit_code: Option<i32>, stdout: &[u8], stderr: &str) -> Inferen
                 return Inference::Empty;
             }
             let segments = cues(&parsed.tokens, &parsed.timestamps);
-            if segments.is_empty() {
-                Inference::Text(trimmed.to_owned())
-            } else {
-                Inference::Timed {
-                    text: trimmed.to_owned(),
-                    segments,
-                }
-            }
+            Inference::with_timings(trimmed.to_owned(), segments)
         }
         // A clean exit that did not print the shape this build expects. Real
         // examples: a `--help`-shaped invocation, or a future sherpa-onnx

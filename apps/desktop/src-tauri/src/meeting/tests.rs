@@ -841,6 +841,69 @@ async fn provisional_fixture(
 }
 
 #[tokio::test]
+async fn live_speaker_names_stay_on_their_own_source_from_stop_through_fallback() {
+    use kw_notes_core::speakers;
+    use kw_notes_core::transcript::{self, Format, NoteMeta, SpeakerLabels};
+
+    let db = Db::open_in_memory().await.unwrap();
+    for (provider, id) in [("deepgram-realtime", "0"), ("assemblyai-realtime", "A")] {
+        let mut live = running_transcript();
+        live.events[0].is_final = true;
+        live.events[0].text = "remote words".into();
+        live.events[1].text = "local words".into();
+        for event in &mut live.events {
+            event.speaker = Some(id.into());
+        }
+        let note = compose_provisional(&save_as(false, ""), &finished(), &live, provider).unwrap();
+        let initial = transcript::parse_stored(note.transcript.as_deref()).unwrap();
+        let mic = format!("mic:{id}");
+        let system = format!("system:{id}");
+        assert_eq!(initial[0].addressable_speaker(), Some(system.as_str()));
+        assert_eq!(initial[1].addressable_speaker(), Some(mic.as_str()));
+
+        let note_id = kw_notes_core::notes::create(db.pool(), &note)
+            .await
+            .unwrap();
+        // A legacy mapping with no source cannot safely name either stream.
+        assert!(speakers::rename(db.pool(), note_id, id, "Ambiguous")
+            .await
+            .unwrap());
+        assert!(speakers::rename(db.pool(), note_id, &mic, "Alice")
+            .await
+            .unwrap());
+        let names = speakers::mappings(db.pool(), note_id).await.unwrap();
+        let meta = NoteMeta::default();
+        let labels = SpeakerLabels::default();
+        for pass in [Ok((Vec::new(), None)), Err("unavailable".to_owned())] {
+            let saved =
+                select_transcript(provider, &live, None, true, std::future::ready(pass)).await;
+            assert!(saved.from_partials);
+            assert_eq!(saved.segments, initial);
+            let rows = transcript::rows(&saved.segments, &meta, &names, &labels);
+            assert_eq!(rows[0].speaker.as_deref(), Some(system.as_str()));
+            assert_eq!(rows[1].speaker.as_deref(), Some("Alice"));
+            assert_eq!(transcript::merge(&saved.segments).len(), 2);
+            let export = transcript::export(Format::Txt, &meta, &saved.segments, &names, &labels);
+            assert!(export.contains(&format!("{system}:\nremote words")));
+            assert!(export.contains("Alice:\nlocal words"));
+            assert!(!export.contains("Ambiguous"));
+        }
+
+        let mut whole = notes::segment("whole recording", 3.0, None);
+        whole.speaker = Some("speaker_1".into());
+        whole.detected = Some(transcript::Attribution {
+            speaker: Some("speaker_0".into()),
+            ..Default::default()
+        });
+        let saved = select_transcript(provider, &live, None, true, async {
+            Ok((vec![whole.clone()], None))
+        })
+        .await;
+        assert_eq!(saved.segments, [whole]);
+    }
+}
+
+#[tokio::test]
 async fn a_provisional_note_keeps_typed_notes_and_the_live_providers_text_before_the_whole_pass() {
     let db = Db::open_in_memory().await.unwrap();
     summaries_on(&db).await;
@@ -860,7 +923,7 @@ async fn a_provisional_note_keeps_typed_notes_and_the_live_providers_text_before
     assert_eq!(segments[0].text, "live words");
     assert_eq!(segments[0].timestamp, Some(3.0));
     assert_eq!(segments[0].source.as_deref(), Some("system"));
-    assert_eq!(segments[0].speaker.as_deref(), Some("speaker-1"));
+    assert_eq!(segments[0].speaker.as_deref(), Some("system:speaker-1"));
     let made_by: kw_notes_core::TranscribedBy =
         serde_json::from_str(note.transcribed_by.as_deref().unwrap()).unwrap();
     assert_eq!(made_by.provider, "deepgram-realtime");
@@ -1887,7 +1950,7 @@ fn chosen(heard: bool, from_partials: bool, used_streaming: bool) -> SavedTransc
         } else {
             Vec::new()
         },
-        speaker_note: None,
+        notice: None,
         partial_note: None,
         from_partials,
         used_streaming,
@@ -1920,6 +1983,51 @@ fn composing_a_note_does_not_claim_ownership_before_attachment() {
             .recording_details
             .unwrap()
             .contains("The recording was kept"));
+    }
+}
+
+#[tokio::test]
+async fn timing_disagreement_preserves_the_full_meeting_and_prevents_deletion() {
+    use kw_transcription_core::local::interpret;
+
+    let short = r#"{"text":"We agree. Do not send.","segments":[{"text":"We agree.","start":0.0,"end":1.0}]}"#;
+    let matching = r#"{"text":"We agree. Do not send.","segments":[{"text":"We agree.","start":0.0,"end":1.0},{"text":"Do not send.","start":1.0,"end":2.0}]}"#;
+    let prose = r#"{"text":"We agree. Do not send."}"#;
+    for (reply, uncertain) in [(short, true), (matching, false), (prose, false)] {
+        let pass = WholePass::from_inference(interpret(200, reply))
+            .unwrap()
+            .unwrap();
+        for speakers in [false, true] {
+            let saved = select_transcript("local", &running_transcript(), None, true, async {
+                Ok(unlabelled(&pass, speakers))
+            })
+            .await;
+            assert!(!saved.from_partials);
+            let (note, action) =
+                compose_stopped(&save_as(true, ""), &finished(), &saved, 0, None, None).unwrap();
+            let details = note.recording_details.unwrap();
+            assert_eq!(
+                details.contains(crate::transcript_words::TIMING_MISMATCH),
+                uncertain
+            );
+            let rows = kw_notes_core::transcript::parse_stored(note.transcript.as_deref()).unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                pass.text
+            );
+            if uncertain {
+                assert_eq!(action, Some(RecordingRemoval::KeptIncomplete));
+                assert!(!can_label(&saved));
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].words.is_empty());
+                assert!(rows[0].end_timestamp.is_none());
+            } else {
+                assert_eq!(action, Some(RecordingRemoval::Deleted));
+            }
+        }
     }
 }
 
@@ -1957,6 +2065,37 @@ fn mixed_intervals_and_unconfirmed_changes_keep_the_audio_for_correction() {
         .recording_details
         .unwrap()
         .contains("last language change"));
+}
+
+#[tokio::test]
+async fn recovered_full_text_with_conflicting_timings_is_not_reported_as_live_captions() {
+    let db = Db::open_in_memory().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (wav, key) = interrupted(dir.path());
+    draft::write_plan(&wav, &told(true)).unwrap();
+    let outcome = save_recovered_labelling(
+        &db,
+        &wav,
+        key,
+        "",
+        &[segment("We agree. Do not send.", 0.0, None)],
+        crate::transcript_words::TIMING_MISMATCH,
+        12.0,
+        RecoveredAudio::TimingMismatch,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        MeetingOutcome::Saved {
+            transcript_is_partials: false,
+            recording_removal: Some(RecordingRemoval::KeptIncomplete),
+            speaker_labels_pending: false,
+            ..
+        }
+    ));
+    assert!(wav.exists());
 }
 
 #[tokio::test]

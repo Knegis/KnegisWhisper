@@ -25,7 +25,7 @@ use kw_sidecar::{catalog::Catalog, pid::PidStore};
 use kw_storage::{paths, Db};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _, Manager as _, State};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{watch, Mutex, Notify};
 use ts_rs::TS;
 
 use crate::local_llm::{download_gguf, gguf_url, DigestCheck, SizeCheck};
@@ -123,6 +123,9 @@ pub struct Semantic {
     installing: std::sync::Mutex<Option<(u64, Option<u64>)>>,
     error: std::sync::Mutex<Option<String>>,
     counts: IndexCountsKept,
+    // The title bar owns one search at a time. This is separate from the
+    // persistent index generation and never interrupts background indexing.
+    search_turn: watch::Sender<u64>,
 }
 
 /// The index counts the status shows while a pass or a download runs (KNEG-593).
@@ -258,6 +261,7 @@ impl Semantic {
             installing: std::sync::Mutex::new(None),
             error: std::sync::Mutex::new(None),
             counts: IndexCountsKept::default(),
+            search_turn: watch::channel(0).0,
         })
     }
 
@@ -347,7 +351,15 @@ impl Semantic {
         generation: i64,
         texts: &[String],
     ) -> Result<Vec<Vec<f32>>, String> {
-        let (port, peer, key) = self.ensure_server(db, generation).await?;
+        let server = self.ensure_server(db, generation).await?;
+        self.embed_on(server, texts).await
+    }
+
+    async fn embed_on(
+        &self,
+        (port, peer, key): (u16, ManagedPeer, Secret),
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, String> {
         let inputs: Vec<String> = texts
             .iter()
             .map(|t| t.chars().take(MAX_CHARS).collect())
@@ -718,6 +730,41 @@ pub async fn semantic_remove(
     Ok(())
 }
 
+fn advance_search(turn: &watch::Sender<u64>, previous: Option<u64>) -> u64 {
+    let mut next = 0;
+    turn.send_if_modified(|current| {
+        if previous.is_some_and(|id| id != *current) {
+            return false;
+        }
+        *current = current.wrapping_add(1);
+        next = *current;
+        true
+    });
+    next
+}
+
+/// Reserve a turn before dispatching an asynchronous search. A cancellation
+/// names its own turn so late cleanup cannot cancel the next query.
+#[tauri::command]
+pub fn semantic_search_reset(semantic: State<'_, Arc<Semantic>>, previous: Option<u64>) -> u64 {
+    advance_search(&semantic.search_turn, previous)
+}
+
+async fn search_until_changed(
+    mut turn: watch::Receiver<u64>,
+    request_id: u64,
+    search: impl std::future::Future<Output = Result<Vec<MeaningHit>, String>>,
+) -> Result<Vec<MeaningHit>, String> {
+    if *turn.borrow() != request_id {
+        return Ok(Vec::new());
+    }
+    tokio::select! {
+        biased;
+        _ = turn.changed() => Ok(Vec::new()),
+        result = search => result,
+    }
+}
+
 /// The rows closest in meaning to `query`. Empty, not an error, while search
 /// by meaning is off or the model is missing: the title bar asks on every
 /// search and shows nothing then.
@@ -727,22 +774,34 @@ pub async fn semantic_search(
     semantic: State<'_, Arc<Semantic>>,
     query: String,
     limit: Option<usize>,
+    request_id: u64,
 ) -> Result<Vec<MeaningHit>, String> {
     let query = query.trim();
+    let limit = limit.unwrap_or(5).min(10);
+    let turn = semantic.search_turn.subscribe();
+    if *turn.borrow() != request_id || limit == 0 || query.chars().count() < 3 {
+        return Ok(Vec::new());
+    }
     let pool = state.db().pool();
     let at = semantic::generation(pool).await?;
-    if query.chars().count() < 3 || !enabled(&state).await || !installed() {
+    if !enabled(&state).await || !installed() || turn.has_changed().unwrap_or(true) {
         return Ok(Vec::new());
     }
     // Turned off or removed while it asked: nothing to show, as when it was off.
     let asked = async {
-        let vectors = semantic.embed(state.db(), at, &[query.to_owned()]).await?;
-        let vector = vectors
-            .first()
-            .ok_or("The embedding server returned no vector.")?;
-        semantic::search(pool, &pin().id, vector, limit.unwrap_or(5).min(10), FLOOR)
-            .await
-            .map_err(String::from)
+        // Let any shared server startup finish and register its process.
+        // Only this query's request and read-only search may be dropped.
+        let server = semantic.ensure_server(state.db(), at).await?;
+        search_until_changed(turn, request_id, async {
+            let vectors = semantic.embed_on(server, &[query.to_owned()]).await?;
+            let vector = vectors
+                .first()
+                .ok_or("The embedding server returned no vector.")?;
+            semantic::search(pool, &pin().id, vector, limit, FLOOR)
+                .await
+                .map_err(String::from)
+        })
+        .await
     };
     Ok(judged(state.db(), at, asked).await?.unwrap_or_default())
 }
@@ -751,6 +810,44 @@ pub async fn semantic_search(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_search_can_be_cancelled_before_dispatch_or_while_it_runs() {
+        let (turn, _) = watch::channel(0);
+        let first = advance_search(&turn, None);
+        let second = advance_search(&turn, None);
+        let never = async { Err("a superseded search started".to_owned()) };
+        assert!(search_until_changed(turn.subscribe(), first, never)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // A late cancellation must leave the current request and its errors alone.
+        let current = turn.subscribe();
+        advance_search(&turn, Some(first));
+        let failure =
+            search_until_changed(current, second, async { Err("current".to_owned()) }).await;
+        assert_eq!(failure.unwrap_err(), "current");
+
+        for cancel in [false, true] {
+            let id = advance_search(&turn, None);
+            let mut polled = false;
+            let work = async {
+                polled = true;
+                advance_search(&turn, cancel.then_some(id));
+                std::future::pending().await
+            };
+            let done = tokio::time::timeout(
+                Duration::from_secs(2),
+                search_until_changed(turn.subscribe(), id, work),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(polled);
+            assert!(done.is_empty());
+        }
+    }
 
     #[test]
     fn the_pin_reads_and_is_a_commit_and_a_digest() {

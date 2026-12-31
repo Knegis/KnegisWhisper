@@ -13,6 +13,8 @@ before(async () => {
   }
   globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
   globalThis.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  // Milkdown can remove its last event listeners asynchronously after unmount.
+  for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) globalThis[key] = window[key].bind(window);
   // React DOM detects native text input events at import time.
   ({ createRoot } = await import("react-dom/client"));
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -268,6 +270,157 @@ test("autosave serializes queued patches and keeps the newest text", async () =>
   assert.equal(host.textContent, "saved");
 });
 
+test("reload and note selection keep input accepted during the read in the mounted editors", async t => {
+  // Use Milkdown's real document updates and the fixture IPC, without a window or an audio device.
+  const globals = {
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    ...Object.fromEntries(["getComputedStyle", "getSelection"]
+      .map(key => [key, window[key].bind(window)])),
+    ...Object.fromEntries(["Element", "DOMParser", "ShadowRoot", "HTMLTextAreaElement", "HTMLInputElement", "HTMLDivElement",
+      "HTMLButtonElement", "Document", "NodeFilter", "DOMRect", "Text", "Range", "MouseEvent", "KeyboardEvent", "SVGElement"].map(key => [key, window[key]])),
+  };
+  const existing = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  HTMLElement.prototype.scrollIntoView = () => {};
+  window.Range.prototype.getClientRects = () => [];
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  t.mock.method(window.HTMLMediaElement.prototype, "pause", () => {});
+  t.mock.method(console, "info", () => {});
+  const { installDevFixtures } = await vite.ssrLoadModule("/src/lib/devFixtures.ts");
+  installDevFixtures();
+  t.after(async () => {
+    if (root) await act(async () => root.unmount());
+    root = undefined;
+    document.querySelector("[data-dev-fixtures]")?.remove();
+    delete globalThis.kw;
+    delete window.matchMedia;
+    delete HTMLElement.prototype.scrollIntoView;
+    delete window.Range.prototype.getClientRects;
+    delete window.Range.prototype.getBoundingClientRect;
+    for (const key of Object.keys(globals)) {
+      if (existing[key]) Object.defineProperty(globalThis, key, existing[key]);
+      else delete globalThis[key];
+    }
+  });
+  const bridge = window.__TAURI_INTERNALS__;
+  const original = bridge.invoke;
+  let hold, refuse = "conflict";
+  const listing = Promise.withResolvers();
+  let created, moved;
+  t.after(async () => {
+    if (moved) await original("notes_restore", { id: moved });
+    if (created) {
+      await original("notes_trash", { id: created });
+      await original("notes_delete_forever", { id: created });
+    }
+  });
+  const writes = [];
+  bridge.invoke = async (command, args, ...rest) => {
+    if (command === "folder_share_status") return null;
+    if (command === "notes_list_summaries") await listing.promise;
+    if (command === "notes_create") {
+      created = await original(command, args);
+      return created;
+    }
+    if (command === "notes_trash") moved = args.id;
+    if (command === "notes_get" && hold) {
+      const gate = hold;
+      hold = null;
+      await gate.promise;
+    }
+    if (command === "notes_update" || command === "note_summary_update") {
+      if (refuse) throw { code: refuse, message: "Synthetic refusal" };
+      writes.push(args.request ?? args);
+      if (command === "notes_update") return true;
+      const summary = await original("note_summary_get", { id: args.id });
+      return { ...summary, content: args.content, revision: summary.revision + 1 };
+    }
+    return original(command, args, ...rest);
+  };
+  const { Notes } = await vite.ssrLoadModule("/src/views/Notes.tsx");
+  const title = () => host.querySelector(".note-title");
+  // An untouched first editor can mount between two external requests.
+  await mount(Notes, { openRequest: { id: 102, transcriptRow: null } });
+  const latest = hold = Promise.withResolvers();
+  await act(async () => root.render(h(Notes, { openRequest: { id: 101, transcriptRow: null } })));
+  await act(async () => listing.resolve());
+  assert.match(title().value, /Customer call/);
+  await act(async () => latest.resolve());
+  assert.match(title().value, /Weekly sync/);
+  const editor = part => host.querySelectorAll(".ProseMirror")[part === "body" ? 0 : 1];
+  const edit = (part, text) => act(async () => {
+    if (part === "title") {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(title(), text);
+      title().dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      editor(part).querySelector("p").textContent = text;
+    }
+  });
+  const reload = () => act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "Reload note").click());
+  const select = () => act(async () => host.querySelector(".notes-entry[title^='Roadmap review']").click());
+  async function typeDuringRead(open, part) {
+    const before = title();
+    const gate = hold = Promise.withResolvers();
+    await open();
+    assert.equal(hold, null);
+    const text = `New ${part}`;
+    await edit(part, text);
+    await act(async () => gate.resolve());
+    assert.ok(title() === before, part);
+    assert.ok((part === "title" ? title().value : editor(part).textContent).includes(text));
+    assert.match(host.querySelector(".notes-notices").textContent, /draft is still open/);
+  }
+
+  const stored = title().value;
+  await edit("title", "local");
+  for (const part of ["title", "body", "summary"]) {
+    await select(); // Flush the conflicted draft, leaving Reload available.
+    await typeDuringRead(reload, part);
+  }
+  refuse = "rejected";
+  await reload();
+  assert.equal(title().value, "New title", "a refused summary save also blocks reload");
+  refuse = null;
+  await reload();
+  assert.equal(title().value, stored);
+  assert.match(writes[0].content, /New summary/);
+
+  const target = (await original("notes_list", { limit: 100 })).find(n => n.title.startsWith("Roadmap review"));
+  const openRequest = { id: target.id, transcriptRow: null };
+  await typeDuringRead(() => act(async () => root.render(h(Notes, { openRequest }))), "title");
+  await typeDuringRead(select, "body");
+  assert.equal(writes.at(-1).title, "New title");
+  refuse = "rejected";
+  await select();
+  assert.match(editor("body").textContent, /New body/);
+  refuse = null;
+  await select();
+  assert.match(writes.at(-1).content, /New body/);
+  assert.match(title().value, /Roadmap review/);
+
+  // A second hit in the open note can still reveal a row. Its editors remain mounted.
+  const same = hold = Promise.withResolvers();
+  await select();
+  await edit("title", "Still here");
+  await act(async () => same.resolve());
+  assert.equal(title().value, "Still here");
+  assert.doesNotMatch(host.querySelector(".notes-notices").textContent, /draft is still open/);
+
+  // Creation and trashing have already committed before the next note is read.
+  const click = label => act(async () => [...document.querySelectorAll("button")].find(b => b.textContent.trim().endsWith(label)).click());
+  await typeDuringRead(() => click("New note"), "title");
+  assert.ok(host.querySelector(".notes-entry[title^='Untitled note']"));
+  const roadmap = () => host.querySelector(".notes-entry[title^='Roadmap review']");
+  await act(async () => roadmap().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  await typeDuringRead(() => click("Move to Trash"), "body");
+  assert.equal(roadmap(), null);
+  assert.ok(host.querySelector(".notes-moved button"));
+  await click("Undo");
+  assert.ok(roadmap());
+  assert.match(editor("body").textContent, /New body/);
+});
+
 test("a refusal remains visible even when the message changes language", async () => {
   const { useRefresh } = await vite.ssrLoadModule("/src/lib/useRefresh.ts");
   const { FailureLine } = await vite.ssrLoadModule("/src/components/FailureLine.tsx");
@@ -403,6 +556,113 @@ test("updating the floating meeting session cannot leave a previous calendar lin
   assert.equal(host.querySelectorAll(".live-language").length, 1);
 });
 
+test("an abandoned meaning search cannot reserve its turn after the next search", async () => {
+  mockWindows("main");
+  let turn = 0, release, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const requests = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "semantic_search_reset") {
+      if (release) return ++turn;
+      return new Promise(resolve => { release = () => resolve(++turn); started(); });
+    }
+    if (cmd === "semantic_search") requests.push([args.query, args.requestId]);
+    return [];
+  });
+  const { searchByMeaning } = await vite.ssrLoadModule("/src/lib/ipc.ts");
+  const first = new AbortController();
+  const old = searchByMeaning("old", 5, first.signal);
+  await waiting;
+  first.abort();
+  const fresh = searchByMeaning("fresh");
+  await Promise.resolve();
+  release();
+  await Promise.all([old, fresh]);
+  assert.deepEqual(requests, [["fresh", turn]]);
+});
+
+test("the title bar cancels superseded meaning searches and keeps word results", async t => {
+  mockWindows("main");
+  let turn = 0, fire;
+  const cancelled = [], searches = [];
+  const later = window.setTimeout.bind(window);
+  t.mock.method(window, "setTimeout", (fn, delay, ...args) => {
+    if (delay !== 180) return later(fn, delay, ...args);
+    fire = fn;
+    return -1;
+  });
+  mockIPC((cmd, args) => {
+    if (cmd === "settings_get") return true;
+    if (cmd === "notes_search") return [{ id: 1, title: "Word result", snippet: args.query, transcriptRow: null }];
+    if (cmd === "semantic_search_reset") {
+      if (args.previous !== null) cancelled.push(args.previous);
+      return ++turn;
+    }
+    if (cmd === "semantic_search") return new Promise(resolve => searches.push({ ...args, resolve }));
+    return null;
+  }, { shouldMockEvents: true });
+  const { TitleBarSearch } = await vite.ssrLoadModule("/src/components/TitleBarSearch.tsx");
+  await mount(TitleBarSearch, { onOpenNote() {}, onOpenMeaningSettings() {} });
+  const input = host.querySelector("input");
+  const type = text => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("first");
+  await act(async () => fire());
+  assert.equal(searches[0].query, "first");
+  await type("second");
+  assert.deepEqual(cancelled, [searches[0].requestId]);
+  await act(async () => fire());
+  assert.equal(searches[1].query, "second");
+  assert.notEqual(searches[0].requestId, searches[1].requestId);
+  const hit = title => [{ title, noteId: 2, rowIndex: 0, text: "A match", startSeconds: null, score: 1 }];
+  await act(async () => searches[1].resolve(hit("Current meeting")));
+  await act(async () => searches[0].resolve(hit("Old meeting")));
+  assert.match(host.textContent, /Word result/);
+  assert.match(host.textContent, /Current meeting/);
+  assert.doesNotMatch(host.textContent, /Old meeting/);
+  await type("third");
+  await act(async () => fire());
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.deepEqual(cancelled, [searches[0].requestId, searches[2].requestId]);
+  await act(async () => searches[2].resolve([]));
+  assert.equal(input.getAttribute("aria-expanded"), "false");
+});
+
+test("paste recovery keeps both warnings with the right transcript and copies only speech", async t => {
+  mockWindows("main");
+  const queue = [
+    [1, "first", "The microphone stopped before this dictation was finished. Check for a partial insertion before copying."],
+    [2, "second", "Only the first 30 minutes were kept. The clipboard was busy."],
+  ];
+  mockIPC((cmd, args) => {
+    if (cmd !== "dictation_pending_paste") return null;
+    if (args.dismiss === queue[0]?.[0]) queue.shift();
+    return queue[0] ?? null;
+  }, { shouldMockEvents: true });
+  const copied = [];
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    writeText: async text => { copied.push(text); },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else delete navigator.clipboard;
+  });
+  const { PendingPaste } = await vite.ssrLoadModule("/src/components/PendingPaste.tsx");
+  await mount(PendingPaste);
+  const click = name => act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === name).click());
+  assert.match(host.textContent, /microphone stopped.*partial insertion/);
+  await click("Copy transcript");
+  await click("Dismiss");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  assert.doesNotMatch(host.textContent, /microphone stopped/);
+  assert.match(host.textContent, /first 30 minutes.*clipboard was busy/);
+  await click("Copy transcript");
+  assert.deepEqual(copied, ["first", "second"]);
+});
+
 test("a recording that could not be transcribed can be tried again until its text is there", async () => {
   mockWindows("main");
   let kept = [4, 125_000], text = null, answer = () => { throw "The speech service could not transcribe this."; };
@@ -428,10 +688,11 @@ test("a recording that could not be transcribed can be tried again until its tex
   assert.match(host.querySelector('[role="alert"]').textContent, /No words were heard/);
   assert.ok(button("Discard recording"), "nothing heard keeps the recording");
 
-  answer = () => { kept = null; text = [4, "what was said"]; return true; };
+  answer = () => { kept = null; text = [4, "what was said", "The microphone stopped before this dictation was finished."]; return true; };
   await act(async () => button("Try again").click());
   assert.doesNotMatch(host.textContent, /Couldn't transcribe/);
   assert.match(host.textContent, /what was said/);
+  assert.match(host.querySelector('[role="alert"]').textContent, /microphone stopped/);
   assert.ok(button("Copy transcript"));
 });
 

@@ -94,7 +94,9 @@ fn count(text: &str) -> usize {
 
 fn text_of(inference: Inference) -> String {
     match inference {
-        Inference::Text(text) | Inference::Timed { text, .. } => text,
+        Inference::Text(text) | Inference::TimingMismatch(text) | Inference::Timed { text, .. } => {
+            text
+        }
         Inference::Empty => String::new(),
         Inference::Rejected { status, body } => panic!("rejected: {status} {body}"),
     }

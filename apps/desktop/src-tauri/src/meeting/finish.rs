@@ -215,7 +215,7 @@ impl MeetingRuntime {
                 // recording is kept (KNEG-409).
                 let partial = SavedTranscript {
                     segments: notes::running_segments(&live_transcript.0),
-                    speaker_note: None,
+                    notice: None,
                     partial_note: None,
                     from_partials: true,
                     used_streaming: false,

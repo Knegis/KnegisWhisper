@@ -14,10 +14,8 @@
 //! * **One model at a time.** Vectors from another model are not comparable and
 //!   are pruned, so changing the model rebuilds the index.
 //!
-//! Ranking is brute force: every vector, one cosine each. At a few thousand rows
-//! of 1024 dimensions that is a few million multiplications, well under the
-//! time the query's own embedding takes; an approximate index would be a large
-//! dependency for nothing a person would notice.
+//! Ranking is exact. Score one page of vectors at a time, then open a note
+//! only while one of its rows can still change the answer.
 
 use crate::note_error::NoteError;
 use std::collections::{HashMap, VecDeque};
@@ -418,6 +416,110 @@ pub async fn clear(pool: &SqlitePool) -> Result<u64, NoteError> {
     Ok(removed)
 }
 
+// A 1024-dimensional embedding occupies 4 KiB. Only one page of blobs
+// is held at a time, even if every row clears the score floor.
+const VECTOR_PAGE: i64 = 128;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SearchWork {
+    vector_bytes: usize,
+    largest_page_bytes: usize,
+    notes_read: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SEARCH_WORK: std::cell::Cell<SearchWork> = std::cell::Cell::new(SearchWork::default());
+}
+
+struct ScoredRow {
+    index: usize,
+    hash: String,
+    score: f32,
+}
+
+struct RankedNote {
+    id: i64,
+    best: f32,
+    rows: Vec<ScoredRow>,
+}
+
+// Use the same tie break for a note's upper bound and the final hits.
+fn rank(a: (f32, i64), b: (f32, i64)) -> std::cmp::Ordering {
+    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+}
+
+async fn rank_notes(
+    pool: &SqlitePool,
+    model: &str,
+    query: &[f32],
+    min_score: f32,
+) -> Result<Vec<RankedNote>, NoteError> {
+    let bytes = i64::try_from(std::mem::size_of_val(query))?;
+    let mut ranked: Vec<RankedNote> = Vec::new();
+    // Read one consistent index snapshot. The composite primary key lets
+    // SQLite seek to the next page, including in the middle of a long note.
+    let mut tx = pool.begin().await?;
+    let mut cursor = (i64::MIN, -1_i64);
+    loop {
+        let page: Vec<(i64, i64, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT v.note_id, v.row_index, v.text_hash, v.vector FROM note_row_vectors v
+             JOIN notes n ON n.id = v.note_id
+             WHERE (v.note_id, v.row_index) > (?, ?) AND v.model = ?
+               AND n.trashed_at IS NULL AND n.transcript IS NOT NULL AND length(v.vector) = ?
+             ORDER BY v.note_id, v.row_index LIMIT ?",
+        )
+        .bind(cursor.0)
+        .bind(cursor.1)
+        .bind(model)
+        .bind(bytes)
+        .bind(VECTOR_PAGE)
+        .fetch_all(&mut *tx)
+        .await?;
+        let Some((id, row, _, _)) = page.last() else {
+            break;
+        };
+        cursor = (*id, *row);
+        #[cfg(test)]
+        SEARCH_WORK.with(|work| {
+            let size: usize = page.iter().map(|(_, _, _, v)| v.len()).sum();
+            let mut stats = work.get();
+            stats.vector_bytes += size;
+            stats.largest_page_bytes = stats.largest_page_bytes.max(size);
+            work.set(stats);
+        });
+        for (id, index, hash, vector) in page {
+            let Ok(index) = usize::try_from(index) else {
+                continue;
+            };
+            let Some(score) = decode(&vector)
+                .and_then(|v| cosine(query, &v))
+                .filter(|s| *s >= min_score)
+            else {
+                continue;
+            };
+            let row = ScoredRow { index, hash, score };
+            match ranked.last_mut() {
+                Some(note) if note.id == id => {
+                    note.best = note.best.max(score);
+                    note.rows.push(row);
+                }
+                _ => ranked.push(RankedNote {
+                    id,
+                    best: score,
+                    rows: vec![row],
+                }),
+            }
+        }
+        // Let the caller drop a superseded search even on a hot database.
+        tokio::task::yield_now().await;
+    }
+    tx.commit().await?;
+    ranked.sort_unstable_by(|a, b| rank((a.best, a.id), (b.best, b.id)));
+    Ok(ranked)
+}
+
 /// The `limit` rows closest to `query`, at least `min_score` close, at most
 /// two from any one note so one long meeting does not fill the list. A row
 /// whose text changed after its vector was made is left out.
@@ -428,59 +530,64 @@ pub async fn search(
     limit: usize,
     min_score: f32,
 ) -> Result<Vec<MeaningHit>, NoteError> {
-    let stored: Vec<(i64, i64, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT v.note_id, v.row_index, v.text_hash, v.vector FROM note_row_vectors v
-         JOIN notes n ON n.id = v.note_id WHERE v.model = ? AND n.trashed_at IS NULL",
-    )
-    .bind(model)
-    .fetch_all(pool)
-    .await?;
-    let mut scored: Vec<(f32, i64, usize, String)> = stored
-        .into_iter()
-        .filter_map(|(note, row, hash, bytes)| {
-            let score = cosine(query, &decode(&bytes)?)?;
-            (score >= min_score).then_some((score, note, usize::try_from(row).ok()?, hash))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-
-    let current: HashMap<(i64, usize), (String, Option<f64>)> = rows(pool)
-        .await?
-        .into_iter()
-        .map(|(note, row, text, start)| ((note, row), (text, start)))
-        .collect();
-    let titles: HashMap<i64, String> =
-        sqlx::query_as::<_, (i64, String)>("SELECT id, title FROM notes WHERE trashed_at IS NULL")
-            .fetch_all(pool)
-            .await?
-            .into_iter()
-            .collect();
-
-    let mut per_note: HashMap<i64, usize> = HashMap::new();
-    let mut hits = Vec::new();
-    for (score, note_id, row_index, hash) in scored {
-        if hits.len() >= limit {
+    if limit == 0 || query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ranked = rank_notes(pool, model, query, min_score).await?;
+    let mut hits: Vec<MeaningHit> = Vec::new();
+    for note in ranked {
+        // No lower-ranked note can displace the weakest accepted hit.
+        // Stale rows never count toward this bound or the per-note cap.
+        if hits.len() == limit
+            && hits
+                .last()
+                .is_some_and(|last| !rank((note.best, note.id), (last.score, last.note_id)).is_lt())
+        {
             break;
         }
-        let Some((text, start)) = current.get(&(note_id, row_index)) else {
+        let current: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT title, transcript, created_at FROM notes
+             WHERE id = ? AND trashed_at IS NULL AND transcript IS NOT NULL",
+        )
+        .bind(note.id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((title, transcript, created_at)) = current else {
             continue;
         };
-        if text_hash(text) != hash {
-            continue;
-        }
-        let taken = per_note.entry(note_id).or_insert(0);
-        if *taken >= 2 {
-            continue;
-        }
-        *taken += 1;
-        hits.push(MeaningHit {
-            note_id,
-            title: titles.get(&note_id).cloned().unwrap_or_default(),
-            row_index,
-            start_seconds: *start,
-            text: text.clone(),
-            score,
+        #[cfg(test)]
+        SEARCH_WORK.with(|work| {
+            let mut stats = work.get();
+            stats.notes_read += 1;
+            work.set(stats);
         });
+        // Keep only this note's transcript while checking the stored hashes.
+        let mut rows: HashMap<_, _> = note_rows(note.id, &transcript, created_at)
+            .into_iter()
+            .map(|(_, index, text, start)| (index, (text, start)))
+            .collect();
+        let mut candidates = note.rows;
+        candidates.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.index.cmp(&b.index)));
+        hits.extend(
+            candidates
+                .into_iter()
+                .filter_map(|row| {
+                    let (text, start_seconds) = rows.remove(&row.index)?;
+                    (text_hash(&text) == row.hash).then(|| MeaningHit {
+                        note_id: note.id,
+                        title: title.clone(),
+                        row_index: row.index,
+                        start_seconds,
+                        text,
+                        score: row.score,
+                    })
+                })
+                .take(2),
+        );
+        hits.sort_unstable_by(|a, b| {
+            rank((a.score, a.note_id), (b.score, b.note_id)).then(a.row_index.cmp(&b.row_index))
+        });
+        hits.truncate(limit);
     }
     Ok(hits)
 }

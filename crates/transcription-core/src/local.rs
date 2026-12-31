@@ -190,6 +190,9 @@ pub fn model_is_present(model_path: &str) -> bool {
 pub enum Inference {
     /// A transcript with no timings. Already trimmed.
     Text(String),
+    /// The provider's timed rows disagree with its full text. Preserve the
+    /// text and the reason for dropping the cues, even across audio chunks.
+    TimingMismatch(String),
     /// A transcript the engine divided into timed utterances.
     ///
     /// Produced only by `response_format=verbose_json` against a server that
@@ -207,6 +210,42 @@ pub enum Inference {
     Empty,
     /// The server rejected it.
     Rejected { status: u16, body: String },
+}
+
+/// The engine may format punctuation and whitespace differently in each row.
+/// Compare words in order, preserving boundaries, accents and internal marks
+/// such as the decimal point in a measurement. No rows is normal for prose.
+#[must_use]
+pub fn timings_disagree(text: &str, segments: &[TimedSegment]) -> bool {
+    !segments.is_empty()
+        && !timing_words(text).eq(segments.iter().flat_map(|row| timing_words(&row.text)))
+}
+
+fn timing_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
+        .filter(|w| *w != BLANK_AUDIO)
+        .map(|w| {
+            let punctuation = [
+                '!', '?', ':', ';', '…', '“', '”', '"', '(', ')', '。', '！', '？', '«', '»', '¿',
+                '¡', '‘', '’', '\'',
+            ];
+            w.trim_start_matches(punctuation)
+                .trim_end_matches(|c| matches!(c, '.' | ',') || punctuation.contains(&c))
+        })
+        // A standalone dash can mark a pause. A sign on a number matters.
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| matches!(c, '-' | '–' | '—')))
+}
+
+impl Inference {
+    pub(crate) fn with_timings(text: String, segments: Vec<TimedSegment>) -> Self {
+        if segments.is_empty() {
+            Self::Text(text)
+        } else if timings_disagree(&text, &segments) {
+            Self::TimingMismatch(text)
+        } else {
+            Self::Timed { text, segments }
+        }
+    }
 }
 
 /// One timed utterance of a local transcript.
@@ -308,10 +347,24 @@ pub fn interpret(status: u16, body: &str) -> Inference {
     }
 
     let segments = timed_segments(&parsed.segments);
-    if segments.is_empty() {
-        return Inference::Text(text);
+    // A missing timestamp drops every cue. Check the original rows too in
+    // that case, since a missing sentence would otherwise go unnoticed.
+    if segments.is_empty()
+        && parsed
+            .segments
+            .iter()
+            .any(|row| row.start.is_some() || row.end.is_some())
+    {
+        let rows = parsed
+            .segments
+            .iter()
+            .filter_map(|row| row.text.as_deref())
+            .flat_map(timing_words);
+        if !timing_words(&text).eq(rows) {
+            return Inference::TimingMismatch(text);
+        }
     }
-    Inference::Timed { text, segments }
+    Inference::with_timings(text, segments)
 }
 
 /// What whisper.cpp writes in place of words for audio it hears nothing in.
@@ -1091,6 +1144,50 @@ mod tests {
     }
 
     #[test]
+    fn timed_rows_must_cover_the_full_text_in_order() {
+        let text = "We agree. Do not send. Wait here.";
+        for rows in [
+            "Do not send. Wait here.",
+            "We agree. Wait here.",
+            "We agree. Do not send.",
+            "We agree. Do send. Wait here.",
+            "We agree. Wait here. Do not send.",
+            "We agree. Do not send. Wait here. Extra.",
+        ] {
+            let reply = serde_json::json!({
+                "text": text,
+                "segments": [{"text": rows, "start": 0.0, "end": 1.0}]
+            });
+            assert_eq!(
+                interpret(200, &reply.to_string()),
+                Inference::TimingMismatch(text.into()),
+                "{rows}"
+            );
+        }
+        let reply = r#"{"text":"We agree.\n Do not send. Wait here.", "segments":[
+            {"text":" We  agree ","start":0.0,"end":1.0},
+            {"text":"Do not\tsend! Wait here.","start":1.0,"end":3.0}
+        ]}"#;
+        assert!(
+            matches!(interpret(200, reply), Inference::Timed { text: full, segments } if full == text && segments.len() == 2)
+        );
+    }
+
+    #[test]
+    fn harmless_separators_are_not_missing_words_but_numbers_still_matter() {
+        let rows = [TimedSegment {
+            text: "Send 5".into(),
+            ..Default::default()
+        }];
+        for text in ["«Send», – 5", "¿Send? — 5", "Send - 5.", "'Send' 5"] {
+            assert!(!timings_disagree(text, &rows), "{text}");
+        }
+        for text in ["Send -5", "Send 3.5", "Send .5", "Send5"] {
+            assert!(timings_disagree(text, &rows), "{text}");
+        }
+    }
+
+    #[test]
     fn a_partly_timed_response_is_refused_wholesale() {
         // Half a set of cues is worse than none: the untimed ones would have to
         // be placed somewhere, and any choice is a fabricated timestamp.
@@ -1099,6 +1196,11 @@ mod tests {
             {"text":"b"}
         ]}"#;
         assert!(matches!(interpret(200, body), Inference::Text(_)));
+        let missing = body.replace("a b", "a lost b");
+        assert!(matches!(
+            interpret(200, &missing),
+            Inference::TimingMismatch(_)
+        ));
     }
 
     /* --------------------------------------------- words (KNEG-408) */
@@ -1617,6 +1719,44 @@ mod tests {
 
     /// Speech at 2-5 s and 30-33 s: two chunks, 1.8-5.2 and 29.8-33.2.
     const TWO_CHUNKS: [(f64, f64); 2] = [(2.0, 5.0), (30.0, 33.0)];
+
+    #[tokio::test]
+    async fn a_missing_row_survives_the_local_executor_as_full_text_with_a_warning() {
+        const SHORT: &str = r#"{"text":"We agree. Do not send.","segments":[{"text":"We agree.","start":0.0,"end":1.0}]}"#;
+        for first in [None, Some(HEJ), Some(r#"{"text":"Start."}"#)] {
+            let replies = first
+                .into_iter()
+                .chain([SHORT])
+                .map(|body| (200, body))
+                .collect();
+            let (port, server) = answering(replies).await;
+            let policy = policy();
+            let local = WhisperServer::new(policy.clone(), port, None).timed();
+            let local = if first.is_some() {
+                local.speech_first(Found::at(&TWO_CHUNKS))
+            } else {
+                local
+            };
+            let credentials = kw_security::MemoryCredentialStore::new();
+            let out = crate::Executor::new(&policy, &credentials)
+                .with_local(&local)
+                .transcribe(
+                    &crate::Transport::Local {
+                        languages: vec!["en".to_owned()],
+                    },
+                    minute(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                served(server).await.len(),
+                if first.is_some() { 2 } else { 1 }
+            );
+            assert!(out.text.ends_with("We agree. Do not send."));
+            assert!(out.segments.is_empty());
+            assert!(out.timing_mismatch);
+        }
+    }
 
     fn rows(inference: &Inference) -> Vec<(String, f64, f64)> {
         match inference {

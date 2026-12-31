@@ -1361,7 +1361,7 @@ export async function releaseImportFiles(selectionId?: string): Promise<void> {
 
 /* ---------------------------------------------------------------- dictation */
 
-export function pendingPaste(dismiss: number | null = null): Promise<[number, string] | null> {
+export function pendingPaste(dismiss: number | null = null): Promise<[number, string, string | null] | null> {
   return invoke("dictation_pending_paste", { dismiss });
 }
 
@@ -1950,9 +1950,24 @@ export async function installSemanticModel(): Promise<void> {
 export async function removeSemanticModel(): Promise<void> {
   return invoke("semantic_remove");
 }
+// Reserve turns in typing order. A delayed reservation from an abandoned
+// query must never invalidate a newer one. The searches themselves can overlap.
+let lastReservation: Promise<number | null> = Promise.resolve(null);
+
 /** The transcript rows closest in meaning; empty while it is off or not installed. */
-export async function searchByMeaning(query: string, limit = 5): Promise<import("../generated/ipc-types.js").MeaningHit[]> {
-  return invoke("semantic_search", { query, limit });
+export async function searchByMeaning(query: string, limit = 5, signal?: AbortSignal): Promise<import("../generated/ipc-types.js").MeaningHit[]> {
+  if (signal?.aborted) return [];
+  const reservation = lastReservation.then(() => signal?.aborted ? null : invoke("semantic_search_reset", { previous: null }));
+  lastReservation = reservation.catch(() => null);
+  const requestId = await reservation;
+  if (requestId === null || signal?.aborted) return [];
+  const cancel = () => { void invoke("semantic_search_reset", { previous: requestId }).catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke("semantic_search", { query, limit, requestId });
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 export const onSemanticChanged = (handler: () => void) => listen("semantic-changed", () => handler());
 import type { SummarySettings } from "../generated/ipc-types.js";

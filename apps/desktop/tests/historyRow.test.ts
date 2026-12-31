@@ -57,6 +57,16 @@ test("a row whose paste failed keeps its text, and says why in the meta", () => 
   assert.equal(r.typed, false);
 });
 
+test("a failed paste shows both capture and delivery warnings without copying either", () => {
+  for (const errorCode of ["truncated", "delivery-unconfirmed"]) {
+    const errorMessage = "Only the first 30 minutes were kept. Check the destination before copying.";
+    const r = historyRow(row({ status: "failed", errorCode, errorMessage }));
+    assert.equal(r.typed, false);
+    assert.equal(r.detail, errorMessage);
+    assert.equal(r.copyText, "Send the notes to Jonas.");
+  }
+});
+
 test("a failed row with no text reads Didn't work, and copies the reason", () => {
   const r = historyRow(row({ text: "", status: "failed", errorMessage: "401 Unauthorized" }));
   assert.equal(r.title, "Didn't work");
