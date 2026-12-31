@@ -1429,6 +1429,7 @@ pub async fn local_server_start(
             format!("The model started but the choice could not be saved. Try again. {e}")
         })?;
     crate::local_asr::clear_selection(&asr.selection());
+    asr.ready().release();
     if let Some(languages) = languages {
         let _ = app.emit("dictation-languages", &languages);
     }

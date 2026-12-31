@@ -41,3 +41,7 @@ kw-audio-core.workspace = true
 # it does not depend on this crate.
 kw-notes-core.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "fs", "process"] }
+
+[[test]]
+name = "keep_ready"
+harness = false

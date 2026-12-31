@@ -42,6 +42,8 @@
 
 pub mod catalog;
 pub mod cpu;
+#[cfg(windows)]
+pub mod feed;
 pub mod install;
 pub mod integrity;
 pub mod job;
