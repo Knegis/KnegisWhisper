@@ -421,6 +421,33 @@ export async function runLevelMeters(options) {
       return { measured, matches: placed(measured.horizontal) && placed(measured.vertical), screenshots };
     });
 
+    await check({
+      id: "7",
+      claim: "When nothing has been heard from the others for a while, Meetings stops saying that it records them and says what to check, and takes it back once they are heard (KNEG-752).",
+      expectation: "With `othersUnheard` 200 in `meeting_status`, the line under the title says no sound from the others since 00:03:20 and one caveat names the default output; with it null again, the line names the other participants and the caveat is gone",
+      note: "The status is laid over the fixture's by the invoke stub. When the recorder reports it is tested in Rust.",
+    }, async () => {
+      await meetingRecording(cdp, options.url, true);
+      await cdp.evaluate(snippets.installInvokeStub());
+      const shown = async (othersUnheard) => {
+        const lostSources = { microphone: null, systemAudio: null, othersUnheard };
+        await cdp.evaluate(snippets.stubInvoke({ merge: { meeting_status: { lostSources } } }));
+        await cdp.evaluate("globalThis.kw.meetingState('recording'); true");
+        const line = othersUnheard === null ? "and the other participants" : "but no sound from the others since 00:03:20";
+        await waitFor(cdp, `(document.querySelector('.live-sub')?.textContent ?? "").includes(${JSON.stringify(line)})`, line, 5_000);
+        return cdp.evaluate("[...document.querySelectorAll('.live-caveats .caveat')].map((caveat) => caveat.textContent.trim())");
+      };
+      const unheard = await shown(200);
+      const shot = "07-others-unheard-1000x720.png";
+      await cdp.screenshot(resolve(out, shot));
+      const heard = await shown(null);
+      return {
+        measured: { unheard, heard },
+        matches: unheard.length === 1 && unheard[0].includes("default output") && heard.length === 0,
+        screenshots: [shot],
+      };
+    });
+
     const markdown = renderMarkdown(report);
     await writeFile(resolve(out, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
     await writeFile(resolve(out, "report.md"), markdown);

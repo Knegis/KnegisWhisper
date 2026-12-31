@@ -1724,7 +1724,7 @@ export async function getDictationRoute(): Promise<RouteReport> {
 
 /** Point dictation at the local model, or back at the configured provider. */
 export async function setLocalModelEnabled(useLocal: boolean): Promise<void> {
-  return invoke("dictation_use_local", { useLocal });
+  return invoke("dictation_use_local", { useLocal }).catch(actionFailure);
 }
 
 /**

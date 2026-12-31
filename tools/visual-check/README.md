@@ -1209,7 +1209,7 @@ fixtures' dev console sends one reading (`kw.level(0.75)`) or ten a second
 ten a second for each capture that opened, stopped at Stop or Discard.
 Dictation's recording is announced with `kw.dictationState`. The main window is
 1000x720; the overlay is measured at its own window's sizes. A reading is read
-150ms after the meter shows it, once the 80ms fill swap has finished. Six
+150ms after the meter shows it, once the 80ms fill swap has finished. Seven
 checks:
 
 1. While a dictation records, the Dictation hero has exactly one meter, 9
@@ -1235,6 +1235,8 @@ checks:
 6. `#overlay` at 96x96 (`persistent_overlay.rs`' `SIZE`) as the floating
    microphone, horizontal and vertical: a 6-segment strip inside the button
    and the window, 5 of 6 lit at 0.75, gone at idle.
+7. When `meeting_status` says that nothing has been heard from the others
+   (KNEG-752), Meetings says so and what to check, until they are heard again.
 
 Measured in headless Edge against dev fixtures, not in the Tauri window; a
 false check makes it exit 1. Rust's side is covered by `cargo test`: the
@@ -1316,7 +1318,7 @@ choice (`sherpa_use_model`, `local_server_start`) and the meetings choice
 (`sherpa_use_stream_model`) in memory as Rust keeps them in settings, and
 list five Whisper models and four sherpa models with the registry's
 languages. Each check starts from a fresh load on Settings > Transcription at
-1000x720. Eight checks:
+1000x720. Nine checks:
 
 1. One list in the local section, a row for each of the nine models, headed
    only "local transcription" and "engines". Every Details is closed and no
@@ -1348,6 +1350,12 @@ languages. Each check starts from a fresh load on Settings > Transcription at
    "About the two engines".
 8. Loaded at 720x520, nothing scrolls sideways (the document, `.split-main`
    and the section), with every Details in the section closed and then open.
+9. The fixtures start with the server running and dictation on OpenAI: the
+   button under Engines reads "Stop the Whisper engine" and sends
+   `local_server_stop` alone, and so it does with Parakeet Unified in use. With
+   Whisper Small in use it reads "Stop and use a provider instead" and sends
+   that, then `dictation_use_local`. When the second fails with an object, as
+   Rust's errors arrive, its message is shown.
 
 Measured in headless Edge against dev fixtures, not in the Tauri window; a
 false check makes it exit 1. Which model a row reads as in use is

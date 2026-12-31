@@ -278,7 +278,7 @@ Every one has a test.
 
 | # | Upstream | Here | Why |
 | --- | --- | --- | --- |
-| 1 | `transcriptionRoute.ts:290-307` terminal fallback returns `provider:"openai"`, `keyRef:"openai"` for any unrecognised id | `RouteError::UnknownProvider` | A typo in a provider id sent the user's audio to a provider they never chose, using a credential configured for something else. Note the distinction kept: *absent* configuration still defaults to OpenAI, because the user chose nothing; an *unrecognised* id fails closed. |
+| 1 | `transcriptionRoute.ts:290-307` terminal fallback returns `provider:"openai"`, `keyRef:"openai"` for any unrecognised id | `RouteError::UnknownProvider` | A typo in a provider id sent the user's audio to a provider they never chose, using a credential configured for something else. *Absent* configuration, where upstream also means OpenAI, is `RouteError::NothingChosen` since 2026-12-31: a key saved for summaries was enough to send speech. |
 | 2 | `constants.ts:59` `buildApiUrl` falls back to `https://api.openai.com/v1` | `UrlError` | Same class of bug, second instance: an empty or unparseable configured base URL silently became OpenAI. |
 | 3 | `chatRouting.js` classifies anything outside `CLOUD_CHAT_PROVIDERS` as `local` | `ChatRouteError::UnknownProvider`, with the cloud set **derived from the registry** | A "local" route goes to llama.cpp on loopback, so a cloud provider missing from the hardcoded set produced a connection failure that blamed the local model. This is the bug Berget hit. Deriving the set fixes the class, not the instance. |
 | 4 | `resolveByokModel` accepts an empty custom model id via `allowCustomModelId: true` | Falls back to a concrete default | An empty model id produces a request with no model. |

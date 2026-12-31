@@ -1,6 +1,6 @@
 pub use self::device::{
-    default_input_device, default_output_device, Device, Devices, SupportedInputConfigs,
-    SupportedOutputConfigs,
+    default_communications_output_device, default_input_device, default_output_device, Device,
+    Devices, SupportedInputConfigs, SupportedOutputConfigs,
 };
 pub use self::stream::Stream;
 use crate::traits::HostTrait;
@@ -24,6 +24,11 @@ pub struct Host;
 impl Host {
     pub fn new() -> Result<Self, crate::HostUnavailable> {
         Ok(Host)
+    }
+
+    /// The output Windows gives to calls. It can be another one than the default.
+    pub fn default_communications_output_device(&self) -> Option<Device> {
+        default_communications_output_device()
     }
 }
 

@@ -54,7 +54,7 @@ import {
   type Sources,
 } from "./lib/ipc";
 import { meetingIsLive, offerReason } from "./lib/labels";
-import { captionInterruption, liveElapsed, lostSourcesLine, recordingFileLine, recordingFileLoss } from "./lib/meetingView";
+import { captionInterruption, liveElapsed, lostSourcesLine, recordingFileLine, recordingFileLoss, unheardOthers } from "./lib/meetingView";
 import { MeetingPanel } from "./components/MeetingPanel";
 import { emptyLiveTranscript, foldTranscriptEvent, liveRows, type LiveTranscript } from "./lib/liveTranscript";
 
@@ -272,7 +272,7 @@ export function MeetingNotification() {
     const trouble = unsaved ? disk : lost ?? disk;
     return <MeetingPanel session={session} elapsed={elapsed} stalled={stalled} unsaved={unsaved}
       loss={unsaved && file ? recordingFileLoss(file) : ""}
-      detail={stalled ? "recording stopped — press Stop to keep what was captured" : trouble ?? (transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources))}
+      detail={stalled ? "recording stopped — press Stop to keep what was captured" : trouble ?? (transcriptEnded ? captionInterruption(calendarStatus?.captionInterruption) : whoIsRecorded(sources, unheardOthers(calendarStatus?.lostSources) !== null))}
       alert={transcriptEnded || stalled || trouble !== null} transcriptAllowed={notificationCaptureExcluded}
       rows={rows} initialNotes={notes} onProblem={setProblem} calendarStatus={calendarStatus} />;
   }
@@ -365,8 +365,9 @@ export function clock(seconds: number): string {
 }
 
 /** Which captures are live, in the fewest words that stay true. */
-function whoIsRecorded(sources: Sources | null): string {
+function whoIsRecorded(sources: Sources | null, othersUnheard: boolean): string {
   if (!sources) return "starting…";
+  if (sources.microphone && sources.systemAudio && othersUnheard) return "you — no sound from the others";
   if (sources.microphone && sources.systemAudio) return "you and everyone else";
   if (sources.microphone) return "you only";
   return "nothing is being captured";

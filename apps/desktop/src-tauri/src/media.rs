@@ -475,7 +475,7 @@ impl MediaImportRuntime {
                     }
                     lease.finish_cancelled();
                 } else {
-                    if let Err(write) = kw_storage::jobs::stage(self.db.pool(), lease.id(), "failed", Some("Configured transcription route is unavailable. Check the desktop settings.")).await {
+                    if let Err(write) = kw_storage::jobs::stage(self.db.pool(), lease.id(), "failed", Some("No speech service is chosen, or the chosen one can't be used. Check Settings > Transcription in the desktop app.")).await {
                         tracing::warn!(error = %write, job = lease.id(), "could not record that an import failed");
                     }
                     lease.finish(&Err(error.to_string()));
@@ -533,7 +533,7 @@ impl MediaImportRuntime {
             ),
             _ => kw_local_api::ApiError::new(
                 kw_local_api::ErrorCode::Unavailable,
-                "configured transcription route is unavailable; check desktop settings",
+                "no speech service is chosen, or the chosen one can't be used; check Settings > Transcription in the desktop app",
             ),
         })?;
         prepared.upload_name = Some(upload.name().to_owned());

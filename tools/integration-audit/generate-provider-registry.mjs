@@ -271,6 +271,19 @@ const transcription = R.transcriptionProviders.map((p) => {
  * which is why both declare `supportsThinking`: cleanup and summaries then send
  * `reasoning_effort: "none"`. That is documented, and not yet tried against
  * the live API. Neither page mentions temperature, so it is not sent.
+ *
+ * The OpenAI, Anthropic and Groq pages were read again on 2026-12-31:
+ * https://platform.claude.com/docs/en/about-claude/model-deprecations and
+ * https://console.groq.com/docs/deprecations. Two of the choices are ours:
+ *
+ * - Anthropic names Claude Sonnet 5.6 and Opus 5.6. Through the
+ *   OpenAI-compatible endpoint used here, Claude 5 and later always think and
+ *   `reasoning_effort` is ignored. Thinking counts against `max_tokens`, which
+ *   cleanup sizes for the text alone. Sonnet 4.6 and Opus 4.8 don't think
+ *   unless asked, and both are still active.
+ * - Groq names no replacement for Compound, so each goes to the GPT-OSS model
+ *   of the nearest size. Compound could search the web. GPT-OSS can't, and
+ *   nothing here asked it to.
  */
 const RETIRED_REASONING_MODELS = {
   openai: [
@@ -301,6 +314,16 @@ const RETIRED_REASONING_MODELS = {
     // Already shut down when this table was written. OpenAI names a model
     // the registry already offers as its replacement.
     { id: "gpt-4.1-nano", shutdown: "2026-10-23", replacement: "gpt-5.6-luna" },
+    { id: "gpt-4.1", shutdown: "2027-01-14", replacement: "gpt-6-luna" },
+    { id: "gpt-4.1-mini", shutdown: "2027-01-14", replacement: "gpt-6-luna" },
+  ],
+  anthropic: [
+    { id: "claude-sonnet-4-5", shutdown: "2026-11-30", replacement: "claude-sonnet-4-6" },
+    { id: "claude-opus-4-5", shutdown: "2027-01-22", replacement: "claude-opus-4-8" },
+  ],
+  groq: [
+    { id: "groq/compound", shutdown: "2026-09-21", replacement: "openai/gpt-oss-120b" },
+    { id: "groq/compound-mini", shutdown: "2026-09-21", replacement: "openai/gpt-oss-20b" },
   ],
 };
 

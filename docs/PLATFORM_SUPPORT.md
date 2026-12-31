@@ -171,7 +171,7 @@ And one that is this project's own, recorded 2026-09-08 (KNEG-221):
 | Capability | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Microphone | `cpal` | `cpal` | `cpal` |
-| System audio | Default output through WASAPI loopback using `cpal`. A changed default is followed, tested with simulated devices only | Unsupported | PulseAudio or PipeWire monitor input, unverified |
+| System audio | Default output through WASAPI loopback using `cpal`. A changed default is followed, and the default for calls is recorded too, both tested with simulated devices only | Unsupported | PulseAudio or PipeWire monitor input, unverified |
 | Acoustic echo cancellation | None | None | None |
 
 There is no echo cancellation. The WebRTC APM helper is deferred (`platform:aec` in
@@ -181,11 +181,12 @@ twice; with headphones there is nothing to cancel.
 ## System audio
 
 What the speakers are playing, for meeting transcription. Reported by enumerating real devices, so
-the answer names the device that would be captured rather than describing the platform.
+the answer names the device that would be captured rather than describing the platform. If the output
+for calls is another device, the answer says that it is captured too, without its name.
 
 | Platform | Mechanism | State |
 | --- | --- | --- |
-| Windows | WASAPI loopback on the default output device, through `cpal` | **verified** — 97 920 samples at 48 kHz stereo, peak 1.0, captured from a real playback. Going on with another output when the default changes is tested with simulated devices only |
+| Windows | WASAPI loopback on the default output device, through `cpal` | **verified** — 97 920 samples at 48 kHz stereo, peak 1.0, captured from a real playback. Going on with another output when the default changes, and recording the default for calls as well, are tested with simulated devices only |
 | Linux | a PulseAudio or PipeWire `.monitor` source, which `cpal` lists as an ordinary input | ⚠️ written, **unverified** — reported as `unverified: true` so no screen can present it as tested |
 | macOS | none available | ⚠️ **unsupported**, and it says why: `AudioHardwareCreateProcessTap` (14.4+) or a user-installed virtual device, neither exposed by `cpal` |
 

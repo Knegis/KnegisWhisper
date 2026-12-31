@@ -185,7 +185,7 @@
       "backend": "crates/reasoning-core",
       "ui": "Settings > Intelligence",
       "reachable": true,
-      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it. Three of the models above are not offered (2026-12-09): OpenAI shut down gpt-4.1-nano on 2026-10-23 and shuts down gpt-5-mini and gpt-5-nano on 2026-12-11. The registry offers gpt-5.6-luna, gpt-6.1-terra and gpt-6-luna in their place, and a saved setting moves at startup. See RETIRED_REASONING_MODELS in tools/integration-audit/generate-provider-registry.mjs."
+      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it. Five of the models above are not offered (2026-12-31): OpenAI shut down gpt-4.1-nano on 2026-10-23 and gpt-5-mini and gpt-5-nano on 2026-12-11, and shuts down gpt-4.1 and gpt-4.1-mini on 2027-01-14. The registry offers gpt-5.6-luna, gpt-6.1-terra and gpt-6-luna in their place, and a saved setting moves at startup. See RETIRED_REASONING_MODELS in tools/integration-audit/generate-provider-registry.mjs."
     },
     "reasoning:anthropic": {
       "status": "rewired-to-direct-byok",
@@ -210,7 +210,7 @@
       "backend": "crates/reasoning-core",
       "ui": "Settings > Intelligence",
       "reachable": true,
-      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it."
+      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it. Two of the models above are not offered (2026-12-31): Anthropic retired claude-sonnet-4-5 on 2026-11-30 and retires claude-opus-4-5 on 2027-01-22. A saved setting moves at startup to claude-sonnet-4-6 or claude-opus-4-8. See RETIRED_REASONING_MODELS in tools/integration-audit/generate-provider-registry.mjs."
     },
     "reasoning:gemini": {
       "status": "rewired-to-direct-byok",
@@ -252,7 +252,7 @@
       "backend": "crates/reasoning-core",
       "ui": "Settings > Intelligence",
       "reachable": true,
-      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it."
+      "note": "Reachable: a key is stored on Settings > Providers and the provider and model are chosen on Settings > Intelligence, both from the registry. OpenAI-compatible, so reasoning-core has a request shape for it. Two of the models above are not offered (2026-12-31): Groq shut down groq/compound and groq/compound-mini on 2026-09-21. A saved setting moves at startup to openai/gpt-oss-120b or openai/gpt-oss-20b. See RETIRED_REASONING_MODELS in tools/integration-audit/generate-provider-registry.mjs."
     },
     "reasoning:tinfoil": {
       "status": "rewired-to-direct-byok",

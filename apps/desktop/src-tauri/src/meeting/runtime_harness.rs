@@ -37,7 +37,7 @@ use std::sync::mpsc as sync_mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_audio_core::{LevelMeter, LevelReader, Track};
+use kw_audio_core::{LevelMeter, LevelReader, OutputRole, Track};
 use kw_meeting_core::{
     AudioChunk, AudioSource, Client, MeetingError, MeetingProviderCapabilities,
     MeetingProviderConfig, MeetingTranscript, MeetingTranscriptionProvider, TranscriptEvent,
@@ -513,6 +513,74 @@ async fn a_new_default_output_is_recorded_from_where_it_took_over() {
     assert_eq!(h.rig.count(|step| *step == Step::SystemOpened), 2);
     assert_eq!(h.rig.count(|step| *step == Step::SystemReleased), 2);
     assert_eq!(h.rig.count(|step| *step == Step::PlanChanged), 0);
+}
+
+/// KNEG-752: a call on an output that isn't recorded looks like this, and so do
+/// people who listen. The screens say it without calling it a fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn others_who_are_not_heard_for_two_minutes_are_named_until_they_are() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(3).await;
+    h.rig.edit(|script| script.system_per_drain = 0);
+    h.drain(119).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    h.drain(1).await;
+    let lost = h.runtime.status().await.lost_sources;
+    assert_eq!(lost.others_unheard, Some(3.0), "when they were last heard");
+    assert_eq!(lost.system_audio, None, "no fault");
+    h.rig.edit(|script| script.system_per_drain = SECOND);
+    h.drain(1).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// While the default output isn't recorded, its silence says nothing about the
+/// others. The two minutes start when it is recorded again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_that_was_lost_is_not_called_silent_when_it_comes_back() {
+    let h = Harness::new().await;
+    within(h.start(true)).await.unwrap();
+    h.drain(2).await;
+    h.rig.edit(|script| {
+        script.system_per_drain = 0;
+        script.output = "headphones";
+        script.system_error = Some("in use by another program");
+    });
+    h.drain(125).await;
+    let lost = h.runtime.status().await.lost_sources;
+    assert_eq!(lost.system_audio, Some(2.0));
+    assert_eq!(lost.others_unheard, None, "the loss is what is said");
+
+    h.rig.edit(|script| script.system_error = None);
+    h.drain(10).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    h.drain(120).await;
+    let lost = h.runtime.status().await.lost_sources;
+    assert_eq!(lost.others_unheard, Some(2.0), "still quiet two minutes on");
+    within(h.runtime.stop()).await.unwrap();
+}
+
+/// Nobody was to be recorded but the microphone's own user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_is_unheard_in_a_meeting_without_system_audio() {
+    let h = Harness::new().await;
+    within(h.start(false)).await.unwrap();
+    h.drain(121).await;
+    assert_eq!(
+        h.runtime.status().await.lost_sources,
+        LostSources::default()
+    );
+    within(h.runtime.stop()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1150,7 +1218,7 @@ impl Source for FakeCapture {
         matches!(self.source, AudioSource::Mic).then_some("Harness microphone")
     }
 
-    fn on_default_output(&self) -> bool {
+    fn on_default_output(&self, _role: OutputRole) -> bool {
         self.output == self.rig.script().output
     }
 
@@ -1193,6 +1261,7 @@ impl Devices for FakeDevices {
 
     fn system(
         &mut self,
+        _role: OutputRole,
         _permit: kw_audio_core::CapturePermit,
         meter: LevelMeter,
     ) -> Result<FakeCapture, String> {
