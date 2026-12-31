@@ -155,6 +155,11 @@ No installer release is claimed by this entry. See
   Groq's Compound and Compound Mini (21 September 2026). A saved setting moves to GPT-6 Luna, Claude
   Sonnet 4.6, Claude Opus 4.8, GPT-OSS 120B and GPT-OSS 20B in that order. None of the replacements
   has been tried with a real key.
+- Speech goes nowhere until you have chosen a speech service. Before, it went to OpenAI if an
+  OpenAI key was saved, also when you had saved that key for summaries only. If your history shows
+  that you dictate through OpenAI, it stays chosen. If not, for instance because history is off,
+  choose a service under Settings > Transcription. The database moves to version 32, which older
+  builds cannot open.
 - A meeting recording that lost audio because a write to disk failed, a full disk for instance,
   says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
   it was saved as though whole (KNEG-603).

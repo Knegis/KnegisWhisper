@@ -8,7 +8,7 @@
 //! this file needs a real credential, and a secret cannot reach a log line from
 //! here because the types passing through do not contain one.
 //!
-//! ## Four deliberate divergences from upstream
+//! ## Five deliberate divergences from upstream
 //!
 //! **1. An unknown provider id is an error, not OpenAI.** Upstream's terminal
 //! fallback returns `provider: "openai", keyRef: "openai"` for any unrecognised
@@ -31,6 +31,9 @@
 //! 25 MiB constant and special-cases Berget to `null` inside routing code. Every
 //! provider now declares an explicit `maxUploadBytes`, with `null` meaning
 //! genuinely uncapped. Same behaviour, no special case.
+//!
+//! **5. With nothing chosen, nothing is sent.** Upstream means OpenAI then. That
+//! is [`RouteError::NothingChosen`] here.
 //!
 //! Two upstream safety behaviours are preserved exactly, because both prevent a
 //! credential going somewhere it should not:
@@ -223,6 +226,12 @@ pub enum RouteError {
     UnsupportedLanguage { language: String },
     #[error("the self-hosted transcription URL is not configured")]
     SelfHostedNotConfigured,
+
+    #[error(
+        "No speech service has been chosen yet. Choose one under Settings > Transcription. \
+         Nothing was sent."
+    )]
+    NothingChosen,
 
     #[error("{}", crate::clients::CORTI_BATCH_UNAVAILABLE)]
     CortiBatchUnavailable,
@@ -518,16 +527,15 @@ pub fn resolve(
         });
     }
 
-    // The one place upstream defaults, and the one we keep: absent configuration
-    // means OpenAI, which is a *default*, not a *fallback from an unknown id*.
-    // The distinction matters -- the user chose nothing, rather than choosing
-    // something we failed to recognise.
+    // Upstream sends to OpenAI here. A key says nothing about dictation: it can
+    // be saved for summaries alone, and the app promises that a saved key sends
+    // nothing by itself.
     let provider = settings
         .cloud_transcription_provider
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .unwrap_or("openai");
+        .ok_or(RouteError::NothingChosen)?;
 
     let configured_model = request
         .model
@@ -703,16 +711,9 @@ mod tests {
             };
             let result = resolve_with(&settings);
 
-            if bogus.trim().is_empty() {
-                // Empty means "not configured", which legitimately defaults.
-                assert!(
-                    matches!(result, Ok(Transport::HttpBatch { .. })),
-                    "{bogus:?}"
-                );
-                continue;
-            }
-
             match result {
+                // Empty means nothing is chosen, which is no choice of OpenAI.
+                Err(RouteError::NothingChosen) => assert_eq!(bogus.trim(), ""),
                 Err(RouteError::UnknownProvider { id }) => assert_eq!(id, bogus),
                 other => panic!("{bogus:?} should have failed closed, got {other:?}"),
             }
@@ -888,10 +889,30 @@ mod tests {
         );
     }
 
+    /// A saved key says who may be asked, not who was chosen. OpenAI used to be
+    /// the answer here, so a key saved for summaries was enough to send speech.
     #[test]
-    fn no_configuration_at_all_defaults_to_openai() {
-        // A default, not a fallback: the user chose nothing.
-        match resolve_with(&RouteSettings::default()).unwrap() {
+    fn with_nothing_chosen_there_is_nowhere_to_send_speech() {
+        let blank = providers("  ");
+        let local_turned_off = RouteSettings {
+            transcription_mode: Some("providers".to_owned()),
+            use_local_whisper: false,
+            ..Default::default()
+        };
+        for settings in [RouteSettings::default(), blank, local_turned_off] {
+            assert_eq!(
+                resolve_with(&settings),
+                Err(RouteError::NothingChosen),
+                "{settings:?}"
+            );
+        }
+    }
+
+    /// What migration 0032 stores for a profile that used the old default.
+    #[test]
+    fn the_choice_an_upgrade_stores_resolves_to_openai() {
+        let stored = r#"{"transcriptionMode":"providers","cloudTranscriptionProvider":"openai"}"#;
+        match resolve_with(&serde_json::from_str(stored).unwrap()).unwrap() {
             Transport::HttpBatch { provider, auth, .. } => {
                 assert_eq!(provider, "openai");
                 assert_eq!(auth.key_ref.as_ref().map(KeyRef::slot), Some("openai"));

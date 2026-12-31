@@ -421,7 +421,11 @@ async fn history_is_on_unless_switched_off() {
 #[tokio::test]
 async fn saved_route_preserves_local_choice_and_stops_on_read_failure() {
     let db = Db::open_in_memory().await.unwrap();
-    assert!(resolve_saved_route(&db).await.is_ok());
+    // A new profile has chosen nothing, so there is nowhere to send speech.
+    assert_eq!(
+        resolve_saved_route(&db).await,
+        Err(kw_transcription_core::RouteError::NothingChosen.to_string())
+    );
     kw_storage::settings::set(
         db.pool(),
         ROUTE_SETTINGS_KEY,

@@ -12,6 +12,27 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-31 — Speech has no default destination
+
+The review of 2026-12-31 found that the speech router read "nothing chosen" as OpenAI, as upstream
+does. A key saved for summaries was then enough to send dictations and imports there, while Settings
+and `NETWORK_BOUNDARY.md` said that a saved key sends nothing by itself. Both routers now refuse with
+`NothingChosen`. The text router had the same default, but no screen could reach it: cleanup never
+saves a blank provider without a URL, and summaries refuse one.
+
+**The upgrade.** Refusing alone would have stopped dictation for everyone who relied on the default.
+Migration 0032 therefore stores OpenAI as the choice for a profile whose history holds text from
+OpenAI and whose setting names no service. Two other ways were rejected:
+- *Going by the saved key.* That is the fault itself: the key can be there for summaries.
+- *Doing it in the application at each start.* A history imported later would then count as a choice.
+
+What it can't see: history imported from OpenWhispr before the upgrade carries no mark, so there a
+dictation through OpenAI in the old application counts too. For that profile nothing changes. With
+history off, or cleared, there is no proof, and the person has to choose once. Dictation says so
+before the microphone opens.
+
+Tested on databases made with the migrations before 0032. Not tried in the application itself.
+
 ## 2026-12-31 — Six more models leave the registry
 
 Six more rows in `RETIRED_REASONING_MODELS`, from the pages of OpenAI, Anthropic and Groq read the

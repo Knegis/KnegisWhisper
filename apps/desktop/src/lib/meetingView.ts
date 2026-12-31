@@ -204,15 +204,15 @@ export function speakerLabelsNote(status: Pick<DiarizationStatus, "ready" | "ena
  */
 export function summaryPrivacyLine(settings: SummarySettings | null): string | null {
   if (settings === null || !settings.enabled) return null;
-  // `SummarySettings::validate` refuses these before anything is sent.
+  // `SummarySettings::validate` refuses this before anything is sent.
   if (settings.model.trim() === "") return null;
-  if (settings.provider.trim() === "" && settings.selfHostedUrl === null) return null;
-  // `resolve_chat`: a typed URL wins over everything, a blank provider is
-  // OpenAI, and `local` and `lan` are the llama.cpp server on this computer.
+  // `resolve_chat`: a typed URL wins over everything, a blank provider goes
+  // nowhere, and `local` and `lan` are the llama.cpp server on this computer.
   if ((settings.selfHostedUrl ?? "").trim() !== "") {
     return "The transcript is sent to your self-hosted server for a summary";
   }
-  const provider = settings.provider.trim() || "openai";
+  const provider = settings.provider.trim();
+  if (provider === "") return null;
   if (!settings.enterprise && (provider === "local" || provider === "lan")) return null;
   return `The transcript is sent to ${destinationName(provider)} for a summary`;
 }

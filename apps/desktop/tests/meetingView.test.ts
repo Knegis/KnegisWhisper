@@ -122,12 +122,6 @@ test("summaryPrivacyLine names where an automatic summary sends the transcript",
     summaryPrivacyLine({ ...SUMMARIES, provider: "self-hosted", selfHostedUrl: "https://llm.example/v1" }),
     "The transcript is sent to your self-hosted server for a summary",
   );
-  // `resolve_chat` falls back to OpenAI for a blank provider once validation
-  // has let it through, which it does when a self-hosted URL field exists.
-  assert.equal(
-    summaryPrivacyLine({ ...SUMMARIES, provider: "", selfHostedUrl: "" }),
-    "The transcript is sent to OpenAI for a summary",
-  );
 });
 
 test("summaryPrivacyLine says nothing when no summary leaves this computer", () => {
@@ -138,6 +132,8 @@ test("summaryPrivacyLine says nothing when no summary leaves this computer", () 
   // Settings Rust refuses before anything is sent (`SummarySettings::validate`).
   assert.equal(summaryPrivacyLine({ ...SUMMARIES, model: "  " }), null);
   assert.equal(summaryPrivacyLine({ ...SUMMARIES, provider: "" }), null);
+  // Validation lets this through, and `resolve_chat` refuses it.
+  assert.equal(summaryPrivacyLine({ ...SUMMARIES, provider: "", selfHostedUrl: "" }), null);
 });
 
 test("recentMeta is the day and the length, and leaves out what it does not know", () => {
