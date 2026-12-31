@@ -150,6 +150,11 @@ No installer release is claimed by this entry. See
   the replacements OpenAI names, are offered instead. A cleanup or summary setting saved with one
   of the three moves to its replacement the next time the application starts. Before, cleanup
   set to one of them would type every dictation as transcribed without saying why.
+- The same goes for six more models that are shut down or soon will be: GPT-4.1 and GPT-4.1 Mini
+  (14 January 2027), Claude Sonnet 4.5 (30 November 2026), Claude Opus 4.5 (22 January 2027), and
+  Groq's Compound and Compound Mini (21 September 2026). A saved setting moves to GPT-6 Luna, Claude
+  Sonnet 4.6, Claude Opus 4.8, GPT-OSS 120B and GPT-OSS 20B in that order. None of the replacements
+  has been tried with a real key.
 - A meeting recording that lost audio because a write to disk failed, a full disk for instance,
   says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
   it was saved as though whole (KNEG-603).

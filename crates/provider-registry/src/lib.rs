@@ -552,21 +552,29 @@ mod tests {
             + r.reasoning.iter().map(|p| p.models.len()).sum::<usize>()
             + r.enterprise.iter().map(|p| p.models.len()).sum::<usize>()
             + r.local_llm.iter().map(|p| p.models.len()).sum::<usize>();
-        // 96 at the audit. OpenAI's gpt-4.1-nano was withdrawn on 2026-12-09
-        // with no new entry: its replacement was already offered.
-        assert_eq!(models, 95, "total provider-array models");
+        // 96 at the audit. Seven were withdrawn with no new entry, because
+        // their replacements were already offered: gpt-4.1-nano on 2026-12-09,
+        // and two each from OpenAI, Anthropic and Groq on 2026-12-31.
+        assert_eq!(models, 89, "total provider-array models");
     }
 
     #[test]
     fn a_retired_model_is_not_offered_and_its_replacement_is() {
-        let openai = reg().reasoning_provider("openai").unwrap();
-        for (old, new) in [
-            ("gpt-5-mini", "gpt-6.1-terra"),
-            ("gpt-5-nano", "gpt-6-luna"),
-            ("gpt-4.1-nano", "gpt-5.6-luna"),
+        for (provider, old, new) in [
+            ("openai", "gpt-5-mini", "gpt-6.1-terra"),
+            ("openai", "gpt-5-nano", "gpt-6-luna"),
+            ("openai", "gpt-4.1-nano", "gpt-5.6-luna"),
+            ("openai", "gpt-4.1", "gpt-6-luna"),
+            ("openai", "gpt-4.1-mini", "gpt-6-luna"),
+            ("anthropic", "claude-sonnet-4-5", "claude-sonnet-4-6"),
+            ("anthropic", "claude-opus-4-5", "claude-opus-4-8"),
+            ("groq", "groq/compound", "openai/gpt-oss-120b"),
+            ("groq", "groq/compound-mini", "openai/gpt-oss-20b"),
         ] {
-            assert_eq!(openai.replacement_for(old), Some(new), "{old}");
+            let provider = reg().reasoning_provider(provider).unwrap();
+            assert_eq!(provider.replacement_for(old), Some(new), "{old}");
         }
+        let openai = reg().reasoning_provider("openai").unwrap();
         assert_eq!(openai.replacement_for("gpt-5.6-sol"), None);
 
         for provider in &reg().reasoning {

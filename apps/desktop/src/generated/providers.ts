@@ -699,22 +699,6 @@ export const PROVIDER_REGISTRY = {
           "supportsTemperature": false,
           "supportsThinking": true,
           "supportsVision": true
-        },
-        {
-          "id": "gpt-4.1",
-          "name": "GPT-4.1",
-          "tokenParam": "max_completion_tokens",
-          "supportsTemperature": true,
-          "supportsThinking": false,
-          "supportsVision": true
-        },
-        {
-          "id": "gpt-4.1-mini",
-          "name": "GPT-4.1 Mini",
-          "tokenParam": "max_completion_tokens",
-          "supportsTemperature": true,
-          "supportsThinking": false,
-          "supportsVision": true
         }
       ],
       "retiredModels": [
@@ -732,6 +716,16 @@ export const PROVIDER_REGISTRY = {
           "id": "gpt-4.1-nano",
           "shutdown": "2026-10-23",
           "replacement": "gpt-5.6-luna"
+        },
+        {
+          "id": "gpt-4.1",
+          "shutdown": "2027-01-14",
+          "replacement": "gpt-6-luna"
+        },
+        {
+          "id": "gpt-4.1-mini",
+          "shutdown": "2027-01-14",
+          "replacement": "gpt-6-luna"
         }
       ]
     },
@@ -805,25 +799,20 @@ export const PROVIDER_REGISTRY = {
           "supportsTemperature": true,
           "supportsThinking": false,
           "supportsVision": true
-        },
+        }
+      ],
+      "retiredModels": [
         {
           "id": "claude-sonnet-4-5",
-          "name": "Claude Sonnet 4.5",
-          "tokenParam": "max_tokens",
-          "supportsTemperature": true,
-          "supportsThinking": false,
-          "supportsVision": true
+          "shutdown": "2026-11-30",
+          "replacement": "claude-sonnet-4-6"
         },
         {
           "id": "claude-opus-4-5",
-          "name": "Claude Opus 4.5",
-          "tokenParam": "max_tokens",
-          "supportsTemperature": true,
-          "supportsThinking": false,
-          "supportsVision": true
+          "shutdown": "2027-01-22",
+          "replacement": "claude-opus-4-8"
         }
-      ],
-      "retiredModels": []
+      ]
     },
     {
       "id": "gemini",
@@ -921,25 +910,20 @@ export const PROVIDER_REGISTRY = {
           "supportsTemperature": false,
           "supportsThinking": true,
           "supportsVision": false
-        },
+        }
+      ],
+      "retiredModels": [
         {
           "id": "groq/compound",
-          "name": "Compound",
-          "tokenParam": "max_tokens",
-          "supportsTemperature": false,
-          "supportsThinking": false,
-          "supportsVision": false
+          "shutdown": "2026-09-21",
+          "replacement": "openai/gpt-oss-120b"
         },
         {
           "id": "groq/compound-mini",
-          "name": "Compound Mini",
-          "tokenParam": "max_tokens",
-          "supportsTemperature": false,
-          "supportsThinking": false,
-          "supportsVision": false
+          "shutdown": "2026-09-21",
+          "replacement": "openai/gpt-oss-20b"
         }
-      ],
-      "retiredModels": []
+      ]
     },
     {
       "id": "tinfoil",

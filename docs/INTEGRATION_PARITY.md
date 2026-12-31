@@ -245,10 +245,22 @@ readers upstream and is recorded under `registry.droppedFromBaseline` with the r
 `RETIRED_REASONING_MODELS` in `generate-provider-registry.mjs` withdraws a shut-down model, puts
 its replacement in its place, and lists the pair under the provider's `retiredModels`. At startup
 the application moves a saved cleanup or summary setting from one to the other
-(`reasoning::retire_saved_models`). The first three rows are OpenAI's: `gpt-5-mini` becomes
-`gpt-6.1-terra` and `gpt-5-nano` becomes `gpt-6-luna`, both shut down on 2026-12-11, and
-`gpt-4.1-nano`, shut down on 2026-10-23, becomes `gpt-5.6-luna`. Source: OpenAI's deprecations
-page, read on 2026-12-09.
+(`reasoning::retire_saved_models`). A row can be added before the date, so that a release is out
+in time. From the providers' own pages, read on 2026-12-31:
+
+| Provider | Model | Shut down | Becomes |
+| --- | --- | --- | --- |
+| OpenAI | `gpt-4.1-nano` | 2026-10-23 | `gpt-5.6-luna` |
+| OpenAI | `gpt-5-mini` | 2026-12-11 | `gpt-6.1-terra` |
+| OpenAI | `gpt-5-nano` | 2026-12-11 | `gpt-6-luna` |
+| OpenAI | `gpt-4.1`, `gpt-4.1-mini` | 2027-01-14 | `gpt-6-luna` |
+| Anthropic | `claude-sonnet-4-5` | 2026-11-30 | `claude-sonnet-4-6` |
+| Anthropic | `claude-opus-4-5` | 2027-01-22 | `claude-opus-4-8` |
+| Groq | `groq/compound` | 2026-09-21 | `openai/gpt-oss-120b` |
+| Groq | `groq/compound-mini` | 2026-09-21 | `openai/gpt-oss-20b` |
+
+OpenAI names its replacements. The other four are chosen here: Groq names none, and Anthropic names
+models that always reason first, which cleanup's token limit has no room for.
 
 **The seventh meeting provider is measured, not ported.** `meeting-stream:local-streaming`
 (2026-09-01) has no upstream counterpart that could be read: `parakeetWsServer.js` is not in this

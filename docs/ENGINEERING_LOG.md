@@ -12,6 +12,25 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-31 — Six more models leave the registry
+
+Six more rows in `RETIRED_REASONING_MODELS`, from the pages of OpenAI, Anthropic and Groq read the
+same day. The table is in `INTEGRATION_PARITY.md`. Sonnet 4.5 and both Compound models were already
+shut down and still offered.
+
+**Two choices differ from the provider's advice, or have none to follow.** Anthropic names Sonnet 5.6
+and Opus 5.6. The application reaches Claude through the OpenAI-compatible endpoint, where Claude 5
+and later always think and `reasoning_effort` is ignored. Thinking counts against `max_tokens`, which
+cleanup sizes for the text alone. So the replacements are Sonnet 4.6 and Opus 4.8. Groq names nothing
+for Compound, so GPT-OSS takes its place.
+
+- *Documented, not tried.* No request was sent to any of the replacements.
+- *Believed, not fixed.* `claude-fable-5`, `claude-sonnet-5` and `claude-opus-5` are offered already,
+  and by the same reasoning cleanup with them can spend its whole limit on thinking and type the raw
+  text. It needs one try with a real key.
+- *Next.* Sonnet 4.6 is promised only until 2027-02-17. `whisper-1`, `gpt-4o-transcribe` and
+  `gpt-4o-mini-transcribe` shut down on 2027-02-26 (KNEG-749).
+
 ## 2026-12-29 - Correcting the speaker on selected lines (KNEG-578)
 
 A speaker rename affects every line with the label. When two people share one label,
@@ -1573,7 +1592,7 @@ was checked here.
 - *Not reached by this.* A copy already installed keeps its own registry. After Friday, cleanup
   there types every dictation as transcribed until its user picks another model.
 - *Next.* OpenAI shuts down `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14 and names `gpt-6-luna` for
-  both. They are still offered and need two more rows in the same table before then.
+  both. Done on 2026-12-31.
 
 Gates, run on the branch:
 - the contract audits: parity, settings (and its 26 self-tests), binaries, commands, domains,
