@@ -39,6 +39,15 @@ test("a running meeting keeps its actual provider label", () => {
   assert.equal(processingFor("meeting", base, null).mode, "Unknown");
 });
 
+test("without a chosen speech service nothing is sent, and that isn't unknown", () => {
+  const none = { ...base, speech: { state: "not-chosen" } as const };
+  for (const workflow of ["dictation", "import"] as const) {
+    const shown = processingFor(workflow, none);
+    assert.equal(shown.mode, "Not set up");
+    assert.equal(shown.lines[0], "Audio goes nowhere until you choose a service");
+  }
+});
+
 test("unresolved and refused destinations are never described as local", () => {
   assert.equal(processingMode([]), "Unknown");
   assert.equal(processingFor("dictation", null).mode, "Unknown");

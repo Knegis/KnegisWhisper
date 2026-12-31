@@ -46,7 +46,7 @@ import {
   lostSourcesAdvice,
   lostSourcesLine,
   unheardOthers,
-  UNHEARD_ADVICE,
+  unheardAdvice,
   recordingFileLine,
 } from "../lib/meetingView";
 import { earlierRecordingsNotice, interruptedNotice } from "../lib/interruptedNotice";
@@ -321,7 +321,7 @@ export function Meetings({
           {lostSourcesAdvice(status.lostSources)}
         </p>
       ) : null}
-      {unheard ? <p className="caveat">{UNHEARD_ADVICE}</p> : null}
+      {unheard ? <p className="caveat">{unheardAdvice(navigator.platform)}</p> : null}
       {unsaved ? null : fileCaveat}
       {transcriptEnded ? (
         /*

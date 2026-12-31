@@ -58,8 +58,9 @@ then stops with an error and leaves the entry and the shortcuts.
   back. Windows can have another default output for calls, as it can after you
   connect a headset. That one is recorded in the same way, from about a second
   after the start, but if it can't be opened, only the log says so (KNEG-752).
-  Sound that plays on two recorded outputs at once is in the recording twice. A
-  call on any other output, chosen by name in the call app, isn't recorded. You
+  Sound that plays on two recorded outputs at once is in the recording twice, for
+  instance with a virtual mixer that plays on into your headset. That can't be
+  turned off. A call on any other output, chosen by name in the call app, isn't recorded. You
   can tell by the level called "others" on Meetings: it doesn't move while they
   talk. After about two minutes without any sound from the computer, Meetings
   and the meeting window say that too. They can't when something else plays, such

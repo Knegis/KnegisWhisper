@@ -10,6 +10,15 @@ const ROUTE: &str = "transcription.route";
 /// What a profile from before 0032 has stored for the route after an upgrade.
 /// `dictated` is the service and the text of its one dictation.
 async fn upgraded(route: Option<&str>, dictated: Option<(&str, &str)>) -> Option<String> {
+    upgraded_with(route, dictated, None).await
+}
+
+/// The same with one import: its service and how it ended.
+async fn upgraded_with(
+    route: Option<&str>,
+    dictated: Option<(&str, &str)>,
+    imported: Option<(&str, &str)>,
+) -> Option<String> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.db");
     let pool = SqlitePool::connect_with(
@@ -39,6 +48,14 @@ async fn upgraded(route: Option<&str>, dictated: Option<(&str, &str)>) -> Option
         sqlx::query("INSERT INTO transcriptions (provider, text) VALUES (?, ?)")
             .bind(provider)
             .bind(text)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    if let Some((provider, stage)) = imported {
+        sqlx::query("INSERT INTO import_jobs (id, provider, stage) VALUES ('one', ?, ?)")
+            .bind(provider)
+            .bind(stage)
             .execute(&pool)
             .await
             .unwrap();
@@ -79,6 +96,25 @@ async fn a_profile_that_used_the_default_keeps_openai_as_its_choice() {
         ),
     ] {
         assert_eq!(upgraded(Some(before), USED).await.as_deref(), Some(after));
+    }
+}
+
+#[tokio::test]
+async fn a_file_imported_through_openai_counts_as_much_as_a_dictation() {
+    let used = Some(("openai", "succeeded"));
+    assert_eq!(
+        upgraded_with(None, None, used).await.as_deref(),
+        Some(r#"{"transcriptionMode":"providers","cloudTranscriptionProvider":"openai"}"#)
+    );
+    assert_eq!(
+        upgraded_with(Some(r#"{"localLanguages":["sv"]}"#), None, used)
+            .await
+            .as_deref(),
+        Some(r#"{"localLanguages":["sv"],"cloudTranscriptionProvider":"openai"}"#)
+    );
+    // The service is noted before anything is sent, so only success is proof.
+    for other in [("openai", "failed"), ("groq", "succeeded")] {
+        assert_eq!(upgraded_with(None, None, Some(other)).await, None);
     }
 }
 

@@ -27,12 +27,15 @@ vendored cpal asks for `eCommunications` as well, which upstream has no call for
   output, which is recorded, and then the warning would be false for the whole meeting.
 - *Not every output that plays something.* Programs such as SteelSeries Sonar play into virtual
   outputs and from there to a real one. Recording them all would give each voice twice, a little
-  apart.
+  apart. Following both defaults has the same fault in one case: the ordinary default is virtual, and
+  it plays on into the default for calls. Before this change, that recording was good. It was judged
+  rarer, and less bad, than a call with nobody in it.
 
 **A call on an output chosen by name** still isn't recorded. The recorder now notes when it last heard
 a sound from the outputs. After two minutes without one, the screens stop claiming to record the
 other participants and say what to check. It isn't put as a fault, because people who listen look the
-same. Asking the call detection first was rejected: it doesn't run during a meeting, and doesn't know
+same. Meetings has the advice, and it promises that a recording follows the default output only on
+Windows, where that is true. Asking the call detection first was rejected: it doesn't run during a meeting, and doesn't know
 calls in a browser.
 
 - *Tested* with simulated outputs, and by opening this computer's real outputs without starting them.
@@ -51,15 +54,19 @@ and `NETWORK_BOUNDARY.md` said that a saved key sends nothing by itself. Both ro
 saves a blank provider without a URL, and summaries refuse one.
 
 **The upgrade.** Refusing alone would have stopped dictation for everyone who relied on the default.
-Migration 0032 therefore stores OpenAI as the choice for a profile whose history holds text from
-OpenAI and whose setting names no service. Two other ways were rejected:
+Migration 0032 therefore stores OpenAI as the choice for a profile whose setting names no service, if
+its history holds text from OpenAI or a file was imported through it. Two other ways were rejected:
 - *Going by the saved key.* That is the fault itself: the key can be there for summaries.
 - *Doing it in the application at each start.* A history imported later would then count as a choice.
 
 What it can't see: history imported from OpenWhispr before the upgrade carries no mark, so there a
 dictation through OpenAI in the old application counts too. For that profile nothing changes. With
-history off, or cleared, there is no proof, and the person has to choose once. Dictation says so
-before the microphone opens.
+history off, or cleared, and no such import, there is no proof, and the person has to choose once.
+Dictation says so before the microphone opens. Privacy and the other places that name the destination
+say that audio goes nowhere until a service is chosen, not that the destination is unknown.
+
+"Stop and use a provider instead" could end in the same state, for anyone who had never chosen a cloud
+service. It is now refused, and dictation stays with the model on this computer.
 
 Tested on databases made with the migrations before 0032. Not tried in the application itself.
 
@@ -74,6 +81,11 @@ and Opus 5.6. The application reaches Claude through the OpenAI-compatible endpo
 and later always think and `reasoning_effort` is ignored. Thinking counts against `max_tokens`, which
 cleanup sizes for the text alone. So the replacements are Sonnet 4.6 and Opus 4.8. Groq names nothing
 for Compound, so GPT-OSS takes its place.
+
+**GPT-OSS on Groq can't stop reasoning either.** Groq's documentation lists `low`, `medium` and `high`
+for it, uses `medium` when nothing is said, and refuses `none`. The application said nothing. Cleanup
+now asks for `low` and allows 1,024 tokens more, as it already does for GPT-OSS on this computer. Not
+tried with a real key. This is Groq's part of KNEG-748; Gemini 3 and servers people run remain.
 
 - *Documented, not tried.* No request was sent to any of the replacements.
 - *Believed, not fixed.* `claude-fable-5`, `claude-sonnet-5` and `claude-opus-5` are offered already,

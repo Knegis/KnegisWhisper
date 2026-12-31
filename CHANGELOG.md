@@ -46,8 +46,9 @@ No installer release is claimed by this entry. See
 - On Windows, a meeting also records the output that Windows uses for calls, when that is another
   one than the default. Before, the other participants were missing from such a call. A call on any
   other output, chosen by name in the call app, is still not recorded. But when no sound has come
-  from the others for about two minutes, Meetings and the meeting window now say so, with what to do.
-  This hasn't been tried with real devices (KNEG-752).
+  from the others for about two minutes, Meetings and the meeting window now say so, and Meetings
+  says what to do. If the same sound plays on both outputs, it is in the recording twice. This hasn't
+  been tried with real devices (KNEG-752).
 - A long dictation or import sent to OpenAI's GPT-4o Transcribe or GPT-4o Mini Transcribe is no
   longer cut off at the model's limit. These models stop writing after about 8 to 10 minutes of
   speech without saying so, and the text was saved as complete. They now get about four minutes at
@@ -157,13 +158,15 @@ No installer release is claimed by this entry. See
 - The same goes for six more models that are shut down or soon will be: GPT-4.1 and GPT-4.1 Mini
   (14 January 2027), Claude Sonnet 4.5 (30 November 2026), Claude Opus 4.5 (22 January 2027), and
   Groq's Compound and Compound Mini (21 September 2026). A saved setting moves to GPT-6 Luna, Claude
-  Sonnet 4.6, Claude Opus 4.8, GPT-OSS 120B and GPT-OSS 20B in that order. None of the replacements
-  has been tried with a real key.
+  Sonnet 4.6, Claude Opus 4.8, GPT-OSS 120B and GPT-OSS 20B in that order. The two on Groq always
+  reason before they answer, so cleanup asks them for less of it and leaves room. None of the
+  replacements has been tried with a real key.
 - Speech goes nowhere until you have chosen a speech service. Before, it went to OpenAI if an
   OpenAI key was saved, also when you had saved that key for summaries only. If your history shows
-  that you dictate through OpenAI, it stays chosen. If not, for instance because history is off,
-  choose a service under Settings > Transcription. The database moves to version 32, which older
-  builds cannot open.
+  that you dictate through OpenAI, or you have imported a file through it, it stays chosen. If not,
+  for instance because history is off, choose a service under Settings > Transcription. **Stop and
+  use a provider instead** no longer leaves dictation without a service when none was chosen. The
+  database moves to version 32, which older builds cannot open.
 - A meeting recording that lost audio because a write to disk failed, a full disk for instance,
   says so: the note says how much is missing and why, and so does Meetings when it stops. Before,
   it was saved as though whole (KNEG-603).

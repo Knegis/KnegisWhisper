@@ -260,7 +260,8 @@ in time. From the providers' own pages, read on 2026-12-31:
 | Groq | `groq/compound-mini` | 2026-09-21 | `openai/gpt-oss-20b` |
 
 OpenAI names its replacements. The other four are chosen here: Groq names none, and Anthropic names
-models that always reason first, which cleanup's token limit has no room for.
+models that always reason first, which cleanup's token limit has no room for. GPT-OSS reasons first
+too. Groq lets it be asked for less, so cleanup does that and allows 1,024 tokens more.
 
 **The seventh meeting provider is measured, not ported.** `meeting-stream:local-streaming`
 (2026-09-01) has no upstream counterpart that could be read: `parakeetWsServer.js` is not in this

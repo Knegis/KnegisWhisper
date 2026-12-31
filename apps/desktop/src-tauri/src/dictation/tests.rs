@@ -418,6 +418,30 @@ async fn history_is_on_unless_switched_off() {
     assert!(!history.enabled().await);
 }
 
+#[test]
+fn leaving_the_local_model_needs_a_service_to_go_to() {
+    let local = kw_transcription_core::RouteSettings {
+        use_local_whisper: true,
+        transcription_mode: Some("local".to_owned()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        routing::local_or_provider(local.clone(), false),
+        Err(crate::commands::ActionError::Busy(_))
+    ));
+    let chosen = kw_transcription_core::RouteSettings {
+        cloud_transcription_provider: Some("groq".to_owned()),
+        ..local
+    };
+    let left = routing::local_or_provider(chosen, false).unwrap();
+    assert_eq!(left.transcription_mode.as_deref(), Some("providers"));
+    assert!(!left.use_local_whisper);
+    // To the local model there is always a way.
+    let back =
+        routing::local_or_provider(kw_transcription_core::RouteSettings::default(), true).unwrap();
+    assert_eq!(back.transcription_mode.as_deref(), Some("local"));
+}
+
 #[tokio::test]
 async fn saved_route_preserves_local_choice_and_stops_on_read_failure() {
     let db = Db::open_in_memory().await.unwrap();

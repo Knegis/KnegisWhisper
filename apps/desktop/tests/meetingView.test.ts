@@ -27,6 +27,7 @@ import {
   sameMeetingStart,
   summaryModelName,
   summaryPrivacyLine,
+  unheardAdvice,
   unheardOthers,
 } from "../src/lib/meetingView.js";
 import { diarizationBlocker } from "../src/lib/labels.js";
@@ -499,6 +500,11 @@ test("others who aren't heard are not said to be recorded (KNEG-752)", () => {
   assert.equal(recordedSources(sources, { ...lost, othersUnheard: 200 }), "Your microphone, but no sound from the others since 00:03:20");
   // An output that is known to be lost says more.
   assert.equal(unheardOthers({ ...lost, systemAudio: 100, othersUnheard: 200 }), null);
+});
+
+test("only Windows is promised that a recording follows the default output", () => {
+  assert.match(unheardAdvice("Win32"), /default.*recorded from then on/);
+  assert.doesNotMatch(unheardAdvice("Linux x86_64"), /default|from then on/);
 });
 
 test("only a lost microphone needs a new recording", () => {

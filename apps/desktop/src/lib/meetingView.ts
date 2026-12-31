@@ -514,9 +514,14 @@ export function unheardOthers(lost: import("../generated/ipc-types.js").LostSour
   return since === 0 ? "no sound from the others yet" : `no sound from the others since ${elapsedLabel(since)}`;
 }
 
-/** What to do if they are in fact talking. */
-export const UNHEARD_ADVICE =
-  "If you are in a call and they are talking, the call plays on a sound output that isn’t recorded. Choose the default output in the call app, or make the call’s output the default on this computer. It is recorded from then on.";
+/** What to do if they are in fact talking. Only on Windows does a recording follow the default
+ * output. `platform` is `navigator.platform`. */
+export function unheardAdvice(platform: string): string {
+  const cause = "If you are in a call and they are talking, the call plays on a sound output that isn’t recorded.";
+  return platform.startsWith("Win")
+    ? `${cause} Choose the default output in the call app, or make the call’s output the default on this computer. It is recorded from then on.`
+    : `${cause} This recording can’t change output. Try another output in the call app, and watch whether the level called “others” moves.`;
+}
 
 function lossAmount(lost: number) {
   const seconds = Math.max(1, Math.round(lost));

@@ -115,19 +115,39 @@ pub async fn dictation_route(
 pub async fn dictation_use_local(
     runtime: tauri::State<'_, Arc<DictationRuntime>>,
     use_local: bool,
-) -> Result<(), String> {
+) -> Result<(), crate::commands::ActionError> {
     let _change = crate::processing::edit(&runtime.processing, &runtime)?;
     runtime
         .processing
         .ensure(use_local)
         .map_err(|e| e.to_string())?;
-    let mut settings = runtime.route_settings().await?;
-    settings.use_local_whisper = use_local;
-    settings.transcription_mode = Some(if use_local { "local" } else { "providers" }.to_owned());
+    let settings = local_or_provider(runtime.route_settings().await?, use_local)?;
 
     kw_storage::settings::set(runtime.db.pool(), ROUTE_SETTINGS_KEY, &settings)
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string().into())
+}
+
+/// The route settings for the local model, or for the cloud service that was
+/// chosen before it. Refused when none was, because that would leave dictation
+/// with nowhere to go. The local model starts again at the next dictation.
+pub(super) fn local_or_provider(
+    mut settings: kw_transcription_core::RouteSettings,
+    use_local: bool,
+) -> Result<kw_transcription_core::RouteSettings, crate::commands::ActionError> {
+    let registry = kw_provider_registry::registry().map_err(|err| err.to_string())?;
+    settings.use_local_whisper = use_local;
+    settings.transcription_mode = Some(if use_local { "local" } else { "providers" }.to_owned());
+    match kw_transcription_core::route::resolve(registry, &settings, &Default::default()) {
+        Err(kw_transcription_core::RouteError::NothingChosen) => {
+            Err(crate::commands::ActionError::Busy(
+                "No cloud service is chosen for dictation yet, so it still uses the model on this \
+                 computer. Choose a service under cloud providers first."
+                    .to_owned(),
+            ))
+        }
+        _ => Ok(settings),
+    }
 }
 
 /// Dictation's languages, read by every route but a Parakeet model: local

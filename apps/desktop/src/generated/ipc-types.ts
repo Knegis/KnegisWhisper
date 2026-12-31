@@ -695,7 +695,7 @@ leavesDevice: boolean,
  */
 caveat: string | null, } | { "state": "problem", reason: string, };
 
-export type ProcessingStep = { "state": "off" } | { "state": "unknown" } | { "state": "blocked" } | { "state": "configured", provider: string, onDevice: boolean, };
+export type ProcessingStep = { "state": "off" } | { "state": "unknown" } | { "state": "not-chosen" } | { "state": "blocked" } | { "state": "configured", provider: string, onDevice: boolean, };
 
 export type ProcessingStatus = { localOnly: boolean, speech: ProcessingStep, cleanup: ProcessingStep, meeting: ProcessingStep, summary: ProcessingStep, automaticSummaries: boolean, };
 
