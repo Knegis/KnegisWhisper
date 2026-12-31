@@ -864,11 +864,18 @@ systemAudioReason: string | null, };
 export type Delivered = "not-captured" | "nothing" | "silence" | "audio";
 
 /**
- * Captures that stopped during a meeting, and how many seconds into the
+ * What a running meeting has stopped hearing, and how many seconds into the
  * recording (KNEG-708). An unplugged headset used to be written to the log
  * and nowhere else, while the meeting went on recording silence for it.
  */
-export type LostSources = { microphone: number | null, systemAudio: number | null, };
+export type LostSources = { microphone: number | null, systemAudio: number | null,
+/**
+ * The sound outputs are recorded, and nothing has been heard on them for
+ * two minutes. Zero when nothing ever was. Often there is just nobody
+ * talking. But a call can also play on an output that isn't recorded, and
+ * nothing else shows that (KNEG-752).
+ */
+othersUnheard: number | null, };
 
 /**
  * Why the recording can't be written right now.

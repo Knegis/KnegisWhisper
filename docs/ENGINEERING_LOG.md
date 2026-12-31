@@ -12,6 +12,36 @@ maintained in place rather than appended to, because its purpose is to be curren
 
 ---
 
+## 2026-12-31 — A meeting records the output for calls too (KNEG-752)
+
+Windows has a default output for everything, and can have another one for calls. A meeting recorded
+only the first. A call app that follows the second left the others out of the recording, and nothing
+on screen said so.
+
+`Outputs` already holds several captures, so it now follows both defaults in the same way. The
+vendored cpal asks for `eCommunications` as well, which upstream has no call for.
+
+- *It is opened after the first drain, not at Start.* Start already waits for one driver, and a
+  second slow one would hold up the microphone too. The price is about a second.
+- *If it can't be opened, the log says so and the screen doesn't.* The call is often on the ordinary
+  output, which is recorded, and then the warning would be false for the whole meeting.
+- *Not every output that plays something.* Programs such as SteelSeries Sonar play into virtual
+  outputs and from there to a real one. Recording them all would give each voice twice, a little
+  apart.
+
+**A call on an output chosen by name** still isn't recorded. The recorder now notes when it last heard
+a sound from the outputs. After two minutes without one, the screens stop claiming to record the
+other participants and say what to check. It isn't put as a fault, because people who listen look the
+same. Asking the call detection first was rejected: it doesn't run during a meeting, and doesn't know
+calls in a browser.
+
+- *Tested* with simulated outputs, and by opening this computer's real outputs without starting them.
+  Here the two defaults are different outputs, a laptop's speakers and a monitor, and both opened.
+- *Not tried* with a call on two real outputs.
+- *Not known.* Whether opening a Bluetooth headset's output for calls makes Windows switch the headset
+  to its call mode, with poorer sound. An idle output delivers nothing (KNEG-38), which suggests that
+  recording doesn't start the device. That is an inference. `BENCH_CHECK.md`, item 17, has the check.
+
 ## 2026-12-31 — Speech has no default destination
 
 The review of 2026-12-31 found that the speech router read "nothing chosen" as OpenAI, as upstream

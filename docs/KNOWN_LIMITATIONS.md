@@ -55,12 +55,17 @@ then stops with an error and leaves the entry and the shortcuts.
   second of the others can be missing at the change, more if the new device is
   slow to open. The earlier output goes on being recorded as well, until the
   meeting ends. If it is reset or disconnected, it is opened again once it is
-  back. A call that plays on any other output isn't recorded: one chosen
-  in the call app, or the default communications device when that is another one,
-  as it can be after you connect a headset. You can tell by the level called
-  "others" on Meetings: it doesn't move while they talk. Make that output the
-  default in Windows, also during the meeting, and it is recorded from then on. A
-  meeting that starts without a sound output, or with one that doesn't answer
+  back. Windows can have another default output for calls, as it can after you
+  connect a headset. That one is recorded in the same way, from about a second
+  after the start, but if it can't be opened, only the log says so (KNEG-752).
+  Sound that plays on two recorded outputs at once is in the recording twice. A
+  call on any other output, chosen by name in the call app, isn't recorded. You
+  can tell by the level called "others" on Meetings: it doesn't move while they
+  talk. After about two minutes without any sound from the computer, Meetings
+  and the meeting window say that too. They can't when something else plays, such
+  as music. Choose the default output in the call app, or make the call's output
+  the default in Windows, also during the meeting, and it is recorded from then
+  on. A meeting that starts without a sound output, or with one that doesn't answer
   within about eight seconds, records only the microphone until it ends. On Linux,
   neither a changed default nor an output that disappears is noticed. None of
   this has been tried with real devices.

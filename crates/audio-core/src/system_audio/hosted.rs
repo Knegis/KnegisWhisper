@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::OutputRole;
 use crate::capture::CaptureError;
 use crate::lost::DeviceLost;
 
@@ -24,8 +25,8 @@ const CLOSING: Duration = Duration::from_secs(1);
 /// What the thread keeps. In the application, a loopback stream.
 pub(super) trait Kept {
     fn play(&self) -> Result<(), CaptureError>;
-    /// Whether the computer plays on this output now.
-    fn is_default(&self) -> bool;
+    /// Whether this output is the default for `role` now.
+    fn is_default(&self, role: OutputRole) -> bool;
 }
 
 /// What the stream and its thread write, and the recorder reads.
@@ -34,6 +35,7 @@ pub(super) struct Shared {
     pub(super) samples: Arc<Mutex<Vec<f32>>>,
     pub(super) lost: DeviceLost,
     is_default: Arc<AtomicBool>,
+    is_default_for_calls: Arc<AtomicBool>,
     /// The output it is on, once the sound system has said which one that is.
     output: Arc<OnceLock<String>>,
     /// Outputs whose drivers haven't answered an earlier request.
@@ -41,8 +43,15 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    pub(super) fn is_default(&self) -> bool {
-        self.is_default.load(Ordering::Acquire)
+    pub(super) fn is_default(&self, role: OutputRole) -> bool {
+        self.default_for(role).load(Ordering::Acquire)
+    }
+
+    fn default_for(&self, role: OutputRole) -> &AtomicBool {
+        match role {
+            OutputRole::Ordinary => &self.is_default,
+            OutputRole::Calls => &self.is_default_for_calls,
+        }
     }
 
     /// Say which output is opened next, before its driver is asked anything.
@@ -55,7 +64,10 @@ impl Shared {
     }
 
     fn look_at(&self, kept: &impl Kept) {
-        self.is_default.store(kept.is_default(), Ordering::Release);
+        for role in [OutputRole::Ordinary, OutputRole::Calls] {
+            let is_default = kept.is_default(role);
+            self.default_for(role).store(is_default, Ordering::Release);
+        }
     }
 }
 
@@ -271,6 +283,7 @@ mod tests {
         playing: Arc<AtomicBool>,
         closed: Arc<AtomicBool>,
         is_default: Arc<AtomicBool>,
+        is_default_for_calls: Arc<AtomicBool>,
         refuses: bool,
         opening: Hangs,
         closing: Hangs,
@@ -287,8 +300,11 @@ mod tests {
             Ok(())
         }
 
-        fn is_default(&self) -> bool {
-            self.0.is_default.load(Ordering::Acquire)
+        fn is_default(&self, role: OutputRole) -> bool {
+            match role {
+                OutputRole::Ordinary => self.0.is_default.load(Ordering::Acquire),
+                OutputRole::Calls => self.0.is_default_for_calls.load(Ordering::Acquire),
+            }
         }
     }
 
@@ -493,9 +509,14 @@ mod tests {
         let fake = Fake::default();
         fake.is_default.store(true, Ordering::Release);
         let (hosted, _) = Opener::default().open(LONG, fake.open("speakers")).unwrap();
-        assert!(hosted.shared.is_default(), "known as soon as it is open");
+        let shared = &hosted.shared;
+        assert!(shared.is_default(OutputRole::Ordinary), "known at once");
+        assert!(!shared.is_default(OutputRole::Calls));
         fake.is_default.store(false, Ordering::Release);
-        eventually("the change", || !hosted.shared.is_default());
+        fake.is_default_for_calls.store(true, Ordering::Release);
+        eventually("the change", || {
+            !shared.is_default(OutputRole::Ordinary) && shared.is_default(OutputRole::Calls)
+        });
     }
 
     #[test]

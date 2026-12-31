@@ -4,7 +4,7 @@ Source: crates.io `cpal` 0.15.3, archive SHA-256
 `873dab07c8f743075e57f524c583985fbaf745602acbe916a01539364369a779`.
 Upstream's Apache-2.0 license is preserved in `LICENSE`.
 
-The functional changes are in two files under `src/host/wasapi`.
+The functional changes are in three files under `src/host/wasapi`.
 
 `device.rs`: create an owned `IMMDeviceEnumerator` per call instead of caching
 the first thread's apartment-bound interface for the process lifetime. Initialize
@@ -14,7 +14,11 @@ unavailable default device, rather than an unwrap panic. A property store that
 can't be opened is an error from `Device::name`, not a panic, because a meeting
 opens outputs while devices come and go (KNEG-733). `Device::id` is new. It gives
 the endpoint's ID as text, because the object itself must not outlive the COM
-apartment of the thread that made it.
+apartment of the thread that made it. `default_communications_output_device` is
+new too. Upstream asks only for the ordinary default output, and a call can play
+on another one (KNEG-752).
+
+`mod.rs`: `Host::default_communications_output_device` makes that reachable.
 
 `stream.rs`: a running capture that gets no signal for a second asks for its
 next packet. A loopback of an output that plays nothing gets no signal at all,

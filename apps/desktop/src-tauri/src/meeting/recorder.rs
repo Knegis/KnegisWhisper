@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use kw_audio_core::meeting::MixFeed;
 use kw_audio_core::{
-    wav, Capture, LevelMeter, LevelReader, SystemCapture, SystemOutputs, Track, WavWriter,
+    wav, Capture, LevelMeter, LevelReader, OutputRole, SystemCapture, SystemOutputs, Track,
+    WavWriter,
 };
 use serde::Serialize;
 use ts_rs::TS;
@@ -125,7 +126,7 @@ impl Delivered {
     }
 }
 
-/// Captures that stopped during a meeting, and how many seconds into the
+/// What a running meeting has stopped hearing, and how many seconds into the
 /// recording (KNEG-708). An unplugged headset used to be written to the log
 /// and nowhere else, while the meeting went on recording silence for it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, TS)]
@@ -133,6 +134,11 @@ impl Delivered {
 pub struct LostSources {
     pub microphone: Option<f64>,
     pub system_audio: Option<f64>,
+    /// The sound outputs are recorded, and nothing has been heard on them for
+    /// two minutes. Zero when nothing ever was. Often there is just nobody
+    /// talking. But a call can also play on an output that isn't recorded, and
+    /// nothing else shows that (KNEG-752).
+    pub others_unheard: Option<f64>,
 }
 
 /// Why the recording can't be written right now.
@@ -186,6 +192,33 @@ pub(crate) const NO_ROOM: &str =
 /// as gone. A working one delivers even when it is muted. Not asked of system
 /// audio: an idle output delivers nothing at all (KNEG-38).
 const MICROPHONE_PATIENCE: u32 = 5;
+
+/// How many drains in a row without a sound on the outputs are worth a word.
+/// About two minutes: one person can well talk alone for one.
+const QUIET_FOR: u32 = 120;
+
+/// When something was last heard on the sound outputs.
+#[derive(Debug, Default)]
+struct Hearing {
+    /// How much had been recorded then.
+    heard: f64,
+    quiet: u32,
+}
+
+impl Hearing {
+    /// After a drain, when the file held `recorded` seconds.
+    fn drained(&mut self, block: &[f32], recorded: f64) -> Option<f64> {
+        if Delivered::Nothing.plus(block) == Delivered::Audio {
+            *self = Self {
+                heard: recorded,
+                quiet: 0,
+            };
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+        }
+        (self.quiet >= QUIET_FOR).then_some(self.heard)
+    }
+}
 
 /// Whether one capture is still there, from what each drain brought.
 #[derive(Debug, Default)]
@@ -371,9 +404,9 @@ pub(super) trait Source {
     fn lost(&self) -> bool;
     fn level(&self) -> LevelReader;
     fn device_name(&self) -> Option<&str>;
-    /// Whether the computer still plays on the output this captures. Asked of
-    /// system audio only, like the next one.
-    fn on_default_output(&self) -> bool;
+    /// Whether the output this captures is still the default for `role`. Asked
+    /// of system audio only, like the next one.
+    fn on_default_output(&self, role: OutputRole) -> bool;
     /// Whether both capture one output, even if it was away in between.
     fn same_output(&self, other: &Self) -> bool;
 }
@@ -394,7 +427,7 @@ impl Source for Capture {
     fn device_name(&self) -> Option<&str> {
         Self::device_name(self)
     }
-    fn on_default_output(&self) -> bool {
+    fn on_default_output(&self, _role: OutputRole) -> bool {
         true
     }
     fn same_output(&self, _other: &Self) -> bool {
@@ -418,8 +451,8 @@ impl Source for SystemCapture {
     fn device_name(&self) -> Option<&str> {
         None
     }
-    fn on_default_output(&self) -> bool {
-        Self::on_default_output(self)
+    fn on_default_output(&self, role: OutputRole) -> bool {
+        Self::on_default_output(self, role)
     }
     fn same_output(&self, other: &Self) -> bool {
         Self::same_output(self, other)
@@ -441,9 +474,15 @@ pub(super) trait Devices: Send + 'static {
         name: Option<&str>,
         permit: CapturePermit,
     ) -> Result<Self::Microphone, String>;
-    /// Open system audio: the output the computer plays on now. A meeting can
-    /// open several one after another, and shows them all on one `meter`.
-    fn system(&mut self, permit: CapturePermit, meter: LevelMeter) -> Result<Self::System, String>;
+    /// Open system audio: the output that is the default for `role` now. A
+    /// meeting can open several one after another, and shows them all on one
+    /// `meter`.
+    fn system(
+        &mut self,
+        role: OutputRole,
+        permit: CapturePermit,
+        meter: LevelMeter,
+    ) -> Result<Self::System, String>;
     /// Open the output of a capture that has ended once more.
     fn system_again(
         &mut self,
@@ -519,12 +558,13 @@ impl Devices for Cpal {
     }
     fn system(
         &mut self,
+        role: OutputRole,
         permit: CapturePermit,
         meter: LevelMeter,
     ) -> Result<SystemCapture, String> {
         let starting = self.starting.take();
         self.outputs
-            .open_default(Some(permit), meter, patience(starting))
+            .open_default(role, Some(permit), meter, patience(starting))
             .map_err(|err| {
                 if starting.is_some() {
                     // The meeting goes on without an output and never asks
@@ -741,7 +781,7 @@ fn record<D: Devices>(
     // One meter, whichever outputs are captured later.
     let others = LevelMeter::new();
     let (mut system, mut system_reason) = if want_system {
-        match devices.system(permit.clone(), others.clone()) {
+        match devices.system(OutputRole::Ordinary, permit.clone(), others.clone()) {
             Ok(capture) => (Some(capture), None),
             Err(err) => {
                 tracing::warn!(error = %err, "recording the microphone only");
@@ -828,6 +868,7 @@ fn record<D: Devices>(
 
     let mut mic_presence = Presence::default();
     let mut system_presence = Presence::default();
+    let mut hearing = Hearing::default();
     let mut system_gaps: Vec<(f64, f64)> = Vec::new();
     // Where the last two drains ended in the file.
     let mut ends = [0.0; 2];
@@ -880,8 +921,10 @@ fn record<D: Devices>(
         // in the next. It had changed since the look before.
         let [changed_at, last_end] = ends;
         ends = [last_end, end];
+        let others_unheard = hearing.drained(&system_mono, end);
         let now = LostSources {
             microphone: mic_presence.drained(&mic_mono, mic.lost(), end, Some(MICROPHONE_PATIENCE)),
+            others_unheard: others_unheard.filter(|_| outputs.is_some()),
             system_audio: outputs.as_ref().and_then(|outputs| {
                 if !outputs.missing() {
                     // Captured again, even if nothing plays yet.
@@ -1235,6 +1278,18 @@ mod tests {
             Delivered::NotCaptured.plus(&[0.0, 0.5]),
             Delivered::NotCaptured
         );
+    }
+
+    /// An app that is muted delivers zeros, and that is no sound either.
+    #[test]
+    fn digital_silence_is_not_hearing_anybody() {
+        let mut hearing = Hearing::default();
+        assert_eq!(hearing.drained(&[0.0, 0.1], 1.0), None);
+        for drain in 1..QUIET_FOR {
+            assert_eq!(hearing.drained(&[0.0; 4], 1.0 + f64::from(drain)), None);
+        }
+        assert_eq!(hearing.drained(&[], 200.0), Some(1.0));
+        assert_eq!(hearing.drained(&[0.1], 201.0), None);
     }
 
     /// Silence then sound is `Audio`; the fold only ever moves one way.

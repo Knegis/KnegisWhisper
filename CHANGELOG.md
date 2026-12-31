@@ -42,8 +42,12 @@ No installer release is claimed by this entry. See
   stays in its folder until you delete it.
 - On Windows, a meeting goes on recording the other participants when Windows changes its default
   sound output, for instance to headphones you connect. Before, it only recorded the output that was
-  the default at the start, and nothing said so. A call app that plays on another output than the
-  default is still not followed (KNEG-733).
+  the default at the start, and nothing said so (KNEG-733).
+- On Windows, a meeting also records the output that Windows uses for calls, when that is another
+  one than the default. Before, the other participants were missing from such a call. A call on any
+  other output, chosen by name in the call app, is still not recorded. But when no sound has come
+  from the others for about two minutes, Meetings and the meeting window now say so, with what to do.
+  This hasn't been tried with real devices (KNEG-752).
 - A long dictation or import sent to OpenAI's GPT-4o Transcribe or GPT-4o Mini Transcribe is no
   longer cut off at the model's limit. These models stop writing after about 8 to 10 minutes of
   speech without saying so, and the text was saved as complete. They now get about four minutes at

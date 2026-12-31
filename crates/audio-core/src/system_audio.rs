@@ -131,6 +131,16 @@ const MACOS_REASON: &str =
      Neither is something this build can arrange, so it says so rather than offering an option \
      that would record silence.";
 
+/// What an output is the default for. One output usually has both roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRole {
+    /// What the computer plays on, when an app doesn't choose.
+    Ordinary,
+    /// Calls. Windows can have another output for them, which many call apps
+    /// use (KNEG-752).
+    Calls,
+}
+
 /// Find the capture device and its identity. On Windows the friendly
 /// name is optional and can block, so read it separately after selection.
 ///
@@ -144,14 +154,25 @@ const MACOS_REASON: &str =
 /// monitor — a monitor source is a real capture endpoint, so nothing special is
 /// needed there.
 #[cfg(target_os = "windows")]
-fn find_device() -> Option<(cpal::Device, String)> {
-    let device = cpal::default_host().default_output_device()?;
+fn find_device(role: OutputRole) -> Option<(cpal::Device, String)> {
+    let device = default_output(role)?;
     let id = output_id(&device)?;
     Some((device, id))
 }
 
+#[cfg(target_os = "windows")]
+fn default_output(role: OutputRole) -> Option<cpal::Device> {
+    match role {
+        OutputRole::Ordinary => cpal::default_host().default_output_device(),
+        OutputRole::Calls => cpal::platform::WasapiHost::new()
+            .ok()?
+            .default_communications_output_device()
+            .map(|device| cpal::platform::DeviceInner::Wasapi(device).into()),
+    }
+}
+
 #[cfg(target_os = "linux")]
-fn find_device() -> Option<(cpal::Device, String)> {
+fn find_device(_role: OutputRole) -> Option<(cpal::Device, String)> {
     // `.monitor` is the PulseAudio convention and PipeWire keeps it for
     // compatibility. Matched case-insensitively because the description a device
     // reports is not always the source name.
@@ -168,7 +189,7 @@ fn find_device() -> Option<(cpal::Device, String)> {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn find_device() -> Option<(cpal::Device, String)> {
+fn find_device(_role: OutputRole) -> Option<(cpal::Device, String)> {
     None
 }
 
@@ -206,17 +227,15 @@ fn output_id(device: &cpal::Device) -> Option<String> {
     device.id()
 }
 
-/// Whether the computer plays on the output with this [`output_id`] now.
+/// Whether the output with this [`output_id`] is the default for `role` now.
 /// Without any default output, nothing has moved elsewhere.
 #[cfg(target_os = "windows")]
-fn is_default_output(id: &str) -> bool {
-    cpal::default_host()
-        .default_output_device()
-        .is_none_or(|default| output_id(&default).as_deref() == Some(id))
+fn is_default_output(id: &str, role: OutputRole) -> bool {
+    default_output(role).is_none_or(|default| output_id(&default).as_deref() == Some(id))
 }
 
 #[cfg(not(target_os = "windows"))]
-fn is_default_output(_id: &str) -> bool {
+fn is_default_output(_id: &str, _role: OutputRole) -> bool {
     true
 }
 
@@ -232,7 +251,7 @@ pub fn support() -> SystemAudioSupport {
         };
     };
 
-    match find_device() {
+    match find_device(OutputRole::Ordinary) {
         Some((device, id)) => SystemAudioSupport::Available {
             mechanism,
             device: output_name(&device, &id),
@@ -266,8 +285,8 @@ impl Kept for Loopback {
             .map_err(|e| CaptureError::Stream(e.to_string()))
     }
 
-    fn is_default(&self) -> bool {
-        is_default_output(&self.id)
+    fn is_default(&self, role: OutputRole) -> bool {
+        is_default_output(&self.id, role)
     }
 }
 
@@ -284,6 +303,14 @@ struct Output {
     level: LevelReader,
 }
 
+/// Which output to open.
+#[derive(Debug)]
+enum Wanted {
+    Default(OutputRole),
+    /// The one with this [`output_id`].
+    Again(String),
+}
+
 /// Opens this computer's outputs for one recording.
 ///
 /// No call waits for a driver longer than its `limit`. After
@@ -293,19 +320,20 @@ struct Output {
 pub struct SystemOutputs(Opener<Output>);
 
 impl SystemOutputs {
-    /// Open what the computer plays on now, without starting it. If the driver
-    /// supplies early samples, the callback ignores them until the permit is
-    /// granted.
+    /// Open what is the default for `role` now, without starting it. If the
+    /// driver supplies early samples, the callback ignores them until the permit
+    /// is granted.
     ///
     /// The callback writes how loud it is to `meter`. A meeting that opens
     /// several outputs passes the same one each time.
     pub fn open_default(
         &mut self,
+        role: OutputRole,
         permit: Option<crate::CapturePermit>,
         meter: LevelMeter,
         limit: Duration,
     ) -> Result<SystemCapture, CaptureError> {
-        self.open(None, permit, meter, limit)
+        self.open(Wanted::Default(role), permit, meter, limit)
     }
 
     /// Open the output of `ended` once more, after a reset or once it is
@@ -317,7 +345,7 @@ impl SystemOutputs {
         meter: LevelMeter,
         limit: Duration,
     ) -> Result<SystemCapture, CaptureError> {
-        self.open(Some(ended.output.id.clone()), permit, meter, limit)
+        self.open(Wanted::Again(ended.output.id.clone()), permit, meter, limit)
     }
 
     /// The outputs that opened too late for the call that asked for them. By
@@ -330,7 +358,7 @@ impl SystemOutputs {
 
     fn open(
         &mut self,
-        id: Option<String>,
+        wanted: Wanted,
         permit: Option<crate::CapturePermit>,
         meter: LevelMeter,
         limit: Duration,
@@ -340,7 +368,7 @@ impl SystemOutputs {
         }
         self.0
             .open(limit, move |shared| {
-                open_loopback(id.as_deref(), permit, meter, shared)
+                open_loopback(&wanted, permit, meter, shared)
             })
             .map(|(hosted, output)| SystemCapture { hosted, output })
     }
@@ -373,14 +401,19 @@ fn select_output<D>(
     Ok((device, id, name))
 }
 
-/// Open the output with this ID, or the default one, for a thread to keep.
+/// Open an output for a thread to keep.
 fn open_loopback(
-    id: Option<&str>,
+    wanted: &Wanted,
     permit: Option<crate::CapturePermit>,
     meter: LevelMeter,
     shared: &Shared,
 ) -> Result<(Loopback, Output), CaptureError> {
-    let (device, id, name) = select_output(id, shared, find_device, find_again, output_name)?;
+    let (requested, role) = match wanted {
+        Wanted::Default(role) => (None, *role),
+        Wanted::Again(id) => (Some(id.as_str()), OutputRole::Ordinary),
+    };
+    let default = || find_device(role);
+    let (device, id, name) = select_output(requested, shared, default, find_again, output_name)?;
     let config = default_config(&device)?;
     let output = Output {
         id: id.clone(),
@@ -424,6 +457,7 @@ impl SystemCapture {
     /// was included when it was not.
     pub fn start() -> Result<Self, CaptureError> {
         let capture = SystemOutputs::default().open_default(
+            OutputRole::Ordinary,
             None,
             LevelMeter::new(),
             Duration::from_secs(10),
@@ -494,7 +528,7 @@ impl SystemCapture {
         self.hosted.shared.lost.get()
     }
 
-    /// Whether the computer still plays on the output this captures.
+    /// Whether the output this captures is still the default for `role`.
     ///
     /// Windows leaves a loopback stream on the output it was opened on when the
     /// default moves to another, and an idle output delivers nothing, so the
@@ -503,8 +537,8 @@ impl SystemCapture {
     /// known, so this is always true there. The capture's thread looks a few
     /// times a second.
     #[must_use]
-    pub fn on_default_output(&self) -> bool {
-        self.hosted.shared.is_default()
+    pub fn on_default_output(&self, role: OutputRole) -> bool {
+        self.hosted.shared.is_default(role)
     }
 
     /// Whether both capture one output, even if it was away in between.
@@ -756,11 +790,13 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn two_look_ups_of_the_default_output_are_the_same_output() {
-        if let Some((device, _)) = find_device() {
-            let id = output_id(&device).unwrap();
-            assert!(is_default_output(&id));
-            assert!(find_again(&id).is_some());
-            assert!(find_again("another output").is_none());
+        for role in [OutputRole::Ordinary, OutputRole::Calls] {
+            if let Some((device, _)) = find_device(role) {
+                let id = output_id(&device).unwrap();
+                assert!(is_default_output(&id, role));
+                assert!(find_again(&id).is_some());
+                assert!(find_again("another output").is_none());
+            }
         }
     }
 
@@ -772,15 +808,17 @@ mod tests {
         let permit = crate::CapturePermit::default();
         let limit = Duration::from_secs(20);
         let mut outputs = SystemOutputs::default();
-        let first = outputs.open_default(Some(permit.clone()), LevelMeter::new(), limit);
-        let Ok(first) = first else { return };
-        assert!(first.play().is_err());
-        assert!(first.on_default_output());
-        let again = outputs
-            .open_again(&first, Some(permit), LevelMeter::new(), limit)
-            .unwrap();
-        assert!(again.same_output(&first));
-        assert!(!again.device_lost());
-        assert!(again.drain().samples.is_empty());
+        for role in [OutputRole::Ordinary, OutputRole::Calls] {
+            let first = outputs.open_default(role, Some(permit.clone()), LevelMeter::new(), limit);
+            let Ok(first) = first else { return };
+            assert!(first.play().is_err());
+            assert!(first.on_default_output(role));
+            let again = outputs
+                .open_again(&first, Some(permit.clone()), LevelMeter::new(), limit)
+                .unwrap();
+            assert!(again.same_output(&first));
+            assert!(!again.device_lost());
+            assert!(again.drain().samples.is_empty());
+        }
     }
 }

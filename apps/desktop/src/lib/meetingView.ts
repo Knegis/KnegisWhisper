@@ -140,12 +140,16 @@ export function liveElapsed(startedAt: Date, now: Date, stalledAt: Date | null):
  * Which captures a running meeting actually opened, as the live view's
  * sub-line says it. From `Sources`, which `meeting_start` reports, so a
  * meeting recording one source is never described as recording two. The
- * reason the second did not open is kept: it may be a failure. `null` while
- * the sources are not known yet.
+ * reason the second did not open is kept: it may be a failure. Nor is one that
+ * hears nobody described as recording them. `null` while the sources are not
+ * known yet.
  */
-export function recordedSources(sources: Sources | null): string | null {
+export function recordedSources(sources: Sources | null, lost?: import("../generated/ipc-types.js").LostSources): string | null {
   if (sources === null) return null;
-  if (sources.microphone && sources.systemAudio) return "Your microphone and the other participants";
+  if (sources.microphone && sources.systemAudio) {
+    const unheard = unheardOthers(lost);
+    return unheard ? `Your microphone, but ${unheard}` : "Your microphone and the other participants";
+  }
   if (sources.microphone) {
     return sources.systemAudioReason ? `Your microphone only — ${sources.systemAudioReason}` : "Your microphone only";
   }
@@ -498,6 +502,21 @@ export function lostSourcesAdvice(lost: import("../generated/ipc-types.js").Lost
   }
   return "The output may have been disconnected, or another program may be using it alone. The app keeps trying.";
 }
+
+/**
+ * That nothing has been heard from the others for a while, or null. No fault by itself: they may
+ * just be listening. But a call on an output that isn't recorded looks the same (KNEG-752). With
+ * an output known to be lost, `lostSourcesLine` says more.
+ */
+export function unheardOthers(lost: import("../generated/ipc-types.js").LostSources | null | undefined): string | null {
+  const since = lost?.othersUnheard ?? null;
+  if (since === null || (lost?.systemAudio ?? null) !== null) return null;
+  return since === 0 ? "no sound from the others yet" : `no sound from the others since ${elapsedLabel(since)}`;
+}
+
+/** What to do if they are in fact talking. */
+export const UNHEARD_ADVICE =
+  "If you are in a call and they are talking, the call plays on a sound output that isn’t recorded. Choose the default output in the call app, or make the call’s output the default on this computer. It is recorded from then on.";
 
 function lossAmount(lost: number) {
   const seconds = Math.max(1, Math.round(lost));

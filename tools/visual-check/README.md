@@ -1247,6 +1247,9 @@ real microphone or real system audio moves a meter, how the −60..0 dBFS range
 feels, and what the meters cost in CPU. No audio reaches a browser tab, so
 those are by hand.
 
+Its last check is about words, not levels: when `meeting_status` says that nothing has been heard
+from the others (KNEG-752), Meetings says so and what to check, until they are heard again.
+
 ## Meeting microphone
 
 ```

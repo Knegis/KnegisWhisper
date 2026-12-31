@@ -911,11 +911,11 @@ impl Iterator for Devices {
     }
 }
 
-fn default_device(data_flow: Audio::EDataFlow) -> Option<Device> {
+fn default_device(data_flow: Audio::EDataFlow, role: Audio::ERole) -> Option<Device> {
     unsafe {
         let device = get_enumerator()
             .ok()?
-            .GetDefaultAudioEndpoint(data_flow, Audio::eConsole)
+            .GetDefaultAudioEndpoint(data_flow, role)
             .ok()?;
         // TODO: check specifically for `E_NOTFOUND`, and panic otherwise
         Some(Device::from_immdevice(device))
@@ -923,11 +923,16 @@ fn default_device(data_flow: Audio::EDataFlow) -> Option<Device> {
 }
 
 pub fn default_input_device() -> Option<Device> {
-    default_device(Audio::eCapture)
+    default_device(Audio::eCapture, Audio::eConsole)
 }
 
 pub fn default_output_device() -> Option<Device> {
-    default_device(Audio::eRender)
+    default_device(Audio::eRender, Audio::eConsole)
+}
+
+/// The output Windows gives to calls. It can be another one than the default.
+pub fn default_communications_output_device() -> Option<Device> {
+    default_device(Audio::eRender, Audio::eCommunications)
 }
 
 /// Get the audio clock used to produce `StreamInstant`s.

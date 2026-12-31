@@ -64,7 +64,7 @@ export function MeetingLive({
   const finishing = current === "finishing";
   const sub = recording
     ? [
-        recordedSources(liveSources),
+        recordedSources(liveSources, status.lostSources),
         destination,
         // This meeting's own choice, taken at its Start (KNEG-409): the
         // setting may have changed since, and applies to the next one.

@@ -27,6 +27,7 @@ import {
   sameMeetingStart,
   summaryModelName,
   summaryPrivacyLine,
+  unheardOthers,
 } from "../src/lib/meetingView.js";
 import { diarizationBlocker } from "../src/lib/labels.js";
 import { timeOfDay } from "../src/lib/dayGroups.js";
@@ -480,18 +481,30 @@ test("an installed legacy speaker model can label while the upgrade is optional"
 
 test("a capture that stopped is named with what is no longer recorded (KNEG-708)", () => {
   assert.equal(lostSourcesLine(undefined), null);
-  assert.equal(lostSourcesLine({ microphone: null, systemAudio: null }), null);
+  assert.equal(lostSourcesLine({ microphone: null, systemAudio: null, othersUnheard: null }), null);
   // Zero is a time: it stopped before anything was recorded.
-  assert.match(lostSourcesLine({ microphone: 0, systemAudio: null }) ?? "", /microphone stopped.*What you say/);
+  assert.match(lostSourcesLine({ microphone: 0, systemAudio: null, othersUnheard: null }) ?? "", /microphone stopped.*What you say/);
   // An earlier output can still be recorded, so nothing may say that system audio stopped (KNEG-733).
-  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61 }) ?? "", /^The current sound output isn’t being recorded\..*other participants may be missing/);
-  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61 }) ?? "", /^The microphone and the current sound output aren’t recorded\..*may be silent/);
+  assert.match(lostSourcesLine({ microphone: null, systemAudio: 61, othersUnheard: null }) ?? "", /^The current sound output isn’t being recorded\..*other participants may be missing/);
+  assert.match(lostSourcesLine({ microphone: 3, systemAudio: 61, othersUnheard: null }) ?? "", /^The microphone and the current sound output aren’t recorded\..*may be silent/);
+});
+
+test("others who aren't heard are not said to be recorded (KNEG-752)", () => {
+  const sources = { microphone: true, microphoneName: null, systemAudio: true, systemAudioReason: null };
+  const lost = { microphone: null, systemAudio: null, othersUnheard: null };
+  assert.equal(unheardOthers(undefined), null);
+  assert.equal(recordedSources(sources, lost), "Your microphone and the other participants");
+  // Zero is an answer: nobody has been heard at all.
+  assert.equal(recordedSources(sources, { ...lost, othersUnheard: 0 }), "Your microphone, but no sound from the others yet");
+  assert.equal(recordedSources(sources, { ...lost, othersUnheard: 200 }), "Your microphone, but no sound from the others since 00:03:20");
+  // An output that is known to be lost says more.
+  assert.equal(unheardOthers({ ...lost, systemAudio: 100, othersUnheard: 200 }), null);
 });
 
 test("only a lost microphone needs a new recording", () => {
-  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: null }), /start a new recording/);
-  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: 61 }), /start a new recording/);
-  const others = lostSourcesAdvice({ microphone: null, systemAudio: 61 });
+  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: null, othersUnheard: null }), /start a new recording/);
+  assert.match(lostSourcesAdvice({ microphone: 3, systemAudio: 61, othersUnheard: null }), /start a new recording/);
+  const others = lostSourcesAdvice({ microphone: null, systemAudio: 61, othersUnheard: null });
   assert.match(others, /keeps trying/);
   assert.doesNotMatch(others, /new recording/);
 });
